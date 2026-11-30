@@ -24,9 +24,7 @@ MUTANTS = [
     ("a milestone update names the bot too", C,
      'IssueOp::DefineMilestone { n: None, .. } => true,', 'IssueOp::DefineMilestone { .. } => true,', A),
     ("a GraphQL issue or comment names the bot", C,
-     '            IssueOp::OpenIssue { .. } | IssueOp::Comment { on: crate::issues::CommentTarget::Issue(_), .. } => {\n'
-     '                self.bot_author()\n            }',
-     '            IssueOp::OpenIssue { .. } | IssueOp::Comment { on: crate::issues::CommentTarget::Issue(_), .. } => true,',
+     '            | IssueOp::PutAsset { .. } => self.bot_author(),', '            | IssueOp::PutAsset { .. } => true,',
      A),
     ("a commit status names no bot", C,
      '            IssueOp::OpenIssueWithMilestone { .. }\n            | IssueOp::RecordStatus(_)\n',
