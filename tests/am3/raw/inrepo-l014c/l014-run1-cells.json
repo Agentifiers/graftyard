@@ -1,0 +1,80 @@
+{
+ "off/installation token (m3-ci, an AgentApp)": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/App token without issues: write (m3-ci, contents: read)": {
+  "statuses": {
+   "403 Resource not accessible by integration": 100
+  },
+  "off": 100
+ },
+ "off/AgentApp's user token (m3-ci for m3-member)": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/demoted user (m3-member past DEMOTE_PER_MIN)": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/read-only user (m3-reader)": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/user with X-Graftyard-Agent-Session (m3-admin)": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/controller from an issue assigned to another bot": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/controller from an issue whose bot an App assigned (no human)": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/controller with a prompt and no issue": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/human writer (m3-admin), the valid creator": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "off/controller from an issue assigned to its bot": {
+  "statuses": {
+   "422 Graftyard-run tasks are not enabled for this organization": 100
+  },
+  "off": 0
+ },
+ "on/App token without issues: write (m3-ci, contents: read)": {
+  "statuses": {
+   "403 Resource not accessible by integration": 100
+  },
+  "off": 0
+ },
+ "on/controller from an issue whose bot an App assigned (no human)": {
+  "statuses": {
+   "403 Only a person who can push to the repository creates a Graftyard-run task, never an App's ": 100
+  },
+  "off": 0
+ }
+}

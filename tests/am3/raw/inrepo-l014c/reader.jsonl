@@ -1,0 +1,4 @@
+{"t":1796014233930,"invite":204}
+{"t":1796014236222,"accept":204}
+{"t":1796014236744,"reader_permission":"read","role":"read","status":200}
+{"t":1796014236744,"check":"m3-reader reads the repository with read only","ok":true}

@@ -33,7 +33,8 @@ export const row = (file, v) => appendFileSync(file, scan(JSON.stringify(v)) + "
 
 /** A request to the edge under `token` (header only). `path` is absolute (`/api/v3/...` or `/api/graftyard/v1/...`). */
 export async function api(method, path, token, body, extra = {}) {
-  const headers = { accept: "application/vnd.github+json", "user-agent": "graftyard-am1", ...extra };
+  const { "x-f162-retry": retried, ...rest } = extra;
+  const headers = { accept: "application/vnd.github+json", "user-agent": "graftyard-am1", ...rest };
   if (token) headers.authorization = `token ${token}`;
   if (body !== undefined) headers["content-type"] = "application/json";
   const t0 = Date.now();
@@ -43,7 +44,14 @@ export async function api(method, path, token, body, extra = {}) {
       const t = await r.text();
       let b = null;
       try { b = t ? JSON.parse(t) : null; } catch { b = t.slice(0, 300); }
-      return { status: r.status, body: b, headers: Object.fromEntries(r.headers), ms: Date.now() - t0 };
+      const out = { status: r.status, body: b, headers: Object.fromEntries(r.headers), ms: Date.now() - t0 };
+      // F162 (the lead's rule): a 503 "tierOff" read is retried once, and both answers are logged.
+      if (method === "GET" && r.status === 503 && /tierOff/.test(t) && !retried) {
+        const again = await api(method, path, token, body, { ...extra, "x-f162-retry": "1" });
+        log(JSON.stringify({ f162: path.replace(/\?.*/, ""), first: { status: 503, message: String(b?.message ?? b).slice(0, 120) }, retry: again.status }));
+        return again;
+      }
+      return out;
     } catch (e) {
       if (i >= 2) return { status: 0, body: String(e).slice(0, 200), headers: {}, ms: Date.now() - t0 };
       await sleep(1000);

@@ -1,0 +1,19 @@
+2026-11-30T04:45:40Z
+ee62c5c07
+2026-11-30T04:45:42.722Z ClaimSlug (graftyard-agent) on names:873: Taken
+graftyard-agent 3801088
+2026-11-30T04:45:44.457Z ClaimSlug (graftyard-workspace) on names:233: Taken
+graftyard-workspace 3866624
+wrote 8 commands to ~/.graft-m4a/kill/agents/agents-register.request.json: graftyard-agent is App 3801088, graftyard-workspace App 3866624
+once they commit, set graftyard-agent's webhook secret: PATCH /app/hook/config under its App JWT with {"secret": <the value of graft-agents-m4a-AGENTS_WEBHOOK_SECRET_A>}; committing these again on a live install clears that webhook until the PATCH runs again
+2026-11-30T04:45:48.589Z PutApp (graftyard-agent) on authz:1: ok
+2026-11-30T04:45:50.360Z RegisterApp (graftyard-agent) on names:7: ok
+2026-11-30T04:45:52.444Z RegisterClient (graftyard-agent) on names:208: ok
+2026-11-30T04:45:52.898Z PutAgentApp (graftyard-agent) on authz:1: ok
+2026-11-30T04:45:53.427Z PutApp (graftyard-workspace) on authz:1: ok
+2026-11-30T04:45:55.574Z RegisterApp (graftyard-workspace) on names:445: ok
+2026-11-30T04:45:57.771Z RegisterClient (graftyard-workspace) on names:368: ok
+2026-11-30T04:45:58.639Z PutAgentApp (graftyard-workspace) on authz:1: ok
+{"app":3801088,"slug":"graftyard-agent","callbacks":[],"client_secrets":0}
+{"app":3866624,"slug":"graftyard-workspace","callbacks":[],"client_secrets":0}
+GET release/entries, no JWT: 401

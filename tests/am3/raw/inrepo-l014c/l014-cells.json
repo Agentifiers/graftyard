@@ -1,0 +1,14 @@
+{
+ "on/App token without issues: write (m3-ci, contents: read)": {
+  "statuses": {
+   "403 Resource not accessible by integration": 100
+  },
+  "off": 0
+ },
+ "on/controller from an issue whose bot an App assigned (no human)": {
+  "statuses": {
+   "403 Only a person who can push to the repository creates a Graftyard-run task, never an App's ": 100
+  },
+  "off": 0
+ }
+}
