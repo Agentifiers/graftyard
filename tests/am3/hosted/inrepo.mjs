@@ -462,7 +462,27 @@ if (line === "repo") {
     const events = tailBuf.split(/\n(?=\{)/).map((x) => { try { return JSON.parse(x); } catch { return null; } }).filter(Boolean);
     writeFileSync(join(out, "l014-tail.jsonl"), events.map((e) => JSON.stringify({ t: e.eventTimestamp, logs: (e.logs ?? []).map((l) => [l.timestamp, String(l.message?.[0] ?? "").slice(0, 160)]) })).join("\n") + "\n");
     const lines = events.flatMap((e) => (e.logs ?? []).map((l) => ({ at: l.timestamp, m: String(l.message?.[0] ?? "") })));
+    // `wrangler tail` drops lines (l014c run 3, task caa6), so a task the tail misses is read from Workers Logs, the
+    // authoritative record (the lead's ruling, 2026-11-30), and its lines join the tail's.
+    const wl = async (id, from) => {
+      const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_RUNNER_ACCOUNT_ID}/workers/observability/telemetry/query`, {
+        method: "POST", headers: { authorization: `Bearer ${process.env.CLOUDFLARE_RUNNER_API_TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ queryId: "q", timeframe: { from, to: Date.now() }, view: "events", limit: 200, parameters: { limit: 200, filters: [
+          { key: "$metadata.service", operation: "eq", type: "string", value: "graft-agents-m4a-controller" },
+          { key: "$metadata.message", operation: "includes", type: "string", value: `task ${id} ` }] } }) });
+      const ev = r.ok ? (await r.json()).result?.events?.events ?? [] : [];
+      return ev.map((e) => ({ at: e.timestamp, m: String(e.$metadata?.message ?? "") }));
+    };
     const first = (re) => lines.filter((l) => re.test(l.m)).sort((a, b) => a.at - b.at)[0]?.at;
+    for (const id of [...new Set(timed.map((e) => e.id))]) {
+      if (lines.some((l) => l.m.includes(`task ${id} stored`)) && lines.some((l) => l.m.includes(`task ${id} cancelled`))) continue;
+      const t0 = Date.parse((await task(id))?.created_at ?? "") || Date.now() - 600_000;
+      let got = [];
+      for (let i = 0; i < 4 && !got.some((l) => l.m.includes("cancelled")); i++) { if (i) await sleep(15_000); got = await wl(id, t0 - 60_000); }
+      ev({ burst_workers_logs: { id, lines: got.length } });
+      appendFileSync(join(out, "l014-burst-workerslogs.jsonl"), JSON.stringify({ id, lines: got }) + "\n");
+      lines.push(...got);
+    }
     const rows = [];
     for (const id of [...new Set(timed.map((e) => e.id))]) {
       const t = await task(id);
@@ -581,7 +601,8 @@ if (line === "repo") {
     ev({ cell: `${phase}/${k}`, ...c });
     check(c.off === 0, `${phase}: ${k}, ${N} of ${N} refused`);
   };
-  for (const c of [...creators, ["human writer (m3-admin), the valid creator", () => admin, () => ({ prompt: "p" })],
+  // L014_OFF=0: the off phase was already scored in an earlier run of this row (l014c run 3 after run 2 was killed).
+  if (process.env.L014_OFF !== "0") for (const c of [...creators, ["human writer (m3-admin), the valid creator", () => admin, () => ({ prompt: "p" })],
     ["controller from an issue assigned to its bot", () => agentTok, () => ({ issue_number: ia })]]) await runCase("off", c, (s) => s === 422);
   const on = await api("PATCH", "/api/graftyard/v1/orgs/m3org/agents", admin, { agents_enabled: true, workspace: "in_repo" });
   ev({ agents_on: on.status, enabled: on.body?.agents_enabled });

@@ -1,0 +1,26 @@
+2026-11-30T06:27:12Z
+93c731989
+box namespaces before: [{"id":"75709d6fb92a416e8be7a9c1e66efc01","name":"graft-agents-m4a-controller_TaskBox","class":"TaskBox"}]
+  75709d6fb92a416e8be7a9c1e66efc01 objects: 23
+box alarm lines in 60 s before: 0
+2026-11-30T06:28:23.761Z {"delete":"m3org/inrepo-l014c","status":204}
+2026-11-30T06:28:24.149Z {"policy":404}
+2026-11-30T06:28:25.992Z {"reader_pat":"revoked","after":401}
+2026-11-30T06:28:27.320Z {"reader":"suspended"}
+inrepo teardown exit 0
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []
+agents container applications: [{"app":"graft-agents-m4a-controller-taskbox","running":0}]
+{"delete_app":true,"errors":[]}
+{"torn_down": 1, "codes": {"200": 1}}
+sweep: no shard container running
+agents apps after: []
+kill-row teardown exit 0
+box namespaces after: []
+graft-runners Sandboxes running: 0
+shardkill deployed: https://graft-m4a-shardkill.<sub>.workers.dev
+{"torn_down": 0, "codes": {}}
+sweep: no shard container running
+shardkill deleted: True
+sweep exit 0

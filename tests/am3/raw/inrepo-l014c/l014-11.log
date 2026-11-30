@@ -1,0 +1,24 @@
+2026-11-30T06:17:02Z
+93c731989
+row since 2026-11-30T04:44:27Z: graft-m4a $0.71, graft-agents-m4a- $0.0, graft-runners $0.0, total $0.71 (stop $3.00)
+2026-11-30T06:17:46.813Z {"agentapp_user_token":true}
+2026-11-30T06:17:46.820Z {"incomplete":"an MCP token: graft-m4a runs no graft-mcp App and its edge has neither 17.4 nor 20.4, so none can be minted"}
+2026-11-30T06:17:46.821Z {"incomplete":"graftyard-insights' installation token: skipped (lead's ruling)"}
+2026-11-30T06:17:58.987Z {"no_issues_token":true,"permissions":{"contents":"read","metadata":"read"}}
+2026-11-30T06:18:00.075Z {"agents_off":200,"enabled":false}
+2026-11-30T06:18:04.550Z {"ia":7,"ib":8,"assign_ours":201,"assign_other":201,"other_bot":"m3-ci[bot]","ib_assignees":[]}
+2026-11-30T06:18:04.550Z {"check":"another bot's assignment: 201 with m3-ci[bot] dropped (GHES ignores it)","ok":true}
+2026-11-30T06:18:08.252Z {"ic":9,"assign_by_app":201,"ic_assignees":["graftyard-agent[bot]"]}
+2026-11-30T06:18:08.252Z {"check":"graftyard-agent's token assigns its own bot to #ic (no human assigner)","ok":true}
+2026-11-30T06:18:09.143Z {"agents_on":200,"enabled":true}
+2026-11-30T06:20:47.350Z {"cell":"on/App token without issues: write (m3-ci, contents: read)","statuses":{"403 Resource not accessible by integration":100},"off":0}
+2026-11-30T06:20:47.350Z {"check":"on: App token without issues: write (m3-ci, contents: read), 100 of 100 refused","ok":true}
+2026-11-30T06:23:22.278Z {"cell":"on/controller from an issue whose bot an App assigned (no human)","statuses":{"403 Only a person who can push to the repository creates a Graftyard-run task, never an App's ":100},"off":0}
+2026-11-30T06:23:22.278Z {"check":"on: controller from an issue whose bot an App assigned (no human), 100 of 100 refused","ok":true}
+2026-11-30T06:24:06.044Z {"prefix_sample":20,"derived":20}
+2026-11-30T06:24:40.679Z {"f162":"/api/graftyard/v1/repos/m3org/inrepo-l014c/tasks/01a22b1f-5220-8db1-b575-b98fcffa7f87","first":{"status":503,"message":"the repository's tier rows did not answer; retry (repo:65638: every member declined a read the leader never serves: over"},"retry":200}
+2026-11-30T06:25:12.845Z {"burst":{"tasks":20,"stored":{"n":20,"min":482,"p50":840,"max":2338},"cancelled":{"n":19,"min":397,"p50":542,"max":1247},"sandbox_started_info":{"n":9,"min":1272,"p50":1620,"max":2156},"note":"Cloudflare clocks; created_at and updated_at are whole seconds, so each figure may read up to 1 s high"}}
+2026-11-30T06:25:12.845Z {"burst_late":[{"id":"01a22b1f-caa6-8b21-a2b8-7d03660d59a7","stored_ms":672,"cancel_ms":null}]}
+2026-11-30T06:25:12.845Z {"check":"every create and cancel of the 20-task burst stored at the controller within 5 s (Cloudflare clocks)","ok":false}
+VERDICT l014 FAIL every create and cancel of the 20-task burst stored at the controller within 5 s (Cloudflare clocks); incomplete: an MCP token: graft-m4a runs no graft-mcp App and its edge has neither 17.4 nor 20.4, so none can be minted; incomplete: graftyard-insights' installation token: skipped (lead's ruling)
+l014 exit 1

@@ -259,3 +259,105 @@ and a log cut mid-line; the cause is not known. Its rows are `l014-run3.*`. Run 
     and no box namespace left;
   - `graft-runners-runnerbox` 0 running;
   - the shard sweep tore down 1 shard container, and a second sweep found none.
+
+## L0-14 row l014c (2026-11-30): the off phase with rule 1, the assign variant, milestones, and the burst
+
+The lead's GO from main `a8631a1e` with the drivers on `lm3-l014c` (`93c73198`), a $3 stop over the 04:44:27Z baseline.
+State at the start: sites a `1ac863ab`, b `2750c3c5`, c `240322f5` (site3), edge `067bf04c` (6fda9ae0, 44 formats), ops
+`ac4cd9a5`; start sweep clean. The agents half deployed the controller from this tree (`58b0676a`, F156) and the front
+(`f9f38952`); both Apps installed, the signed ping answered 202. Repository 201, reader PASS. Logs are in
+`tests/am3/raw/inrepo-l014c/`. Every run counts.
+
+**Verdict (the lead, 2026-11-30): L0-14 is met hosted (l014c)**, apart from the two cells already ruled incomplete,
+the MCP token (not mintable on graft-m4a) and graftyard-insights (by ruling). The off phase: all 11 cells 422, 100 of
+100, on the rule-1 sites (run 2). The on phase: every bad case refused. The assign variant passes. The milestone 201
+names the bot. The burst: every create and cancel within 5 s, judged on Cloudflare-side timestamps with Workers Logs
+as the authoritative record (runs 1 and 3).
+
+| Line | Runs | Result |
+| --- | --- | --- |
+| L0-14 off phase | 1: 10 of 11 cells; the rule-1 cell not judged. 2: **PASS**, 11 of 11 | Run 2 below |
+| Assign variant | 1, 3: **PASS** | 201 with `m3-ci[bot]` dropped; graftyard-agent's token assigns its own bot (no human); the controller's create from that issue 422 while off and 403 once on, 100 of 100 |
+| Milestone (F155) | 1: **PASS** | Octokit `createMilestone` by m3-ci, 3 of 3: 201, `creator.login` `m3-ci[bot]`, type `Bot`; the same token deletes it (204) |
+| Burst, 20 creates and cancels | 1: **PASS**. 3: **PASS** on Workers Logs; the driver's FAIL was a `wrangler tail` drop | Below |
+
+**Run 1 (04:52Z to 05:26Z), on site3.** Ten off cells answered 422 "Graftyard-run tasks are not enabled for this
+organization", 100 of 100 each, the session-header cell included, so F151 holds on the edge. The App token without
+`issues: write` answered 403 "Resource not accessible by integration", 100 of 100. That check is rule 1's, in
+`decide_task` on the site members, and site3 predates `7ad5bbbe`: **site lacks rule 1, not judged** (the lead's
+ruling). Once on, the same token answered 403, 100 of 100.
+
+**Site day (05:26Z to 05:28Z)**, inside the row by the lead's GO, from this tree (test-faults), every live flag kept
+(AGENT_CI, ARTIFACTS_V4, REUSABLE, SECRETS_BRANCH, SECRETS_WAIT and the rest), none added: a `d698577d`, b
+`8d52853a`, c `8440106c`. Each site's settings diffed before and after: empty, so only the script version changed.
+The edge was left alone.
+
+**Run 2 (05:30Z to about 05:59Z), after the site day: every off cell 422, 100 of 100.** The installation token, the App
+token without `issues: write` (rule 1 now on the sites), the AgentApp's user token, the demoted user, the read-only
+user, the session header, the controller from an issue assigned to another bot, the controller from an issue whose
+bot an App assigned, the controller with a prompt and no issue, the human writer, and the controller from an issue
+assigned to its bot. Once on, the App without `issues: write` answered 403, 100 of 100. The process then died with the
+orb's Amp CLI update at about 06:01Z (a `nohup` child), before the assign variant's on cell and the burst. The off
+phase stands as scored. Rows: `l014-run2.jsonl`.
+
+**Run 3 (06:17Z to 06:25Z)**, as a service ending in `sleep infinity` (the lead's rule), with `L014_OFF=0`: the assign
+variant (403, 100 of 100 once on) and the burst.
+
+**The burst, on Cloudflare clocks** (the task API's `created_at` and `updated_at`, whole seconds, against the
+controller's Workers Logs timestamps; each figure may read up to 1 s high):
+
+| | Run 1 | Run 3 |
+| --- | --- | --- |
+| Create to `task <id> stored` | 20 of 20, 0.44 / 0.98 / 2.47 s (min / p50 / max) | 20 of 20, 0.48 / 0.84 / 2.34 s |
+| Cancel to `task <id> cancelled` | 20 of 20, 0.34 / 1.02 / 1.66 s | 19 of 20 in `wrangler tail`, 0.40 / 0.54 / 1.25 s; the 20th 0.66 s by Workers Logs |
+| Sandbox started (information) | 8 of 20, 1.2 / 2.1 / 5.9 s | 9 of 20, 1.27 / 1.62 / 2.16 s |
+
+In both runs the other tasks logged `stored`, then `cancelled`, and no start: the cancel reached the box before its
+alarm's first start, which F156 makes final. **The driver's run 3 FAIL is a tail drop**, not a late delivery:
+`wrangler tail` has no `cancelled` line for task `01a22b1f-caa6`, but Workers Logs
+(`tests/am3/raw/inrepo-l014c/l014-run3-caa6-workerslogs.json`) has it `stored` at +0.67 s, `started` at
+06:23:55.355Z and `cancelled` at 06:23:55.657Z, 0.66 s after its `updated_at`. The tail is not evidence of absence
+(the lead's ruling). The driver now reads any task the tail misses from Workers Logs (`l014-burst-workerslogs.jsonl`)
+before it judges the line; checked at $0 against caa6, the query returns all seven of its lines.
+
+**F164 [measured from logs; cause settled by code read and the logs, at $0].** A cancel that lands while the alarm is
+running a first start can leave that Sandbox running for one `HEARTBEAT` (30 s). Workers Logs for all 18 burst tasks
+that started a Sandbox, runs 1 and 3 (`f164-workerslogs.json`):
+
+| Where the cancel landed | Tasks | Stop after the cancel |
+| --- | --- | --- |
+| Before the launch returned (`cancelled during its start`) | 5 | 0.08 to 3.30 s |
+| After the launch, before the alarm reached `open_task` | 8 | 0.02 to 1.04 s, at the next alarm (`alarm: Stop`) |
+| After the launch, with `open_task` still to run in that alarm | 5 (`48c2`, `73b9`, `78a2`, `7fff`, `caa6`) | 32.0 to 33.1 s |
+
+All five slow tasks, and only they, logged `open: no workspace token` 1.6 to 2.4 s after the cancel, and each was
+stopped 30.0 to 31.0 s after that line, which is one `HEARTBEAT`. The 13 others logged no `open` line. The cause:
+
+1. `/cancel` stores the box `Cancelled` and calls `set_alarm(0)` while `heartbeat` is still running. The runtime queues
+   that alarm behind the running one [doc: the Durable Objects Storage API, `setAlarm` and `getAlarm` while an alarm runs].
+2. `heartbeat` goes on with the `s` it loaded before the cancel, which is still `Running`. `open_task` loads the box
+   again, still `Running`, mints the workspace token (422, the task is already cancelled at the base), and logs
+   `open: no workspace token`.
+3. The last step tests `!s.b.task.state.is_final()` on that stale `s`, which is true, and calls `set_alarm(HEARTBEAT)`.
+   That replaces the cancel's queued alarm-now, so the stop waits 30 s.
+
+When the alarm got past that step before the cancel, the cancel's own `set_alarm(0)` was the last write, and the stop
+came in under 1.1 s. Under 1.1 s is the 8-task row; none of them logged an `open` line in between.
+[inference] The 422 mint is a witness, not the cause: the window is the awaits in `heartbeat` after its load. The
+`open_task` mint (about 1.5 to 2 s) is the longest of them, and every task that crossed it lost the race.
+
+Fix shape (not built; the lead rules first): never set an alarm later than one already armed. `heartbeat` reads
+`get_alarm()` and arms `HEARTBEAT` only when none is armed or the armed one is later. A `set_alarm` made during the
+handler is visible to `get_alarm` there [doc]. A native test drives a cancel in the window and needs the stop at the next
+alarm, not one `HEARTBEAT` later. Plant 297 reverts the guard. No Sandbox outlived its cancel by more than 34 s, and
+none was left running at teardown.
+
+**F162.** One 503 "tierOff" in run 1, on a burst task's `GET`; its retry answered 200; both are logged.
+
+**Incomplete, as ruled:** the MCP token (no graft-mcp App on graft-m4a) and graftyard-insights' token (skipped).
+
+**Spend and teardown.** $0.79 of the $3 stop: graft-m4a $0.79, the runner account $0. Teardown 06:27Z to 06:30Z:
+m3org/inrepo-l014c deleted, m3-reader's PAT revoked (401 after) and the user suspended; every graft-agents-m4a- script,
+secret and bucket deleted, the TaskBox container application deleted (0 running) and no box namespace left;
+graft-runners-runnerbox 0 running; the shard sweep tore down 1 shard container and a second sweep found none. Checked
+again after: 0 running on graft-m4a's three gitshard apps and on graft-runners-runnerbox, 0 agents scripts.
