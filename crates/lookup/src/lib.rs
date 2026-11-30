@@ -891,7 +891,7 @@ where
                 }
                 // The leader is alive and shedding heavy reads: no `suspect`, not missed, not leaderless. The same
                 // member is asked again after its `retryAfterMs`, OVERLOAD_TRIES times, then the caller answers 503.
-                Answer::Overloaded(ms) => {
+                Answer::Overloaded(ms) | Answer::LeaderUnanswered(ms) => {
                     others += 1;
                     busy += 1;
                     if busy > OVERLOAD_TRIES {
@@ -1135,6 +1135,28 @@ fn elect_why(chain: ChainId) -> String {
 /// `spread_line`'s name for a `Shed` pass.
 const SHED: &str = "shed";
 
+/// F173: the reason a read-class request's `Unanswered` pass fails with, and `spread_line`'s name for the verdict.
+/// It names OVERLOADED, so every caller treats it as a shed read, and the edge answers it `Retry-After: 3`, one
+/// LEADER_RESTART, where a shed is 1 (`api::read_failed`).
+pub const UNANSWERED: &str = "unanswered";
+/// F173: the reason of a write's read whose pass after LEADER_RESTART was `Unanswered` again, reported and shed
+/// (`Retry-After: 1`).
+pub const UNANSWERED_AGAIN: &str = "unanswered-again";
+/// F173: how long a write's read waits before it asks the members again after an `Unanswered` pass [guess]: one leader
+/// object restart, B0-24a #11081's leader booting again 2.7 s after its last read. `Edge::unanswered_retry`'s
+/// LEADER_RESTART_MS in `crates/raft/tests/common/sim.rs`.
+pub const LEADER_RESTART: Duration = Duration::from_millis(3_000);
+/// F173: how long a write's read may wait out an `Unanswered` pass and ask again: LEADER_RESTART and one member's
+/// FOLLOWER_CALL. Past SHED_RETRY_FOR (2 s), which a shed read keeps: 3 s plus a pass exceeds it, and the wait is for
+/// a restart, not for load, so it adds one pass, not a storm.
+pub const RESTART_RETRY_FOR: Duration =
+    Duration::from_millis(LEADER_RESTART.as_millis() as u64 + FOLLOWER_CALL.as_millis() as u64);
+
+fn unanswered_why(chain: ChainId, again: bool) -> String {
+    let name = if again { UNANSWERED_AGAIN } else { UNANSWERED };
+    format!("{chain}: the leader answered no member's read index: {OVERLOADED} ({name})")
+}
+
 /// What `read_spread` does with the answers it got, in order.
 #[derive(Debug, PartialEq, Eq)]
 enum Spread {
@@ -1163,6 +1185,12 @@ enum Spread {
     /// Every one asked declined a read the leader never serves (`leader_never_serves`) and none answered `notLeader`:
     /// none is joined, so the group may not exist yet, and the caller creates it and asks again.
     Absent,
+    /// F173: every member that answered said the leader never answered its read index (`leaderUnanswered`), with
+    /// misses allowed: the leader object may be restarting (B0-24a #11081's booted again 2.7 s after its last read),
+    /// not overloaded. The leader those answers named, at the highest term among them. A write asks again once after
+    /// LEADER_RESTART, and a second such pass reports that leader once, damped by SUSPECT_GAP, and is shed; a
+    /// read-class request is answered 503 with `Retry-After: 3` at once.
+    Unanswered(Option<SiteId>, u64),
 }
 
 /// One member's answer as `spread_verdict` reads it.
@@ -1187,8 +1215,20 @@ fn spread_verdict(answers: &[Option<(u16, &Value)>], from: &[SiteId], leader_ok:
         return Spread::Use(i);
     }
     let missed = |r: &Option<(u16, &Value)>| matches!(classify(*r, false), Answer::Missed(_));
-    let heard: Vec<(Option<SiteId>, &Seen)> =
-        answers.iter().enumerate().filter(|(_, r)| !missed(r)).map(|(i, r)| (from.get(i).copied(), r)).collect();
+    let unanswered = |r: &Option<(u16, &Value)>| matches!(classify(*r, false), Answer::LeaderUnanswered(_));
+    // F173: a `leaderUnanswered` answer is no evidence about the group's load, as a miss is not (F165); when it is the
+    // only kind heard, the leader may be restarting.
+    let heard: Vec<(Option<SiteId>, &Seen)> = answers
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !missed(r) && !unanswered(r))
+        .map(|(i, r)| (from.get(i).copied(), r))
+        .collect();
+    if heard.is_empty()
+        && let Some((leader, term)) = unanswered_of(answers)
+    {
+        return Spread::Unanswered(leader, term);
+    }
     let any_missed = heard.len() < answers.len();
     let not_leader = |r: &Option<(u16, &Value)>| matches!(r, Some((200, v)) if v.pointer("/error/notLeader").is_some() || v.pointer("/done/notLeader").is_some());
     let declined = |r: &Option<(u16, &Value)>| not_leader(r) || matches!(r, Some((s, _)) if (400..500).contains(s));
@@ -1250,35 +1290,40 @@ pub async fn read_spread_for(
     body: &Value,
     retry_for: Duration,
 ) -> std::result::Result<Option<(Value, Step, Target)>, String> {
-    read_spread_traced(b, chain, record, body, retry_for, None).await
+    let restart_for = if retry_for.is_zero() { Duration::ZERO } else { RESTART_RETRY_FOR };
+    read_spread_traced(b, chain, record, body, retry_for, restart_for, None).await
 }
 
 /// `read_spread_for`, and each pass's tries as one line in `trace` (`try_line`), with the pass's ms: the member
 /// asked, whether a learner, how long it took, what it answered, and so whether the read moved on to the next member.
-/// Logging only: the reads and their order are `read_spread_for`'s (`gate-trace`).
+/// Logging only: the reads and their order are `read_spread_for`'s (`gate-trace`). `restart_for` is how long a pass
+/// every member answered `leaderUnanswered` may wait LEADER_RESTART and ask again (F173): zero for a read-class
+/// request, which answers at once.
 pub async fn read_spread_traced(
     b: &Bindings<'_>,
     chain: ChainId,
     record: &PlacementRecord,
     body: &Value,
     retry_for: Duration,
+    restart_for: Duration,
     trace: Option<&RefCell<Vec<(u64, String)>>>,
 ) -> std::result::Result<Option<(Value, Step, Target)>, String> {
     let until = now_ms() + retry_for.as_millis() as u64;
     let wait = |ms| Delay::from(Duration::from_millis(ms));
-    retry_shed(until, now_ms, || spread_once(b, chain, record, body, true, trace), wait, js_sys::Math::random)
-        .await
-        .and_then(|r| r)
+    let attempt = || spread_once(b, chain, record, body, true, restart_for, trace);
+    retry_shed(until, now_ms, attempt, wait, js_sys::Math::random).await.and_then(|r| r)
 }
 
 /// One member try of a spread pass as a trace names it: `L1:1003:ov` is a learner on site 1 that answered
-/// `overloaded` after 1,003 ms. `ok` is a value, `nl` a `notLeader`, `ov` `overloaded`, `none` no answer within
+/// `overloaded` after 1,003 ms. `ok` is a value, `nl` a `notLeader`, `ov` `overloaded`, `un` `leaderUnanswered`
+/// (F173), `none` no answer within
 /// FOLLOWER_CALL (or a fetch that threw), and anything else the status or skip reason. Only `ok` ends the pass.
 fn try_line(site: SiteId, learner: bool, ms: u64, r: Option<(u16, &Value)>) -> String {
     let what = match classify(r, false) {
         Answer::Reply if follower_answer_usable(r) => "ok".to_owned(),
         Answer::Reply => "nl".to_owned(),
         Answer::Overloaded(_) => "ov".to_owned(),
+        Answer::LeaderUnanswered(_) => "un".to_owned(),
         Answer::Missed(_) if r.is_none() => "none".to_owned(),
         Answer::Missed(w) | Answer::Skip(w) | Answer::ObjectOverloaded(w) => w.replace([' ', ',', '"'], "_"),
         Answer::NotJoined => "nj".to_owned(),
@@ -1295,7 +1340,7 @@ pub async fn read_off_leader(
     record: &PlacementRecord,
     body: &Value,
 ) -> std::result::Result<Option<(Value, Step, Target)>, String> {
-    spread_once(b, chain, record, body, false, None).await.map_err(|(why, _)| why).and_then(|r| r)
+    spread_once(b, chain, record, body, false, Duration::ZERO, None).await.map_err(|(why, _)| why).and_then(|r| r)
 }
 
 /// How long a write asks again for a read its members shed (`read_spread_for`) [guess]: a few backed-off tries, then a
@@ -1356,10 +1401,12 @@ async fn spread_once(
     record: &PlacementRecord,
     body: &Value,
     to_leader: bool,
+    restart_for: Duration,
     trace: Option<&RefCell<Vec<(u64, String)>>>,
 ) -> std::result::Result<std::result::Result<Option<(Value, Step, Target)>, String>, (String, u64)> {
     let io = PassIo {
         now: &now_ms,
+        wait: &async |ms: u64| Delay::from(Duration::from_millis(ms)).await,
         pick: (js_sys::Math::random() * 1024.0) as usize,
         post: &async |t: &Target, bytes: &[u8]| {
             // A fetch that threw `overloaded` stays THROWN, a shed; `post_by` would make it no answer, a miss.
@@ -1372,14 +1419,16 @@ async fn spread_once(
             suspect(b, chain, &about, term, colo, false).await;
         },
     };
-    spread_pass(chain, record, body, to_leader, trace, &io).await
+    spread_pass(chain, record, body, to_leader, restart_for, trace, &io).await
 }
 
 /// What one spread pass calls, so a native test drives a whole pass, its leader probe and its second pass included,
 /// with no bindings: the clock, the rotation pick, one member's read-index `/read`, a call the leader's way
-/// (`call_opt`), a learner refresh (`refresh_config`), and a `suspect` report about a forgotten leader.
-struct PassIo<'a, N, P, L, R, S> {
+/// (`call_opt`), a learner refresh (`refresh_config`), a `suspect` report about a forgotten or unanswering leader, and
+/// a sleep (F173's wait for a restarting leader).
+struct PassIo<'a, N, W, P, L, R, S> {
     now: &'a N,
+    wait: &'a W,
     pick: usize,
     post: &'a P,
     leader: &'a L,
@@ -1395,17 +1444,25 @@ const PASS_MAX: Duration = Duration::from_millis(SPREAD_TRIES as u64 * FOLLOWER_
 /// to serve the read is it shed, with ELECT's reason. The second pass runs at most once, and only when a whole pass
 /// still ends inside LOOKUP_FOR from this pass's start: a restored follower learns the leader from the round the probe
 /// made, so it serves the dump, which the leader never does (`decisions/DECISIONS.md`, "`tier-off-leader`", F128).
-#[allow(clippy::type_complexity)]
-async fn spread_pass<N, P, L, R, S>(
+///
+/// F173: a pass every member that answered said `leaderUnanswered` (`Spread::Unanswered`) waits LEADER_RESTART and
+/// asks the members once more when that wait still ends inside `restart_for` from this pass's start; if that pass is
+/// `Unanswered` again it reports the leader those answers name once (`report`, damped by SUSPECT_GAP) and fails
+/// UNANSWERED_AGAIN, a shed. Without the wait (a read-class request) it fails UNANSWERED at once, named
+/// LEADER_RESTART, so neither `retry_shed` nor the client asks before the leader is back.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+async fn spread_pass<N, W, P, L, R, S>(
     chain: ChainId,
     record: &PlacementRecord,
     body: &Value,
     to_leader: bool,
+    restart_for: Duration,
     trace: Option<&RefCell<Vec<(u64, String)>>>,
-    io: &PassIo<'_, N, P, L, R, S>,
+    io: &PassIo<'_, N, W, P, L, R, S>,
 ) -> std::result::Result<std::result::Result<Option<(Value, Step, Target)>, String>, (String, u64)>
 where
     N: Fn() -> u64,
+    W: AsyncFn(u64),
     P: AsyncFn(&Target, &[u8]) -> Option<(u16, Value)>,
     L: AsyncFn(&[u8]) -> std::result::Result<Option<(Value, Step, Target)>, String>,
     R: AsyncFn(&Target, &Value),
@@ -1413,7 +1470,9 @@ where
 {
     let pass = (io.now)();
     let until = pass + LOOKUP_FOR.as_millis() as u64;
+    let restart_until = pass + restart_for.as_millis() as u64;
     let mut again = true;
+    let mut restarted = false;
     loop {
         let mut tries: Vec<String> = Vec::new();
         let note = |tries: &[String], end: &str| {
@@ -1488,12 +1547,13 @@ where
         if trace.is_some() && !(to_leader && verdict == Spread::Leader) {
             let end = match &verdict {
                 Spread::Shed(ms) => format!("shed:{ms}"),
+                Spread::Unanswered(..) => UNANSWERED.to_owned(),
                 v => format!("{v:?}").to_lowercase(),
             };
             note(&tries, &end);
         }
-        if matches!(verdict, Spread::TierOff | Spread::Elect | Spread::Shed(_)) {
-            spread_line(chain, &verdict, &asked, &seen, !again);
+        if matches!(verdict, Spread::TierOff | Spread::Elect | Spread::Shed(_) | Spread::Unanswered(..)) {
+            spread_line(chain, &verdict, &asked, &seen, !again || restarted);
         }
         return match verdict {
             Spread::Use(_) => unreachable!("a usable answer returned above"),
@@ -1520,6 +1580,28 @@ where
                     (io.report)(about, term).await;
                 }
                 Err((format!("{chain}: every member asked shed the read: {OVERLOADED}"), ms))
+            }
+            Spread::Unanswered(leader, term) => {
+                // `b032-shed`: a member that forgot its leader names it, and that leader is reported at once, as when
+                // such an answer was a plain shed (its answers carry `leaderUnanswered` since F173).
+                if let Some((site, term)) = forgot_of(&seen)
+                    && let Some(about) = known_voters(chain).into_iter().find(|v| v.site == site)
+                {
+                    (io.report)(about, term).await;
+                }
+                let restart = LEADER_RESTART.as_millis() as u64;
+                if !restarted && (io.now)() + restart <= restart_until {
+                    restarted = true;
+                    (io.wait)(restart).await;
+                    continue;
+                }
+                if !restarted {
+                    return Err((unanswered_why(chain, false), restart));
+                }
+                if let Some(about) = leader.and_then(|l| known_voters(chain).into_iter().find(|v| v.site == l)) {
+                    (io.report)(about, term).await;
+                }
+                Err((unanswered_why(chain, true), OVERLOAD_RETRY_MS))
             }
             Spread::Leader if !to_leader => Ok(Ok(None)),
             Spread::Leader => {
@@ -1556,6 +1638,7 @@ fn spread_line(
                 "configIndex": nl.and_then(|n| n.pointer("/config/index")).cloned(),
                 "removed": r.and_then(|(_, v)| v.pointer("/meta/removed")).cloned(),
                 "shed": r.is_some_and(|(_, v)| v.get("overloaded").is_some()),
+                "unanswered": r.and_then(|(_, v)| v.get(LEADER_UNANSWERED)).cloned(),
             })
         })
         .collect();
@@ -1563,6 +1646,7 @@ fn spread_line(
     let what = match verdict {
         Spread::Elect => ELECT,
         Spread::Shed(_) => SHED,
+        Spread::Unanswered(..) => UNANSWERED,
         _ => TIER_OFF,
     };
     let line =
@@ -1578,6 +1662,20 @@ fn spread_line(
 thread_local! {
     /// Off wasm (tests), `spread_line`'s lines.
     static SPREAD_LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The leader the `leaderUnanswered` answers among `answers` name (`site`, or null) at the highest `term` among them,
+/// `None` when none carries the key (F173).
+fn unanswered_of(answers: &[Option<(u16, &Value)>]) -> Option<(Option<SiteId>, u64)> {
+    answers
+        .iter()
+        .filter_map(|r| {
+            let (_, v) = (*r)?;
+            let u = v.get(LEADER_UNANSWERED)?;
+            let site = u.get("site").and_then(Value::as_u64).and_then(|s| u8::try_from(s).ok()).map(SiteId);
+            Some((site, u.get("term").and_then(Value::as_u64).unwrap_or(0)))
+        })
+        .max_by_key(|(_, t)| *t)
 }
 
 /// The leader a shed answer says its member forgot (`"forgot": {"site", "term"}`, a site's read-index read that failed
@@ -1739,6 +1837,10 @@ enum Answer {
     Skip(String),
     /// Shed by the member's heavy-read cap: asked again after this many ms, with no report.
     Overloaded(u64),
+    /// F173: a follower's or learner's read-index read whose batch the leader never answered within FOLLOWER_WAIT
+    /// (`leaderUnanswered`, beside `overloaded`): the leader may be restarting, so it is no evidence about the group's
+    /// load. `call_opt`, whose reads go to a leader, takes it as `Overloaded`.
+    LeaderUnanswered(u64),
     /// The object itself is overloaded (a thrown fetch with `overloaded`): not missed, not walked away from, and not
     /// asked again until OBJECT_WAIT has passed, doubling per answer, within LOOKUP_FOR.
     ObjectOverloaded(String),
@@ -1762,7 +1864,8 @@ fn classify(r: Option<(u16, &Value)>, bootstrap: bool) -> Answer {
         return if status >= 500 { Answer::Missed(status.to_string()) } else { Answer::Skip(status.to_string()) };
     }
     if let Some(o) = v.get("overloaded") {
-        return Answer::Overloaded(o.get("retryAfterMs").and_then(Value::as_u64).unwrap_or(250));
+        let ms = o.get("retryAfterMs").and_then(Value::as_u64).unwrap_or(250);
+        return if v.get(LEADER_UNANSWERED).is_some() { Answer::LeaderUnanswered(ms) } else { Answer::Overloaded(ms) };
     }
     if v.get("busy").is_some() {
         return Answer::Skip("busy".into());
@@ -4134,6 +4237,7 @@ mod tests {
         let (reads, to_leader) = (RefCell::new(Vec::<(u8, Value)>::new()), RefCell::new(Vec::<String>::new()));
         let io = PassIo {
             now: &|| clock.get(),
+            wait: &async |_: u64| {},
             pick: 0,
             post: &async |t: &Target, bytes: &[u8]| {
                 clock.set(clock.get() + 40);
@@ -4153,7 +4257,11 @@ mod tests {
             refresh: &async |_: &Target, _: &Value| {},
             report: &async |_: Target, _: u64| {},
         };
-        let pass = || spread_pass(chain, &rec(1, None), &dump, true, None, &io).now_or_never().expect("no real wait");
+        let pass = || {
+            spread_pass(chain, &rec(1, None), &dump, true, Duration::ZERO, None, &io)
+                .now_or_never()
+                .expect("no real wait")
+        };
         let (v, _, t) = pass().expect("not shed").expect("no error").expect("a value");
         assert_eq!((v["value"].as_str(), t.site), (Some("rows"), SiteId(1)), "a follower served the dump");
         assert_eq!(*to_leader.borrow(), [ELECT_PROBE], "only the probe went the leader's way, once");
@@ -4232,6 +4340,7 @@ mod tests {
             let (asked, to_leader) = (RefCell::new(Vec::<u8>::new()), RefCell::new(Vec::<String>::new()));
             let io = PassIo {
                 now: &|| clock.get(),
+                wait: &async |_: u64| {},
                 pick: 2,
                 post: &async |t: &Target, _bytes: &[u8]| {
                     clock.set(clock.get() + 100);
@@ -4255,7 +4364,9 @@ mod tests {
                 refresh: &async |_: &Target, _: &Value| {},
                 report: &async |_: Target, _: u64| {},
             };
-            let out = spread_pass(chain, &rec(1, None), &dump, true, None, &io).now_or_never().expect("no real wait");
+            let out = spread_pass(chain, &rec(1, None), &dump, true, Duration::ZERO, None, &io)
+                .now_or_never()
+                .expect("no real wait");
             let lines = SPREAD_LINES.with(|l| std::mem::take(&mut *l.borrow_mut()));
             let spreads: Vec<String> = lines
                 .iter()
@@ -4327,6 +4438,7 @@ mod tests {
             let (asked, to_leader) = (RefCell::new(Vec::<u8>::new()), RefCell::new(Vec::<String>::new()));
             let io = PassIo {
                 now: &|| 0,
+                wait: &async |_: u64| {},
                 pick: 0,
                 post: &async |t: &Target, _bytes: &[u8]| {
                     asked.borrow_mut().push(t.site.0);
@@ -4346,7 +4458,9 @@ mod tests {
                 refresh: &async |_: &Target, _: &Value| {},
                 report: &async |_: Target, _: u64| {},
             };
-            let out = spread_pass(chain, &rec(1, None), &q, true, None, &io).now_or_never().expect("no real wait");
+            let out = spread_pass(chain, &rec(1, None), &q, true, Duration::ZERO, None, &io)
+                .now_or_never()
+                .expect("no real wait");
             let lines = SPREAD_LINES.with(|l| std::mem::take(&mut *l.borrow_mut()));
             (out, asked.into_inner(), to_leader.into_inner(), lines)
         };
@@ -4369,6 +4483,118 @@ mod tests {
             members.iter().map(|m| (m["do"].as_str(), m["status"].as_u64(), m["shed"].as_bool())).collect();
         assert_eq!(got.len(), 2, "{line}");
         assert_eq!((got[0].1, got[0].2, got[1].1, got[1].2), (Some(503), Some(false), Some(200), Some(true)), "{line}");
+    }
+
+    /// F173 (B0-24a #11081, graft-m3f): a leader object restart left every follower's read-index batch unanswered, and
+    /// each answered `overloaded` at FOLLOWER_WAIT, so the edge shed a push's read 503. A `leaderUnanswered` answer is
+    /// no evidence about the group's load, as a miss is not (F165): beside a decline the pass goes `Leader` (or
+    /// `TierOff`) as before, beside a real shed it is `Shed`, and only when every member heard said it, misses allowed,
+    /// is it `Unanswered`, naming the leader at the highest term. A write waits LEADER_RESTART and asks once more,
+    /// which serves once the leader is back; unanswered again, it reports that leader once and is shed. A read-class
+    /// request fails at once, naming LEADER_RESTART as its wait.
+    #[test]
+    fn a_leader_that_answers_no_read_index_is_waited_out_once() {
+        use futures_util::FutureExt;
+        use std::cell::Cell;
+        let (s0, s1, s2) = (SiteId(0), SiteId(1), SiteId(2));
+        let un = |leader: u8, term: u64| leader_unanswered_reply(250, Some(leader.into()), term, 1_003);
+        let (un1, un1_old) = (un(1, 4), un(1, 3));
+        let named = json!({ "error": { "notLeader": { "term": 4, "leader": 1 } } });
+        let shed = overloaded_reply(400);
+        let forgot = {
+            let mut v = leader_unanswered_reply(250, Some(1), 5, 3_000);
+            v["forgot"] = json!({ "site": 1, "term": 5 });
+            v
+        };
+        assert_eq!(classify(Some((200, &un1)), false), Answer::LeaderUnanswered(250));
+        assert_eq!(
+            spread_verdict(&[Some((200, &un1)), Some((200, &un1_old))], &[s0, s2], true),
+            Spread::Unanswered(Some(s1), 4)
+        );
+        assert_eq!(spread_verdict(&[Some((200, &un1)), None], &[s0, s2], false), Spread::Unanswered(Some(s1), 4));
+        assert_eq!(spread_verdict(&[Some((200, &un1)), Some((200, &named))], &[s0, s2], true), Spread::Leader);
+        assert_eq!(spread_verdict(&[Some((200, &un1)), Some((200, &named))], &[s0, s2], false), Spread::TierOff);
+        assert_eq!(spread_verdict(&[Some((200, &un1)), Some((200, &shed))], &[s0, s2], true), Spread::Shed(400));
+        assert!(matches!(spread_verdict(&[None, None], &[s0, s2], true), Spread::Shed(_)), "misses alone still shed");
+        // A member that forgot its leader for leaving a batch unanswered (F67 rule 12) carries the key too.
+        assert_eq!(spread_verdict(&[Some((200, &forgot)), None], &[s0, s2], true), Spread::Unanswered(Some(s1), 5));
+
+        // Whole passes over a group whose leader, site 1, is held: the followers 0 and 2 are asked. `back`: the pass
+        // after which the leader answers again. `restart_for`: the read's restart wait (zero for a read-class one).
+        let run_with = |id: i64, back: u32, restart_for: Duration, forgot: bool| {
+            let chain = ChainId::Authz(graftyard_types::AccountId(graftyard_types::DbId(id)));
+            let m = |s: u8| graftyard_types::Member::new(chain, SiteId(s), graftyard_types::MemberKind::Full, s, 1);
+            let cfg = json!({ "index": 1, "config": { "normal": {
+                "voters": [m(0), m(1), m(2)], "learners": [], "home": 0, "generation": 1 } } });
+            learn(chain, &json!({ "config": cfg }));
+            learn_leader(chain, &json!({ "meta": { "term": 4, "leader": 1 } }));
+            let q = json!({ "q": { "authz": { "name": "o/r" } } });
+            let (clock, passes) = (Cell::new(0u64), Cell::new(0u32));
+            let (asked, waits, reports) =
+                (RefCell::new(Vec::new()), RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+            let io = PassIo {
+                now: &|| clock.get(),
+                wait: &async |ms: u64| {
+                    waits.borrow_mut().push(ms);
+                    clock.set(clock.get() + ms);
+                    passes.set(passes.get() + 1);
+                },
+                pick: 0,
+                post: &async |t: &Target, _: &[u8]| {
+                    clock.set(clock.get() + 1_000);
+                    asked.borrow_mut().push(t.site.0);
+                    if passes.get() >= back {
+                        return Some((200, json!({ "value": 7, "meta": { "term": 4, "leader": 1 } })));
+                    }
+                    let mut v = leader_unanswered_reply(250, Some(1), 4, 1_000);
+                    if forgot {
+                        v["forgot"] = json!({ "site": 1, "term": 4 });
+                    }
+                    Some((200, v))
+                },
+                leader: &async |_: &[u8]| Err("never the leader's".to_owned()),
+                refresh: &async |_: &Target, _: &Value| {},
+                report: &async |about: Target, term: u64| reports.borrow_mut().push((about.site.0, term)),
+            };
+            let out = spread_pass(chain, &rec(1, None), &q, true, restart_for, None, &io)
+                .now_or_never()
+                .expect("no real wait");
+            let lines = SPREAD_LINES.with(|l| std::mem::take(&mut *l.borrow_mut()));
+            (out, asked.into_inner(), waits.into_inner(), reports.into_inner(), lines)
+        };
+        let run = |id: i64, back: u32, restart_for: Duration| run_with(id, back, restart_for, false);
+        // A write: pass 1 unanswered, it waits LEADER_RESTART or more, and pass 2 is served.
+        let (out, asked, waits, reports, lines) = run(173_001, 1, RESTART_RETRY_FOR);
+        let (v, _, t) = out.expect("not shed").expect("no error").expect("a value");
+        assert_eq!((v["value"].as_u64(), t.site), (Some(7), s0));
+        assert_eq!(asked, [0, 2, 0], "two members, then the first again");
+        assert!(waits.len() == 1 && waits[0] >= LEADER_RESTART.as_millis() as u64, "{waits:?}");
+        assert!(reports.is_empty(), "a leader back after the wait is reported to no one: {reports:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(serde_json::from_str::<Value>(&lines[0]).unwrap()["spread"].as_str(), Some(UNANSWERED));
+        // Pass 2 unanswered again: one report about site 1 at term 4, a shed, never a third pass.
+        let (out, asked, waits, reports, lines) = run(173_002, 9, RESTART_RETRY_FOR);
+        let (why, ms) = out.expect_err("shed");
+        assert!(why.contains(OVERLOADED) && why.contains(&format!("({UNANSWERED_AGAIN})")), "{why}");
+        assert_eq!(ms, OVERLOAD_RETRY_MS);
+        assert_eq!((asked.len(), waits.len()), (4, 1));
+        assert_eq!(reports, [(1, 4)], "exactly one report, about the leader the answers named");
+        let second: Vec<Option<bool>> =
+            lines.iter().map(|l| serde_json::from_str::<Value>(l).unwrap()["second"].as_bool()).collect();
+        assert_eq!(second, [Some(false), Some(true)]);
+        // A read-class request: no wait, no report, failed at once naming UNANSWERED and LEADER_RESTART.
+        let (out, asked, waits, reports, _) = run(173_003, 1, Duration::ZERO);
+        let (why, ms) = out.expect_err("shed at once");
+        assert!(why.contains(&format!("({UNANSWERED})")), "{why}");
+        assert_eq!((ms, asked.len(), waits.len(), reports.len()), (LEADER_RESTART.as_millis() as u64, 2, 0, 0));
+        // A follower that forgot its leader (F67 rule 12) names it: reported at once, as `b032-shed` did, even when the
+        // read-class request then fails without a wait.
+        let (out, _, waits, reports, _) = run_with(173_005, 1, Duration::ZERO, true);
+        assert!(out.is_err() && waits.is_empty());
+        assert_eq!(reports, [(1, 4)], "the forgotten leader, reported once");
+        // A restart wait that would not end inside the read's bound is not taken.
+        let (out, _, waits, _, _) = run(173_004, 1, Duration::from_millis(2_500));
+        assert!(out.is_err() && waits.is_empty(), "{waits:?}");
     }
 
     /// `b032-shed` A: a member that forgot its leader sheds the read and names it. Every such answer is `Shed`, never a

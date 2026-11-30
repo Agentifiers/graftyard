@@ -18,10 +18,10 @@ LK = 'crates/lookup/src/lib.rs'
 LOOK = ['cargo', 'test', '-q', '-p', 'graftyard-lookup', '--lib', '--', 'faulted_members_miss',
         'shed_read_never_reaches', 'whole_tier_read_every_member', 'leaders_own_decline']
 MISSED = '    let missed = |r: &Option<(u16, &Value)>| matches!(classify(*r, false), Answer::Missed(_));'
-HEARD = ('answers.iter().enumerate().filter(|(_, r)| !missed(r)).map(|(i, r)| (from.get(i).copied(), r)).collect();')
+HEARD = '        .enumerate()\n        .filter(|(_, r)| !missed(r) && !unanswered(r))\n        .map(|(i, r)| (from.get(i).copied(), r))'
 GATE = '    if !(heard.is_empty() && any_missed) && heard.iter().all(|(_, r)| declined(r)) {'
 ABSENT = '            (false, false, false) if !any_missed => return Spread::Absent,'
-LINE = '        if matches!(verdict, Spread::TierOff | Spread::Elect | Spread::Shed(_)) {'
+LINE = '        if matches!(verdict, Spread::TierOff | Spread::Elect | Spread::Shed(_) | Spread::Unanswered(..)) {'
 MUTANTS = [
     ("main's rule: a miss counts as a shed, so F165's faulted member sheds the live leader's read", LK, MISSED,
      '    let missed = |r: &Option<(u16, &Value)>| { let _ = r; false };', LOOK),
@@ -36,9 +36,10 @@ MUTANTS = [
     ("a miss beside unjoined members is Absent, so the caller creates a group that may exist", LK, ABSENT,
      '            (false, false, false) => return Spread::Absent,', LOOK),
     ("the sites are renumbered after the misses are taken out, so an answer is matched to the wrong member", LK, HEARD,
-     'answers.iter().filter(|r| !missed(*r)).enumerate().map(|(i, r)| (from.get(i).copied(), r)).collect();', LOOK),
+     '        .filter(|r| !missed(r) && !unanswered(r))\n        .enumerate()\n        .map(|(i, r)| (from.get(i).copied(), r))',
+     LOOK),
     ("a shed pass logs no spread line", LK, LINE,
-     '        if matches!(verdict, Spread::TierOff | Spread::Elect) {', LOOK),
+     '        if matches!(verdict, Spread::TierOff | Spread::Elect | Spread::Unanswered(..)) {', LOOK),
 ]
 
 if __name__ == '__main__':
