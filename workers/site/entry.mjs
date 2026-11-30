@@ -17,7 +17,7 @@ export class SshFront extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/status") return Response.json(await ssh.status(this));
-    if (request.method === "POST" && url.pathname === "/kill") return ssh.kill(this);
+    if (request.method === "POST" && url.pathname === "/kill") return ssh.kill(this, url.searchParams.get("mode") ?? "destroy");
     return new Response("Not Found", { status: 404 });
   }
   sleep(ms) {

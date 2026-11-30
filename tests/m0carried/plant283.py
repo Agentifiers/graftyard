@@ -24,9 +24,9 @@ MUTANTS = [
     ("the kill answers on any truthy variable", SSH,
      '  if (o.env?.SSH_KILL !== "1") return', '  if (!o.env?.SSH_KILL || o.env.SSH_KILL === "0") return', NODE),
     ("the kill reads the open count after the destroy", SSH,
-     '  const out = { at: Date.now(), running: !!c.running, open: o.inFlight ?? 0 };\n  if (out.running) await c.destroy("b024a kill");\n',
-     '  if (c.running) await c.destroy("b024a kill");\n  await new Promise((r) => setTimeout(r, 5));\n'
-     '  const out = { at: Date.now(), running: true, open: o.inFlight ?? 0 };\n', NODE),
+     '  const out = { at: Date.now(), running: !!c.running, open: o.inFlight ?? 0, mode };\n  if (out.running && mode === "destroy") await c.destroy("b024a kill");\n',
+     '  if (c.running && mode === "destroy") await c.destroy("b024a kill");\n  await new Promise((r) => setTimeout(r, 5));\n'
+     '  const out = { at: Date.now(), running: true, open: o.inFlight ?? 0, mode };\n', NODE),
     ("a session is counted before its banner", SSH,
      '  let front;\n  try {\n    front = await open(o, Date.now() + wait);',
      '  let front;\n  o.inFlight = (o.inFlight ?? 0) + 1;\n  try {\n    front = await open(o, Date.now() + wait);', NODE),

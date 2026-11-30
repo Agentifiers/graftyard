@@ -26,6 +26,11 @@ export const STATUS_WAIT_MS = 1_500;
 // promise past a session. A pending `monitor()` held it up to 15 minutes longer [doc: Durable Object Container API,
 // `monitor`], which kept B0-24d's fronts up 1 h 15 min after their last session (tests/m6/results/m6-wp2.md).
 export const IDLE_MS = 3_600_000;
+// A planned stop's drain (graft-sshd's `drainFor`, containers/ssh/server/main.go): after its SIGTERM graft-sshd takes
+// no new connection and ends when its last one does, at most this long. A `stop` kill destroys a container still
+// running DRAIN_SLACK_MS past it.
+export const DRAIN_MS = 60_000;
+export const DRAIN_SLACK_MS = 5_000;
 export const INSTANCE = "basic";
 
 // Starts the container if it is not running, with its intercepts registered first, as the platform asks. A container
@@ -52,14 +57,21 @@ export async function up(o) {
   await c.interceptOutboundHttp("git.graft", o.ctx.exports.SshOutbound({ props: { host: "git" } }));
   if (!image) throw new Error('no image "ssh" in this version\'s image map');
   c.start({ image, instance: INSTANCE, enableInternet: false });
+  o.draining = null;
+  o.bannered = false;
   await o.ctx.storage.put("image", image);
   await c.setInactivityTimeout?.(IDLE_MS);
 }
 
-// One connection to graft-sshd that has sent its banner: the socket and the first bytes it sent.
+// One connection to graft-sshd that has sent its banner: the socket and the first bytes it sent. A container that
+// already sent a banner and now closes a connection with none is draining, after a SIGTERM from the platform (a planned
+// stop) or a `stop` kill: `open` throws `Draining` at once rather than retrying it, since it takes no new connection
+// until it exits.
+export class Draining extends Error {}
 export async function open(o, deadline = Date.now() + BANNER_WAIT_MS) {
   let last;
   for (;;) {
+    if (o.draining != null && o.ctx.container.running) throw new Draining("the front is draining");
     try {
       await up(o);
       const s = o.ctx.container.getTcpPort(22).connect("10.0.0.1:22");
@@ -67,11 +79,18 @@ export async function open(o, deadline = Date.now() + BANNER_WAIT_MS) {
       const r = s.readable.getReader();
       const { value, done } = await r.read();
       r.releaseLock();
-      if (!done && value?.byteLength) return { socket: s, first: value };
+      if (!done && value?.byteLength) {
+        o.bannered = true;
+        return { socket: s, first: value };
+      }
       last = new Error("graft-sshd closed before its banner");
       s.close?.();
     } catch (e) {
       last = e;
+    }
+    if (o.bannered && o.ctx.container.running) {
+      o.draining = Date.now();
+      throw new Draining(`the front stopped taking connections: ${last?.message ?? last}`);
     }
     if (Date.now() >= deadline) throw new Error(`no SSH banner by the deadline: ${last?.message ?? last}`);
     await o.sleep(RETRY_MS);
@@ -80,7 +99,8 @@ export async function open(o, deadline = Date.now() + BANNER_WAIT_MS) {
 
 // The object's `connect(socket)`: the banner first, then both directions until either side closes. `o.inFlight` counts
 // the sessions between their banner and their end, the ones a kill ends: a session still waiting for its banner
-// retries and starts the container again (`open`).
+// retries and starts the container again (`open`). While the front drains, a new session is closed at once with no
+// byte sent, so the edge's `connect()` tries the next site's front (workers/edge/src/ssh.rs, `order`).
 export async function connect(o, socket, wait = BANNER_WAIT_MS) {
   let front;
   try {
@@ -101,16 +121,26 @@ export async function connect(o, socket, wait = BANNER_WAIT_MS) {
   }
 }
 
-// `POST /kill` on the object, test installs only (B0-24a, tests/m6/results/m6-wp2.md): `destroy()` on a running front,
-// the clean kill B0-24a used, which ends every session in flight on it. It answers `{at, running, open}`: the time
-// of the kill, whether the front was running, and the sessions in flight then. A stopped front is not touched. Only a
-// version whose `SSH_KILL` variable is `1` answers, which `workers/site/deploy.mjs` sets only with `--test-faults`;
-// any other answers 404, as a route it does not have.
-export async function kill(o) {
+// `POST /kill` on the object, test installs only (B0-24a, tests/m6/results/m6-wp2.md). `mode` `destroy` (the default):
+// `destroy()` on a running front, the clean kill B0-24a used, which ends every session in flight on it (a SIGKILL).
+// `mode` `stop`: a planned stop, as the platform makes one: SIGTERM, so graft-sshd drains, the object takes no new
+// session meanwhile, and a container still running DRAIN_MS + DRAIN_SLACK_MS later is destroyed. It answers
+// `{at, running, open, mode}`: the time of the kill, whether the front was running, the sessions in flight then, and
+// the mode. A stopped front is not touched. Only a version whose `SSH_KILL` variable is `1` answers, which
+// `workers/site/deploy.mjs` sets only with `--test-faults`; any other answers 404, as a route it does not have.
+export async function kill(o, mode = "destroy") {
   if (o.env?.SSH_KILL !== "1") return new Response("Not Found", { status: 404 });
+  if (mode !== "destroy" && mode !== "stop") return new Response(`no kill mode ${mode}`, { status: 400 });
   const c = o.ctx.container;
-  const out = { at: Date.now(), running: !!c.running, open: o.inFlight ?? 0 };
-  if (out.running) await c.destroy("b024a kill");
+  const out = { at: Date.now(), running: !!c.running, open: o.inFlight ?? 0, mode };
+  if (out.running && mode === "destroy") await c.destroy("b024a kill");
+  if (out.running && mode === "stop") {
+    const at = (o.draining = out.at);
+    c.signal(15);
+    o.sleep(DRAIN_MS + DRAIN_SLACK_MS).then(async () => {
+      if (o.draining === at && c.running) await c.destroy("b024a stop: past the drain");
+    });
+  }
   return Response.json(out);
 }
 
@@ -122,7 +152,7 @@ export async function kill(o) {
 export async function status(o) {
   const c = o.ctx.container;
   const out = { running: !!c.running, image: (await o.ctx.storage.get("image")) ?? null, version_image: c.images?.ssh ?? null, banner: null,
-    open: o.inFlight ?? 0 };
+    open: o.inFlight ?? 0, draining: o.draining != null && !!c.running };
   if (!out.running) return out;
   let timer;
   let s;

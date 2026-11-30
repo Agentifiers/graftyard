@@ -25,8 +25,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -50,7 +53,11 @@ const (
 	// How often `keys.graft` is read again, so a slot written to Secrets Store is announced, and a `Rotate` switch
 	// committed on the `Release` group is served, within a minute with no restart [guess].
 	refreshEvery = 60 * time.Second
-	zeroID       = "0000000000000000000000000000000000000000"
+	// How long a planned stop waits for the connections in flight after SIGTERM before graft-sshd exits anyway [guess:
+	// B0-24a's sessions took 3.4 s on average and about 10 s at p99, and the platform waits up to 15 minutes before its
+	// SIGKILL (Cloudflare Containers, "Lifecycle of a Container", "Container shutdown")].
+	drainFor = 60 * time.Second
+	zeroID   = "0000000000000000000000000000000000000000"
 )
 
 type server struct {
@@ -758,12 +765,63 @@ func main() {
 	}
 	log.Printf("graft-sshd on %s: slot %s active, %d host keys announced", listen, keys.Active, len(s.keys.Load().announced))
 	go s.watch(refreshEvery)
+	if s.serveUntil(l, stopOn(syscall.SIGTERM, syscall.SIGINT), drainFor) {
+		log.Printf("drained: every connection ended")
+	} else {
+		log.Printf("drain bound of %s passed with connections open: exiting", drainFor)
+	}
+}
+
+// stopOn closes the channel it returns at the first of `sigs`: the platform's SIGTERM before a planned stop (a
+// rollout, the inactivity stop, host maintenance) or a harness `stop` (workers/site/ssh.mjs, `kill`).
+func stopOn(sigs ...os.Signal) <-chan struct{} {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, sigs...)
+	stop := make(chan struct{})
+	go func() {
+		<-c
+		close(stop)
+	}()
+	return stop
+}
+
+// serveUntil accepts connections on `l` until `stop` closes, then drains: it closes `l`, so a new connection gets no
+// banner and the `SshFront` sends that session to the next site's front, and waits for the connections in flight, at
+// most `bound`. It answers whether every one ended inside the bound. A connection in flight keeps its whole session,
+// so a planned stop cuts none that ends within the bound.
+func (s *server) serveUntil(l net.Listener, stop <-chan struct{}, bound time.Duration) bool {
+	var conns sync.WaitGroup
+	stopping := atomic.Bool{}
+	go func() {
+		<-stop
+		stopping.Store(true)
+		l.Close()
+	}()
 	for {
 		c, err := l.Accept()
 		if err != nil {
+			if stopping.Load() {
+				break
+			}
 			log.Fatal(err)
 		}
-		go s.serve(c)
+		conns.Add(1)
+		go func() {
+			defer conns.Done()
+			s.serve(c)
+		}()
+	}
+	log.Printf("draining: listener closed, waiting up to %s for the connections in flight", bound)
+	done := make(chan struct{})
+	go func() {
+		conns.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(bound):
+		return false
 	}
 }
 

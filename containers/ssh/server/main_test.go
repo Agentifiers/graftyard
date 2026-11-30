@@ -597,3 +597,109 @@ func TestCopyPackStopsAtTheTrailer(t *testing.T) {
 		}
 	}
 }
+
+// A planned stop drains (`serveUntil`): after the stop a new connection gets no banner, so the `SshFront` sends its
+// session to the next front; a connection already in flight keeps serving sessions until its client ends it, and
+// only then does graft-sshd exit; one still open at the bound is left behind and graft-sshd exits anyway.
+func TestPlannedStopDrainsTheConnectionsInFlight(t *testing.T) {
+	b := newBed(t)
+	pemBytes, err := os.ReadFile(filepath.Join(b.dir, "id"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.ParsePrivateKey(pemBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ClientConfig{User: "git", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second}
+	// One shell request on `c`: graft-sshd answers its no-shell message, which shows the connection still serves.
+	shell := func(c *ssh.Client) string {
+		t.Helper()
+		sess, err := c.NewSession()
+		if err != nil {
+			t.Fatalf("a new session on the connection in flight: %v", err)
+		}
+		defer sess.Close()
+		var out bytes.Buffer
+		sess.Stderr = &out
+		if err := sess.Shell(); err != nil {
+			t.Fatalf("shell: %v", err)
+		}
+		sess.Wait()
+		return out.String()
+	}
+	start := func(bound time.Duration) (string, chan struct{}, chan bool) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop, drained := make(chan struct{}), make(chan bool, 1)
+		go func() { drained <- b.srv.serveUntil(l, stop, bound) }()
+		return l.Addr().String(), stop, drained
+	}
+
+	addr, stop, drained := start(30 * time.Second)
+	held, err := ssh.Dial("tcp", addr, cfg)
+	if err != nil {
+		t.Fatalf("dial before the stop: %v", err)
+	}
+	close(stop)
+	// The listener is closed: a new connection is refused or closes before any banner.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		nc, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			break
+		}
+		nc.SetReadDeadline(time.Now().Add(time.Second))
+		n, _ := nc.Read(make([]byte, 64))
+		nc.Close()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a connection made after the stop still got a banner")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// The connection in flight still serves, and graft-sshd has not exited.
+	if got := shell(held); !strings.Contains(got, "does not provide shell access") {
+		t.Fatalf("the connection in flight after the stop answered %q", got)
+	}
+	select {
+	case <-drained:
+		t.Fatal("graft-sshd exited with a connection in flight")
+	case <-time.After(300 * time.Millisecond):
+	}
+	held.Close()
+	select {
+	case ok := <-drained:
+		if !ok {
+			t.Fatal("the drain reported a connection left open after the last one ended")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("graft-sshd did not exit after its last connection ended")
+	}
+
+	// A connection still open at the bound: graft-sshd exits at the bound and says so.
+	addr, stop, drained = start(500 * time.Millisecond)
+	late, err := ssh.Dial("tcp", addr, cfg)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer late.Close()
+	t0 := time.Now()
+	close(stop)
+	select {
+	case ok := <-drained:
+		if ok {
+			t.Fatal("the drain reported every connection ended with one still open")
+		}
+		if d := time.Since(t0); d < 400*time.Millisecond {
+			t.Fatalf("exited %s after the stop, before the bound", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("graft-sshd waited past its bound")
+	}
+}
