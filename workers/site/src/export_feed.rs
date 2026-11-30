@@ -229,7 +229,9 @@ async fn round(env: &Env, bucket: &Bucket, reports: Reports, sweep: u64) -> Resu
     for part in targets.chunks(READS_AT_ONCE) {
         let reads = part.iter().map(|(c, record)| {
             let at = state.cursors.get(*c).0;
-            async move { (*c, graftyard_lookup::log_rows(b, *c, record, at + 1, at).await) }
+            // Shown elsewhere: the feed's cursor and the chain's report, so a member behind both is asked past.
+            let shown = reported.iter().find(|(r, _)| r == c).map_or(at, |(_, i)| i.0.max(at));
+            async move { (*c, graftyard_lookup::log_rows(b, *c, record, at + 1, at, shown).await) }
         });
         for (c, got) in futures_util::future::join_all(reads).await {
             if let LogRows::Page(_, bytes) = got
@@ -256,7 +258,7 @@ async fn round(env: &Env, bucket: &Bucket, reports: Reports, sweep: u64) -> Resu
         let reads = part.iter().filter_map(|(c, to)| {
             let record = records.get(c)?;
             let from = state.cursors.get(*c).0 + 1;
-            Some(async move { (*c, graftyard_lookup::log_rows(b, *c, record, from, to.0).await) })
+            Some(async move { (*c, graftyard_lookup::log_rows(b, *c, record, from, to.0, to.0).await) })
         });
         for (c, got) in futures_util::future::join_all(reads).await {
             match got {

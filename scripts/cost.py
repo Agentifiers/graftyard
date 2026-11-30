@@ -179,6 +179,13 @@ FEED_SWEEP_ROUNDS = 64 * 3         # rounds one sweep of every site's `MemberReg
                                    # (`export::SWEEP_SHARDS`): each round probes `Release`, `Ids`, and the chains of one
                                    # shard of one site, so every group once a sweep (`export-host`, the sweep)
 FEED_ROUND_PROBES = 2              # `export::ROUND_PROBES`: `Release` and `Ids`, every round
+FEED_WAKE_S = 0.048                # member duration per swept chain woken, a floor: 182, 192, and 85 s of member CPU
+                                   # on sites a, b, and c over one sweep of 3 x 3,220 bootstrap-member wakes on
+                                   # graft-m3f, 48 ms a wake, and wall time is at least CPU [measured, F171,
+                                   # `decisions/OPEN-QUESTIONS.md`]; the 5 ms of `WALL_S["read"]` priced it before
+FEED_PROBE_WAKES = 1               # members a swept chain wakes: one, asked for `/status` and then its page (F171;
+                                   # three, every bootstrap member, before)
+FEED_PROBE_REQS = 2                # its member requests: that `/status` and the `/log_rows` probe
 
 # ---- user records and the Inbox (FX-7) ----
 # Stars, watches, subscriptions, follows, and notification thread state are `IdentityEvent`s on the actor's group, and
@@ -427,14 +434,15 @@ def model(tier, variant="design", split=None):
 		# `export-host`: each round's claim on site A's `export` registry object, and per moved chain one leader report
 		# and one `/log_rows` source read, at most one each per entry and FEED_CHAINS_MAX a round.
 		do_reqs += FEED_OBJECTS + 2 * min(w["entries"], FEED_OBJECTS * FEED_CHAINS_MAX)
-		# The sweep: per round one registry shard read and one commit probe (`/log_rows`, an empty range) per chain it
-		# names, plus `Release` and `Ids`. An idle chain costs one probe a sweep, and the probe wakes its member.
-		feed_probes = FEED_OBJECTS * (1 + FEED_ROUND_PROBES + w["groups"] / FEED_SWEEP_ROUNDS)
-		do_reqs += feed_probes
+		# The sweep: per round one registry shard read, `Release` and `Ids`, and per chain it names one member's `/status`
+		# and its commit probe (`/log_rows`, an empty range), which wake that member (F171).
+		swept = FEED_OBJECTS * w["groups"] / FEED_SWEEP_ROUNDS
+		feed_probes = FEED_OBJECTS * (1 + FEED_ROUND_PROBES)
+		do_reqs += feed_probes + swept * FEED_PROBE_REQS
 	gbs = DO_GB * (w["reads"] * WALL_S["read"] + w["entries"] * WALL_S["commit"]
 		+ append_rpcs * WALL_S["append"] + lease_rpcs * WALL_S["lease"])
 	if vault:
-		gbs += DO_GB * feed_probes * WALL_S["read"]
+		gbs += DO_GB * (feed_probes * WALL_S["read"] + swept * FEED_PROBE_WAKES * FEED_WAKE_S)
 	if "edge-compose" in LEVERS:
 		gbs += DO_GB * w["jobs"] * (1 - CI_HIT) * COMPOSED_SHARE * COMPOSE_WALL_S
 	rows_w = w["rows"] * members

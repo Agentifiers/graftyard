@@ -125,6 +125,9 @@ struct Known {
     /// The member that last answered as leader, for an isolate that holds no config naming it: a chain whose leader
     /// always answers never sends a `NotLeader`, so its voters stay unknown.
     answered: Option<Target>,
+    /// `log_rows` asked every bootstrap member's `/status` for this chain in this isolate (F171): its one-member ask
+    /// falls back to that at most once.
+    asked_all: bool,
 }
 
 thread_local! {
@@ -1988,50 +1991,174 @@ pub enum LogRows {
 /// `/log_rows?from=&to=` page as its bytes, from `chain`'s learners, then its followers, never the member the
 /// caller knows leads; a leader answers JSON (`{"error": "leader"}`), which is not a page, and the next is asked.
 /// `Unjoined` when every member asked answered not joined, `Missed` when no page came for any other reason, so the
-/// caller retries later rather than read the leader.
-pub async fn log_rows(b: &Bindings<'_>, chain: ChainId, record: &PlacementRecord, from: u64, to: u64) -> LogRows {
-    learn_voters(b, chain, record).await;
-    let (voters, learners, leader) = KNOWN.with(|k| {
-        let k = k.borrow();
-        let e = k.get(&chain).cloned().unwrap_or_default();
-        let as_t = |v: Vec<(SiteId, String)>| {
-            v.into_iter().map(|(site, do_name)| Target { site, do_name }).collect::<Vec<Target>>()
-        };
-        (as_t(e.voters), as_t(e.learners), e.leader)
-    });
-    let voters: Vec<Target> = if voters.is_empty() {
-        record
-            .bootstrap_members(chain)
-            .into_iter()
-            .map(|m| Target { site: m.site, do_name: m.do_name.into() })
-            .collect()
-    } else {
-        voters
+/// caller retries later rather than read the leader. `shown` is the highest commit index the caller already knows the
+/// chain reached from another source (the feed's cursor or a leader's report, an export client's cursor): a page whose
+/// commit is below it comes from a member behind the group (`log_rows_io`).
+pub async fn log_rows(
+    b: &Bindings<'_>,
+    chain: ChainId,
+    record: &PlacementRecord,
+    from: u64,
+    to: u64,
+    shown: u64,
+) -> LogRows {
+    let io = LogIo {
+        status: &async |t: &Target| {
+            let call = async {
+                let mut r = b.member(t.site, &t.do_name).ok()?.fetch_with_str("https://member/status").await.ok()?;
+                if r.status_code() != 200 {
+                    return None;
+                }
+                r.json::<Value>().await.ok()
+            };
+            within(CALL, call).await.flatten()
+        },
+        rows: &async |t: &Target, path: &str| {
+            let call = async {
+                let stub = b.member(t.site, &t.do_name).ok()?;
+                let mut init = RequestInit::new();
+                init.with_method(Method::Get).with_headers(call_headers()?);
+                let mut res = stub.fetch_with_request(Request::new_with_init(path, &init).ok()?).await.ok()?;
+                let json = res.headers().get("content-type").ok().flatten().is_some_and(|c| c.contains("json"));
+                Some(match res.status_code() {
+                    200 if !json => res.bytes().await.ok().map(Ok),
+                    409 => Some(Err(true)),
+                    _ => Some(Err(false)),
+                })
+            };
+            within(CALL, call).await.flatten().flatten()
+        },
     };
-    let leader = leader.and_then(|l| voters.iter().find(|t| t.site == l).cloned());
-    let path = format!("https://member/log_rows?from={from}&to={to}");
-    let (mut asked, mut unjoined) = (0, 0);
-    for t in sources_of(&learners, &voters, leader.as_ref()) {
-        asked += 1;
-        let call = async {
-            let stub = b.member(t.site, &t.do_name).ok()?;
-            let mut init = RequestInit::new();
-            init.with_method(Method::Get).with_headers(call_headers()?);
-            let mut res = stub.fetch_with_request(Request::new_with_init(&path, &init).ok()?).await.ok()?;
-            let json = res.headers().get("content-type").ok().flatten().is_some_and(|c| c.contains("json"));
-            Some(match res.status_code() {
-                200 if !json => res.bytes().await.ok().map(Ok),
-                409 => Some(Err(true)),
-                _ => Some(Err(false)),
-            })
-        };
-        match within(CALL, call).await.flatten().flatten() {
-            Some(Ok(bytes)) => return LogRows::Page(t, bytes),
-            Some(Err(true)) => unjoined += 1,
-            _ => {}
+    log_rows_io(chain, record, from, to, shown, &io).await
+}
+
+/// What `log_rows` calls, so a native test counts the members a sweep wakes: one member's `/status` (its JSON, `None`
+/// for no answer or a non-200), and one member's `/log_rows` at `path` (a page's bytes, `Err(true)` for a 409 not
+/// joined, `Err(false)` for any other answer, `None` for none).
+struct LogIo<'a, S, R> {
+    status: &'a S,
+    rows: &'a R,
+}
+
+/// Whether a member's `/status` teaches `log_rows` its group: joined, with a committed config, and not saying it was
+/// removed (`meta.removed`).
+fn status_teaches(st: &Value) -> bool {
+    st["joined"] == json!(true)
+        && st.get("config").is_some_and(|c| !c.is_null())
+        && st.pointer("/meta/removed").and_then(Value::as_bool) != Some(true)
+}
+
+/// The commit index a `/log_rows` page's header frame names (`graftyard_git::export::LogPage`), if it parses.
+fn page_commit(bytes: &[u8]) -> Option<u64> {
+    let n = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    serde_json::from_slice::<Value>(bytes.get(4..4 + n)?).ok()?.get("commit")?.as_u64()
+}
+
+/// `log_rows` over `io`. F171 (graft-m3f): the feed's sweep probes chains no leader reports, idle ones, and asking all
+/// three bootstrap members' `/status` for each woke every member of every chain once a sweep, about 3,220 Member
+/// objects per site and 182, 192 and 85 s of CPU on sites a, b and c per sweep. So an isolate that holds no voters for
+/// the chain asks one member: the leader it holds, else the record's first bootstrap member. Its answer teaches the
+/// config and the leader, and that member, awake now, is asked for the page first unless it leads. Only a miss (no
+/// answer, not joined, no config, or `removed`) asks the other bootstrap members, as every read did before. A member
+/// behind its group's newest config without knowing it was removed (a replaced voter never commits the config that
+/// drops it, F113) answers a page whose commit is below `shown`: the first such page for a chain in an isolate is a
+/// miss, which asks the other bootstrap members too, whose highest config names the member that replaced it, and the
+/// read goes on to the members not yet asked. After that ask a page below `shown` is taken, as every page was before:
+/// a live follower a little behind a leader's report is not worth a wake of every member each round.
+async fn log_rows_io<S, R>(
+    chain: ChainId,
+    record: &PlacementRecord,
+    from: u64,
+    to: u64,
+    shown: u64,
+    io: &LogIo<'_, S, R>,
+) -> LogRows
+where
+    S: AsyncFn(&Target) -> Option<Value>,
+    R: AsyncFn(&Target, &str) -> Option<std::result::Result<Vec<u8>, bool>>,
+{
+    let bootstrap: Vec<Target> = record
+        .bootstrap_members(chain)
+        .into_iter()
+        .map(|m| Target { site: m.site, do_name: m.do_name.into() })
+        .collect();
+    let mut first = None;
+    let mut asked_status: Vec<String> = Vec::new();
+    if known_voters(chain).is_empty()
+        && let Some(one) = cached_leader(chain).or_else(|| bootstrap.first().cloned())
+    {
+        asked_status.push(one.do_name.clone());
+        let st = (io.status)(&one).await;
+        // A removed member's config is the newest it holds, which names its replacement: learned all the same.
+        if let Some(config) = st.as_ref().and_then(|st| st.get("config")).filter(|c| !c.is_null()) {
+            learn(chain, &json!({ "config": config }));
+        }
+        match st.filter(status_teaches) {
+            Some(st) => {
+                learn_leader_from_follower(chain, &json!({ "meta": st["meta"] }));
+                first = Some(one);
+            }
+            None => ask_all(chain, &bootstrap, &asked_status, io).await,
         }
     }
+    let path = format!("https://member/log_rows?from={from}&to={to}");
+    let (mut asked, mut unjoined) = (0, 0);
+    let mut tried: Vec<String> = Vec::new();
+    'pass: loop {
+        let (voters, learners, leader) = KNOWN.with(|k| {
+            let k = k.borrow();
+            let e = k.get(&chain).cloned().unwrap_or_default();
+            let as_t = |v: Vec<(SiteId, String)>| {
+                v.into_iter().map(|(site, do_name)| Target { site, do_name }).collect::<Vec<Target>>()
+            };
+            (as_t(e.voters), as_t(e.learners), e.leader)
+        });
+        let voters = if voters.is_empty() { bootstrap.clone() } else { voters };
+        let leader = leader.and_then(|l| voters.iter().find(|t| t.site == l).cloned());
+        let mut order = sources_of(&learners, &voters, leader.as_ref());
+        if let Some(i) = first.as_ref().and_then(|f| order.iter().position(|t| t == f)) {
+            let f = order.remove(i);
+            order.insert(0, f);
+        }
+        order.retain(|t| !tried.contains(&t.do_name));
+        for t in order {
+            tried.push(t.do_name.clone());
+            asked += 1;
+            match (io.rows)(&t, &path).await {
+                Some(Ok(bytes))
+                    if page_commit(&bytes).is_some_and(|c| c < shown)
+                        && !KNOWN.with(|k| k.borrow().get(&chain).is_some_and(|e| e.asked_all)) =>
+                {
+                    ask_all(chain, &bootstrap, &asked_status, io).await;
+                    first = None;
+                    continue 'pass;
+                }
+                Some(Ok(bytes)) => return LogRows::Page(t, bytes),
+                Some(Err(true)) => unjoined += 1,
+                _ => {}
+            }
+        }
+        break;
+    }
     if asked > 0 && unjoined == asked { LogRows::Unjoined } else { LogRows::Missed }
+}
+
+/// `log_rows`'s fallback: the `/status` of every bootstrap member not already asked, keeping the highest config and
+/// the leader any names, and marking the chain asked in this isolate.
+async fn ask_all<S, R>(chain: ChainId, bootstrap: &[Target], asked: &[String], io: &LogIo<'_, S, R>)
+where
+    S: AsyncFn(&Target) -> Option<Value>,
+{
+    let asks = bootstrap.iter().filter(|t| !asked.contains(&t.do_name)).map(|t| (io.status)(t));
+    for st in futures_util::future::join_all(asks).await.into_iter().flatten() {
+        if let Some(config) = st.get("config").filter(|c| !c.is_null()) {
+            learn(chain, &json!({ "config": config }));
+        }
+        if status_teaches(&st) {
+            learn_leader_from_follower(chain, &json!({ "meta": st["meta"] }));
+        }
+    }
+    KNOWN.with(|k| k.borrow_mut().entry(chain).or_default().asked_all = true);
 }
 
 /// The members an export source read goes to, in order: learners, then voters, never `leader`; a `Solo` group's one
@@ -4353,6 +4480,142 @@ mod tests {
             let (_, waits, _) = shed_run(until, vec![250; 100], 0, r);
             assert!(waits.len() < 4, "an instant shed asked {} times", waits.len() + 1);
         }
+    }
+
+    /// F171 (graft-m3f): the feed's sweep woke every bootstrap member of every idle chain, three `/status` calls and
+    /// three wakes a chain, about 3,220 Member objects a site per sweep. Now an isolate with no voters for a chain asks
+    /// one member's `/status` (the leader it holds, else the first bootstrap member) and reads that member's page
+    /// first: N idle chains cost N `/status` calls and N members woken, and a second sweep in the same isolate asks no
+    /// `/status`. A chain led by its first member wakes two (the leader's `/status`, a follower's page). A replaced
+    /// first member (`meta.removed`, its config naming site 0's generation-2 voter) falls back to every bootstrap
+    /// member's `/status`, and the page comes from the voter that replaced it. A member behind its group's newest
+    /// config that does not know it was removed answers a page below the commit the caller has seen: that is a miss
+    /// too, and the page comes from the current member. A group with a learner (a hot group gone idle) reads the
+    /// member it asked before its learner, so it wakes one, not two.
+    #[test]
+    fn a_sweep_of_idle_chains_wakes_one_member_each() {
+        use futures_util::FutureExt;
+        use std::collections::BTreeSet;
+        let m = |chain: ChainId, s: u8, g: u32| {
+            graftyard_types::Member::new(chain, SiteId(s), graftyard_types::MemberKind::Full, s, g)
+        };
+        let cfg = |chain: ChainId, index: u64, gens: [u32; 3], learner: bool| {
+            let learners: Vec<graftyard_types::Member> = if learner {
+                vec![graftyard_types::Member::new(chain, SiteId(1), graftyard_types::MemberKind::Learner, 0, 1)]
+            } else {
+                Vec::new()
+            };
+            json!({ "index": index, "config": { "normal": {
+                "voters": [m(chain, 0, gens[0]), m(chain, 1, gens[1]), m(chain, 2, gens[2])],
+                "learners": learners, "home": 0, "generation": gens.iter().max() } } })
+        };
+        let page = |commit: u64| {
+            let mut out = Vec::new();
+            let head = serde_json::to_vec(&json!({ "first": 1, "commit": commit })).unwrap();
+            out.extend_from_slice(&(head.len() as u32).to_be_bytes());
+            out.extend_from_slice(&head);
+            out
+        };
+        // `shape`: how a chain's members answer. 0 idle and leaderless; 1 led by its first member; 2 its first member
+        // replaced and saying so; 3 its first member replaced and behind, not knowing it; 4 idle with a learner; 5 its
+        // first member not answering.
+        let rows_asked = RefCell::new(Vec::<String>::new());
+        let run = |chains: &[(i64, u8)], status_calls: &RefCell<Vec<String>>, woken: &RefCell<BTreeSet<String>>| {
+            rows_asked.borrow_mut().clear();
+            let pages = RefCell::new(Vec::<(String, u64)>::new());
+            for &(id, shape) in chains {
+                let chain = ChainId::Repo(graftyard_types::RepoId(graftyard_types::DbId(id)));
+                let shape_of = |_: &Target| shape;
+                let io = LogIo {
+                    status: &async |t: &Target| {
+                        status_calls.borrow_mut().push(t.do_name.clone());
+                        woken.borrow_mut().insert(t.do_name.clone());
+                        let first = t.site == SiteId(0) && t.do_name.contains("#1#");
+                        if shape_of(t) == 5 && first {
+                            return None;
+                        }
+                        Some(match shape_of(t) {
+                            1 => json!({ "joined": true, "config": cfg(chain, 1, [1, 1, 1], false),
+                                "meta": { "term": 2, "leader": 0 } }),
+                            2 if first => json!({ "joined": true, "config": cfg(chain, 4, [2, 1, 1], false),
+                                "meta": { "term": 3, "leader": null, "removed": true } }),
+                            3 if first => json!({ "joined": true, "config": cfg(chain, 1, [1, 1, 1], false),
+                                "meta": { "term": 2, "leader": null } }),
+                            2 | 3 => json!({ "joined": true, "config": cfg(chain, 4, [2, 1, 1], false),
+                                "meta": { "term": 3, "leader": null } }),
+                            s => json!({ "joined": true, "config": cfg(chain, 1, [1, 1, 1], s == 4),
+                                "meta": { "term": 2, "leader": null } }),
+                        })
+                    },
+                    rows: &async |t: &Target, _: &str| {
+                        rows_asked.borrow_mut().push(t.do_name.clone());
+                        woken.borrow_mut().insert(t.do_name.clone());
+                        let first = t.site == SiteId(0) && t.do_name.contains("#1#");
+                        if shape_of(t) == 5 && first {
+                            return None;
+                        }
+                        Some(match shape_of(t) {
+                            1 if t.site == SiteId(0) => Err(false),
+                            3 if first => Ok(page(4)),
+                            _ => Ok(page(9)),
+                        })
+                    },
+                };
+                let got = log_rows_io(chain, &rec(1, None), 10, 9, 9, &io).now_or_never().expect("no real wait");
+                let LogRows::Page(t, bytes) = got else { panic!("{chain}: {got:?}") };
+                pages.borrow_mut().push((t.do_name, page_commit(&bytes).unwrap()));
+            }
+            pages.into_inner()
+        };
+        let n = 40;
+        let idle: Vec<(i64, u8)> = (0..n).map(|i| (171_000 + i, 0)).collect();
+        let (calls, woken) = (RefCell::new(Vec::new()), RefCell::new(BTreeSet::new()));
+        let pages = run(&idle, &calls, &woken);
+        assert_eq!(calls.borrow().len(), n as usize, "one /status a chain");
+        assert_eq!(woken.borrow().len(), n as usize, "one member woken a chain: {:?}", woken.borrow().iter().take(4));
+        assert!(
+            pages.iter().all(|(d, c)| d.ends_with("#1#f0") && *c == 9),
+            "the asked member served: {:?}",
+            &pages[..2]
+        );
+        // The second sweep in the same isolate: the voters are held, so no /status at all.
+        let (calls, woken) = (RefCell::new(Vec::new()), RefCell::new(BTreeSet::new()));
+        run(&idle, &calls, &woken);
+        assert_eq!((calls.borrow().len(), woken.borrow().len()), (0, n as usize));
+
+        // Led by its first member: that member's /status teaches the leader, and a follower serves the page.
+        let (calls, woken) = (RefCell::new(Vec::new()), RefCell::new(BTreeSet::new()));
+        let pages = run(&[(171_100, 1)], &calls, &woken);
+        assert_eq!(*calls.borrow(), ["repo:171100#1#f0"]);
+        assert_eq!(woken.borrow().len(), 2, "{:?}", woken.borrow());
+        assert_eq!(rows_asked.borrow().len(), 1, "the leader is never asked for the page: {:?}", rows_asked.borrow());
+        assert_ne!(pages[0].0, "repo:171100#1#f0", "never the leader's page");
+
+        // Idle with a learner: the member asked is awake, so it serves before the learner.
+        let (calls, woken) = (RefCell::new(Vec::new()), RefCell::new(BTreeSet::new()));
+        let pages = run(&[(171_400, 4)], &calls, &woken);
+        assert_eq!((calls.borrow().len(), woken.borrow().len()), (1, 1), "{:?}", woken.borrow());
+        assert_eq!(pages[0].0, "repo:171400#1#f0");
+
+        // The first member does not answer: every bootstrap member's /status, and another member's page.
+        let (calls, woken) = (RefCell::new(Vec::new()), RefCell::new(BTreeSet::new()));
+        let pages = run(&[(171_500, 5)], &calls, &woken);
+        assert_eq!(calls.borrow().len(), 3, "{:?}", calls.borrow());
+        assert_eq!(pages[0].1, 9);
+
+        // A first member replaced and saying so: every bootstrap member's /status, the page from the replacement.
+        let (calls, woken) = (RefCell::new(Vec::new()), RefCell::new(BTreeSet::new()));
+        let pages = run(&[(171_200, 2)], &calls, &woken);
+        assert_eq!(calls.borrow().len(), 3, "{:?}", calls.borrow());
+        assert_eq!(pages, [("repo:171200#2#f0".to_owned(), 9)]);
+
+        // A first member replaced and behind, not knowing it: its page stops below what the caller has seen, so the
+        // rest are asked and the page comes from the current member.
+        let (calls, woken) = (RefCell::new(Vec::new()), RefCell::new(BTreeSet::new()));
+        let pages = run(&[(171_300, 3)], &calls, &woken);
+        assert_eq!(calls.borrow().len(), 3, "{:?}", calls.borrow());
+        assert_eq!(pages[0].1, 9, "not the behind member's page: {pages:?}");
+        assert_ne!(pages[0].0, "repo:171300#1#f0");
     }
 
     /// A config's learners are learned with its voters, and an older config never replaces a newer one's.
