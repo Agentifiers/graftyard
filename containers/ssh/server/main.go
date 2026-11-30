@@ -607,6 +607,7 @@ func (s *server) receivePack(fp, path string, ch ssh.Channel) uint32 {
 	if _, err := ch.Write(stripPreamble(adv)); err != nil {
 		return 128
 	}
+	advertised := time.Now()
 	in := bufio.NewReaderSize(ch, 64<<10)
 	var head bytes.Buffer
 	pack, options, commands := false, false, 0
@@ -614,6 +615,9 @@ func (s *server) receivePack(fp, path string, ch ssh.Channel) uint32 {
 		at := head.Len()
 		n, err := readPkt(in, &head)
 		if err == io.EOF && head.Len() == 0 {
+			// As upload-pack's: a clean end for git, so 0, and also what a stalled transport looks like (B0-24a's #11072:
+			// 11 s, then the connection dropped), so it is logged to count.
+			log.Printf("receive-pack: EOF before commands after %s", time.Since(advertised).Round(time.Millisecond))
 			return 0
 		}
 		if err != nil {

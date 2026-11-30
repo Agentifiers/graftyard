@@ -319,9 +319,9 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
-// An upload-pack that ends at EOF before any request still exits 0, as git's own does, and logs one line with the time
-// since the advertisement, so a stalled transport (B0-24a's #7266) is countable; a clone that sent its requests logs
-// no such line.
+// An upload-pack that ends at EOF before any request, or a receive-pack before any command, still exits 0, as git's own
+// do, and logs one line with the time since the advertisement, so a stalled transport (B0-24a's #7266, #11072) is
+// countable; a clone or push that sent its requests logs no such line.
 func TestUploadPackEOFBeforeARequestIsLogged(t *testing.T) {
 	b := newBed(t)
 	var logs bytes.Buffer
@@ -360,6 +360,39 @@ func TestUploadPackEOFBeforeARequestIsLogged(t *testing.T) {
 	got := waitFor("EOF before a request")
 	if n := strings.Count(got, "upload-pack: EOF before a request after "); n != 1 {
 		t.Fatalf("want one EOF line, got %d:\n%s", n, got)
+	}
+
+	// receive-pack: a push that sends its commands logs no such line; a client that closes after the advertisement
+	// exits 0 and logs one.
+	logs.Reset()
+	work := filepath.Join(b.dir, "eof-clone")
+	os.WriteFile(filepath.Join(work, "eof.txt"), []byte("eof\n"), 0o644)
+	if out, err := b.git(work, "add", "eof.txt"); err != nil {
+		t.Fatalf("add: %v\n%s", err, out)
+	}
+	if out, err := b.git(work, "commit", "-qm", "eof"); err != nil {
+		t.Fatalf("commit: %v\n%s", err, out)
+	}
+	if out, err := b.git(work, "push", "-q", "origin", "main"); err != nil {
+		t.Fatalf("push: %v\n%s", err, out)
+	}
+	if got := waitFor("connection closed after"); strings.Contains(got, "EOF before commands") || !strings.Contains(got, "git-receive-pack /acme/app.git") {
+		t.Fatalf("a push that sent its commands logged otherwise:\n%s", got)
+	}
+	logs.Reset()
+	args = append(strings.Fields(b.sshCmd)[1:], "git@127.0.0.1", "git-receive-pack 'acme/app.git'")
+	c = exec.Command("ssh", args...)
+	c.Stdin = strings.NewReader("")
+	out, err = c.Output()
+	if err != nil {
+		t.Fatalf("a receive-pack ended at EOF before commands did not exit 0: %v", err)
+	}
+	if !strings.Contains(string(out), "refs/heads/main") {
+		t.Fatalf("no advertisement before the EOF: %q", out)
+	}
+	got = waitFor("EOF before commands")
+	if n := strings.Count(got, "receive-pack: EOF before commands after "); n != 1 {
+		t.Fatalf("want one receive-pack EOF line, got %d:\n%s", n, got)
 	}
 }
 
