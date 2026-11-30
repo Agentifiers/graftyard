@@ -4,7 +4,8 @@
 //! - `connect`, the script's `connect()` handler, is the origin of the install's Spectrum TCP app on port 22
 //!   (`traffic_type: "worker"`). It opens each site's `SshFront` object (`ssh#<site>`, binding `SSHFRONT_<n>`) in turn
 //!   until one answers with `graft-sshd`'s banner, and only then pipes the client's bytes, so a front that is down is
-//!   passed over before the client has sent it anything.
+//!   passed over before the client has sent it anything. It waits at most `FRONT_WAIT` on one front and `FRONTS_WAIT`
+//!   on the search, inside a client's 30 s `ConnectTimeout` (F170).
 //! - Calls from a site's `SshOutbound` arrive over that site's `EDGE` binding with `props` `{"ssh": true}`
 //!   (`from_front`). Their caller is the key in `x-graftyard-ssh-key`, which `graft-sshd` verified; they reach only
 //!   `GET /_graftyard/ssh/key` and git's smart-HTTP routes. A public request has no props, so the header means nothing
@@ -196,24 +197,91 @@ async fn wait(p: JsValue) -> Result<JsValue> {
     Ok(JsFuture::from(js_sys::Promise::from(p)).await?)
 }
 
-/// Site `site`'s front, opened, with the first bytes it sent (`graft-sshd`'s banner), or `None` when it closed first.
-async fn open_front(env: &Env, site: &graftyard_types::Site) -> Result<Option<(JsValue, Uint8Array)>> {
+/// Site `site`'s front, dialed: the socket its banner comes on.
+fn dial(env: &Env, site: &graftyard_types::Site) -> Result<JsValue> {
     let ns = env.durable_object(&format!("SSHFRONT_{}", site.id.0))?;
     let stub: JsValue =
         ns.get_by_name_with_location_hint(&format!("ssh#{}", site.id.0), site.region.hint())?.into_rpc();
     let opts = Object::new();
     Reflect::set(&opts, &"allowHalfOpen".into(), &true.into())?;
-    let sock = call(&stub, "connect", &["ssh:22".into(), opts.into()])?;
+    call(&stub, "connect", &["ssh:22".into(), opts.into()])
+}
+
+/// The first bytes `sock` sent (`graft-sshd`'s banner), or `None` when it closed first.
+async fn banner(sock: JsValue) -> Result<Option<Uint8Array>> {
     wait(Reflect::get(&sock, &"opened".into())?).await?;
     let reader = call(&Reflect::get(&sock, &"readable".into())?, "getReader", &[])?;
     let first = wait(call(&reader, "read", &[])?).await?;
     call(&reader, "releaseLock", &[])?;
     let value = Reflect::get(&first, &"value".into())?;
     if Reflect::get(&first, &"done".into())?.is_truthy() || value.is_undefined() {
-        let _ = call(&sock, "close", &[]);
         return Ok(None);
     }
-    Ok(Some((sock, value.unchecked_into())))
+    Ok(Some(value.unchecked_into()))
+}
+
+/// How long `connect()` waits on one front for its banner before it takes the next in `order` (F170). B0-24a's push
+/// #4736 waited on site c's warm front until OpenSSH's 30 s `ConnectTimeout` while sites a and b were serving; the
+/// row's 5,123 sessions that worked took at most 8.0 s end to end, p99 5.3 s, and a cold start is 2 to 6 s [measured,
+/// `tests/m6/results/m6-wp2.md`], so 10 s cuts no front that would have served.
+pub const FRONT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The whole search's bound, under the 30 s `ConnectTimeout` B0-24a's clients ran with: two fronts get their full
+/// `FRONT_WAIT`, a third what is left, and the client is closed before it times out on its own.
+pub const FRONTS_WAIT: std::time::Duration = std::time::Duration::from_secs(27);
+
+/// How one front's try ended without a banner.
+#[derive(Debug, PartialEq)]
+pub enum FrontMiss<E> {
+    /// It closed before any byte: a cold or draining front (`workers/site/ssh.mjs`, `open`).
+    Closed,
+    Failed(E),
+    /// No banner in `FRONT_WAIT`.
+    Late,
+    /// No banner when `FRONTS_WAIT` ran out, which ends the search.
+    OutOfTime,
+}
+
+/// Tries fronts `0..n` in turn: `open(i)` dials front `i` and returns its handle and its banner read, which races
+/// `FRONT_WAIT` and the search's `FRONTS_WAIT` on `sleep`'s clock. The first banner wins, with its front's handle;
+/// every front that missed is told to `missed` and closed with `close`, so a late front's socket is not left open. A
+/// late front's own start is not stopped: the object keeps a cold start it began (`workers/site/ssh.mjs`, `up`).
+async fn first_front<H, T, E, Fut, D>(
+    n: usize,
+    mut open: impl FnMut(usize) -> std::result::Result<(H, Fut), E>,
+    mut close: impl FnMut(H),
+    mut missed: impl FnMut(usize, FrontMiss<E>),
+    sleep: impl Fn(std::time::Duration) -> D,
+) -> Option<(usize, H, T)>
+where
+    Fut: std::future::Future<Output = std::result::Result<Option<T>, E>>,
+    D: std::future::Future<Output = ()>,
+{
+    use futures_util::future::{Either, select};
+    let mut all = std::pin::pin!(sleep(FRONTS_WAIT));
+    for i in 0..n {
+        let (h, read) = match open(i) {
+            Ok(x) => x,
+            Err(e) => {
+                missed(i, FrontMiss::Failed(e));
+                continue;
+            }
+        };
+        let one = std::pin::pin!(sleep(FRONT_WAIT));
+        let miss = match select(std::pin::pin!(read), select(one, all.as_mut())).await {
+            Either::Left((Ok(Some(t)), _)) => return Some((i, h, t)),
+            Either::Left((Ok(None), _)) => FrontMiss::Closed,
+            Either::Left((Err(e), _)) => FrontMiss::Failed(e),
+            Either::Right((Either::Left(_), _)) => FrontMiss::Late,
+            Either::Right((Either::Right(_), _)) => FrontMiss::OutOfTime,
+        };
+        close(h);
+        let out = matches!(miss, FrontMiss::OutOfTime);
+        missed(i, miss);
+        if out {
+            return None;
+        }
+    }
+    None
 }
 
 /// The order the sites' fronts are tried in: the active sites, from one picked by the time so sessions spread over
@@ -233,18 +301,29 @@ async fn connect(socket: worker_sys::Socket, env: Env, _ctx: Context) -> Result<
         return Ok(());
     }
     let sites: graftyard_types::SiteTable = serde_json::from_str(&env.var("GRAFTYARD_SITES")?.to_string())?;
-    let mut front = None;
-    for site in order(&sites.0, js_sys::Date::now() as u64) {
-        match open_front(&env, site).await {
-            Ok(Some(f)) => {
-                front = Some(f);
-                break;
+    let order = order(&sites.0, js_sys::Date::now() as u64);
+    let front = first_front(
+        order.len(),
+        |i| dial(&env, order[i]).map(|sock| (sock.clone(), banner(sock))),
+        |sock| {
+            let _ = call(&sock, "close", &[]);
+        },
+        |i, miss| match miss {
+            FrontMiss::Closed => console_error!("ssh: site {}'s front closed before its banner", order[i].id.0),
+            FrontMiss::Failed(e) => console_error!("ssh: site {}'s front: {e}", order[i].id.0),
+            FrontMiss::Late => {
+                console_error!("ssh: site {}'s front gave no banner in {} s", order[i].id.0, FRONT_WAIT.as_secs())
             }
-            Ok(None) => console_error!("ssh: site {}'s front closed before its banner", site.id.0),
-            Err(e) => console_error!("ssh: site {}'s front: {e}", site.id.0),
-        }
-    }
-    let Some((front, banner)) = front else {
+            FrontMiss::OutOfTime => console_error!(
+                "ssh: site {}'s front gave no banner before the {} s bound",
+                order[i].id.0,
+                FRONTS_WAIT.as_secs()
+            ),
+        },
+        worker::Delay::from,
+    )
+    .await;
+    let Some((_, front, banner)) = front else {
         console_error!("ssh: no site's front answered");
         let _ = call(&client, "close", &[]);
         return Ok(());
@@ -266,7 +345,7 @@ async fn connect(socket: worker_sys::Socket, env: Env, _ctx: Context) -> Result<
 mod tests {
     use graftyard_types::{Region, Site, SiteId, SiteLink};
 
-    use super::{front_path, order};
+    use super::{FrontMiss, first_front, front_path, order};
 
     fn site(id: u8, spare: bool) -> Site {
         Site {
@@ -291,6 +370,105 @@ mod tests {
         assert_eq!(ids(1), [3, 4, 1]);
         assert_eq!(ids(5), [4, 1, 3]);
         assert!(order(&[], 7).is_empty());
+    }
+
+    /// Runs `first_front` on a clock over fronts that each send their banner `Some(ms)` after they are dialed, close
+    /// with no byte at `Err(ms)`, or never answer (`None`). Returns the front served and the ms then (or `None` and
+    /// the ms the search gave up), each miss, and the fronts closed.
+    type Search = (Option<usize>, u64, Vec<(usize, FrontMiss<()>)>, Vec<usize>);
+    fn search(fronts: &[Option<Result<u64, u64>>]) -> Search {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        use futures_util::FutureExt;
+
+        // Ready once the clock reaches its time; wakes itself while pending.
+        struct At(Rc<Cell<u64>>, u64);
+        impl std::future::Future for At {
+            type Output = ();
+            fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+                if self.0.get() >= self.1 {
+                    return std::task::Poll::Ready(());
+                }
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        }
+        let clock = Rc::new(Cell::new(0u64));
+        let (missed, closed) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        // Each front's answer time is fixed when it is dialed.
+        let open = |i: usize| {
+            let step = fronts[i].map(|r| match r {
+                Ok(ms) => (At(clock.clone(), clock.get() + ms), true),
+                Err(ms) => (At(clock.clone(), clock.get() + ms), false),
+            });
+            Ok::<_, ()>((i, async move {
+                let Some((at, bannered)) = step else { return std::future::pending().await };
+                at.await;
+                Ok(bannered.then_some("SSH-2.0-graftyard_2"))
+            }))
+        };
+        let sleep = |d: Duration| At(clock.clone(), clock.get() + d.as_millis() as u64);
+        let mut f = Box::pin(first_front(
+            fronts.len(),
+            open,
+            |i| closed.borrow_mut().push(i),
+            |i, m| missed.borrow_mut().push((i, m)),
+            sleep,
+        ));
+        for _ in 0..60_000 {
+            if let Some(r) = f.as_mut().now_or_never() {
+                drop(f);
+                return (
+                    r.map(|(i, h, _)| {
+                        assert_eq!(i, h);
+                        i
+                    }),
+                    clock.get(),
+                    missed.into_inner(),
+                    closed.into_inner(),
+                );
+            }
+            clock.set(clock.get() + 1);
+        }
+        panic!("the search never ended");
+    }
+
+    /// F170: B0-24a's push #4736 waited 30 s on one front that never sent its banner while the others served. A
+    /// front that never answers now costs at most 10 s before the next in `order`, and the whole search ends inside
+    /// a 30 s `ConnectTimeout`.
+    #[test]
+    fn a_front_that_never_answers_costs_ten_seconds_and_the_session_takes_the_next() {
+        use FrontMiss::*;
+        // #4736's shape: the first front silent, the second answering in 3 s.
+        assert_eq!(search(&[None, Some(Ok(3_000)), Some(Ok(100))]), (Some(1), 13_000, vec![(0, Late)], vec![0]));
+        // A front that closes with no byte is passed at once, as before.
+        assert_eq!(search(&[Some(Err(40)), Some(Ok(2_000))]), (Some(1), 2_040, vec![(0, Closed)], vec![0]));
+        // Every front silent: two get 10 s each, the third the 7 s left, and the client is let go at 27 s.
+        assert_eq!(
+            search(&[None, None, None]),
+            (None, 27_000, vec![(0, Late), (1, Late), (2, OutOfTime)], vec![0, 1, 2])
+        );
+        // The bound ends the search even with a front left untried.
+        assert_eq!(
+            search(&[None, None, None, Some(Ok(100))]),
+            (None, 27_000, vec![(0, Late), (1, Late), (2, OutOfTime)], vec![0, 1, 2])
+        );
+        // Silent, then closed, then a banner at 6.5 s: inside the bound, served.
+        assert_eq!(
+            search(&[None, Some(Err(500)), Some(Ok(6_500))]),
+            (Some(2), 17_000, vec![(0, Late), (1, Closed)], vec![0, 1])
+        );
+    }
+
+    /// The race cuts no slow but healthy front: one whose banner comes at 9 s, as a slow cold start's might, serves,
+    /// and so does the third front at the end of the bound.
+    #[test]
+    fn a_front_that_answers_at_nine_seconds_still_serves() {
+        use FrontMiss::*;
+        assert_eq!(search(&[Some(Ok(9_000)), Some(Ok(100))]), (Some(0), 9_000, vec![], vec![]));
+        assert_eq!(search(&[None, None, Some(Ok(6_900))]), (Some(2), 26_900, vec![(0, Late), (1, Late)], vec![0, 1]));
     }
 
     /// A front's call reaches the key lookup and git's three routes, and nothing else the edge serves.
