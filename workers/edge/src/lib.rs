@@ -1800,14 +1800,52 @@ async fn system_read(
     chain: ChainId,
     q: serde_json::Value,
 ) -> std::result::Result<serde_json::Value, String> {
+    Ok(system_read_basis(c, chain, q).await?.0)
+}
+
+/// What a system read's answer rests on (F169): its group's leader (`Fresh`), one member's own state under a
+/// customer-signed `StaleMode` (`Stale`: the answer carries `stale`), or no group found (`NoGroup`: read as empty).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadBasis {
+    Fresh,
+    Stale,
+    NoGroup,
+}
+
+/// What a member's `/read` answer rests on: one under `StaleMode` carries `stale` beside its value (`read_stale`).
+fn read_basis(v: &serde_json::Value) -> ReadBasis {
+    if v.get("stale").is_some() { ReadBasis::Stale } else { ReadBasis::Fresh }
+}
+
+/// `system_read`, with what its answer rests on.
+async fn system_read_basis(
+    c: &Ctx<'_>,
+    chain: ChainId,
+    q: serde_json::Value,
+) -> std::result::Result<(serde_json::Value, ReadBasis), String> {
     let body = json!({ "q": q }).to_string();
     loop {
         let record = c.system_record(chain).await?;
         match graftyard_lookup::call_opt(&c.bindings(), chain, &record, "/read", body.as_bytes()).await {
-            Ok(Some((v, _, _))) => return Ok(v["value"].clone()),
+            Ok(Some((v, _, _))) => return Ok((v["value"].clone(), read_basis(&v))),
             _ if c.rebind().await => continue,
-            r => return r.map(|_| serde_json::Value::Null),
+            r => return r.map(|_| (serde_json::Value::Null, ReadBasis::NoGroup)),
         }
+    }
+}
+
+/// The end of `repo_by_id`'s error when a fresh read proved the repository has no `RepoOwner` row: the export answers
+/// that chain 404, and a lifeboat marks it gone.
+pub(crate) const NO_REPO_OWNER: &str = "has no RepoOwner row";
+
+/// The owner a `RepoOwner` read names. No row is `NO_REPO_OWNER` only when the group's leader answered: a member read
+/// under `StaleMode` can be behind the row, and no group found proves nothing, so either is a retryable error (F169).
+/// A row once committed is never removed, so a row any answer names is the owner.
+fn repo_owner_of(id: RepoId, v: &serde_json::Value, basis: ReadBasis) -> std::result::Result<AccountId, String> {
+    match serde_json::from_value::<Option<AccountId>>(v["repoOwner"].clone()).map_err(|e| e.to_string())? {
+        Some(owner) => Ok(owner),
+        None if basis == ReadBasis::Fresh => Err(format!("{id:?} {NO_REPO_OWNER}")),
+        None => Err(format!("{id:?}: RepoOwner not proven absent ({basis:?} read); retry")),
     }
 }
 
@@ -3828,10 +3866,8 @@ async fn info_refs(c: &Ctx<'_>, req: &Request, repo: &Repo, service: Service, si
 pub(crate) async fn repo_by_id(c: &Ctx<'_>, id: RepoId) -> std::result::Result<Repo, String> {
     // `repoNetwork`: a fork's network from its `RepoOwner` row (Names 0x10.4); a member before it answers no key.
     let q = json!({ "repoOwner": id.0.0, "repoNetwork": id.0.0 });
-    let v = system_read(c, ChainId::Names(name_shard(&NameKey::Repo(id))), q).await?;
-    let owner: AccountId = serde_json::from_value::<Option<AccountId>>(v["repoOwner"].clone())
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("{id:?} has no RepoOwner row"))?;
+    let (v, basis) = system_read_basis(c, ChainId::Names(name_shard(&NameKey::Repo(id))), q).await?;
+    let owner = repo_owner_of(id, &v, basis)?;
     let record = placement(c, owner).await?.ok_or_else(|| format!("{owner:?} has no placement record"))?;
     let repo = Repo::new(id, owner, record);
     if let Ok(Some(n)) = serde_json::from_value::<Option<NetworkId>>(v["repoNetwork"].clone()) {
@@ -5219,11 +5255,33 @@ mod tests {
     use graftyard_types::{AccountId, DbId, NetworkId, PlacementName, PlacementRecord, RepoId, SiteId, Timestamp};
 
     use super::{
-        CommitFail, Cut, Repo, ShardRefusal, beside_rows, bound_at_send, capped, chained, client_push_id,
-        commit_result, fivexx_line, gate_ng, git_class, gunzip, lean_asked, ls_refs_at_edge, reopened, route_kind,
-        shard_fail_line, shard_refusal, shard_url, streamed_site, validate_failed, validate_sites, validate_timing,
-        validate_url, warm_first,
+        CommitFail, Cut, NO_REPO_OWNER, ReadBasis, Repo, ShardRefusal, beside_rows, bound_at_send, capped, chained,
+        client_push_id, commit_result, fivexx_line, gate_ng, git_class, gunzip, lean_asked, ls_refs_at_edge,
+        read_basis, reopened, repo_owner_of, route_kind, shard_fail_line, shard_refusal, shard_url, streamed_site,
+        validate_failed, validate_sites, validate_timing, validate_url, warm_first,
     };
+
+    /// F169: only a fresh leader read that finds no `RepoOwner` row is the absence the export answers 404, which a
+    /// lifeboat takes as gone. The same empty answer from a member under `StaleMode`, or from no group found, is a
+    /// retryable error the export answers 503. A row any answer names is the owner.
+    #[test]
+    fn only_a_fresh_read_proves_a_repository_has_no_owner() {
+        let id = RepoId(DbId(131072));
+        let none = serde_json::json!({ "repoOwner": null });
+        let named = serde_json::json!({ "repoOwner": 7 });
+        assert!(repo_owner_of(id, &none, ReadBasis::Fresh).unwrap_err().ends_with(NO_REPO_OWNER));
+        for basis in [ReadBasis::Stale, ReadBasis::NoGroup] {
+            let e = repo_owner_of(id, &none, basis).unwrap_err();
+            assert!(!e.ends_with(NO_REPO_OWNER), "{basis:?}: {e}");
+            assert!(e.ends_with("retry"), "{basis:?}: {e}");
+            assert_eq!(repo_owner_of(id, &named, basis), Ok(AccountId(DbId(7))));
+        }
+        assert_eq!(repo_owner_of(id, &named, ReadBasis::Fresh), Ok(AccountId(DbId(7))));
+        // A member's answers as `/read` sends them: a leader's, and one under `StaleMode` (`read_stale`).
+        let leader = serde_json::json!({ "value": { "repoOwner": null }, "index": 40 });
+        let stale = serde_json::json!({ "value": { "repoOwner": null }, "index": 31, "stale": { "until": 9 } });
+        assert_eq!((read_basis(&leader), read_basis(&stale)), (ReadBasis::Fresh, ReadBasis::Stale));
+    }
 
     /// A commit that gave no outcome in time is a `CommitFail::NoOutcome` the push answers 503 with `Retry-After`,
     /// not an edge error, which the runtime answers 500 (B0-33 m59r33: four receive-pack 500s, each `no outcome: …:

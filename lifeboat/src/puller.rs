@@ -16,9 +16,12 @@
 //! - **Halts.** A chain the importer halted on (a refused row, or one that does not chain) is moved by no source again,
 //!   and `halted` names it for the alarm. Nothing is ever skipped: a cursor moves only by what the importer applied.
 //! - **Gone.** A chain the edge answers 404 has no group: a repository purged or retired for good, every member
-//!   retired (`decisions/DECISIONS.md`, "`export-retired`"). The copy keeps what it holds, no source moves it again,
+//!   retired (`decisions/DECISIONS.md`, "`export-retired`"). The copy keeps what it holds, the feed moves it no more,
 //!   and it holds no pass back from current. Before, the edge answered such a chain 503 "retry", and a stale feed
 //!   asked for it on every pass for good.
+//! - **Recheck.** A gone chain is asked once more every `GONE_RECHECK_MS`, and on each `LifeboatDecoder` the puller
+//!   commits (`recheck_gone`), through the turn's probe budget. One that answers rows again is not gone: it comes
+//!   back, behind until a page ends short of the limit (F169: a 404 the edge gave in error loses nothing for good).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +34,12 @@ use serde::{Deserialize, Serialize};
 pub const FEED_STALE_MS: u64 = 60_000;
 /// One tail pull's page, as the entries endpoint bounds it.
 pub const TAIL_PAGE: u64 = graftyard_git::export::ENTRIES_PAGE;
+/// How long a gone chain waits before it is asked again (F169): the decoder's daily cadence (`pass::DECODER_EVERY_MS`),
+/// so a chain that is gone for good costs one probe a day.
+pub const GONE_RECHECK_MS: u64 = 23 * 3_600_000;
+/// The `behind` mark of a chain that came back from gone: the feed reached no index for it, so it is pulled until a
+/// page ends short of the limit (`caught_up`).
+pub const REVIVED: Index = Index(u64::MAX);
 
 /// What the puller keeps in its state file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +55,9 @@ pub struct Puller {
     pub halted: BTreeSet<ChainId>,
     #[serde(default)]
     pub gone: BTreeSet<ChainId>,
+    /// When each gone chain was last asked; a gone chain with none is due (`GONE_RECHECK_MS`).
+    #[serde(default)]
+    pub gone_asked: BTreeMap<ChainId, u64>,
     /// The last chain whose edge pull ended: the next pass starts after it.
     #[serde(default)]
     pub turn: Option<ChainId>,
@@ -138,21 +150,53 @@ impl Puller {
         self.behind.remove(&chain);
     }
 
-    /// The edge answered 404 for `chain`: it has no group, and nothing moves it again.
-    pub fn gone(&mut self, chain: ChainId) {
+    /// The edge answered 404 for `chain` at `now`: it has no group. The feed moves it no more, and the edge asks it
+    /// again only once its recheck is due.
+    pub fn gone(&mut self, chain: ChainId, now: u64) {
         self.gone.insert(chain);
+        self.gone_asked.insert(chain, now);
         self.behind.remove(&chain);
     }
 
+    /// Every gone chain is due for its recheck on the next pass: a `LifeboatDecoder` committed.
+    pub fn recheck_gone(&mut self) {
+        self.gone_asked.clear();
+    }
+
+    /// A gone chain answered rows: it is not gone, and it is pulled until a page ends short (`caught_up`).
+    pub fn revive(&mut self, chain: ChainId) {
+        if self.gone.remove(&chain) {
+            self.gone_asked.remove(&chain);
+            self.behind.insert(chain, REVIVED);
+        }
+    }
+
+    /// A page for `chain` ended short of the limit: a chain that came back from gone is caught up.
+    pub fn caught_up(&mut self, chain: ChainId) {
+        if self.behind.get(&chain) == Some(&REVIVED) {
+            self.behind.remove(&chain);
+        }
+    }
+
+    fn recheck_due(&self, c: ChainId, now: u64) -> bool {
+        now.saturating_sub(self.gone_asked.get(&c).copied().unwrap_or(0)) >= GONE_RECHECK_MS
+    }
+
     /// This pass's tail pulls at `now`: every known chain while the feed is stale, and otherwise only the chains
-    /// behind it, from the chain after `turn` round to it. Never a halted or gone one.
+    /// behind it, from the chain after `turn` round to it; and any gone chain whose recheck is due. Never a halted one.
     pub fn pulls(&self, now: u64) -> Vec<Pull> {
         let stale = self.stale(now);
         let due: Vec<ChainId> = self
             .held
             .0
             .keys()
-            .filter(|c| !self.halted.contains(*c) && !self.gone.contains(*c) && (stale || self.behind.contains_key(*c)))
+            .filter(|c| {
+                !self.halted.contains(*c)
+                    && match self.gone.contains(*c) {
+                        true => self.recheck_due(**c, now),
+                        false => stale || self.behind.contains_key(*c),
+                    }
+            })
             .copied()
             .collect();
         let (later, earlier): (Vec<ChainId>, Vec<ChainId>) =

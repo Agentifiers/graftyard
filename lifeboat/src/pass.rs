@@ -36,7 +36,7 @@ use graftyard_raft::{EntryBody, LogEntry, codec};
 use graftyard_types::{ChainId, DbId, Digest, Index, NetworkId, RepoId};
 use serde::{Deserialize, Serialize};
 
-use crate::puller::{Puller, Rows};
+use crate::puller::{Puller, REVIVED, Rows};
 
 /// Feed objects one pass takes at most [guess, as the vault's `PAGES_PER_PASS` pages of one object each].
 pub const OBJECTS_PER_PASS: usize = 100;
@@ -269,8 +269,9 @@ async fn take<H: Host>(h: &H, st: &mut State, r: &mut Report, rows: Rows) -> Res
     } else if got.held < top {
         // The copy took fewer rows than it was sent (a repository whose owner its `Names` copy does not name yet):
         // the rest come from the edge, never from a later feed object stitched over the gap.
+        // A chain back from gone (`REVIVED`) waits on these rows like any other.
         let b = st.puller.behind.entry(rows.chain).or_insert(top);
-        *b = (*b).max(top);
+        *b = if *b == REVIVED { top } else { (*b).max(top) };
     }
     Ok(())
 }
@@ -338,6 +339,8 @@ pub async fn pass<H: Host>(h: &H, st: &mut State) -> Result<Report, String> {
         let firsts = futures_util::future::join_all(chunk.iter().map(|p| h.entries(p.chain, p.from, p.limit))).await;
         for (p, got) in chunk.iter().zip(firsts) {
             let mut got = got;
+            // A gone chain asked for its recheck holds no cycle back whatever it answers; rows bring it back.
+            let recheck = st.puller.gone.contains(&p.chain);
             // Each chain to its end before the turn passes it: a chain cut off by the budget is the next pass's first.
             let clean = loop {
                 match got {
@@ -346,13 +349,16 @@ pub async fn pass<H: Host>(h: &H, st: &mut State) -> Result<Report, String> {
                         if !r.edge_chains.contains(&p.chain) {
                             r.edge_chains.push(p.chain);
                         }
+                        st.puller.revive(p.chain);
                         let n = rows.len() as u64;
                         let rows = st.puller.take_page(p.chain, first, rows)?;
                         take(h, st, &mut r, rows).await?;
-                        if st.puller.halted.contains(&p.chain) || st.puller.behind.contains_key(&p.chain) {
+                        let behind = st.puller.behind.get(&p.chain).is_some_and(|b| *b != REVIVED);
+                        if st.puller.halted.contains(&p.chain) || behind {
                             break st.puller.halted.contains(&p.chain);
                         }
                         if n < p.limit {
+                            st.puller.caught_up(p.chain);
                             break true;
                         }
                         if r.pages >= PAGES_PER_PASS {
@@ -363,19 +369,22 @@ pub async fn pass<H: Host>(h: &H, st: &mut State) -> Result<Report, String> {
                     }
                     Ok(Page::Rows { .. }) => {
                         r.probes += 1;
+                        st.puller.revive(p.chain);
+                        st.puller.caught_up(p.chain);
                         break true;
                     }
-                    // No group: asked no more.
+                    // No group: asked again only at its recheck.
                     Ok(Page::Status(404)) => {
                         r.probes += 1;
-                        st.puller.gone(p.chain);
+                        st.puller.gone(p.chain, now);
                         r.gone.push(p.chain);
                         break true;
                     }
-                    // A chain the edge cannot serve now (a 503 while its followers move) is asked again next turn.
+                    // A chain the edge cannot serve now (a 503 while its followers move, or one whose owner it cannot
+                    // prove absent) is asked again next turn; a gone one stays gone, and is due again.
                     _ => {
                         r.probes += 1;
-                        break false;
+                        break recheck;
                     }
                 }
             };
@@ -417,7 +426,7 @@ pub async fn pass<H: Host>(h: &H, st: &mut State) -> Result<Report, String> {
                     }
                 };
                 if gone {
-                    st.puller.gone(chain);
+                    st.puller.gone(chain, now);
                     if !r.gone.contains(&chain) {
                         r.gone.push(chain);
                     }

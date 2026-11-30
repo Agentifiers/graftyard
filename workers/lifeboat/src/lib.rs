@@ -325,6 +325,8 @@ impl Puller {
                 decoder = match post_decoder(&live, rel).await {
                     Ok(()) => {
                         (st.decoder_sent, st.decoder_at) = (Some(rel), now());
+                        // Each decoder day asks every gone chain again (F169).
+                        st.puller.recheck_gone();
                         json!("committed")
                     }
                     Err(e) => json!(e),

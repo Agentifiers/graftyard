@@ -229,11 +229,12 @@ async fn record(c: &Ctx<'_>, chain: ChainId) -> std::result::Result<PlacementRec
         ChainId::Release | ChainId::Names(_) | ChainId::Tokens(_) | ChainId::Ids => {
             c.system_record(chain).await.map_err(unavailable)
         }
-        // Only a missing `RepoOwner` row is no such chain: a `Names` read that failed is an outage, which a lifeboat
-        // asks again, where a 404 would stop it for good.
+        // Only a missing `RepoOwner` row a fresh leader read proved is no such chain: a `Names` read that failed, found
+        // no group, or answered from a member under `StaleMode` is not knowing, which a lifeboat asks again, where a 404
+        // would stop it for good (F169).
         ChainId::Repo(r) | ChainId::RepoMeta(r) => match Box::pin(crate::repo_by_id(c, r)).await {
             Ok(repo) => Ok(repo.record),
-            Err(e) if e.ends_with("has no RepoOwner row") => Err(ExportError::NotFound.into()),
+            Err(e) if e.ends_with(crate::NO_REPO_OWNER) => Err(ExportError::NotFound.into()),
             Err(e) => Err(unavailable(e)),
         },
         ChainId::Authz(a) | ChainId::Identity(a) | ChainId::Actions(a, _) => {

@@ -287,6 +287,70 @@ fn a_chain_the_edge_answers_404_is_asked_no_more() {
     assert_eq!(State::decode(&st.encode()).unwrap(), st);
 }
 
+/// F169: a gone chain is asked again once its recheck is due, and on each decoder day. One the edge answered 404 in
+/// error (a `RepoOwner` read it could not prove, before the fix) answers rows again: it comes back and catches up,
+/// and the feed moves it again. One still 404 stays gone, asked once a day, and holds no cycle back.
+#[test]
+fn a_gone_chain_is_asked_again_and_comes_back_when_it_answers() {
+    use graftyard_lifeboat::puller::GONE_RECHECK_MS;
+    let h = Fake::default();
+    let mut st = State::default();
+    *h.now.borrow_mut() = 1_000;
+    let dead = ChainId::Names(graftyard_types::NameShard(3));
+    h.round(0, &[(IDS, 1, 2), (dead, 1, 1)]);
+    run(&h, &mut st);
+
+    // The feed stops, and the edge answers both 404.
+    h.gone.borrow_mut().extend([IDS, dead]);
+    *h.now.borrow_mut() = 1_000 + FEED_STALE_MS;
+    let r = run(&h, &mut st);
+    assert_eq!(r.gone, [dead, IDS]);
+
+    // IDS was never gone: the install commits on, and the edge serves it again. Before its recheck it is not asked.
+    h.gone.borrow_mut().remove(&IDS);
+    h.commit(IDS, 2 + 2 * graftyard_lifeboat::puller::TAIL_PAGE);
+    h.edge_calls.borrow_mut().clear();
+    *h.now.borrow_mut() += GONE_RECHECK_MS - 1;
+    run(&h, &mut st);
+    assert!(h.edge_calls.borrow().is_empty(), "{:?}", h.edge_calls.borrow());
+
+    // At its recheck it answers rows: it comes back, and that pass pulls it to the end, page after page, though the
+    // feed reached no index for it.
+    *h.now.borrow_mut() += 1;
+    let r = run(&h, &mut st);
+    assert!(!st.puller.gone.contains(&IDS));
+    assert_eq!(r.pages, 2, "{r:?}");
+    assert_eq!(
+        h.copy.borrow()[&IDS].len() as u64,
+        2 + 2 * graftyard_lifeboat::puller::TAIL_PAGE,
+        "caught up from the copy's next index"
+    );
+    assert!(st.puller.behind.is_empty());
+
+    // `dead` still answers 404: gone again, asked again a day later and not before, and the copy is current.
+    assert!(st.puller.gone.contains(&dead));
+    h.edge_calls.borrow_mut().clear();
+    *h.now.borrow_mut() += 1;
+    run(&h, &mut st);
+    assert!(!h.edge_calls.borrow().iter().any(|(c, _)| *c == dead));
+    assert_eq!(st.current_at, *h.now.borrow() - 1);
+
+    // A decoder day makes every gone chain due at once.
+    st.puller.recheck_gone();
+    h.edge_calls.borrow_mut().clear();
+    *h.now.borrow_mut() += 1;
+    let r = run(&h, &mut st);
+    assert!(h.edge_calls.borrow().iter().any(|(c, _)| *c == dead));
+    assert_eq!(r.gone, [dead]);
+
+    // The feed moves IDS again; `dead`'s rows in an object are still not taken.
+    *h.feed_down.borrow_mut() = false;
+    h.round(1, &[(IDS, 3 + 2 * graftyard_lifeboat::puller::TAIL_PAGE, 3 + 2 * graftyard_lifeboat::puller::TAIL_PAGE)]);
+    run(&h, &mut st);
+    assert_eq!(h.copy.borrow()[&IDS].len() as u64, 3 + 2 * graftyard_lifeboat::puller::TAIL_PAGE);
+    assert_eq!(State::decode(&st.encode()).unwrap(), st);
+}
+
 /// `lifeboat-turns`: with the feed stale, the edge pulls go round every chain on a turn, so 900 chains all catch up
 /// although one pass takes 400 empty answers at most, and the copy is current only once a whole cycle answered, as of
 /// that cycle's start. Before, every pass began at the first chain in key order and took 40 pages, so the rest of a

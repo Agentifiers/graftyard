@@ -10847,6 +10847,8 @@ is a new Tokens format.
 
 **Flip.** A retired group that comes back: if a retire ever stops sticking (`retire-sticks` reversed), a 404 would stop a lifeboat on a chain that answers again. Then the puller asks a gone chain again daily.
 
+**Flipped in part by F169 (2026-11-30, `decisions/OPEN-QUESTIONS.md`).** A 404 the edge gives in error, for a repository whose `RepoOwner` row a stale or no-group read did not find, would stop a lifeboat on a live chain. The puller now asks a gone chain again every `GONE_RECHECK_MS` (a day) and on each committed `LifeboatDecoder`, and one that answers rows comes back; the edge answers 404 only on an absence a fresh leader read proved. A retired chain still costs one probe a day and holds nothing back.
+
 ### `feed-retired`: a purge waits for the change feed to carry a chain's last entries, capped at an hour, and drops its report; a round drops a retired chain's report, 2026-11-25
 
 **Status.** Built at $0 on branch `feed-retired` from main `40bb7665`, ruled by the lead on 2026-11-25 ((b) with an hour's cap, (a) as the backstop) after BF-53's feed evidence. Not hosted: the site's half ships on the next site day, which also clears graft-m3f's seven stuck reports through (a), and the purge's half on the next edge day.
