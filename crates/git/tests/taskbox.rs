@@ -8,7 +8,9 @@ use graftyard_git::controller::{
 use graftyard_git::pkt::{self, Band};
 use graftyard_git::refs::ObjectId;
 use graftyard_git::task::run_refs;
-use graftyard_git::taskbox::{Act, HEARTBEAT, Input, Pointer, Report, SILENT_MAX, TaskBox, acked_pushes, refused};
+use graftyard_git::taskbox::{
+    Act, HEARTBEAT, Input, Pointer, Report, SILENT_MAX, TaskBox, acked_pushes, arms, refused,
+};
 use graftyard_identity::{Login, RepoName, SessionId, UserId, WorkspaceMode};
 use graftyard_types::{AccountId, DbId, Index};
 
@@ -624,4 +626,38 @@ fn a_first_start_that_keeps_failing_fails_the_task_and_tells_the_base() {
     assert_eq!(p.on(base(WaitingForUser), 0), Ok(Act::Stop));
     assert_eq!(p.on(base(Queued), 10), Ok(Act::Keep));
     assert!(p.start_due());
+}
+
+/// F164: a cancel that lands while the alarm runs a first start arms the object's alarm for now, and the running
+/// alarm's own re-arm at its end must not move that alarm to `HEARTBEAT`. The object's one alarm is modelled as the
+/// host keeps it: inside the handler the runtime reads none armed until one is set since the handler began.
+#[test]
+fn a_cancel_inside_the_heartbeat_stops_the_box_at_the_cancels_alarm_not_a_heartbeat_later() {
+    let beat = HEARTBEAT.as_millis() as u64;
+    let set = |armed: &mut Option<u64>, now: u64, after: std::time::Duration| {
+        if arms(*armed, now, after) {
+            *armed = Some(now + after.as_millis() as u64);
+        }
+    };
+    // The alarm at t = 1,000 starts the first Sandbox; the handler reads no alarm armed.
+    let mut b = TaskBox::queued(task(), false);
+    let mut armed: Option<u64> = None;
+    assert_eq!(b.start("v1", 1_000), Ok(Act::Start { sandbox: sb(1), from: Resume::Base }));
+    let stale = b.clone();
+    // The cancel lands at 1,300, across the launch's awaits, and arms the alarm for now.
+    assert_eq!(b.cancel(), Act::Stop);
+    set(&mut armed, 1_300, std::time::Duration::ZERO);
+    // The handler ends at 3,000 on the box it loaded before the cancel, still running, and re-arms its heartbeat.
+    assert!(!stale.task.state.is_final());
+    set(&mut armed, 3_000, HEARTBEAT);
+    assert_eq!(armed, Some(1_300), "the heartbeat moved the cancel's alarm later");
+    // That alarm runs as soon as the handler ends and stops the Sandbox.
+    assert_eq!(b.on(alarm(true, "v1"), 3_001), Ok(Act::Stop));
+    // An alarm armed later than the one asked for moves earlier: a cancel in a fetch while a heartbeat is armed.
+    assert!(arms(Some(10_000 + beat), 10_000 + 5_000, std::time::Duration::ZERO));
+    // With none armed, or a later one, the heartbeat arms itself; an earlier or equal one stays.
+    assert!(arms(None, 3_000, HEARTBEAT));
+    assert!(arms(Some(3_000 + beat + 1), 3_000, HEARTBEAT));
+    assert!(!arms(Some(3_000 + beat), 3_000, HEARTBEAT));
+    assert!(!arms(Some(2_999), 3_000, HEARTBEAT));
 }

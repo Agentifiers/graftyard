@@ -78,6 +78,15 @@ pub fn work_branch(id: &graftyard_identity::SessionId) -> String {
 /// makes 240.
 pub const PUSHES_MAX: usize = 1_024;
 
+/// Whether the host sets the object's one alarm to `after` from `now` (ms), given the alarm already armed (ms), if
+/// any. An alarm is never moved later (F164): a `cancelled` delivery that lands while the alarm runs arms one for now,
+/// and the running alarm's own `HEARTBEAT` must not push that stop back 30 s. Inside the alarm handler the runtime
+/// reads no alarm armed unless one was set since the handler started [doc, Durable Objects Storage API, `getAlarm`],
+/// so the heartbeat's own re-arm still happens.
+pub fn arms(armed: Option<u64>, now: u64, after: Duration) -> bool {
+    armed.is_none_or(|a| a > now + after.as_millis() as u64)
+}
+
 /// The task's durable state in its object.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskBox {

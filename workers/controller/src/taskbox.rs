@@ -330,6 +330,18 @@ impl TaskBox {
         self.state.storage().put("box", s).await
     }
 
+    /// Sets the alarm to `after` from now unless one is already armed no later (`tb::arms`, F164). Every alarm this
+    /// object sets goes through here, so a stop a `cancelled` delivery armed for now is never pushed back to a
+    /// `HEARTBEAT` by an alarm, a `/base` start, or an alarm's error path that ran across the cancel.
+    async fn arm(&self, after: Duration) -> Result<()> {
+        let storage = self.state.storage();
+        let armed = storage.get_alarm().await?.map(|a| a.max(0) as u64);
+        if tb::arms(armed, now_ms(), after) {
+            storage.set_alarm(after).await?;
+        }
+        Ok(())
+    }
+
     fn container(&self) -> Result<Container> {
         self.state.container().ok_or_else(|| err("this object has no container"))
     }
@@ -432,7 +444,7 @@ impl TaskBox {
         // container still runs, so a Sandbox a start began as a cancel landed is stopped at the next alarm (F156).
         let unreported = self.load().await?.is_some_and(|s| s.b.unreported().is_some() || s.b.log_due());
         if !s.b.task.state.is_final() || unreported || self.container()?.running() {
-            self.state.storage().set_alarm(HEARTBEAT).await?;
+            self.arm(HEARTBEAT).await?;
         }
         Ok(())
     }
@@ -945,7 +957,7 @@ impl DurableObject for TaskBox {
                 let s = Stored { b, start };
                 self.save(&s).await?;
                 if s.b.start_due() {
-                    self.state.storage().set_alarm(Duration::ZERO).await?;
+                    self.arm(Duration::ZERO).await?;
                 }
                 console_log!("graft-controller: task {} stored {:?}", s.b.task.id.text(), s.b.task.state);
                 reply(202, json!({ "state": s.b.task.state }))
@@ -960,10 +972,10 @@ impl DurableObject for TaskBox {
                 self.save(&s).await?;
                 self.act(&act, &s).await?;
                 if matches!(act, Act::Start { .. }) {
-                    self.state.storage().set_alarm(HEARTBEAT).await?;
+                    self.arm(HEARTBEAT).await?;
                     self.report_base().await?;
                 } else if s.b.start_due() {
-                    self.state.storage().set_alarm(Duration::ZERO).await?;
+                    self.arm(Duration::ZERO).await?;
                 }
                 console_log!("graft-controller: task {} base {}: {:?}", s.b.task.id.text(), state.as_str(), act);
                 reply(200, json!({ "state": s.b.task.state }))
@@ -979,7 +991,7 @@ impl DurableObject for TaskBox {
                 };
                 s.b.cancel();
                 self.save(&s).await?;
-                self.state.storage().set_alarm(Duration::ZERO).await?;
+                self.arm(Duration::ZERO).await?;
                 console_log!("graft-controller: task {} cancelled", s.b.task.id.text());
                 reply(202, json!({ "state": s.b.task.state }))
             }
@@ -1032,7 +1044,7 @@ impl DurableObject for TaskBox {
     async fn alarm(&self) -> Result<Response> {
         if let Err(e) = self.heartbeat().await {
             console_error!("graft-controller: alarm: {e}");
-            self.state.storage().set_alarm(HEARTBEAT).await?;
+            self.arm(HEARTBEAT).await?;
         }
         Response::ok("ok")
     }
