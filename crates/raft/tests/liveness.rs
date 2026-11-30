@@ -295,26 +295,23 @@ fn leader_restart(seed: u64, retry: bool, reads_only: bool, down_ms: u64) -> (u6
 /// reads on 57 of 64 seeds.
 ///
 /// A group read only through followers: a restarted leader resumes `led_term` at restore and on a follower's ReadIndex
-/// (F173), so a 1.8 s restart sheds none and raises no term on seeds 0 to 11 (6 terms on 3 seeds before either). After
-/// a 2.7 s restart, seeds 0 to 63 raised the term on 3 (1, 5 and 50; 43 before the resumes, 26 with only the ReadIndex
-/// one) and shed on 21. The residual: reads that arrived as the leader went down still reach CAMPAIGN_DEADLINE after
-/// the resumed leader's first append, and the follower forgets a leader it hears from (F67 rule 12) and campaigns. On
-/// seed 1 the leader resumed at 41,629 and appended; the followers forgot it at 42,068 and 42,131. Not forgetting a
-/// leader heard within CALL_DEADLINE took all 64 seeds to 0 sheds and 0 terms (`f174-rule12`, not this change).
+/// (F173), and a follower does not forget a leader whose append arrived within CALL_DEADLINE (F174, F67 rule 12).
+/// Restarted for 1.8 or 2.7 s, it sheds none and raises no term. With only the resumes, a 2.7 s restart raised the
+/// term on 3 of seeds 0 to 63 (1, 5 and 50) and shed on 21: reads that arrived as the leader went down reached
+/// CAMPAIGN_DEADLINE after the resumed leader's first append, and the follower forgot the leader it had just heard
+/// (seed 1: resumed at 41,629, forgotten at 42,068 and 42,131). Before either resume, 43 seeds raised it.
 #[test]
 fn a_leader_restart_under_follower_reads_sheds_none_and_keeps_its_term() {
     let mut unanswered = 0;
-    let mut rose_2700 = 0;
     for seed in 0..SEEDS {
         let (shed, rose, u) = leader_restart(seed, true, false, 2_700);
         assert_eq!((shed, rose), (0, 0), "seed {seed}: {shed} reads shed, term rose {rose}");
         unanswered += u;
-        let (shed, rose, _) = leader_restart(seed, true, true, 1_800);
-        assert_eq!((shed, rose), (0, 0), "seed {seed}, reads only: {shed} reads shed, term rose {rose}");
-        rose_2700 += leader_restart(seed, true, true, 2_700).1;
+        for down_ms in [1_800, 2_700] {
+            let (shed, rose, _) = leader_restart(seed, true, true, down_ms);
+            assert_eq!((shed, rose), (0, 0), "seed {seed}, reads only, {down_ms} ms: {shed} shed, term rose {rose}");
+        }
     }
-    // Seeds 0 to 11's measured residual: seeds 1 and 5, one term each.
-    assert!(rose_2700 <= 2, "reads only, 2.7 s: the term rose {rose_2700} times on seeds 0 to 11, past the residual 2");
     assert!(unanswered > 0, "no read waited on the restarting leader, so this test checks nothing");
     let shed: u64 = (0..SEEDS).map(|seed| leader_restart(seed, false, false, 2_700).0).sum();
     assert!(shed > 0, "without the retry the restart shed no read, so this test checks nothing");

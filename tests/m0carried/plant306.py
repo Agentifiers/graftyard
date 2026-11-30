@@ -2,7 +2,8 @@
 """F173, the site and raft half (`decisions/OPEN-QUESTIONS.md`, F173): a follower's read-index read that waited out
 FOLLOWER_WAIT answered `overloaded` whether the leader never answered its batch or the follower was behind the index
 the leader gave, so a leader restart shed reads. `Member::remote_read_state` tells the two apart, and the site answers
-the first `leaderUnanswered` (`unanswered_reply`, `not_leader_reply`). The lookup half is plant307's. Run from the
+the first `leaderUnanswered` (`unanswered_reply`, `not_leader_reply`). A follower does not forget a leader it heard
+within CALL_DEADLINE (F174, F67 rule 12). The lookup half is plant307's. Run from the
 repository root:
 
     python3 tests/m0carried/plant306.py          # every mutant
@@ -53,6 +54,9 @@ MUTANTS = [
     ("the sim's edge sheds a `leaderUnanswered` read as before (the retry the row tests)", S,
      '        let Some(o) = self.ops[c].as_mut().filter(|o| !o.unanswered) else { return false };\n',
      '        let Some(o) = self.ops[c].as_mut().filter(|_| false) else { return false };\n', LIVE),
+    ("a follower forgets a leader whose append it just heard, for reads its own stall or the restart held (F174)", I,
+     '        let heard = now < after(self.appended_at, CALL_DEADLINE);\n',
+     '        let heard = false;\n', LIVE),
 ]
 
 if __name__ == '__main__':
