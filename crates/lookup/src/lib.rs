@@ -4031,6 +4031,22 @@ mod tests {
             assert_eq!(spread_verdict(&answers, &from, false), Spread::TierOff, "{answers:?} from {from:?}");
             assert_eq!(spread_verdict(&answers, &from, true), Spread::Leader, "{answers:?} from {from:?}");
         }
+        // F165 (BM-6, graft-m6a): a stale leader on a faulted site. Its member answers 503 or nothing, a miss, not a
+        // decline, so the pass is `Shed` with or without this rule; and a stale self-named leader at term 2 beside the
+        // live one at term 3, with a follower naming the live one, is `TierOff`.
+        let failing = json!({ "error": "member class failing (injected site fault)" });
+        let (stale, live) = (json!({ "error": { "notLeader": { "term": 2, "leader": 0 } } }), one.clone());
+        let three = json!({ "error": { "notLeader": { "term": 3, "leader": 1 } } });
+        for (answers, from) in [
+            (vec![Some((503, &failing)), Some((200, &live)), Some((200, &none))], [s0, s2, s1]),
+            (vec![None, Some((200, &stale))], [s1, s0, s2]),
+        ] {
+            for ok in [false, true] {
+                assert!(matches!(spread_verdict(&answers, &from, ok), Spread::Shed(_)), "{answers:?} {ok}");
+            }
+        }
+        let stale_live = [Some((200, &stale)), Some((200, &three)), Some((200, &live))];
+        assert_eq!(spread_verdict(&stale_live, &[s0, s1, s2], false), Spread::TierOff);
 
         // The whole pass, as r2b ran it: no leader cached, order f2, f0, f1. `taught`: the probe's round has reached the
         // followers; `heals`: the probe's call teaches them. `other`: a follower names site 1 as leader.

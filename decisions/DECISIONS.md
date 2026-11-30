@@ -6407,7 +6407,7 @@ another member as leader is `TierOff` as before. Evidence: `a_leaders_own_declin
 (`crates/lookup/src/lib.rs`) drives r2b's answers in r2b's order through a whole pass: it is `Elect`, only the probe goes
 the leader's way, once, a follower serves the dump, and one Elect line is logged; with followers the probe does not
 teach it sheds `(elect)` after two passes; with a follower naming site 1 it is `TierOff`, nothing goes the leader's
-way, and one pass runs. It fails on main's rule at the verdict. `tests/m0carried/plant298.py` (shared with
+way, and one pass runs; F165's faulted-site shapes (a 503 or unanswered stale leader) stay `Shed`, unchanged by this rule, since a miss is not a decline. It fails on main's rule at the verdict. `tests/m0carried/plant298.py` (shared with
 `claim-wait`). Edge code only (`crates/lookup`), so it ships on an edge day, M4-WP4's F160 day. Not settled: why the
 followers knew no leader 20 s after the group went quiet (OPEN-QUESTIONS F162).
 
