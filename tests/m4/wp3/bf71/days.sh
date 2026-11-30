@@ -34,8 +34,10 @@ site)
       --var GRAFTYARD_HOST=graft-m4a-edge.$CF_WORKERS_SUBDOMAIN.workers.dev --var GRAFTYARD_ACTIVITY=1 --var GRAFTYARD_AUDIT=1 \
       --var GRAFTYARD_APP_HOOKS=1 --var GRAFTYARD_PR_TRIGGER=1 --var GRAFTYARD_ACTIONS_CACHE=1 --var GRAFTYARD_JOB_TOKENS=1 \
       --audit-stream 2a0357004afd44d9a74cf410dd2c715a --run-key $STORE/graft-m4a-run-service-key --oidc $STORE \
-      >"$O/site-deploy.raw" 2>&1); echo "deploy exit $?"
+      >"$O/site-deploy.raw" 2>&1); rc=$?; echo "deploy exit $rc"
     grep -E "Current Version|rror" "$O/site-deploy.raw" | tail -6
+    # F167: the commit every site now runs, which an edge day's format check reads (`tests/m4/wp3/readers.py`).
+    [ "$rc" = 0 ] && python3 "$REPO/tests/m4/wp3/readers.py" record m4a "$(git -C "$TREE" rev-parse HEAD)" $SITES
     for n in $SITES; do
       api "/workers/scripts/$n/schedules" -X PUT -H 'content-type: application/json' --data '[{"cron":"0 0 1 1 *"}]' >/dev/null
       sleep 2

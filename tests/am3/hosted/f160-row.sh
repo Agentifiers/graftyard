@@ -16,6 +16,8 @@
 #             it) plus exactly 32.38, 18.11 and 32.17. The binding diff may show only FORMATS_ENABLED gaining exactly
 #             those three (EDGE DIFF otherwise, or if any was already on), and edgever must exit 0. WEB is the web
 #             build's client directory, copied to /tmp/bf71web (the old copy kept as .prev)
+#   site      (r1's fix forward, F167) a site day from TREE: every live GRAFTYARD_* flag kept, none added, vars diffed;
+#             it records each site's build for `tests/m4/wp3/readers.py`, which `edge` checks before it adds a format
 #   plain     `f160.mjs plain`, the byte comparison against `base`; app and smoke refuse to run without its PASS
 #   app | smoke   `f160.mjs <line>`, refused past the stop
 #   teardown  the repository deleted; the install's shard sweep with --shardkill, failing loudly on any running shard
@@ -42,6 +44,7 @@ N=$(ls "$O" | grep -c "^$STEP\(-[0-9]*\)\?\.log$" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
 deployment() { api "$B/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
+plain() { api "$B/workers/scripts/$1/settings" | jq -S '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add' | scrub; }
 formats() { api "$B/workers/scripts/graft-m4a-edge/settings" | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
 has() { case ",$1," in *",$2,"*) echo 1 ;; *) echo 0 ;; esac; }
 spend() {  # graft-m4a, and the runner account's graft-agents-m4a- and graft-runners, since `repo`
@@ -71,7 +74,28 @@ state)
   } 2>&1 | log ;;
 repo) { [ -s "$O/cost.from" ] || date -u +%s >"$O/cost.from"; line repo; } 2>&1 | log ;;
 base) { line base; } 2>&1 | log ;;
-plain) { passed base || { echo "not run: no passing base"; exit 3; }; line plain; } 2>&1 | log ;;
+site)
+  # F167's fix forward: a site day from TREE (the named main), every live GRAFTYARD_* flag of site a kept and none
+  # added (BF-76's method), each site's plain-text vars diffed before and after; any change is SITE DIFF.
+  { past_stop && { echo "not run: past the stop"; exit 3; }
+    for n in $SITES; do plain $n >"$O/$n-before.json"; done
+    sets='^GRAFTYARD_(HOST|ACTIVITY|AUDIT|APP_HOOKS|PR_TRIGGER|ACTIONS_CACHE|JOB_TOKENS|OIDC_HEAD_REF|OIDC_CLAIMS|PUSH_TRIGGER|SITES|INSTALL|CUSTOMER_KEY|GENESIS.*)$'
+    extra=$(api "$B/workers/scripts/graft-m4a-site-a/settings" |
+      jq -r --arg s "$sets" '[.result.bindings[] | select(.type == "plain_text" and (.name | test("^GRAFTYARD_")) and (.name | test($s) | not)) | "--var \(.name)=\(.text)"] | join(" ")')
+    echo "kept as live: ${extra:-none}; added: none"
+    grep -q "build exit 0" "${BUILD_LOG:?}" || { echo "the site build did not finish"; exit 1; }
+    mkdir -p "$HOME/bf71" && cp "$BUILD_LOG" "$HOME/bf71/site-build.log"
+    echo "sites from TREE $(git -C "${TREE:?}" rev-parse --short HEAD)"
+    ROW=f160 CLAIMS=1 EXTRA="$extra" HOSTV=$WD bash "$REPO/tests/m4/wp3/bf74/row.sh" "$TAG/site" site
+    for n in $SITES; do
+      plain $n >"$O/$n-after.json"
+      d=$(diff "$O/$n-before.json" "$O/$n-after.json" | grep '^[<>]' | grep -v GRAFTYARD_SITES)
+      [ -z "$d" ] && echo "$n: plain-text vars unchanged" || { echo "SITE DIFF $n:"; echo "$d" | cut -c1-120; }
+    done
+  } 2>&1 | log ;;
+# F160_BASE (r2 after r1): an earlier row's saved state, whose `base` passed, stands in for this row's.
+plain) { { passed base || { [ -n "${F160_BASE:-}" ] && grep -q '"base"' "$F160_BASE"; }; } || { echo "not run: no passing base"; exit 3; }
+  line plain; } 2>&1 | log ;;
 app | smoke) { passed plain || { echo "not run: no passing plain"; exit 3; }; line "$STEP"; } 2>&1 | log ;;
 edge)
   { past_stop && { echo "not run: past the stop"; exit 3; }
@@ -80,6 +104,8 @@ edge)
     before=$(formats)
     for f in ${WANT//,/ }; do [ "$(has "$before" "$f")" = 1 ] && { echo "EDGE DIFF: $f is already on; the row expects all three off"; exit 1; }; done
     echo "adding: $WANT"; echo "edge from TREE $(git -C "${TREE:?}" rev-parse --short HEAD)"
+    # F167: every site's recorded build must read each format added (bf74/row.sh's edge checks it again).
+    python3 tests/m4/wp3/readers.py check m4a "$WANT" || { echo "not run: a site does not read a format the day adds (F167)"; exit 3; }
     [ -d /tmp/bf71web ] && { rm -rf /tmp/bf71web.prev; mv /tmp/bf71web /tmp/bf71web.prev; }
     cp -r "$WEB" /tmp/bf71web
     ROW=f160 ADDFMT=$WANT HOSTV=$WD bash "$REPO/tests/m4/wp3/bf74/row.sh" "$TAG" edge
@@ -107,5 +133,5 @@ teardown)
   for f in "$D"/*.json "$D"/*.raw "$D"/*/*.raw "$D"/*/*.log; do [ -f "$f" ] && { scrub <"$f" >"$f.s" && mv "$f.s" "$f"; }; done
   if grep -q "SWEEP FAILED\|delete exit [^0]\|sweep exit [^0]" "$L"; then echo "FAIL: teardown failed or containers left running" >&2; exit 2; fi ;;
 cost) spend 2>&1 | log ;;
-*) echo "step: state repo base edge plain app smoke teardown cost"; exit 2 ;;
+*) echo "step: state repo base site edge plain app smoke teardown cost"; exit 2 ;;
 esac

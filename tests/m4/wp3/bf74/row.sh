@@ -104,6 +104,10 @@ edge)
     echo "$before" | jq -S . >"$O/edge-before.json"
     fmt=$(echo "$before" | jq -r .FORMATS_ENABLED); rsp=$(echo "$before" | jq -r .RUN_SERVICE_PUBLIC)
     lim=$(echo "$before" | jq -r .GRAFTYARD_CACHE_LIMIT); art=$(echo "$before" | jq -r '.GRAFTYARD_ARTIFACTS // empty')
+    # F167: refuse before deploying unless every site's recorded build reads each format this day adds.
+    if [ -n "${ADDFMT:-}" ]; then
+      python3 "$REPO/tests/m4/wp3/readers.py" check m4a "$ADDFMT" || { echo "not run: a site does not read a format ADDFMT adds (F167)"; exit 3; }
+    fi
     for f in ${ADDFMT:+${ADDFMT//,/ }}; do case ",$fmt," in *",$f,"*) ;; *) fmt="$fmt,$f" ;; esac; done
     echo "before $(deployment graft-m4a-edge)"
     (cd "${TREE:?}" && export PATH=$HOME/.cargo/bin:$PATH && unset CARGO_TARGET_DIR && CARGO_INCREMENTAL=0 \

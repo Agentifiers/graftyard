@@ -14,7 +14,8 @@ to finish.
 
 ### Live state
 
-- Sites a, b and c already run `a8631a1e`, which reads 32.38. So the row has no site day.
+- Sites a, b and c run `a8631a1e`. The plan took it to read 32.38, so the row has no site day. **That premise was
+  wrong** (r1, F167): `a8631a1e` predates F160.
 - The edge has the live 44 formats. 32.38, 18.11 and 32.17 are all off.
 - `edge` adds exactly those three. It refuses to start if any of them is already on. Its check passes only when
   `FORMATS_ENABLED` gained exactly those three and lost none, and no other plain-text var moved (`EDGE DIFF`
@@ -69,6 +70,10 @@ integration". That happens before 32.38's `decide` runs, so step 6's upload line
   - Otherwise the row drops the upload line and reports the gap.
 - The lead decides which.
 
+The lead's ruling (2026-11-30): fix it first, as F163 at $0 (`decisions/DECISIONS.md`, "`app-bot`", F163, on branch
+`f163`). The row builds from the main that carries F163. If F163 is not merged when AM2 tears down, the row runs
+without the upload line, and the upload goes on the next edge day; graft-m4a is not held idle for it.
+
 ## $0 checks
 
 The driver and row script pass `node --check` and `bash -n`. No local dry run was made. F137's ran only the user lines
@@ -87,3 +92,75 @@ Prices are from `research/prices.json`. History is from earlier rows on graft-m4
 | About 60 API calls and two token mints | Workers and Durable Object request prices: under a cent | $0.01 |
 | Runner account | nothing runs there | $0.00 |
 | **Total** | | **$0.07 to $0.24**, stop **$1.50**, read by `state` and before every line; past it the row tears down and reports |
+
+## Result r1 (2026-11-30, edge from main `6eec7be2`, no upload line): plain PASS, smoke PASS, app FAIL on 32.38 (F167)
+
+The row started at 06:40Z on the lead's word, after AM2's L0-14 teardown. `state` matched the lead's: sites a
+`d698577d`, b `8d52853a` and c `8440106c` (all `a8631a1e`), edge `067bf04c` with 44 formats, and 32.38, 18.11 and 32.17
+all off. F163 and LM-1's F162 fix were not merged, so the edge carried main as it was and `app` ran with
+`F160_NO_UPLOAD=1`: **asset upload: F163, next edge day.** Logs are in `tests/am3/raw/f160-r1/`, and the day in
+`tests/m4/raw/wp3/f160/r1/`.
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| `repo` | 06:41 | PASS (4 checks): m3org/f160-r1, pull request A at `ab3604c5`; m3-ci holds contents, issues, pull_requests and checks write |
+| `base` | 06:42 | FAIL on two driver errors, nothing on main (below); the try changed nothing a later step reads |
+| `base` (try 2, `F160_TRY=2`) | 06:46 | **PASS (4 of 4)**: a user's release, upload and review comment 201; the App's release and review comment 201 with `author` and `user` `null`, as on main; the App's upload **403 "Resource not accessible by integration"** (F163 seen hosted); five reads 200 |
+| Edge day | 06:47 to 06:51 | PASS: `316db4b1` at 100%, `FORMATS_ENABLED` 44 → 47, adding exactly 18.11, 32.17 and 32.38 and removing none; no other plain-text var moved; edgever exit 0 |
+| `plain` | 06:51 | **PASS (9 of 9)**: the five reads of `base`'s objects byte-identical; a user's release, upload and review comment replies equal `base`'s once ids, numbers, times and the tag are masked; the App's `base` release and comment still `null` |
+| `app` | 06:52 | **FAIL (1 of 5)**: the App's release create and review comment each answered **503 "the repository's members do not read record format {\"family\":32,\"version\":38}"**, so the comment's reads found nothing; `base`'s user release still names its user and the App's stays `null` |
+| `smoke` | 06:53 | **PASS (3 of 3)**: m3org/f160-r1-smoke created 201 (18.11, 32.17), read back 200 on `main`, deleted 204 |
+| Teardown | 06:54 | PASS: m3org/f160-r1 deleted (204); m3-ci's AgentApp flag restored as read (below); the sweep found no shard container running. A minute later `git#0#net:65640` (this row's network) ran again on site a; a second sweep killed it (200), and two minutes after that every graft-m4a gitshard app and the runner account's `graft-runners-runnerbox` had 0 running |
+
+### `base`'s first try: two driver errors
+
+- `GET releases/{id}/assets` (and `GET releases`) answers 404 on main: neither route is served. The driver now reads a
+  release's `assets` from its own `GET releases/{id}`. The missing list routes are F166.
+- m3-ci was flagged an `AgentApp` (`third_party`, confine `refs/heads/claude/**`, left by AM1's L0-12 rows), so its
+  release create was refused 403 "refused: agents may not create releases or tags" (`AgentRule::Release`), not a
+  permission. The driver's `repo` now saves the flag and removes it (204), and `delete` restores it (200, read back
+  equal). r1 removed it by hand after this try, logged in `repo.jsonl`.
+
+### The failure: no member reads 32.38 (F167)
+
+The edge enabled 32.38 and marks an App's release create and review comment with it (`IssueCall::bot_mark`), but the
+sites run `a8631a1e`, the F158 merge, which predates F160 and has no 32.38. Every member therefore refuses the
+command before it commits, as F160's design says an older member must. That is what kept nothing from being authored
+`null` after the mark. The premise that `a8631a1e` reads 32.38 was wrong: `git merge-base --is-ancestor e0119d86
+a8631a1e` is false, and `a8631a1e`'s `call.rs` has no `REPO_FORMAT_APP_AUTHOR`.
+
+Consequence: **while 32.38 is enabled on graft-m4a's edge and the sites stay on `a8631a1e`, every App release create
+and every App review comment there answers 503** (users are unaffected, as `plain` shows).
+
+The lead's ruling (2026-11-30): fix forward. A site day from main `5f11e9a0`, which carries F160's reader, keeps every
+live flag and adds none; the edge stays on `316db4b1` with its 47 formats, because rolling a format back is worse than
+shipping the reader it needs. Then `plain` and `app` run again. The guard against a repeat is
+`tests/m4/wp3/readers.py` (F167).
+
+### Spend
+
+$0.08 from 06:40:58Z to 06:57Z (graft-m4a $0.08, `graft-agents-m4a-` $0, graft-runners $0.0), against the $1.50 stop and the
+estimate of $0.07 to $0.24.
+
+## Result r2 (2026-11-30): the fix-forward site day, then `plain` PASS and `app` PASS 5 of 5
+
+On the lead's ruling, a site day from main `5f11e9a0`, which carries F160's 32.38 reader; the edge stayed on
+`316db4b1` with its 47 formats. The spend counts from r1's start. Logs are in `tests/am3/raw/f160-r1/` (the site day)
+and `tests/am3/raw/f160-r2/`, and the day in `tests/m4/raw/wp3/f160/r1/site/`.
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| Site day | 07:27 to 07:29 | PASS: `deploy exit 0` from `5f11e9a0` (test-faults), a `1c5107c5`, b `4de6dd2f`, c `9fecc508`. Every live flag was kept (`AGENT_CI`, `ARTIFACTS_V4`, `REUSABLE`, `SECRETS_BRANCH`, `SECRETS_WAIT` and the ones BF-73's day sets) and none added; each site's plain-text vars were unchanged. The day recorded `5f11e9a0` for all three sites, and `readers.py check m4a 32.38,18.11,32.17` then answered `readers ok` |
+| `plain` on r1's repository | 07:30 | not counted: r1's repository was deleted at r1's teardown, so every read answered 404 (`plain-2-norepo.log`) |
+| `repo` (r2) | 07:32 | PASS (5 checks): m3org/f160-r2 with pull request A; m3-ci's AgentApp flag saved and removed (204) |
+| `plain` (r2, against r1's pre-day `base`) | 07:34 | **PASS (6 of 6)**: the user's release, upload and review comment replies, and the reads of the release, the asset and GraphQL's `release(tagName:)`, equal r1's `base` once ids, times, tags, the repository name and its commit ids are masked. The first try failed on `target_commitish`, each repository's own `main` commit, which the cross-row mask now covers. The pull request's comment and review lists hold other rows' entries, so they compare only within one row (they did in r1's `plain`) |
+| `app` (r2) | 07:35 | **PASS (5 of 5)**: m3-ci's release create **201, author `m3-ci[bot]` type `Bot`**; its review comment **201, user `m3-ci[bot]` type `Bot`**; `GET releases/{id}`, `pulls/{n}/comments` and `pulls/{n}/reviews` name the bot. The upload is skipped: **asset upload: F163, next edge day** |
+| Teardown | 07:35 | PASS: m3org/f160-r2 deleted; m3-ci's flag restored (200, read back equal); the sweep found no shard container running, and a minute later every graft-m4a gitshard app and `graft-runners-runnerbox` had 0 running |
+
+graft-m4a after the row: sites `1c5107c5`, `4de6dd2f`, `9fecc508` (`5f11e9a0`), edge `316db4b1` with 47 formats
+(32.35 to 32.38, 18.11 and 32.17 among them). An App's release create and review comment no longer answer 503.
+
+### Spend
+
+$0.19 from 06:40:58Z (r1 and r2 together, the site day included; graft-m4a $0.19, `graft-agents-m4a-` $0, graft-runners
+$0.0), against the $1.50 stop.
