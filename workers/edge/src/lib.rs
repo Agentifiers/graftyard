@@ -1763,7 +1763,19 @@ pub(crate) async fn spread_read(
     #[cfg(not(feature = "test-faults"))]
     let trace = None;
     let retry = shed_retry_for(c.write.get(), budget_left(c));
-    graftyard_lookup::read_spread_traced(b, chain, record, q, retry, trace).await
+    let restart = restart_retry_for(c.write.get(), budget_left(c));
+    graftyard_lookup::read_spread_traced(b, chain, record, q, retry, restart, trace).await
+}
+
+/// F173: how long `spread_read` may wait out a leader restart (`graftyard_lookup::Spread::Unanswered`) and ask again:
+/// not at all for a read-class request, which answers 503 `Retry-After: 3` at once; RESTART_RETRY_FOR for a write
+/// (LEADER_RESTART and one member call, past SHED_RETRY_FOR); and no longer than what is left of a bounded push.
+fn restart_retry_for(write: bool, left: Option<std::time::Duration>) -> std::time::Duration {
+    match (write, left) {
+        (false, _) => std::time::Duration::ZERO,
+        (true, Some(left)) => left.min(graftyard_lookup::RESTART_RETRY_FOR),
+        (true, None) => graftyard_lookup::RESTART_RETRY_FOR,
+    }
 }
 
 /// How long `spread_read` asks again for a shed read: not at all for a read-class request; SHED_RETRY_FOR for a write,
@@ -5403,6 +5415,12 @@ mod tests {
         assert!(w <= Duration::from_secs(2), "{w:?}");
         assert_eq!(super::shed_retry_for(true, Some(Duration::from_secs(60))), w);
         assert_eq!(super::shed_retry_for(true, Some(Duration::from_millis(900))), Duration::from_millis(900));
+        // F173: a leader restart is waited out by a write only, LEADER_RESTART and one more pass, inside a bound.
+        assert_eq!(super::restart_retry_for(false, None), Duration::ZERO);
+        let r = super::restart_retry_for(true, None);
+        assert!(r >= graftyard_lookup::LEADER_RESTART + graftyard_lookup::FOLLOWER_CALL && r > w, "{r:?}");
+        assert!(r * 2 <= graftyard_lookup::LOOKUP_FOR, "{r:?}");
+        assert_eq!(super::restart_retry_for(true, Some(Duration::from_millis(900))), Duration::from_millis(900));
         assert_eq!(super::shed_retry_for(false, None), Duration::ZERO);
     }
 

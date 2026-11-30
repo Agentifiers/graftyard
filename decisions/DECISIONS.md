@@ -12590,3 +12590,43 @@ Hosted: not run.
 where the next front was up: then the drain's bound or the object's draining test is wrong.
 
 - **F170 (2026-11-30).** B0-24a's push #4736 waited 30 s on site c's warm SSH front, which sent no banner, while a and b served: the edge's `connect()` had no bound per front and the object retried for 45 s. The edge now races each front's banner against `FRONT_WAIT` (10 s) and the search against `FRONTS_WAIT` (27 s), logging `gave no banner in 10 s` and taking the next front in `order`; the object's `BANNER_WAIT_MS` is 9 s, and a start it began goes on. What it beat: racing every front at once (each session would wake all three containers, and a client gets one banner, so the losers' sockets are waste), and a client retry (hides the failure only where the client retries). Native tests in `workers/edge/src/ssh.rs` (a silent front, a front at 9 s, a front that dies mid-wait) and `workers/site/tests/ssh.test.mjs`; plant303, 9 of 9 (OPEN-QUESTIONS F170). Flip: a hosted row where a front that would have served is passed at 10 s (a `gave no banner in 10 s` line on a front that then serves its next session within a few seconds, or cold starts past 10 s), or where clients still see banner timeouts.
+
+### `leader-unanswered`: a pass every member answers `leaderUnanswered` waits out a leader restart once, 2026-11-30
+
+**Status.** The lookup half of F173, built at $0 on branch `f173-lookup`, on AM2's site and raft half (`f173`,
+`5cc505a3a`). Edge code (`crates/lookup`, `workers/edge`), so it ships on an edge day; the member half ships on a site
+day, and until then members send no `leaderUnanswered` and nothing changes.
+
+**Decision.** `classify` takes an `overloaded` answer that carries `leaderUnanswered` as `Answer::LeaderUnanswered`,
+which `spread_verdict` counts as no evidence, as it counts a miss (`miss-no-evidence`): beside a member that declines,
+the pass goes `Leader` or `TierOff` as before; beside one that sheds, it is `Shed`. When every member heard answered
+it (misses allowed), the verdict is `Spread::Unanswered(leader, term)`, the leader those answers name at the highest
+term. A write waits `LEADER_RESTART` (3 s [guess]: B0-24a #11081's leader booted again 2.7 s after its last read) and
+asks the members once more, if that wait ends inside `RESTART_RETRY_FOR` (`LEADER_RESTART` plus one `FOLLOWER_CALL`,
+5 s) from the pass's start, and within a bounded push's budget; a second `Unanswered` pass sends one `suspect` report
+about that leader to the other voters, damped by `SUSPECT_GAP`, and fails as a shed (`unanswered-again`, `Retry-After:
+1`). A read-class request fails at once (`unanswered`, `Retry-After: 3`). A member that forgot its leader under F67
+rule 12 carries the key too, and its `forgot` leader is still reported at once, as `b032-shed` has it. `try_line`
+names the answer `un`, and a `spread_line` named `unanswered` logs each such pass. This matches AM2's simulator model
+(`Edge::unanswered_retry`, `LEADER_RESTART_MS`).
+
+**Why.** On graft-m3f repo:3932166 (16:06:28.692 to 16:06:31.389Z) the leader object restarted, each follower's read
+index waited out `FOLLOWER_WAIT` unanswered and answered `overloaded`, and the push's read was shed 503 [measured,
+F172 and F173's rows]. In AM2's simulator the same 2.7 s restart under follower reads and writes shed 193 reads on 57
+of 64 seeds as `overloaded`, and none with one ask after `LEADER_RESTART_MS` [measured, sim, `f173`].
+
+**What it beat.** Waiting inside `SHED_RETRY_FOR` (2 s): shorter than the restart, so the second pass meets the same
+leader. Raising `SHED_RETRY_FOR` for every shed: `shed-retry-2s` measured that a longer shed retry multiplies member
+reads under load; a restart is told apart from load by the key, so only it waits. Asking the leader by `call_opt`:
+the read goes to an object that has not booted, and a shed read never lands on the leader (F65 follow-up).
+
+**Evidence.** `crates/lookup/src/lib.rs`, `a_leader_that_answers_no_read_index_is_waited_out_once`: the verdict table
+([un, un] Unanswered, [un, notLeader naming 1] Leader, [un, overloaded] Shed, [un, None] Unanswered, a forgotten
+leader's answer Unanswered), a write whose first pass is unanswered waits at least `LEADER_RESTART` and is served on
+the second, one unanswered twice reports exactly once and is shed with no third pass, a read-class request fails at
+once naming `LEADER_RESTART`, and a forgotten leader is reported once. `workers/edge/src/api.rs`,
+`a_failed_read_is_503_with_retry_after` (3 and 1), and `workers/edge/src/lib.rs`,
+`a_write_asks_a_shed_read_again_for_seconds_not_lookup_for` (the restart window). `tests/m0carried/plant307.py`, 7 of 7.
+
+**Flip.** A hosted leader restart whose writes still fail after the second pass (the restart is longer than 3 s), or
+a row where `unanswered` passes come from a live, overloaded leader rather than a restart, so the wait adds load.

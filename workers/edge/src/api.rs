@@ -717,7 +717,14 @@ pub(crate) fn read_failed(why: &str, e: &str) -> Reply {
     if let Some(line) = tier_off_line(why, e) {
         worker::console_log!("{line}");
     }
-    let retry = if e.contains(graftyard_lookup::OVERLOADED) { "1" } else { "5" };
+    let retry = if e.contains(&format!("({})", graftyard_lookup::UNANSWERED)) {
+        // F173: the leader answered no member's read index: ask again after one LEADER_RESTART, not at once.
+        "3"
+    } else if e.contains(graftyard_lookup::OVERLOADED) {
+        "1"
+    } else {
+        "5"
+    };
     Reply::error(503, &format!("{why} ({e})"), "rest").with("retry-after", retry)
 }
 
@@ -3410,6 +3417,15 @@ mod tests {
             graftyard_lookup::ELECT
         );
         let r = super::read_failed("rows", &elect);
+        assert_eq!((r.status, r.header("retry-after")), (503, Some("1")));
+        // F173: a read-class request whose members all said the leader never answered their read index waits one
+        // LEADER_RESTART, `Retry-After: 3`; a write's second such pass, reported and shed, is a shed's 1.
+        let un = |name: &str| {
+            format!("repo:9: the leader answered no member's read index: {} ({name})", graftyard_lookup::OVERLOADED)
+        };
+        let r = super::read_failed("rows", &un(graftyard_lookup::UNANSWERED));
+        assert_eq!((r.status, r.header("retry-after")), (503, Some("3")));
+        let r = super::read_failed("rows", &un(graftyard_lookup::UNANSWERED_AGAIN));
         assert_eq!((r.status, r.header("retry-after")), (503, Some("1")));
         let line: serde_json::Value = serde_json::from_str(&super::tier_off_line("rows", &elect).unwrap()).unwrap();
         assert_eq!(line["shed"], "elect");
