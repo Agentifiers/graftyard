@@ -2167,9 +2167,13 @@ impl Family for Network {
             _ => refusal(e, 422),
         }
     }
+    /// `{"forks": parent}`: the direct forks of `parent`, ascending, and `total`, every fork of the network (an edge
+    /// reads a missing `total` as the direct count). Any other query: the network and its fork count, which an export
+    /// token's pack scope reads (`decisions/DECISIONS.md`, "`fork-pack-scope`").
     fn read_json(f: &git::network::NetworkFold, q: &Value) -> Value {
         if let Some(p) = q.get("forks").and_then(Value::as_i64) {
-            return json!({ "forks": f.forks_of(RepoId(DbId(p))).map(|r| r.0.0).collect::<Vec<_>>() });
+            let forks = f.forks_of(RepoId(DbId(p))).map(|r| r.0.0).collect::<Vec<_>>();
+            return json!({ "forks": forks, "total": f.forks.len() });
         }
         json!({ "network": f.network.map(|n| n.0.0), "forks": f.forks.len() })
     }

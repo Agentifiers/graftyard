@@ -13,7 +13,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
 use graftyard_release::{InstallId, KeyId, Scope};
-use graftyard_types::{AccountId, ChainId, CredentialKey, CredentialShard, DbId, RepoId, Timestamp, Ulid};
+use graftyard_types::{AccountId, ChainId, CredentialKey, CredentialShard, DbId, NetworkId, RepoId, Timestamp, Ulid};
 use serde::{Deserialize, Serialize};
 
 use crate::stateless::CLOCK_SKEW;
@@ -149,6 +149,14 @@ pub fn covers(scope: Scope, chain: ChainId, owner: Option<AccountId>) -> bool {
     scope == Scope::Install || graftyard_release::view::covers(scope, chain, owner)
 }
 
+/// Whether an export under `scope` covers a network chain's packs (`decisions/DECISIONS.md`, "`fork-pack-scope`"):
+/// for a network of one repository exactly as `covers` does on main, with its root's owner (`Install`, or `Owner` of
+/// the root; `Repo` never), and only `Install` once the network has a fork, because its packs hold every member's
+/// objects, a private fork's unpushed ones included.
+pub fn covers_network(scope: Scope, network: NetworkId, root_owner: AccountId, forked: bool) -> bool {
+    if forked { scope == Scope::Install } else { covers(scope, ChainId::Network(network), Some(root_owner)) }
+}
+
 impl ExportClaims {
     pub fn jti(&self) -> Jti {
         Jti(self.jti)
@@ -250,6 +258,24 @@ mod tests {
         assert!(!covers(Scope::Owner(org), repo, Some(AccountId(DbId(43)))));
         assert!(covers(Scope::Repo(RepoId(DbId(9))), repo, None));
         assert!(!covers(Scope::Repo(RepoId(DbId(10))), repo, None));
+    }
+
+    #[test]
+    fn a_networks_packs_are_covered_as_on_main_until_it_forks_then_by_the_install_alone() {
+        let (root, fork) = (RepoId(DbId(40)), RepoId(DbId(41)));
+        let (base_org, fork_owner) = (AccountId(DbId(7)), AccountId(DbId(8)));
+        let net = NetworkId::of_root(root);
+        // One repository, as every network on main: the install and the root's owner, never a repository scope.
+        assert!(covers_network(Scope::Install, net, base_org, false));
+        assert!(covers_network(Scope::Owner(base_org), net, base_org, false));
+        assert!(!covers_network(Scope::Owner(fork_owner), net, base_org, false));
+        assert!(!covers_network(Scope::Repo(root), net, base_org, false));
+        // Two owners, the fork's private: the packs hold both owners' objects, so neither owner's token nor either
+        // repository's reads them, only the install's.
+        assert!(covers_network(Scope::Install, net, base_org, true));
+        for scope in [Scope::Owner(base_org), Scope::Owner(fork_owner), Scope::Repo(root), Scope::Repo(fork)] {
+            assert!(!covers_network(scope, net, base_org, true), "{scope:?}");
+        }
     }
 
     #[test]
