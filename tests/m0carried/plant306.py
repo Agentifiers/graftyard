@@ -20,6 +20,8 @@ S = 'crates/raft/tests/common/sim.rs'
 L = 'crates/lookup/src/lib.rs'
 LEAD = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'leadership', 'a_read_index_read_says_whether']
 LIVE = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'liveness', 'a_leader_restart_under_follower_reads']
+ON_RI = '    pub(super) fn on_read_index(&mut self, from: SiteId, batch: u64) {\n'
+RESUME = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'leadership', 'a_restarted_leader_resumes']
 SITE = ['cargo', 'test', '-q', '-p', 'graftyard-site', '--lib', 'member::tests::a_']
 FORGOT = ('            let mut v = graftyard_lookup::leader_unanswered_reply(OVERLOAD_RETRY_MS, Some(f.0.into()), '
           'nl.term.0, ')
@@ -38,6 +40,11 @@ MUTANTS = [
     ("a member that forgot its leader for an unanswered batch does not say so", M, FORGOT + 'wait);\n',
      '            let _ = wait;\n'
      '            let mut v = graftyard_lookup::overloaded_reply(OVERLOAD_RETRY_MS);\n', SITE),
+    ("a restarted leader answers a follower's ReadIndex none instead of resuming its term", I,
+     ON_RI + '        let id = ReadId(self.next_read);\n',
+     ON_RI + '        if self.role != Role::Leader {\n'
+     '            self.send(from, Message::ReadIndexRes { batch, index: None });\n            return;\n        }\n'
+     '        let id = ReadId(self.next_read);\n', RESUME),
     ("the sim's edge sheds a `leaderUnanswered` read as before (the retry the row tests)", S,
      '        let Some(o) = self.ops[c].as_mut().filter(|o| !o.unanswered) else { return false };\n',
      '        let Some(o) = self.ops[c].as_mut().filter(|_| false) else { return false };\n', LIVE),

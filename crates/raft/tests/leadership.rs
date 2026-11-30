@@ -1658,8 +1658,9 @@ fn reports_about_an_unheard_transfer_target_do_not_bar_it() {
 /// F67's idle shape: the member holding `led_term` restarts as a follower (an idle eviction), so all three are
 /// followers with no leader. Campaigns are request-driven, so one ordinary request must elect, with the edge's
 /// reports as `graftyard_lookup` sends them: a write to the member holding `led_term` resumes it; a write a follower
-/// refuses is reported about the member it named; and a follower's read-index read, which the restarted member answers
-/// as not leading, fails naming no leader, which `call_opt` reports to every voter. Each elects within a few seconds.
+/// refuses is reported about the member it named; and a follower's read-index read resumes it too (F173: before, the
+/// restarted member answered it as not leading, and the read failed naming no leader, which `call_opt` reported to
+/// every voter). Each elects within a few seconds; the read resumes A in its own term with no report.
 #[test]
 fn one_request_elects_an_idle_group_whose_leader_restarted() {
     // (to, write): the request's target and kind.
@@ -1674,25 +1675,21 @@ fn one_request_elects_an_idle_group_whose_leader_restarted() {
         assert_eq!(c.leader(), None, "the idle group has no leader");
         assert_eq!(c.m(A).state().led_term, Some(c.m(A).term()));
         let t0 = c.now;
-        let report_all = |c: &mut Cluster, about: SiteId| {
-            for s in [A, B, C] {
-                let term = c.m(s).term();
-                c.on(s, |m, now| m.suspect(now, Colo(1), about, term));
-            }
-        };
         if write {
             if c.on(to, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(9)), put("k", "v"))).is_err() {
                 // The follower names A; A, asked next, resumes.
                 c.on(A, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(9)), put("k", "v"))).expect("A resumes");
             }
         } else {
+            let term = c.m(A).term();
             let id = c.on(to, |m, now| m.read_index(now)).expect("a follower naming A queues the read");
             c.run(1_000, 100, |_| true);
-            let failed = c.resolutions.iter().any(|(s, r)| {
-                *s == to && matches!(r, Resolution::Read { id: i, result: Err(nl) } if *i == id && nl.leader.is_none())
-            });
-            assert!(failed, "the read fails naming no leader");
-            report_all(&mut c, to);
+            let granted = c
+                .resolutions
+                .iter()
+                .any(|(s, r)| *s == to && matches!(r, Resolution::Read { id: i, result: Ok(_) } if *i == id));
+            assert!(granted, "to {to:?}: the read is granted");
+            assert_eq!((c.leader(), c.m(A).term()), (Some(A), term), "to {to:?}: A resumed its term on the read");
         }
         c.run(4_000, 100, |_| true);
         assert!(c.leader().is_some(), "to {to:?} write {write}: no leader {} ms after one request", c.now.0 - t0.0);
@@ -1907,6 +1904,38 @@ fn a_read_index_read_says_whether_the_leader_answered_it() {
             .any(|(s, r)| *s == B && matches!(r, Resolution::Read { id, result: Ok(_) } if *id == first))
     );
     assert_eq!(c.m(B).remote_read_state(first), RemoteRead::Gone, "granted");
+}
+
+/// F173: a restarted leader that takes no write resumes `led_term` on a follower's ReadIndex, as it does on a write,
+/// and serves the read: same term, no campaign. Before, it answered none because it did not lead yet, so a group read
+/// only through its followers had them forget it at CAMPAIGN_DEADLINE and elect (B0-24a #11081's 2.7 s restart).
+#[test]
+fn a_restarted_leader_resumes_its_term_on_a_follower_read_index() {
+    let mut c = Cluster::new(76);
+    c.elect(A);
+    c.on(A, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(7_600)), put("k", "v"))).expect("admitted");
+    c.deliver_all();
+    let (term, boot) = (c.m(A).term(), c.m(A).boot());
+    c.crash(A);
+    c.advance(2_700);
+    c.restart(A);
+    assert_eq!((c.m(A).role(), c.m(A).state().led_term), (Role::Follower, Some(term)), "restarted, not leading");
+    // B reads by read-index; A's only input is B's ReadIndex.
+    c.resolutions.clear();
+    let id = c.on(B, |m, now| m.read_index(now)).expect("B names A");
+    c.deliver_all();
+    assert_eq!(c.m(A).role(), Role::Leader, "A resumed on B's ReadIndex");
+    assert_ne!(c.m(A).boot(), boot);
+    assert!(SITES.iter().all(|s| c.m(*s).term() == term), "resumed, not re-elected");
+    let grant = c
+        .resolutions
+        .iter()
+        .find_map(|(s, r)| match r {
+            Resolution::Read { id: i, result: Ok(g) } if *s == B && *i == id => Some(g.clone()),
+            _ => None,
+        })
+        .expect("B's read was granted");
+    assert_eq!(c.m(B).fresh(&grant).unwrap().fold().0["k"], "v");
 }
 
 /// `read-newest`: an answer to a later batch grants every batch sent before it, and only the newest batch in flight

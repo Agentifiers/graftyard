@@ -256,12 +256,11 @@ impl<C: Command> Member<C> {
         self.send(leader, Message::ReadIndex { batch });
     }
 
-    /// The leader's side: a read for the asker's batch, granted by the same lease or round as the leader's own.
+    /// The leader's side: a read for the asker's batch, granted by the same lease or round as the leader's own. A
+    /// restarted leader resumes `led_term` here as on a write (`start_read`'s `lead_or_resume`), so a group read only
+    /// through its followers keeps its leader across a restart (F173): before, a member that did not lead answered
+    /// none, its followers forgot it at CAMPAIGN_DEADLINE and elected [measured, sim: 10 terms on seeds 0 to 11].
     pub(super) fn on_read_index(&mut self, from: SiteId, batch: u64) {
-        if self.role != Role::Leader {
-            self.send(from, Message::ReadIndexRes { batch, index: None });
-            return;
-        }
         let id = ReadId(self.next_read);
         self.remote.serving.insert(id, (from, batch));
         if self.start_read().is_err() {

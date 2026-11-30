@@ -274,15 +274,16 @@ fn a_read_only_group_elects_off_a_half_hung_leader() {
 /// for 2.7 s (B0-24a #11081: the leader's last read ended at 16:06:28.692Z and it booted again at 16:06:31.389Z). Every
 /// follower's read-index batch to it goes unanswered, so each such read waits out FOLLOWER_WAIT. Answered `overloaded`,
 /// the edge shed it; answered `leaderUnanswered`, it asks once more after LEADER_RESTART_MS, by when the leader has
-/// resumed its term, and sheds none. Neither starts a new term. Returns (sheds, term rise, unanswered answers).
-fn leader_restart(seed: u64, retry: bool) -> (u64, u64, u64) {
+/// resumed its term, and sheds none. Neither starts a new term. `reads_only`: no writes, so only the followers'
+/// ReadIndex wakes the restarted leader. Returns (sheds, term rise, unanswered answers).
+fn leader_restart(seed: u64, retry: bool, reads_only: bool, down_ms: u64) -> (u64, u64, u64) {
     let mut sim = Sim::new(seed, Faults::WAN, 8, 3);
-    sim.edge = Edge { follower_reads: true, suspect_gap_ms: GAP_MS, unanswered_retry: retry, ..Edge::default() };
+    sim.edge = Edge { follower_reads: true, suspect_gap_ms: GAP_MS, reads_only, unanswered_retry: retry };
     sim.run(1_500);
     let sick = leader_now(&sim).expect("leader after warm-up");
     let term = |sim: &Sim| SITES.iter().filter_map(|s| sim.member(*s)).map(|m| m.term().0).max().unwrap_or(0);
     let (before, shed, unanswered) = (term(&sim), sim.stats.shed, sim.stats.unanswered);
-    sim.crash_now(sick, 2_700);
+    sim.crash_now(sick, down_ms);
     let until = Timestamp(sim.now.0 + 15_000);
     while sim.now < until {
         sim.step(true);
@@ -291,19 +292,26 @@ fn leader_restart(seed: u64, retry: bool) -> (u64, u64, u64) {
 }
 
 /// On seeds 0 to 63 at 8 and 16 clients the retry shed none and raised no term; without it the same restarts shed 193
-/// reads on 57 of 64 seeds. A group read only through followers is not this test's: a follower's `ReadIndex` does not
-/// resume the restarted leader's term (`on_read_index` answers none unless it leads), so with no write to resume it the
-/// term rose on seeds 0 to 11 with the retry (10 terms, 90 sheds) and without it (13 terms, 2,009 sheds).
+/// reads on 57 of 64 seeds.
+///
+/// A group read only through followers: a restarted leader resumes `led_term` on a follower's ReadIndex (F173), as on a
+/// write. Restarted for 1.8 s, seeds 0 to 11 raised no term and shed none; before the resume they raised 6 terms on 3
+/// seeds. Restarted for 2.7 s it is a race this test does not hold: a follower resends its newest batch once a
+/// CALL_DEADLINE (1 s) and fails its reads, forgets the leader and campaigns at CAMPAIGN_DEADLINE (3 s) after they
+/// arrived, so a read that arrived as the leader went down can reach that deadline before the batch is resent to the
+/// restarted leader. On seeds 0 to 63 the term rose on 26 with the resume, against 43 before it.
 #[test]
 fn a_leader_restart_under_follower_reads_sheds_none_and_keeps_its_term() {
     let mut unanswered = 0;
     for seed in 0..SEEDS {
-        let (shed, rose, u) = leader_restart(seed, true);
+        let (shed, rose, u) = leader_restart(seed, true, false, 2_700);
         assert_eq!((shed, rose), (0, 0), "seed {seed}: {shed} reads shed, term rose {rose}");
         unanswered += u;
+        let (shed, rose, _) = leader_restart(seed, true, true, 1_800);
+        assert_eq!((shed, rose), (0, 0), "seed {seed}, reads only: {shed} reads shed, term rose {rose}");
     }
     assert!(unanswered > 0, "no read waited on the restarting leader, so this test checks nothing");
-    let shed: u64 = (0..SEEDS).map(|seed| leader_restart(seed, false).0).sum();
+    let shed: u64 = (0..SEEDS).map(|seed| leader_restart(seed, false, false, 2_700).0).sum();
     assert!(shed > 0, "without the retry the restart shed no read, so this test checks nothing");
 }
 
