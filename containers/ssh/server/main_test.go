@@ -15,6 +15,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -317,6 +318,54 @@ func TestRefusals(t *testing.T) {
 		}
 	}
 }
+
+// An upload-pack that ends at EOF before any request still exits 0, as git's own does, and logs one line with the time
+// since the advertisement, so a stalled transport (B0-24a's #7266) is countable; a clone that sent its requests logs
+// no such line.
+func TestUploadPackEOFBeforeARequestIsLogged(t *testing.T) {
+	b := newBed(t)
+	var logs bytes.Buffer
+	var mu sync.Mutex
+	log.SetOutput(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return logs.Write(p) }))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	read := func() string { mu.Lock(); defer mu.Unlock(); return logs.String() }
+	waitFor := func(want string) string {
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if strings.Contains(read(), want) {
+				break
+			}
+		}
+		return read()
+	}
+
+	if out, err := b.git(b.dir, "clone", "-q", "git@127.0.0.1:acme/app.git", filepath.Join(b.dir, "eof-clone")); err != nil {
+		t.Fatalf("clone: %v\n%s", err, out)
+	}
+	if got := waitFor("connection closed after"); strings.Contains(got, "EOF before a request") || !strings.Contains(got, "git-upload-pack /acme/app.git") {
+		t.Fatalf("a clone that sent its requests logged otherwise:\n%s", got)
+	}
+
+	logs.Reset()
+	args := append(strings.Fields(b.sshCmd)[1:], "-o", "SendEnv=GIT_PROTOCOL", "git@127.0.0.1", "git-upload-pack 'acme/app.git'")
+	c := exec.Command("ssh", args...)
+	c.Env = append(os.Environ(), "GIT_PROTOCOL=version=2")
+	c.Stdin = strings.NewReader("") // the client closes right after the advertisement, as a probe or a dropped transport
+	out, err := c.Output()
+	if err != nil {
+		t.Fatalf("an upload-pack ended at EOF before a request did not exit 0: %v", err)
+	}
+	if !strings.Contains(string(out), "version 2") {
+		t.Fatalf("no v2 advertisement before the EOF: %q", out)
+	}
+	got := waitFor("EOF before a request")
+	if n := strings.Count(got, "upload-pack: EOF before a request after "); n != 1 {
+		t.Fatalf("want one EOF line, got %d:\n%s", n, got)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // BF-51's server half: key exchange uses the active slot's keys, and every connection announces both slots' keys
 // with `hostkeys-00@openssh.com`; `hostkeys-prove-00@openssh.com` gets one valid signature per key, bound to the

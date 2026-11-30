@@ -552,6 +552,7 @@ func (s *server) uploadPack(fp, path, proto string, ch ssh.Channel) uint32 {
 	if _, err := ch.Write(stripPreamble(adv)); err != nil {
 		return 128
 	}
+	advertised, served := time.Now(), false
 	in := bufio.NewReaderSize(ch, 64<<10)
 	for {
 		var req bytes.Buffer
@@ -559,6 +560,11 @@ func (s *server) uploadPack(fp, path, proto string, ch ssh.Channel) uint32 {
 		for {
 			n, err := readPkt(in, &req)
 			if err == io.EOF && req.Len() == 0 {
+				// A clean end, as git's own upload-pack treats it, so 0. Before any request it is also what a stalled
+				// transport looks like (B0-24a's #7266: 14.5 s, then the connection dropped), so it is logged to count.
+				if !served {
+					log.Printf("upload-pack: EOF before a request after %s", time.Since(advertised).Round(time.Millisecond))
+				}
 				return 0
 			}
 			if err != nil {
@@ -572,6 +578,7 @@ func (s *server) uploadPack(fp, path, proto string, ch ssh.Channel) uint32 {
 		if lines == 0 {
 			return 0
 		}
+		served = true
 		r, err := s.request("POST", path+"/git-upload-pack", fp, proto, "application/x-git-upload-pack-request", &req)
 		if err != nil || r.StatusCode != 200 {
 			return refuse(ch, r, err)
