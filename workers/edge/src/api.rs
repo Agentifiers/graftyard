@@ -880,17 +880,30 @@ fn buckets(c: &Ctx<'_>, repo: &Repo) -> Result<Vec<(SiteId, R2)>> {
     Ok(out)
 }
 
-fn can_write(r: &View<'_>, who: Option<&Principal>) -> bool {
-    match who.map(|p| p.actor) {
-        Some(Actor::User(u)) => r.dir.permission(u.0) >= Some(graftyard_identity::RepoPermission::Write),
+/// Whether `who` may write the repository's contents before a command is planned: a user with `Write`, or an
+/// installation token whose claims and current installation row both hold `contents: write` (F163: GHES 3.22's
+/// "Permissions required for GitHub Apps" lists a release's writes under "Contents" write, and `decide`'s `app_needs`
+/// asks the same of `PutAsset` and LFS). The leader's `decide` authorizes the command again either way.
+fn can_write(rd: &Read, who: Option<&Principal>) -> bool {
+    use graftyard_identity::{Credential, RepoPermission};
+    match who {
+        Some(Principal { actor: Actor::User(u), .. }) => {
+            graftyard_api::view::Directory::permission(&rd.dir, u.0) >= Some(RepoPermission::Write)
+        }
+        Some(Principal { actor: Actor::App { .. }, credential: Credential::Stateless(claims), .. }) => {
+            let access = graftyard_git::issue_ops::Access { repo: rd.repo.id, owner: rd.repo.owner, core: &rd.core };
+            let folds: Vec<&dyn graftyard_identity::AuthzRead> =
+                rd.dir.authz.iter().map(|a| a as &dyn graftyard_identity::AuthzRead).collect();
+            graftyard_identity::app_permission(claims, &folds, &access) >= Some(RepoPermission::Write)
+        }
         _ => false,
     }
 }
 
 /// Whether `who`'s single-PR read, GraphQL or REST, has its missing test merge computed (`ask_merges`): a writer's or
 /// an App's (CI) does, anyone else's is counted as a list's.
-fn merge_computes(r: &View<'_>, who: Option<&Principal>) -> bool {
-    can_write(r, who) || who.is_some_and(|w| matches!(w.actor, Actor::App { .. }))
+fn merge_computes(rd: &Read, who: Option<&Principal>) -> bool {
+    can_write(rd, who) || who.is_some_and(|w| matches!(w.actor, Actor::App { .. }))
 }
 
 async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: &Meta) -> Result<Reply> {
@@ -1870,7 +1883,7 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
             (v, asks) = graphql::query_asks(&gq, Some(&r));
         }
         if !rd.dir.picks.missed() {
-            ask_merges(c, &rd.repo, asks, merge_computes(&r, Some(&who)));
+            ask_merges(c, &rd.repo, asks, merge_computes(&rd, Some(&who)));
             c.timing.add("render", rendered);
             return Ok(Reply::json(200, v));
         }
@@ -1886,7 +1899,7 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
         if crate::ui::read_compares(c, &rd).await {
             (v, asks) = graphql::query_asks(&gq, Some(&r));
         }
-        ask_merges(c, &rd.repo, asks, merge_computes(&r, Some(&who)));
+        ask_merges(c, &rd.repo, asks, merge_computes(&rd, Some(&who)));
         return Ok(Reply::json(200, v));
     }
     let p = match graphql::plan(&gq, &r) {
@@ -2337,7 +2350,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
             if crate::ui::read_compares(c, &rd).await {
                 (reply, asks) = rest::get_pull_asks(&r, n);
             }
-            ask_merges(c, &rd.repo, asks, merge_computes(&r, who.as_ref()));
+            ask_merges(c, &rd.repo, asks, merge_computes(&rd, who.as_ref()));
             reply
         }
         // F137: the repository-wide tails first, which `issues/{n}` would otherwise take.
@@ -2906,7 +2919,7 @@ async fn upload(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: &st
         Err(r) => return Ok(r),
     };
     let r = rd.view(host);
-    if !can_write(&r, Some(&who)) {
+    if !can_write(&rd, Some(&who)) {
         return Ok(Reply::error(403, "Resource not accessible by integration", "rest"));
     }
     let ct = req.headers().get("content-type")?;
@@ -2946,7 +2959,7 @@ async fn lfs_route(
         Err(r) => return Ok(r),
     };
     let r = rd.view(host);
-    let write = can_write(&r, Some(&who));
+    let write = can_write(&rd, Some(&who));
     let me = match who.actor {
         Actor::User(u) => Some(u.0),
         Actor::App { .. } | Actor::Anonymous => None,
@@ -3193,6 +3206,129 @@ mod tests {
         let q = super::tier_rows_query(Some(MergeOf::Number(graftyard_git::issues::IssueNumber(3))));
         assert_eq!(q["q"]["rows"], serde_json::json!({ "mergeN": 3 }));
         assert_eq!(MergeOf::of_query(&q["q"]["rows"]), Some(MergeOf::Number(graftyard_git::issues::IssueNumber(3))));
+    }
+
+    /// F163: the gate an asset upload and an LFS upload pass before any bytes are placed lets an installation token
+    /// through only when both its claims and its installation's current row hold `contents: write` and it reaches the
+    /// repository, as `decide`'s `app_needs` asks of `PutAsset`; a user still needs `Write`. Before F163 every App was
+    /// refused 403 here, so 32.38's App upload never reached `decide`.
+    #[test]
+    fn an_apps_contents_write_passes_the_upload_gate_and_nothing_less_does() {
+        use graftyard_identity::stateless::InstallationClaims;
+        use graftyard_identity::{
+            Access, AccountKind, AppId, AuthzEvent, AuthzFold, Credential, InstallationId, InstallationRow, Jti, Kid,
+            PermissionSet, Principal, RepoPermission, RepoScope, ScopeSet, UserId,
+        };
+        use graftyard_raft::Fold;
+        use graftyard_types::{AccountId, DbId, PlacementName, PlacementRecord, RepoId, SiteId, Timestamp, Ulid};
+        let (owner, repo, other) = (AccountId(DbId(70)), RepoId(DbId(9)), RepoId(DbId(10)));
+        let perms = |p: &[(&str, Access)]| PermissionSet(p.iter().map(|(n, a)| (Box::from(*n), *a)).collect());
+        let (w, r) = (Access::Write, Access::Read);
+        let mut fold = AuthzFold::new(owner);
+        fold.apply(&AuthzEvent::Opened { kind: AccountKind::Org, enterprise: None });
+        fold.apply(&AuthzEvent::Grant {
+            repo,
+            grantee: UserId(AccountId(DbId(71))),
+            permission: Some(RepoPermission::Write),
+        });
+        fold.apply(&AuthzEvent::Grant {
+            repo,
+            grantee: UserId(AccountId(DbId(72))),
+            permission: Some(RepoPermission::Read),
+        });
+        // App 1's installation holds contents write on every repository; App 2's only contents read; App 3's contents
+        // write on another repository only. App 4 is not installed.
+        for (app, repos, p) in [
+            (1, RepoScope::All, perms(&[("contents", w), ("metadata", r)])),
+            (2, RepoScope::All, perms(&[("contents", r), ("issues", w)])),
+            (3, RepoScope::Selected([other].into_iter().collect()), perms(&[("contents", w)])),
+        ] {
+            let row = InstallationRow { app: AppId(DbId(app)), repos, permissions: p };
+            fold.apply(&AuthzEvent::Installation {
+                id: InstallationId(DbId(app)),
+                row: Some(row),
+                not_before: Timestamp(0),
+            });
+        }
+        let record = PlacementRecord {
+            name: PlacementName::Tri,
+            sites: [0, 1, 2].iter().map(|&s| SiteId(s)).collect(),
+            home: SiteId(0),
+            generation: 1,
+            moving_from: None,
+            at: Timestamp(1),
+        };
+        let at = super::RepoRef { id: repo, owner: "o".into(), owner_id: owner, name: "r".into() };
+        let rd = super::Read {
+            repo: crate::Repo::new(repo, owner, record),
+            at: at.clone(),
+            core: Default::default(),
+            meta: Default::default(),
+            dir: super::HostedDir { home: Some(at), authz: Some(fold), ..Default::default() },
+            index: 1,
+        };
+        let user = |id: i64| Principal {
+            actor: graftyard_identity::Actor::User(UserId(AccountId(DbId(id)))),
+            scopes: ScopeSet(1),
+            credential: Credential::Stored([0; 32]),
+            sso_orgs: Default::default(),
+        };
+        let app = |id: i64, repos: RepoScope, p: PermissionSet| Principal {
+            actor: graftyard_identity::Actor::App { app: AppId(DbId(id)), installation: InstallationId(DbId(id)) },
+            scopes: ScopeSet(0),
+            credential: Credential::Stateless(Box::new(InstallationClaims {
+                app: AppId(DbId(id)),
+                installation: InstallationId(DbId(id)),
+                repos,
+                permissions: p,
+                jti: Jti(Ulid(1)),
+                iat: Timestamp(5),
+                exp: Timestamp(3605),
+                kid: Kid(0),
+                task: None,
+            })),
+            sso_orgs: Default::default(),
+        };
+        let gate = |p: &Principal| super::can_write(&rd, Some(p));
+        assert!(gate(&user(71)), "a user with Write");
+        assert!(!gate(&user(72)), "a user with Read");
+        assert!(!gate(&user(73)), "a user with no grant");
+        assert!(!super::can_write(&rd, None), "no caller");
+        let all = || RepoScope::All;
+        assert!(gate(&app(1, all(), perms(&[("contents", w)]))), "an App token with contents write (F163)");
+        assert!(gate(&app(1, all(), perms(&[("contents", Access::Admin)]))), "contents admin is above write");
+        assert!(
+            gate(&app(1, RepoScope::Selected([repo].into_iter().collect()), perms(&[("contents", w)]))),
+            "a token narrowed to this repository"
+        );
+        assert!(!gate(&app(1, all(), perms(&[("contents", r)]))), "a token narrowed to contents read");
+        assert!(!gate(&app(1, all(), perms(&[("issues", w), ("metadata", r)]))), "a token without contents");
+        assert!(
+            !gate(&app(1, RepoScope::Selected([other].into_iter().collect()), perms(&[("contents", w)]))),
+            "a token narrowed to another repository"
+        );
+        assert!(!gate(&app(2, all(), perms(&[("contents", w)]))), "claims above the installation's contents read");
+        assert!(!gate(&app(3, all(), perms(&[("contents", w)]))), "an installation that does not reach the repository");
+        assert!(!gate(&app(4, all(), perms(&[("contents", w)]))), "an App not installed on the owner");
+        // A token minted before its installation's `not_before` (a permission change since) is refused.
+        let mut stale = app(1, all(), perms(&[("contents", w)]));
+        if let Credential::Stateless(c) = &mut stale.credential {
+            c.iat = Timestamp(0);
+        }
+        let mut rd2 = rd;
+        if let Some(f) = rd2.dir.authz.as_mut() {
+            let row = InstallationRow {
+                app: AppId(DbId(1)),
+                repos: RepoScope::All,
+                permissions: perms(&[("contents", w), ("metadata", r)]),
+            };
+            f.apply(&AuthzEvent::Installation {
+                id: InstallationId(DbId(1)),
+                row: Some(row),
+                not_before: Timestamp(3),
+            });
+        }
+        assert!(!super::can_write(&rd2, Some(&stale)), "a token minted before the installation's not_before");
     }
 
     /// A REST merge keeps the rows and `Authz` it read ahead for its cached guess only when its fresh `resolve` names
