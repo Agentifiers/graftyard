@@ -372,11 +372,21 @@ mod tests {
         assert!(order(&[], 7).is_empty());
     }
 
-    /// Runs `first_front` on a clock over fronts that each send their banner `Some(ms)` after they are dialed, close
-    /// with no byte at `Err(ms)`, or never answer (`None`). Returns the front served and the ms then (or `None` and
-    /// the ms the search gave up), each miss, and the fronts closed.
+    /// A test front: what it does, at how many ms after it is dialed.
+    #[derive(Clone, Copy)]
+    enum Front {
+        Banner(u64),
+        /// Closes with no byte (a cold or draining front).
+        Closes(u64),
+        /// Its socket fails (a front destroyed mid-wait, as kill 28 destroyed site a's under #5576 and #5578).
+        Dies(u64),
+        Silent,
+    }
+
+    /// Runs `first_front` on a clock over `fronts`. Returns the front served and the ms then (or `None` and the ms
+    /// the search gave up), each miss, and the fronts closed.
     type Search = (Option<usize>, u64, Vec<(usize, FrontMiss<()>)>, Vec<usize>);
-    fn search(fronts: &[Option<Result<u64, u64>>]) -> Search {
+    fn search(fronts: &[Front]) -> Search {
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
         use std::time::Duration;
@@ -399,14 +409,17 @@ mod tests {
         let (missed, closed) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
         // Each front's answer time is fixed when it is dialed.
         let open = |i: usize| {
-            let step = fronts[i].map(|r| match r {
-                Ok(ms) => (At(clock.clone(), clock.get() + ms), true),
-                Err(ms) => (At(clock.clone(), clock.get() + ms), false),
-            });
+            let at = |ms| At(clock.clone(), clock.get() + ms);
+            let step = match fronts[i] {
+                Front::Banner(ms) => Some((at(ms), Ok(Some("SSH-2.0-graftyard_2")))),
+                Front::Closes(ms) => Some((at(ms), Ok(None))),
+                Front::Dies(ms) => Some((at(ms), Err(()))),
+                Front::Silent => None,
+            };
             Ok::<_, ()>((i, async move {
-                let Some((at, bannered)) = step else { return std::future::pending().await };
+                let Some((at, out)) = step else { return std::future::pending().await };
                 at.await;
-                Ok(bannered.then_some("SSH-2.0-graftyard_2"))
+                out
             }))
         };
         let sleep = |d: Duration| At(clock.clone(), clock.get() + d.as_millis() as u64);
@@ -440,25 +453,45 @@ mod tests {
     /// a 30 s `ConnectTimeout`.
     #[test]
     fn a_front_that_never_answers_costs_ten_seconds_and_the_session_takes_the_next() {
+        use Front::*;
         use FrontMiss::*;
         // #4736's shape: the first front silent, the second answering in 3 s.
-        assert_eq!(search(&[None, Some(Ok(3_000)), Some(Ok(100))]), (Some(1), 13_000, vec![(0, Late)], vec![0]));
+        assert_eq!(search(&[Silent, Banner(3_000), Banner(100)]), (Some(1), 13_000, vec![(0, Late)], vec![0]));
         // A front that closes with no byte is passed at once, as before.
-        assert_eq!(search(&[Some(Err(40)), Some(Ok(2_000))]), (Some(1), 2_040, vec![(0, Closed)], vec![0]));
+        assert_eq!(search(&[Closes(40), Banner(2_000)]), (Some(1), 2_040, vec![(0, Closed)], vec![0]));
         // Every front silent: two get 10 s each, the third the 7 s left, and the client is let go at 27 s.
         assert_eq!(
-            search(&[None, None, None]),
+            search(&[Silent, Silent, Silent]),
             (None, 27_000, vec![(0, Late), (1, Late), (2, OutOfTime)], vec![0, 1, 2])
         );
         // The bound ends the search even with a front left untried.
         assert_eq!(
-            search(&[None, None, None, Some(Ok(100))]),
+            search(&[Silent, Silent, Silent, Banner(100)]),
             (None, 27_000, vec![(0, Late), (1, Late), (2, OutOfTime)], vec![0, 1, 2])
         );
         // Silent, then closed, then a banner at 6.5 s: inside the bound, served.
         assert_eq!(
-            search(&[None, Some(Err(500)), Some(Ok(6_500))]),
+            search(&[Silent, Closes(500), Banner(6_500)]),
             (Some(2), 17_000, vec![(0, Late), (1, Closed)], vec![0, 1])
+        );
+    }
+
+    /// A front that dies while the edge waits on it is a miss like any other: its socket is closed and the next front
+    /// in `order` serves, and when no front is left the search ends and `connect()` closes the client. B0-24a's #5576
+    /// and #5578 waited 22 s and 16 s on site a's silent front until kill 28 destroyed it, and their clients then
+    /// waited out their own 30 s: under `first_front` they had left that front at 10 s.
+    #[test]
+    fn a_front_that_dies_mid_wait_is_passed_and_the_next_serves() {
+        use Front::*;
+        use FrontMiss::*;
+        // #5576's shape: a silent front that would die at 16 s is left at 10 s, before it dies.
+        assert_eq!(search(&[Dies(16_000), Banner(3_000)]), (Some(1), 13_000, vec![(0, Late)], vec![0]));
+        // A front that dies inside the 10 s is passed when it dies, not at 10 s.
+        assert_eq!(search(&[Dies(6_000), Banner(3_000)]), (Some(1), 9_000, vec![(0, Failed(()))], vec![0]));
+        // Every front dies: each is passed as it dies and the search ends with no front, which closes the client.
+        assert_eq!(
+            search(&[Dies(4_000), Dies(5_000), Closes(1_000)]),
+            (None, 10_000, vec![(0, Failed(())), (1, Failed(())), (2, Closed)], vec![0, 1, 2])
         );
     }
 
@@ -466,9 +499,10 @@ mod tests {
     /// and so does the third front at the end of the bound.
     #[test]
     fn a_front_that_answers_at_nine_seconds_still_serves() {
+        use Front::*;
         use FrontMiss::*;
-        assert_eq!(search(&[Some(Ok(9_000)), Some(Ok(100))]), (Some(0), 9_000, vec![], vec![]));
-        assert_eq!(search(&[None, None, Some(Ok(6_900))]), (Some(2), 26_900, vec![(0, Late), (1, Late)], vec![0, 1]));
+        assert_eq!(search(&[Banner(9_000), Banner(100)]), (Some(0), 9_000, vec![], vec![]));
+        assert_eq!(search(&[Silent, Silent, Banner(6_900)]), (Some(2), 26_900, vec![(0, Late), (1, Late)], vec![0, 1]));
     }
 
     /// A front's call reaches the key lookup and git's three routes, and nothing else the edge serves.
