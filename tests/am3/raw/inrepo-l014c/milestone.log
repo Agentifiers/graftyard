@@ -1,0 +1,14 @@
+2026-11-30T04:54:47Z
+93c731989
+row since 2026-11-30T04:44:27Z: graft-m4a $0.05, graft-agents-m4a- $0, graft-runners $0.0, total $0.05 (stop $3.00)
+2026-11-30T04:54:59.066Z {"create":201,"number":1,"creator":"m3-ci[bot]","type":"Bot"}
+2026-11-30T04:54:59.073Z {"check":"octokit createMilestone 1 by m3-ci: 201, creator m3-ci[bot] (Bot)","ok":true}
+2026-11-30T04:55:00.879Z {"check":"the same token deletes milestone 1: 204","ok":true}
+2026-11-30T04:55:03.248Z {"create":201,"number":2,"creator":"m3-ci[bot]","type":"Bot"}
+2026-11-30T04:55:03.249Z {"check":"octokit createMilestone 2 by m3-ci: 201, creator m3-ci[bot] (Bot)","ok":true}
+2026-11-30T04:55:05.072Z {"check":"the same token deletes milestone 2: 204","ok":true}
+2026-11-30T04:55:07.762Z {"create":201,"number":3,"creator":"m3-ci[bot]","type":"Bot"}
+2026-11-30T04:55:07.763Z {"check":"octokit createMilestone 3 by m3-ci: 201, creator m3-ci[bot] (Bot)","ok":true}
+2026-11-30T04:55:09.715Z {"check":"the same token deletes milestone 3: 204","ok":true}
+VERDICT milestone PASS 
+milestone exit 0

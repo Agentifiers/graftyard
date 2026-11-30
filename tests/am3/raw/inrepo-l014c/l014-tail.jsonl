@@ -1,0 +1,194 @@
+{"t":1796019476281,"logs":[]}
+{"t":1796019476359,"logs":[]}
+{"t":1796019477440,"logs":[]}
+{"t":1796019483240,"logs":[[1796019491624,"graft-controller: create from m3org/inrepo-l014c#7: 201"]]}
+{"t":1796019492032,"logs":[[1796019498879,"graft-controller: create from m3org/inrepo-l014c#9: 403"]]}
+{"t":1796019499867,"logs":[[1796019499887,"graft-controller: task 01a22b1a-89f9-8cf2-a39d-09ce80d20452 stored Queued"]]}
+{"t":1796019499754,"logs":[]}
+{"t":1796019501728,"logs":[]}
+{"t":1796019501756,"logs":[]}
+{"t":1796019506473,"logs":[]}
+{"t":1796019509088,"logs":[]}
+{"t":1796019506483,"logs":[[1796019508931,"graft-controller: task 01a22b1a-89f9-8cf2-a39d-09ce80d20452 lease: 201 null"]]}
+{"t":1796019516572,"logs":[]}
+{"t":1796019524372,"logs":[]}
+{"t":1796019524361,"logs":[]}
+{"t":1796019525066,"logs":[]}
+{"t":1796019525075,"logs":[]}
+{"t":1796019527047,"logs":[]}
+{"t":1796019509094,"logs":[[1796019511525,"graft-controller: task 01a22b1a-89f9-8cf2-a39d-09ce80d20452 draft push 0dedac2ef7a8986365c6f3affef0c0abd4641ff5: 200 ok true"],[1796019515879,"graft-controller: task 01a22b1a-89f9-8cf2-a39d-09ce80d20452 draft: 200 Some(10) null"],[1796019517856,"graft-controller: task 01a22b1a-89f9-8cf2-a39d-09ce80d20452 PATCH in_progress: 200"]]}
+{"t":1796019499912,"logs":[[1796019501485,"graft-controller: task 01a22b1a-89f9-8cf2-a39d-09ce80d20452 started 01a22b1a-89f9-8cf2-a39d-09ce80d20452-1 from Base"]]}
+{"t":1796019541692,"logs":[]}
+{"t":1796019541633,"logs":[]}
+{"t":1796019544865,"logs":[]}
+{"t":1796019544857,"logs":[]}
+{"t":1796019546071,"logs":[]}
+{"t":1796019546067,"logs":[]}
+{"t":1796019546716,"logs":[]}
+{"t":1796019546646,"logs":[]}
+{"t":1796019546643,"logs":[]}
+{"t":1796019546842,"logs":[]}
+{"t":1796019546848,"logs":[]}
+{"t":1796019547850,"logs":[[1796019550512,"graft-controller: task 01a22b1a-89f9-8cf2-a39d-09ce80d20452 PATCH completed: 200"],[1796019550986,"graft-controller: task 01a22b1a-89f9-8cf2-a39d-09ce80d20452 PATCH completed: 409"]]}
+{"t":1796019806213,"logs":[]}
+{"t":1796019806433,"logs":[]}
+{"t":1796019806336,"logs":[[1796019806338,"graft-controller: task 01a22b1f-5220-8db1-b575-b98fcffa7f87 stored Queued"]]}
+{"t":1796019807653,"logs":[[1796019807729,"graft-controller: task 01a22b1f-6060-830e-a9a8-0ee30443c889 stored Queued"]]}
+{"t":1796019807570,"logs":[]}
+{"t":1796019806361,"logs":[]}
+{"t":1796019806410,"logs":[[1796019806410,"graft-controller: task 01a22b1f-5220-8db1-b575-b98fcffa7f87 cancelled"]]}
+{"t":1796019808306,"logs":[]}
+{"t":1796019808462,"logs":[]}
+{"t":1796019809587,"logs":[[1796019809589,"graft-controller: task 01a22b1f-68aa-856a-9e97-4e46ebe77269 stored Queued"]]}
+{"t":1796019809455,"logs":[]}
+{"t":1796019810496,"logs":[]}
+{"t":1796019808452,"logs":[[1796019808452,"graft-controller: task 01a22b1f-6060-830e-a9a8-0ee30443c889 cancelled"]]}
+{"t":1796019807753,"logs":[]}
+{"t":1796019810671,"logs":[]}
+{"t":1796019811660,"logs":[]}
+{"t":1796019811764,"logs":[[1796019811768,"graft-controller: task 01a22b1f-70d5-8e32-87b1-b3bbce877a3a stored Queued"]]}
+{"t":1796019812550,"logs":[]}
+{"t":1796019810486,"logs":[[1796019810486,"graft-controller: task 01a22b1f-68aa-856a-9e97-4e46ebe77269 cancelled"]]}
+{"t":1796019809606,"logs":[]}
+{"t":1796019813463,"logs":[]}
+{"t":1796019813580,"logs":[[1796019813581,"graft-controller: task 01a22b1f-78a2-8dfc-b15b-9d14ba8cb229 stored Queued"]]}
+{"t":1796019813471,"logs":[]}
+{"t":1796019812542,"logs":[[1796019812542,"graft-controller: task 01a22b1f-70d5-8e32-87b1-b3bbce877a3a cancelled"]]}
+{"t":1796019811787,"logs":[]}
+{"t":1796019813891,"logs":[]}
+{"t":1796019814438,"logs":[]}
+{"t":1796019814416,"logs":[[1796019814416,"graft-controller: task 01a22b1f-78a2-8dfc-b15b-9d14ba8cb229 cancelled"]]}
+{"t":1796019814776,"logs":[]}
+{"t":1796019815649,"logs":[[1796019815651,"graft-controller: task 01a22b1f-7fff-8a94-82cb-14a53ab0939c stored Queued"]]}
+{"t":1796019815549,"logs":[]}
+{"t":1796019816757,"logs":[]}
+{"t":1796019814799,"logs":[[1796019816840,"graft-controller: task 01a22b1f-78a2-8dfc-b15b-9d14ba8cb229 WORKSPACE access_tokens: 422 \"graftyard_task names a task that is not a live graftyard_run task\""],[1796019816840,"graft-controller: task 01a22b1f-78a2-8dfc-b15b-9d14ba8cb229 open: no workspace token"]]}
+{"t":1796019816861,"logs":[]}
+{"t":1796019816732,"logs":[[1796019816732,"graft-controller: task 01a22b1f-7fff-8a94-82cb-14a53ab0939c cancelled"]]}
+{"t":1796019816948,"logs":[]}
+{"t":1796019817613,"logs":[]}
+{"t":1796019817740,"logs":[[1796019817786,"graft-controller: task 01a22b1f-88eb-8114-9acc-03e793a79596 stored Queued"]]}
+{"t":1796019818702,"logs":[]}
+{"t":1796019816945,"logs":[[1796019818749,"graft-controller: task 01a22b1f-7fff-8a94-82cb-14a53ab0939c WORKSPACE access_tokens: 422 \"graftyard_task names a task that is not a live graftyard_run task\""],[1796019818749,"graft-controller: task 01a22b1f-7fff-8a94-82cb-14a53ab0939c open: no workspace token"]]}
+{"t":1796019818677,"logs":[]}
+{"t":1796019818689,"logs":[]}
+{"t":1796019818765,"logs":[]}
+{"t":1796019819849,"logs":[]}
+{"t":1796019819845,"logs":[]}
+{"t":1796019819723,"logs":[]}
+{"t":1796019819838,"logs":[[1796019819840,"graft-controller: task 01a22b1f-90e6-8d13-9ae7-d32abb03471f stored Queued"]]}
+{"t":1796019818684,"logs":[[1796019818684,"graft-controller: task 01a22b1f-88eb-8114-9acc-03e793a79596 cancelled"],[1796019818701,"graft-controller: task 01a22b1f-88eb-8114-9acc-03e793a79596 alarm: Stop, hold None"]]}
+{"t":1796019818777,"logs":[[1796019820035,"graft-controller: task 01a22b1f-88eb-8114-9acc-03e793a79596 WORKSPACE access_tokens: 422 \"graftyard_task names a task that is not a live graftyard_run task\""]]}
+{"t":1796019820767,"logs":[]}
+{"t":1796019819870,"logs":[]}
+{"t":1796019820746,"logs":[[1796019820746,"graft-controller: task 01a22b1f-90e6-8d13-9ae7-d32abb03471f cancelled"]]}
+{"t":1796019821911,"logs":[[1796019821915,"graft-controller: task 01a22b1f-9929-81cc-8e09-3e253fc43bf4 stored Queued"]]}
+{"t":1796019821789,"logs":[]}
+{"t":1796019822005,"logs":[]}
+{"t":1796019822010,"logs":[]}
+{"t":1796019822959,"logs":[]}
+{"t":1796019822884,"logs":[]}
+{"t":1796019822937,"logs":[[1796019822937,"graft-controller: task 01a22b1f-9929-81cc-8e09-3e253fc43bf4 cancelled"],[1796019823356,"graft-controller: task 01a22b1f-9929-81cc-8e09-3e253fc43bf4 alarm: Stop, hold None"]]}
+{"t":1796019823971,"logs":[]}
+{"t":1796019824089,"logs":[[1796019824095,"graft-controller: task 01a22b1f-a14d-8f3b-85b8-8f64ea2a104d stored Queued"]]}
+{"t":1796019822894,"logs":[]}
+{"t":1796019823422,"logs":[[1796019824697,"graft-controller: task 01a22b1f-9929-81cc-8e09-3e253fc43bf4 WORKSPACE access_tokens: 422 \"graftyard_task names a task that is not a live graftyard_run task\""]]}
+{"t":1796019824875,"logs":[]}
+{"t":1796019825249,"logs":[]}
+{"t":1796019826272,"logs":[]}
+{"t":1796019826350,"logs":[[1796019826354,"graft-controller: task 01a22b1f-aa3f-8476-b2e5-0d1e860836fe stored Queued"]]}
+{"t":1796019827035,"logs":[]}
+{"t":1796019827031,"logs":[]}
+{"t":1796019825247,"logs":[[1796019825247,"graft-controller: task 01a22b1f-a14d-8f3b-85b8-8f64ea2a104d cancelled"]]}
+{"t":1796019824119,"logs":[]}
+{"t":1796019827121,"logs":[]}
+{"t":1796019827463,"logs":[]}
+{"t":1796019828438,"logs":[]}
+{"t":1796019828591,"logs":[[1796019828636,"graft-controller: task 01a22b1f-b2d3-8d34-9c40-79a54e8f4f22 stored Queued"]]}
+{"t":1796019827454,"logs":[[1796019827454,"graft-controller: task 01a22b1f-aa3f-8476-b2e5-0d1e860836fe cancelled"]]}
+{"t":1796019826373,"logs":[]}
+{"t":1796019828976,"logs":[]}
+{"t":1796019829407,"logs":[]}
+{"t":1796019829899,"logs":[]}
+{"t":1796019828656,"logs":[]}
+{"t":1796019829895,"logs":[]}
+{"t":1796019829397,"logs":[[1796019829397,"graft-controller: task 01a22b1f-b2d3-8d34-9c40-79a54e8f4f22 cancelled"]]}
+{"t":1796019817808,"logs":[[1796019818458,"graft-controller: task 01a22b1f-88eb-8114-9acc-03e793a79596 started 01a22b1f-88eb-8114-9acc-03e793a79596-1 from Base"]]}
+{"t":1796019830432,"logs":[]}
+{"t":1796019830569,"logs":[[1796019830571,"graft-controller: task 01a22b1f-ba7e-84bb-b64f-53788ebd67b0 stored Queued"]]}
+{"t":1796019831464,"logs":[]}
+{"t":1796019831445,"logs":[[1796019831445,"graft-controller: task 01a22b1f-ba7e-84bb-b64f-53788ebd67b0 cancelled"]]}
+{"t":1796019831525,"logs":[]}
+{"t":1796019832060,"logs":[]}
+{"t":1796019832056,"logs":[]}
+{"t":1796019831506,"logs":[[1796019832328,"graft-controller: task 01a22b1f-ba7e-84bb-b64f-53788ebd67b0 alarm: Stop, hold None"]]}
+{"t":1796019832404,"logs":[]}
+{"t":1796019832416,"logs":[]}
+{"t":1796019832481,"logs":[[1796019832482,"graft-controller: task 01a22b1f-c285-8889-8146-6fcd6f933438 stored Queued"]]}
+{"t":1796019833546,"logs":[]}
+{"t":1796019833536,"logs":[[1796019833536,"graft-controller: task 01a22b1f-c285-8889-8146-6fcd6f933438 cancelled"],[1796019833620,"graft-controller: task 01a22b1f-c285-8889-8146-6fcd6f933438 started 01a22b1f-c285-8889-8146-6fcd6f933438-1 from Base"],[1796019833676,"graft-controller: task 01a22b1f-c285-8889-8146-6fcd6f933438 cancelled during its start"]]}
+{"t":1796019833684,"logs":[]}
+{"t":1796019821938,"logs":[[1796019822658,"graft-controller: task 01a22b1f-9929-81cc-8e09-3e253fc43bf4 started 01a22b1f-9929-81cc-8e09-3e253fc43bf4-1 from Base"]]}
+{"t":1796019834546,"logs":[]}
+{"t":1796019834669,"logs":[[1796019834672,"graft-controller: task 01a22b1f-caa6-8b21-a2b8-7d03660d59a7 stored Queued"]]}
+{"t":1796019834919,"logs":[]}
+{"t":1796019834923,"logs":[]}
+{"t":1796019835736,"logs":[]}
+{"t":1796019835644,"logs":[]}
+{"t":1796019836929,"logs":[]}
+{"t":1796019837080,"logs":[]}
+{"t":1796019837085,"logs":[]}
+{"t":1796019837013,"logs":[[1796019837025,"graft-controller: task 01a22b1f-d338-8b47-a701-8806a7eaea73 stored Queued"]]}
+{"t":1796019837917,"logs":[]}
+{"t":1796019837049,"logs":[]}
+{"t":1796019837909,"logs":[[1796019837909,"graft-controller: task 01a22b1f-d338-8b47-a701-8806a7eaea73 cancelled"]]}
+{"t":1796019838307,"logs":[]}
+{"t":1796019839054,"logs":[[1796019839056,"graft-controller: task 01a22b1f-dc61-8fa9-8fb8-c33f7e6e3a81 stored Queued"]]}
+{"t":1796019838978,"logs":[]}
+{"t":1796019839892,"logs":[]}
+{"t":1796019839942,"logs":[]}
+{"t":1796019839947,"logs":[]}
+{"t":1796019840101,"logs":[]}
+{"t":1796019839878,"logs":[[1796019839878,"graft-controller: task 01a22b1f-dc61-8fa9-8fb8-c33f7e6e3a81 cancelled"]]}
+{"t":1796019840089,"logs":[[1796019840920,"graft-controller: task 01a22b1f-dc61-8fa9-8fb8-c33f7e6e3a81 alarm: Stop, hold None"]]}
+{"t":1796019841053,"logs":[[1796019841054,"graft-controller: task 01a22b1f-e371-8815-9c4e-7ede290f1376 stored Queued"]]}
+{"t":1796019840968,"logs":[]}
+{"t":1796019841892,"logs":[]}
+{"t":1796019842040,"logs":[]}
+{"t":1796019842112,"logs":[]}
+{"t":1796019842107,"logs":[]}
+{"t":1796019830590,"logs":[[1796019831272,"graft-controller: task 01a22b1f-ba7e-84bb-b64f-53788ebd67b0 started 01a22b1f-ba7e-84bb-b64f-53788ebd67b0-1 from Base"]]}
+{"t":1796019842034,"logs":[[1796019842034,"graft-controller: task 01a22b1f-e371-8815-9c4e-7ede290f1376 cancelled"],[1796019842051,"graft-controller: task 01a22b1f-e371-8815-9c4e-7ede290f1376 started 01a22b1f-e371-8815-9c4e-7ede290f1376-1 from Base"],[1796019842115,"graft-controller: task 01a22b1f-e371-8815-9c4e-7ede290f1376 cancelled during its start"]]}
+{"t":1796019842761,"logs":[]}
+{"t":1796019843294,"logs":[[1796019843296,"graft-controller: task 01a22b1f-ebca-868b-9573-cc4d6bcb83a2 stored Queued"]]}
+{"t":1796019843208,"logs":[]}
+{"t":1796019832500,"logs":[]}
+{"t":1796019844168,"logs":[]}
+{"t":1796019844966,"logs":[]}
+{"t":1796019844971,"logs":[]}
+{"t":1796019845338,"logs":[[1796019845340,"graft-controller: task 01a22b1f-f422-87d9-9c72-774bfd5070c4 stored Queued"]]}
+{"t":1796019845238,"logs":[]}
+{"t":1796019843316,"logs":[]}
+{"t":1796019844156,"logs":[[1796019844156,"graft-controller: task 01a22b1f-ebca-868b-9573-cc4d6bcb83a2 cancelled"]]}
+{"t":1796019846329,"logs":[]}
+{"t":1796019846464,"logs":[]}
+{"t":1796019846922,"logs":[]}
+{"t":1796019846927,"logs":[]}
+{"t":1796019847138,"logs":[]}
+{"t":1796019846840,"logs":[[1796019847447,"graft-controller: task 01a22b1f-78a2-8dfc-b15b-9d14ba8cb229 alarm: Stop, hold None"]]}
+{"t":1796019846438,"logs":[[1796019846438,"graft-controller: task 01a22b1f-f422-87d9-9c72-774bfd5070c4 cancelled"],[1796019847207,"graft-controller: task 01a22b1f-f422-87d9-9c72-774bfd5070c4 alarm: Stop, hold None"]]}
+{"t":1796019846405,"logs":[]}
+{"t":1796019839075,"logs":[[1796019839866,"graft-controller: task 01a22b1f-dc61-8fa9-8fb8-c33f7e6e3a81 started 01a22b1f-dc61-8fa9-8fb8-c33f7e6e3a81-1 from Base"]]}
+{"t":1796019851947,"logs":[]}
+{"t":1796019851953,"logs":[]}
+{"t":1796019841079,"logs":[]}
+{"t":1796019856986,"logs":[]}
+{"t":1796019856977,"logs":[]}
+{"t":1796019813606,"logs":[[1796019814376,"graft-controller: task 01a22b1f-78a2-8dfc-b15b-9d14ba8cb229 started 01a22b1f-78a2-8dfc-b15b-9d14ba8cb229-1 from Base"]]}
+{"t":1796019845359,"logs":[[1796019846156,"graft-controller: task 01a22b1f-f422-87d9-9c72-774bfd5070c4 started 01a22b1f-f422-87d9-9c72-774bfd5070c4-1 from Base"]]}
+{"t":1796019815669,"logs":[[1796019816611,"graft-controller: task 01a22b1f-7fff-8a94-82cb-14a53ab0939c started 01a22b1f-7fff-8a94-82cb-14a53ab0939c-1 from Base"]]}
+{"t":1796019862005,"logs":[]}
+{"t":1796019862032,"logs":[]}
+{"t":1796019867055,"logs":[]}
+{"t":1796019867059,"logs":[[1796019867935,"graft-controller: task 01a22b1f-caa6-8b21-a2b8-7d03660d59a7 alarm: Stop, hold None"]]}
+{"t":1796019866889,"logs":[]}

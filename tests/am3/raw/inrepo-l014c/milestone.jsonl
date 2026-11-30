@@ -1,0 +1,9 @@
+{"t":1796014499066,"create":201,"number":1,"creator":"m3-ci[bot]","type":"Bot"}
+{"t":1796014499072,"check":"octokit createMilestone 1 by m3-ci: 201, creator m3-ci[bot] (Bot)","ok":true}
+{"t":1796014500879,"check":"the same token deletes milestone 1: 204","ok":true}
+{"t":1796014503248,"create":201,"number":2,"creator":"m3-ci[bot]","type":"Bot"}
+{"t":1796014503249,"check":"octokit createMilestone 2 by m3-ci: 201, creator m3-ci[bot] (Bot)","ok":true}
+{"t":1796014505071,"check":"the same token deletes milestone 2: 204","ok":true}
+{"t":1796014507762,"create":201,"number":3,"creator":"m3-ci[bot]","type":"Bot"}
+{"t":1796014507762,"check":"octokit createMilestone 3 by m3-ci: 201, creator m3-ci[bot] (Bot)","ok":true}
+{"t":1796014509715,"check":"the same token deletes milestone 3: 204","ok":true}

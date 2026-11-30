@@ -1,0 +1,34 @@
+2026-11-30T05:30:01Z
+93c731989
+row since 2026-11-30T04:44:27Z: graft-m4a $0.47, graft-agents-m4a- $0.0, graft-runners $0.0, total $0.47 (stop $3.00)
+2026-11-30T05:30:52.589Z {"agentapp_user_token":true}
+2026-11-30T05:30:52.605Z {"incomplete":"an MCP token: graft-m4a runs no graft-mcp App and its edge has neither 17.4 nor 20.4, so none can be minted"}
+2026-11-30T05:30:52.605Z {"incomplete":"graftyard-insights' installation token: skipped (lead's ruling)"}
+2026-11-30T05:31:04.002Z {"no_issues_token":true,"permissions":{"contents":"read","metadata":"read"}}
+2026-11-30T05:31:04.939Z {"agents_off":200,"enabled":false}
+2026-11-30T05:31:09.189Z {"ia":4,"ib":5,"assign_ours":201,"assign_other":201,"other_bot":"m3-ci[bot]","ib_assignees":[]}
+2026-11-30T05:31:09.190Z {"check":"another bot's assignment: 201 with m3-ci[bot] dropped (GHES ignores it)","ok":true}
+2026-11-30T05:31:12.163Z {"ic":6,"assign_by_app":201,"ic_assignees":["graftyard-agent[bot]"]}
+2026-11-30T05:31:12.164Z {"check":"graftyard-agent's token assigns its own bot to #ic (no human assigner)","ok":true}
+2026-11-30T05:33:46.435Z {"cell":"off/installation token (m3-ci, an AgentApp)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:33:46.435Z {"check":"off: installation token (m3-ci, an AgentApp), 100 of 100 refused","ok":true}
+2026-11-30T05:36:21.586Z {"cell":"off/App token without issues: write (m3-ci, contents: read)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:36:21.586Z {"check":"off: App token without issues: write (m3-ci, contents: read), 100 of 100 refused","ok":true}
+2026-11-30T05:38:49.040Z {"cell":"off/AgentApp's user token (m3-ci for m3-member)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:38:49.040Z {"check":"off: AgentApp's user token (m3-ci for m3-member), 100 of 100 refused","ok":true}
+2026-11-30T05:41:26.235Z {"demote":{"phase":"off","comments":334,"shed":51,"held_min":67,"held_max":113}}
+2026-11-30T05:41:26.235Z {"cell":"off/demoted user (m3-member past DEMOTE_PER_MIN)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:41:26.235Z {"check":"off: demoted user (m3-member past DEMOTE_PER_MIN), 100 of 100 refused","ok":true}
+2026-11-30T05:43:17.128Z {"cell":"off/read-only user (m3-reader)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:43:17.128Z {"check":"off: read-only user (m3-reader), 100 of 100 refused","ok":true}
+2026-11-30T05:44:37.234Z {"cell":"off/user with X-Graftyard-Agent-Session (m3-admin)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:44:37.234Z {"check":"off: user with X-Graftyard-Agent-Session (m3-admin), 100 of 100 refused","ok":true}
+2026-11-30T05:47:15.065Z {"cell":"off/controller from an issue assigned to another bot","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:47:15.065Z {"check":"off: controller from an issue assigned to another bot, 100 of 100 refused","ok":true}
+2026-11-30T05:49:47.314Z {"cell":"off/controller from an issue whose bot an App assigned (no human)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:49:47.314Z {"check":"off: controller from an issue whose bot an App assigned (no human), 100 of 100 refused","ok":true}
+2026-11-30T05:52:20.846Z {"cell":"off/controller with a prompt and no issue","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:52:20.846Z {"check":"off: controller with a prompt and no issue, 100 of 100 refused","ok":true}
+2026-11-30T05:54:07.311Z {"cell":"off/human writer (m3-admin), the valid creator","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+2026-11-30T05:54:07.312Z {"check":"off: human writer (m3-admin), the valid creator, 100 of 100 refused","ok":true}
+2026-

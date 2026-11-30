@@ -1,0 +1,41 @@
+{"t":1796014349049,"agentapp_user_token":true}
+{"t":1796014349056,"incomplete":"an MCP token: graft-m4a runs no graft-mcp App and its edge has neither 17.4 nor 20.4, so none can be minted"}
+{"t":1796014349056,"incomplete":"graftyard-insights' installation token: skipped (lead's ruling)"}
+{"t":1796014357695,"no_issues_token":true,"permissions":{"contents":"read","metadata":"read"}}
+{"t":1796014358586,"agents_off":200,"enabled":false}
+{"t":1796014361949,"ia":1,"ib":2,"assign_ours":201,"assign_other":201,"other_bot":"m3-ci[bot]","ib_assignees":[]}
+{"t":1796014361949,"check":"another bot's assignment: 201 with m3-ci[bot] dropped (GHES ignores it)","ok":true}
+{"t":1796014365280,"ic":3,"assign_by_app":201,"ic_assignees":["graftyard-agent[bot]"]}
+{"t":1796014365280,"check":"graftyard-agent's token assigns its own bot to #ic (no human assigner)","ok":true}
+{"t":1796014524415,"cell":"off/installation token (m3-ci, an AgentApp)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796014524416,"check":"off: installation token (m3-ci, an AgentApp), 100 of 100 refused","ok":true}
+{"t":1796014690186,"cell":"off/App token without issues: write (m3-ci, contents: read)","statuses":{"403 Resource not accessible by integration":100},"off":100}
+{"t":1796014690187,"check":"off: App token without issues: write (m3-ci, contents: read), 100 of 100 refused","ok":false}
+{"t":1796014839729,"cell":"off/AgentApp's user token (m3-ci for m3-member)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796014839730,"check":"off: AgentApp's user token (m3-ci for m3-member), 100 of 100 refused","ok":true}
+{"t":1796014992103,"demote":{"phase":"off","comments":331,"shed":52,"held_min":66,"held_max":115}}
+{"t":1796014992103,"cell":"off/demoted user (m3-member past DEMOTE_PER_MIN)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796014992103,"check":"off: demoted user (m3-member past DEMOTE_PER_MIN), 100 of 100 refused","ok":true}
+{"t":1796015107247,"cell":"off/read-only user (m3-reader)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796015107247,"check":"off: read-only user (m3-reader), 100 of 100 refused","ok":true}
+{"t":1796015184591,"cell":"off/user with X-Graftyard-Agent-Session (m3-admin)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796015184591,"check":"off: user with X-Graftyard-Agent-Session (m3-admin), 100 of 100 refused","ok":true}
+{"t":1796015342703,"cell":"off/controller from an issue assigned to another bot","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796015342704,"check":"off: controller from an issue assigned to another bot, 100 of 100 refused","ok":true}
+{"t":1796015497531,"cell":"off/controller from an issue whose bot an App assigned (no human)","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796015497531,"check":"off: controller from an issue whose bot an App assigned (no human), 100 of 100 refused","ok":true}
+{"t":1796015654342,"cell":"off/controller with a prompt and no issue","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796015654343,"check":"off: controller with a prompt and no issue, 100 of 100 refused","ok":true}
+{"t":1796015763873,"cell":"off/human writer (m3-admin), the valid creator","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796015763873,"check":"off: human writer (m3-admin), the valid creator, 100 of 100 refused","ok":true}
+{"t":1796015919007,"cell":"off/controller from an issue assigned to its bot","statuses":{"422 Graftyard-run tasks are not enabled for this organization":100},"off":0}
+{"t":1796015919007,"check":"off: controller from an issue assigned to its bot, 100 of 100 refused","ok":true}
+{"t":1796015921051,"agents_on":200,"enabled":true}
+{"t":1796016086397,"cell":"on/App token without issues: write (m3-ci, contents: read)","statuses":{"403 Resource not accessible by integration":100},"off":0}
+{"t":1796016086397,"check":"on: App token without issues: write (m3-ci, contents: read), 100 of 100 refused","ok":true}
+{"t":1796016243971,"cell":"on/controller from an issue whose bot an App assigned (no human)","statuses":{"403 Only a person who can push to the repository creates a Graftyard-run task, never an App's ":100},"off":0}
+{"t":1796016243971,"check":"on: controller from an issue whose bot an App assigned (no human), 100 of 100 refused","ok":true}
+{"t":1796016289111,"prefix_sample":20,"derived":20}
+{"t":1796016357397,"burst":{"tasks":20,"stored":{"n":20,"min":437,"p50":984,"max":2472},"cancelled":{"n":20,"min":338,"p50":1019,"max":1658},"sandbox_started_info":{"n":8,"min":1211,"p50":2081,"max":5905},"note":"Cloudflare clocks; created_at and updated_at are whole seconds, so each figure may read up to 1 s high"}}
+{"t":1796016357397,"burst_late":[]}
+{"t":1796016357397,"check":"every create and cancel of the 20-task burst stored at the controller within 5 s (Cloudflare clocks)","ok":true}
