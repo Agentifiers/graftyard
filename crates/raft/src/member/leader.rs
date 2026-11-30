@@ -968,6 +968,18 @@ impl<C: Command> Member<C> {
         Ok(Admitted { ticket, class: admitted, demoted })
     }
 
+    /// F173: a restarted leader resumes `led_term` at boot, as a write or a follower's ReadIndex would on arrival, so
+    /// its followers hear it before they forget it (CAMPAIGN_DEADLINE after a read arrived). Only `lead_or_resume`,
+    /// which calls `become_leader` in the stored term or does nothing: it never campaigns or raises the term, so a
+    /// member that did not lead its current term, has a campaign, or may not lead stays as it was. A group that moved
+    /// to a higher term meanwhile refuses the resumed member's first round, which steps it down (`step_down`). True if
+    /// it resumed now.
+    pub fn resume(&mut self, now: Timestamp) -> Ready<C, bool> {
+        self.begin(now);
+        let r = self.role != Role::Leader && self.lead_or_resume().is_ok();
+        self.finish(r)
+    }
+
     fn lead_or_resume(&mut self) -> Result<(), NotLeader> {
         if self.role == Role::Leader {
             return Ok(());

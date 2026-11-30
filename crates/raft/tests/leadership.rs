@@ -1938,6 +1938,59 @@ fn a_restarted_leader_resumes_its_term_on_a_follower_read_index() {
     assert_eq!(c.m(B).fresh(&grant).unwrap().fold().0["k"], "v");
 }
 
+/// F173: a restarted leader with no traffic at all resumes `led_term` at restore (`Member::resume`, which the host
+/// calls then): same term, a new boot, its resumed round reaches the followers, and it serves with no election. A
+/// member that did not lead its stored term resumes nothing.
+#[test]
+fn a_restarted_leader_resumes_its_term_at_restore() {
+    let mut c = Cluster::new(77);
+    c.elect(A);
+    c.sync(A);
+    let (term, boot) = (c.m(A).term(), c.m(A).boot());
+    c.crash(A);
+    c.advance(2_700);
+    c.restart(A);
+    assert!(c.on(A, |m, now| m.resume(now)), "A resumed at restore");
+    assert_eq!((c.m(A).role(), c.m(A).term()), (Role::Leader, term));
+    assert_ne!(c.m(A).boot(), boot);
+    let before = c.m(A).state().commit;
+    c.deliver_all();
+    assert!(c.m(A).state().commit > before, "the resumed round committed its Noops");
+    assert!(SITES.iter().all(|s| c.m(*s).term() == term), "no election");
+    // A follower never resumes, and a resumed leader is not resumed twice.
+    assert!(!c.on(B, |m, now| m.resume(now)));
+    assert!(!c.on(A, |m, now| m.resume(now)));
+    assert_eq!(c.m(B).role(), Role::Follower);
+}
+
+/// F173: a former leader that restarts after its group moved to a higher term resumes its stored `led_term` at
+/// restore and is refused: the followers hold the higher term, so its round steps it down, and the new leader keeps
+/// its term and keeps committing. A boot never starts an election.
+#[test]
+fn a_restarted_former_leader_does_not_disturb_a_newer_leader() {
+    let mut c = Cluster::new(78);
+    c.elect(A);
+    c.sync(A);
+    let old = c.m(A).term();
+    c.crash(A);
+    c.advance(ms(graftyard_raft::ELECTION_AFTER) * 3);
+    c.elect(B);
+    let new = c.m(B).term();
+    assert!(new > old);
+    c.sync(B);
+    c.restart(A);
+    assert_eq!((c.m(A).term(), c.m(A).state().led_term), (old, Some(old)), "A heard nothing while down");
+    c.on(A, |m, now| m.resume(now));
+    c.deliver_all();
+    assert_eq!(c.m(A).role(), Role::Follower, "the followers' higher term stepped A down");
+    assert_eq!((c.m(B).role(), c.m(B).term()), (Role::Leader, new), "B still leads its term");
+    assert!(SITES.iter().all(|s| c.m(*s).term() == new), "no term past B's");
+    let commit = c.m(B).state().commit;
+    c.on(B, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(7_800)), put("k", "after"))).expect("B admits");
+    c.deliver_all();
+    assert!(c.m(B).state().commit > commit, "B kept committing");
+}
+
 /// `read-newest`: an answer to a later batch grants every batch sent before it, and only the newest batch in flight
 /// is resent. On B0-35 m61 a learner's ReadIndex calls each waited for their own answer, so every call still open at
 /// HEDGE was copied and every batch open at CALL_DEADLINE was resent: duplicates were 30 to 40% of the learners'
