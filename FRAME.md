@@ -418,6 +418,19 @@ Under that direction the orchestrator settled how graft-m6a's BF-50 rows read "L
 - **The model endpoint is the operator's token proxy, not a new Anthropic account.** The operator's workspace already reaches models through `https://token-proxy.workinprogress.dev`, and he supplied a key for it, stored as the project secret `TOKEN_PROXY_KEY`. On 2026-11-26 the proxy answered Anthropic's Messages API at `/v1/messages`, with `x-api-key` or `Authorization: Bearer`, streaming, and Anthropic's `usage` block, for `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6` and `claude-sonnet-4-5-20250929` [measured]. The row uses `claude-sonnet-5-5`. The key reaches only test installs, through the controller's `MODEL_KEY` Secrets Store binding on the runner account, and the route's model arm points at the proxy's host. The Sandbox never holds it (`design/AGENT-LAYER.md`, A3 step 5). The secret is deleted from the store and from the project when the row's results are in, and the operator rotates the key. Model tokens count against the stop below, not against the Cloudflare daily limit.
 - **Stop:** $25 in model tokens, counted by the row from each response's `usage` at Anthropic's list price for the model, because the proxy has no provider-side limit we can read. Add $3 on graft-m4a and the runner account. The row starts only after AM2's in-repo row tears down, and after the controller sends the key in the `x-api-key` header.
 
+### Operator decision, 2026-11-30, BM-6's span may spend $13
+
+> "Yes to both: $13 for BM-6, and count kills separately for B0-24a"
+
+- **BM-6's journey 5 span on graft-m6a stops at $13, not the standing $10**, for this span only. graft-m6a's $20 a UTC day and $70 total stay. The span had spent $7.04 by 13:05Z, and one container on the faulted site answers 503 to every teardown until the fault lifts. With it, restore2 and `home` projected to about $11.2 against $10, so without the raise "groups return home" would go unread (`tests/m6/results/m6-wp1.md`).
+
+### Operator decision, 2026-11-30, B0-24a counts sessions cut by a kill separately
+
+> "Yes to both: $13 for BM-6, and count kills separately for B0-24a"
+
+- **B0-24a's 99.9% line is read on the sessions not cut by a kill.** A `destroy()` kill ends every session in flight on the killed front, which puts a floor of about one failure per kill under the rate as written (`tests/m6/results/m6-wp2.md`, "What the gate can reach with clean kills"). A session is in the kill class when it was on the killed front, failed with a kill-shaped error, and ended within 1 s of the kill. The kill is timed with the median of its own and its two neighbours' clock offsets, and no kill counts more sessions than its front reported open. Every other failure counts, F170's included. Results show the reading as written beside it.
+- **Lost pushes still fail the row**, whichever class cut them.
+
 ## Four Cloudflare questions still carry the run's defaults
 
 The run asked these on 2026-10-26 and adopted a default for each. The operator's numbered answers match the agent-layer list in content, so these four stay unanswered [inference]. Each default is the run's choice, not the operator's. `decisions/DECISIONS.md` and `design/DESIGN.md`, "Open questions and risks", track them.
