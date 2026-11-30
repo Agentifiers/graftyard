@@ -132,6 +132,16 @@ const MISSED_CHILD: &[u8] = br#"{"missedChild""#;
 /// behind or installing a snapshot never answers from an older fold, and the edge asks the next member
 /// (`design/DESIGN.md`, "Follower read"; `graftyard_lookup::read_spread`).
 pub const FOLLOWER_WAIT: Duration = Duration::from_secs(1);
+/// How long a bootstrap member's `check_source` waits for the registry's `/claim` answer (F161). The claim is the
+/// registry object's first request after a site day or an idle gap often enough, and such a first request waited 3.9
+/// to 10.1 s with at most 21 ms of CPU on graft-m4a (29 of 29 Registry requests over 2 s, 06:00 to 12:30Z, 2026-11-27):
+/// at 5 s, repo:65636's three claims answered in 5.2 to 6.0 s, every `/join` was refused `claim unanswered`, and the
+/// create answered 503 with no `InitRepo` (F158). 10 s covers 23 of those 29 and every claim among them; the rest ran
+/// 10.0 to 10.1 s. Waiting is safe: `/claim` is first writer wins and never rewritten, so a late answer is the stored
+/// generation, never this member's own (`crate::registry`). A repository member's join reads two source rows first
+/// (`repo_owner_row`, `owner_record`, a lookup within LOOKUP_FOR each at worst), and the three must fit inside the
+/// edge's wait for the join, `graftyard_lookup::JOIN_WAIT`: 20 + 20 + 10 s of 60 s.
+pub const CLAIM_WAIT: Duration = Duration::from_secs(10);
 
 /// Which cap shed a `/read` before it started.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -3065,7 +3075,7 @@ impl<F: Family> Routes<F> {
                 stub.fetch_with_request(Request::new_with_init("https://registry/claim", &init).ok()?).await.ok()?;
             res.json::<Value>().await.ok()?.get("generation").and_then(Value::as_u64)
         };
-        match within(Duration::from_secs(5), won).await.flatten() {
+        match within(CLAIM_WAIT, won).await.flatten() {
             Some(g) if g == u64::from(join.record.generation) => Ok(()),
             Some(g) => Err(json!({ "claimedBy": g, "source": source })),
             None => Err(json!("claim unanswered")),
@@ -3881,6 +3891,19 @@ mod tests {
     /// R67: the move's warm ask is a start, not a client's request. The shard reads it as `Caller::Start` (`caller`
     /// over the URL's path and `warm`), starts a stopped container for it, does not count it as a request, and sets
     /// `PROMOTE_LAPSE` on a shard no client has read in `WARM_FOR`, so it stops 10 minutes after the move, not a day.
+    /// F161: CLAIM_WAIT covers repo:65636's three bootstrap claims on graft-m4a after site day 3 (5,246, 5,848 and
+    /// 6,045 ms, all refused `claim unanswered` at 5 s), and a repository member's whole join, its two source reads
+    /// at LOOKUP_FOR each and the claim, still ends inside the edge's JOIN_WAIT, or `create` gives up on a join the
+    /// member may finish.
+    #[test]
+    fn the_claim_wait_covers_the_measured_claims_and_fits_inside_the_join() {
+        use super::CLAIM_WAIT;
+        let claims_ms = [5_246u128, 5_848, 6_045];
+        assert!(claims_ms.iter().all(|c| *c < CLAIM_WAIT.as_millis()), "{CLAIM_WAIT:?}");
+        let join = graftyard_lookup::LOOKUP_FOR * 2 + CLAIM_WAIT;
+        assert!(join <= graftyard_lookup::JOIN_WAIT, "{join:?} past {:?}", graftyard_lookup::JOIN_WAIT);
+    }
+
     #[test]
     fn a_moves_warm_ask_starts_the_shard_but_keeps_it_no_longer_than_promote_lapse() {
         use graftyard_git::{Caller, PROMOTE_LAPSE, Serve, caller, promote_lapse, serve};
