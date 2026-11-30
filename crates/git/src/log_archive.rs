@@ -364,15 +364,73 @@ pub struct View {
 pub fn pack_bytes_above(rows: impl IntoIterator<Item = (u64, Option<Vec<u8>>)>, stop_past: u64) -> u64 {
     let mut sum = 0u64;
     for (len, row) in rows {
-        sum += match row {
-            Some(r) => codec::from_bytes::<LogEntry<RepoEvent>>(&r).map_or(len, |e| pack_bytes(&e).max(len)),
-            None => len,
-        };
+        sum += row_pack_bytes(len, row.as_deref());
         if sum > stop_past {
             break;
         }
     }
     sum
+}
+
+/// One row's share of `pack_bytes_above`: its length, or the packs it names when its bytes came and decode.
+fn row_pack_bytes(len: u64, row: Option<&[u8]>) -> u64 {
+    row.and_then(|r| codec::from_bytes::<LogEntry<RepoEvent>>(r).ok()).map_or(len, |e| pack_bytes(&e).max(len))
+}
+
+/// A leader's running `View::total` and `View::unpromoted` (F172): the archive alarm's view summed every stored row
+/// above the last archive and walked every row above the last promotion, each minute, with no cursor, so its cost grew
+/// with the stored log [measured: 46 to 183 ms of CPU at 3,800 rows on graft-m3f's repo:3932166, 99 to 293 ms on
+/// graft-m2b's 74 to 140 MB logs]. The tally folds in only rows it has not read, so a minute's view reads the entries
+/// committed since the last one, plus the uncommitted tail.
+///
+/// Only committed rows are folded: a committed entry's row never changes until an archive truncates it, while an
+/// uncommitted one may be replaced by a new leader's, so rows above `commit` are counted in each view and read again in
+/// the next. A new archive (`archived_to`), promotion (`promoted_to`), promote-ahead bound or leadership (`term`: a
+/// member that led, then followed and installed a snapshot, may hold another stored log when it leads again) starts the
+/// tally again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogTally {
+    term: u64,
+    archived_to: Index,
+    promoted_to: Index,
+    bound: u64,
+    /// The last committed row folded in.
+    through: Index,
+    total: u64,
+    unpromoted: u64,
+}
+
+impl LogTally {
+    /// The view's `(total, unpromoted)`: `total` the row bytes above `archived_to`, and `unpromoted` the pack bytes
+    /// above `promoted_to` counted until past `bound`, as `pack_bytes_above`. `rows(after)` gives the stored rows above
+    /// `after` in index order, each as `(index, length, bytes when short)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view<I: IntoIterator<Item = (Index, u64, Option<Vec<u8>>)>>(
+        &mut self,
+        term: u64,
+        archived_to: Index,
+        promoted_to: Index,
+        commit: Index,
+        bound: u64,
+        rows: impl FnOnce(Index) -> I,
+    ) -> (u64, u64) {
+        let key = (term, archived_to, promoted_to, bound);
+        if (self.term, self.archived_to, self.promoted_to, self.bound) != key {
+            *self = LogTally { term, archived_to, promoted_to, bound, through: archived_to, total: 0, unpromoted: 0 };
+        }
+        let (mut total, mut unpromoted) = (self.total, self.unpromoted);
+        for (i, len, row) in rows(self.through) {
+            total += len;
+            if i > promoted_to && unpromoted <= bound {
+                unpromoted += row_pack_bytes(len, row.as_deref());
+            }
+            if i <= commit {
+                self.through = i;
+                (self.total, self.unpromoted) = (total, unpromoted);
+            }
+        }
+        (total, unpromoted)
+    }
 }
 
 /// Rows under this many bytes are read back and decoded by `pack_bytes_above`; longer ones count their length.

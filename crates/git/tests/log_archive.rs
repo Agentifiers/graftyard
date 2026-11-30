@@ -1369,3 +1369,62 @@ fn promotion_keeps_up_below_its_rate_and_stays_bounded_above_it() {
         "promotion at {RATE} B/s over 600 s: (push MB/s, MB above the last promotion at the end, longest step ms) {out:?}"
     );
 }
+
+/// F172: the leader's archive view is not O(stored log) a minute. `LogTally` folds in only committed rows it has not
+/// read, so after a 10,000-row log is tallied once, a view with 6 more committed rows reads those 6 (and any
+/// uncommitted tail, which it reads again next time), and still equals a recount from scratch. A new archive or
+/// promotion starts it again; rows above commit are never kept.
+#[test]
+fn the_archive_view_reads_only_the_rows_since_its_last_view_and_equals_a_recount() {
+    use log_archive::LogTally;
+    let len = |i: u64| 100 + i % 7;
+    let log = |n: u64| (1..=n).map(|i| (Index(i), len(i), None)).collect::<Vec<_>>();
+    let scratch = |rows: &[(Index, u64, Option<Vec<u8>>)], archived: u64, promoted: u64, bound: u64| {
+        let total = rows.iter().filter(|r| r.0.0 > archived).map(|r| r.1).sum::<u64>();
+        let up =
+            log_archive::pack_bytes_above(rows.iter().filter(|r| r.0.0 > promoted).map(|r| (r.1, r.2.clone())), bound);
+        (total, up)
+    };
+    let read = std::cell::Cell::new(0u64);
+    let term = std::cell::Cell::new(3u64);
+    let view = |t: &mut LogTally, rows: &[(Index, u64, Option<Vec<u8>>)], a: u64, p: u64, commit: u64, bound: u64| {
+        t.view(term.get(), Index(a), Index(p), Index(commit), bound, |after: Index| {
+            let v: Vec<_> = rows.iter().filter(|r| r.0 > after).cloned().collect();
+            read.set(read.get() + v.len() as u64);
+            v
+        })
+    };
+    let bound = u64::MAX;
+    let mut t = LogTally::default();
+    let rows = log(10_000);
+    assert_eq!(view(&mut t, &rows, 0, 0, 10_000, bound), scratch(&rows, 0, 0, bound));
+    assert_eq!(read.replace(0), 10_000, "the first view reads the whole log");
+    // A minute on, 6 more committed entries: 6 rows read, the same answer as a recount.
+    let rows = log(10_006);
+    assert_eq!(view(&mut t, &rows, 0, 0, 10_006, bound), scratch(&rows, 0, 0, bound));
+    assert_eq!(read.replace(0), 6, "only the rows since the last view");
+    // Rows above commit are counted in this view and read again in the next, never kept.
+    let rows = log(10_010);
+    assert_eq!(view(&mut t, &rows, 0, 0, 10_007, bound), scratch(&rows, 0, 0, bound));
+    assert_eq!(read.replace(0), 4);
+    let mut shorter = log(10_008);
+    shorter[10_007].1 = 999;
+    assert_eq!(view(&mut t, &shorter, 0, 0, 10_008, bound), scratch(&shorter, 0, 0, bound), "a replaced tail");
+    assert_eq!(read.replace(0), 1, "from the last committed row it kept");
+    // An archive through 5,000 and a promotion through 8,000 each start the tally again.
+    let rows: Vec<_> = log(10_008).into_iter().filter(|r| r.0.0 > 5_000).collect();
+    assert_eq!(view(&mut t, &rows, 5_000, 0, 10_008, bound), scratch(&rows, 5_000, 0, bound));
+    assert_eq!(read.replace(0), 5_008, "a new archive recounts from it");
+    assert_eq!(view(&mut t, &rows, 5_000, 8_000, 10_008, bound), scratch(&rows, 5_000, 8_000, bound));
+    assert_eq!(read.replace(0), 5_008, "a new promotion recounts");
+    // A new leadership recounts: the member may have installed a snapshot while it followed.
+    term.set(4);
+    assert_eq!(view(&mut t, &rows, 5_000, 8_000, 10_008, bound), scratch(&rows, 5_000, 8_000, bound));
+    assert_eq!(read.replace(0), 5_008, "a new term recounts");
+    // Promote-ahead's bound: past it, the walk stops counting pack bytes, as `pack_bytes_above` does.
+    let mut t = LogTally::default();
+    let rows = log(2_000);
+    assert_eq!(view(&mut t, &rows, 0, 0, 2_000, 5_000), scratch(&rows, 0, 0, 5_000));
+    let rows = log(2_003);
+    assert_eq!(view(&mut t, &rows, 0, 0, 2_003, 5_000), scratch(&rows, 0, 0, 5_000));
+}

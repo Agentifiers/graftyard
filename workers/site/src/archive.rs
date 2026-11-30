@@ -68,6 +68,9 @@ thread_local! {
     /// Each member's drain run, by object name, kept across the runs that continue it after `DRAIN_FOR_MS`, so a run
     /// that passed the trigger archives down to the floor (`log_archive::Run`).
     static RUN: RefCell<std::collections::HashMap<String, Run>> = RefCell::new(Default::default());
+    /// Each member's running log view, by object name (`log_archive::LogTally`, F172), so a minute's view reads only
+    /// the rows since the last one.
+    static TALLY: RefCell<std::collections::HashMap<String, log_archive::LogTally>> = RefCell::new(Default::default());
 }
 
 /// Starts one run on a leading repository member, unless one is in flight or the log was summed under a minute ago
@@ -266,22 +269,27 @@ impl ArchiveHost for SiteHost<'_> {
         let core = self.h.core.borrow();
         let c = core.as_ref().filter(|c| c.m.role() == Role::Leader)?;
         let fold = &c.m.group_fold().fold;
-        let sum = |after: u64| -> Option<u64> {
-            let q = "SELECT COALESCE(SUM(length(row)), 0) FROM log WHERE idx > ?";
-            Some(rows(&self.sql, q, vec![crate::host::i(after)]).ok()?.first().and_then(|r| int(&r[0]).ok())? as u64)
+        let archived = Index(fold.archived().map_or(0, |a| a.to.0));
+        let promoted = Index(fold.promoted().map_or(0, |p| p.to.0));
+        // Pack bytes, not row bytes, counted only until past promote-ahead's bound. The rows come a page at a time and
+        // are read to their end (`crate::logread`): a cursor left open failed the fold audit's `DROP TABLE` with
+        // SQLITE_LOCKED. Only the rows the member's tally has not folded in are read (F172).
+        let cols = format!(
+            "length(row), CASE WHEN idx > {} AND length(row) < {} THEN row END",
+            promoted.0,
+            log_archive::SHORT_ROW
+        );
+        let rows = |after: Index| {
+            crate::logread::log_after(&self.sql, &cols, after.0).map_while(|r| {
+                let r = r.ok()?;
+                Some((Index(int(&r[0]).ok()? as u64), int(&r[1]).ok()? as u64, blob(&r[2]).ok().map(|b| b.to_vec())))
+            })
         };
-        let total = sum(fold.archived().map_or(0, |a| a.to.0))?;
-        // Pack bytes, not row bytes, read only until past promote-ahead's bound, so the walk costs at most that much.
-        let after = fold.promoted().map_or(0, |p| p.to.0);
-        let ahead = self.ahead_bound();
-        // In pages read to their end (`crate::logread`): this walk stops early every minute, and a cursor it left open
-        // failed the fold audit's `DROP TABLE` with SQLITE_LOCKED.
-        let cols = format!("length(row), CASE WHEN length(row) < {} THEN row END", log_archive::SHORT_ROW);
-        let it = crate::logread::log_after(&self.sql, &cols, after).map_while(|r| {
-            let r = r.ok()?;
-            Some((int(&r[1]).ok()? as u64, blob(&r[2]).ok().map(|b| b.to_vec())))
+        let key = c.join.me.do_name.to_string();
+        let (commit, term) = (c.m.state().commit, c.m.term().0);
+        let (total, unpromoted) = TALLY.with(|t| {
+            t.borrow_mut().entry(key).or_default().view(term, archived, promoted, commit, self.ahead_bound(), rows)
         });
-        let unpromoted = log_archive::pack_bytes_above(it, ahead);
         Some(View::of(c.join.chain, fold, c.m.state().commit, total, unpromoted))
     }
 
