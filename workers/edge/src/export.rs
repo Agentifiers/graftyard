@@ -249,7 +249,7 @@ async fn log(c: &Ctx<'_>, chain: ChainId, from: Index, limit: u64) -> std::resul
     let record = Box::pin(record(c, chain)).await?;
     let to = from.0.saturating_add(limit - 1);
     let graftyard_lookup::LogRows::Page(_, bytes) =
-        Box::pin(graftyard_lookup::log_rows(&c.bindings(), chain, &record, from.0, to)).await
+        Box::pin(graftyard_lookup::log_rows(&c.bindings(), chain, &record, from.0, to, from.0.saturating_sub(1))).await
     else {
         // A group retired for good answers as a chain with no group, 404, so a lifeboat stops asking for it; any
         // other miss is an outage (`decisions/DECISIONS.md`, "`export-retired`").
