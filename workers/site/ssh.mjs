@@ -101,10 +101,37 @@ export async function open(o, deadline = Date.now() + BANNER_WAIT_MS) {
   }
 }
 
+// `dest`'s writable, wrapped so `m` counts each chunk twice without copying it: `in` when the pipe has read it from its
+// source, `out` when `dest` accepted it. Each side keeps its bytes and the session time of its last byte.
+function metered(dest, m, t0) {
+  const w = dest.getWriter();
+  return new WritableStream({
+    async write(chunk) {
+      m.in.bytes += chunk.byteLength;
+      m.in.lastMs = Date.now() - t0;
+      await w.write(chunk);
+      m.out.bytes += chunk.byteLength;
+      m.out.lastMs = Date.now() - t0;
+    },
+    close: () => w.close(),
+    abort: (r) => w.abort(r),
+  });
+}
+
+const side = () => ({ bytes: 0, lastMs: null });
+const ended = (r) => (r.status === "fulfilled" ? "closed" : String(r.reason?.message ?? r.reason).slice(0, 120));
+
 // The object's `connect(socket)`: the banner first, then both directions until either side closes. `o.inFlight` counts
 // the sessions between their banner and their end, the ones a kill ends: a session still waiting for its banner
 // retries and starts the container again (`open`). While the front drains, a new session is closed at once with no
 // byte sent, so the edge's `connect()` tries the next site's front (workers/edge/src/ssh.rs, `order`).
+//
+// At its end the session logs one `ssh-hops` line (F175): on each hop the object sees, the edge's socket and the
+// container's port, the bytes and the last byte's time (ms from the banner) in each direction, and how each direction
+// ended. B0-24a's stalls (#7266, #11072, #11275, #11276, #17187) stopped carrying the client's git data while
+// graft-sshd's keepalives were still answered; `edgeIn` above `portOut` puts the stop between the object and the
+// container, equal counts before it. Logged once at the end, never per chunk: a stalled session's `connect()` ends
+// ok, and Workers Logs keeps lines only from invocations that do.
 export async function connect(o, socket, wait = BANNER_WAIT_MS) {
   let front;
   try {
@@ -115,13 +142,27 @@ export async function connect(o, socket, wait = BANNER_WAIT_MS) {
     return;
   }
   o.inFlight = (o.inFlight ?? 0) + 1;
+  const t0 = Date.now();
+  // `up`: the edge's socket to the container's port; `down`: back. The banner `open` read counts as down's first chunk.
+  const up = { in: side(), out: side() };
+  const down = { in: { bytes: front.first.byteLength, lastMs: 0 }, out: side() };
+  let ends = [];
   try {
     const w = socket.writable.getWriter();
     await w.write(front.first);
+    down.out = { bytes: front.first.byteLength, lastMs: Date.now() - t0 };
     w.releaseLock();
-    await Promise.allSettled([socket.readable.pipeTo(front.socket.writable), front.socket.readable.pipeTo(socket.writable)]);
+    ends = await Promise.allSettled([
+      socket.readable.pipeTo(metered(front.socket.writable, up, t0)),
+      front.socket.readable.pipeTo(metered(socket.writable, down, t0)),
+    ]);
   } finally {
     o.inFlight--;
+    console.log(JSON.stringify({
+      kind: "ssh-hops", ms: Date.now() - t0,
+      edgeIn: up.in, portOut: up.out, portIn: down.in, edgeOut: down.out,
+      upEnd: ends[0] ? ended(ends[0]) : null, downEnd: ends[1] ? ended(ends[1]) : null,
+    }));
   }
 }
 

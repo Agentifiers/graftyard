@@ -493,3 +493,74 @@ test("a stop kill on an object that has served no session yet still turns new se
   assert.ok(Date.now() - t0 < 1000, "it did not retry the draining container");
   assert.equal(f.starts.length, 0, "nothing started while it drains");
 });
+
+// F175: the `ssh-hops` line a session logs at its end. A container port that sends `banner`, then `reply` once it has
+// read anything, and closes when its writable does or when `end()` is called; `stallAfter` writes are accepted, and
+// the next one hangs until the port ends, as a hop that stopped carrying the client's bytes.
+function port({ banner = "B\r\n", reply = "0123456789", stallAfter = Infinity } = {}) {
+  const enc = new TextEncoder();
+  let ctl, release;
+  let writes = 0, replied = false;
+  const s = {
+    opened: Promise.resolve({}),
+    readable: new ReadableStream({ start: (c) => { ctl = c; c.enqueue(enc.encode(banner)); } }),
+    writable: new WritableStream({
+      write() {
+        if (++writes > stallAfter) return new Promise((_, rej) => (release = rej));
+        if (!replied) { replied = true; ctl.enqueue(enc.encode(reply)); }
+      },
+      close: () => s.end(),
+    }),
+    end() {
+      try { ctl.close(); } catch { /* already closed */ }
+      release?.(new Error("the port closed"));
+    },
+    close() { this.end(); },
+  };
+  return s;
+}
+
+async function hops(f, client) {
+  const log = console.log;
+  const lines = [];
+  console.log = (x) => lines.push(x);
+  try {
+    await ssh.connect(f.o, client);
+  } finally {
+    console.log = log;
+  }
+  const h = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((l) => l?.kind === "ssh-hops");
+  assert.equal(h.length, 1, "one ssh-hops line a session");
+  return h[0];
+}
+
+test("F175: a session logs each hop's bytes in each direction, once, at its end", async () => {
+  const f = object({ coldTries: 0 });
+  const p = port();
+  f.o.ctx.container.getTcpPort = () => ({ connect: () => p });
+  // The client sends 2 + 4 bytes; the container sends a 3-byte banner and a 10-byte reply.
+  const client = socket(["ab", "cdef"]);
+  const h = await hops(f, client);
+  assert.deepEqual(client.written, ["B\r\n", "0123456789"]);
+  assert.deepEqual([h.edgeIn.bytes, h.portOut.bytes, h.portIn.bytes, h.edgeOut.bytes], [6, 6, 13, 13]);
+  for (const k of ["edgeIn", "portOut", "portIn", "edgeOut"]) assert.ok(h[k].lastMs >= 0 && h[k].lastMs <= h.ms, k);
+  assert.deepEqual([h.upEnd, h.downEnd], ["closed", "closed"]);
+});
+
+test("F175: a hop that stops taking the client's bytes shows as the edge's count above the port's", async () => {
+  const f = object({ coldTries: 0 });
+  const p = port({ stallAfter: 1 });
+  f.o.ctx.container.getTcpPort = () => ({ connect: () => p });
+  // The client's second chunk is read from the edge's socket and never accepted by the port, until graft-sshd closes.
+  const client = held();
+  const enc = new TextEncoder();
+  const done = hops(f, { ...client, readable: new ReadableStream({ start: (c) => { c.enqueue(enc.encode("ab")); c.enqueue(enc.encode("cdef")); } }) });
+  await tick();
+  p.end();
+  const h = await done;
+  assert.deepEqual([h.edgeIn.bytes, h.portOut.bytes], [6, 2]);
+  assert.ok(h.edgeIn.lastMs >= h.portOut.lastMs);
+  assert.deepEqual([h.portIn.bytes, h.edgeOut.bytes], [13, 13]);
+  assert.match(h.upEnd, /the port closed/);
+  assert.equal(h.downEnd, "closed");
+});
