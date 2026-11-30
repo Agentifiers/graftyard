@@ -199,3 +199,55 @@ Order, each step refused past the stop:
 
 Estimate: edge day $0.01 to $0.03, site day $0.02 to $0.08, two repositories' shards warm for about 20 minutes $0.05 to
 $0.20, calls $0.01, runner account $0. **Total $0.08 to $0.32**, against the $1.50 stop.
+
+## Result r3 (2026-11-30, from main `53f11b61`): edge day, site day, plain PASS, app PASS 9 of 9 with the upload, smoke PASS
+
+On the lead's GO, from main `53f11b61` (F162, F163, F165 and F161 on the edge and sites; F164, F168; this harness).
+It adds no format over `5f11e9a0` (checked: no new `Format` constant), so `edge` ran first with `ADDFMT=""`, then
+`site`. `web/` is unchanged since `5f11e9a0`. The stop of $1.50 counts from r3's `repo` (09:21:09Z). Logs are in
+`tests/am3/raw/f160-r3/`, and the days in `tests/m4/raw/wp3/f160/r3/`.
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| `state` | 09:20 | as r2 left it: sites a `1c5107c5`, b `4de6dd2f`, c `9fecc508` (`5f11e9a0`), edge `316db4b1`, 47 formats |
+| `repo` | 09:21 | PASS (5 checks): m3org/f160-r3, pull request A; m3-ci's AgentApp flag saved and removed |
+| `base` (`F160_LIVE=1`) | 09:22 | **PASS (5 of 5)**: a user's release, upload and review comment 201; the App's release and review comment 201 by `m3-ci[bot]` (32.38 live); the App's upload **403 "Resource not accessible by integration"** (F163 not yet on the edge); five reads 200 |
+| Edge day | 09:26 to 09:31 | PASS: `14e8b9b9` at 100% from `53f11b61`, `FORMATS_ENABLED` 47 → 47 (none added, none removed), no plain-text var moved, edgever exit 0. Ships F162, F163 and F165 |
+| Site day | 09:38 to 09:40 | PASS: `deploy exit 0` from `53f11b61` (test-faults), a `c8eb1e16`, b `a39f1380`, c `de70af96`. Every live flag kept (`AGENT_CI`, `ARTIFACTS_V4`, `REUSABLE`, `SECRETS_BRANCH`, `SECRETS_WAIT` and BF-73's), none added; each site's plain-text vars unchanged. Recorded `53f11b61` for F167's guard. Ships F161's `CLAIM_WAIT` and F168 |
+| `plain` | 09:41 to 09:43 | **PASS (9 of 9)** on the third try; see below |
+| `app` | 09:43 | **PASS (9 of 9)**: the App's release create **201, author `m3-ci[bot]` type `Bot`**; its **asset upload 201, uploader `m3-ci[bot]` type `Bot`** (F163); its review comment **201, user `m3-ci[bot]` type `Bot`**; `GET releases/{id}`, its `assets`, `GET releases/assets/{id}`, `pulls/{n}/comments` and `pulls/{n}/reviews` name the bot; `base`'s user release names its user and the App's `base` release keeps the bot |
+| `smoke` | 09:43 | **PASS (3 of 3)**: m3org/f160-r3-smoke 201, read back 200 on `main`, deleted 204 |
+| F168 read | 09:44 to 09:59 | **3 gitshard containers running 15 minutes after `smoke` ended** (09:43:52Z to 09:59:04Z): `git#0`, `git#1` and `git#2#net:65643`, m3org/f160-r3's network, one on each site. No edge line named the repository after 09:43:53Z (Workers Logs), so no client read kept them warm. Sampled at 09:44, 09:46, 09:48, 09:51 and 09:59, all three every time. Reported, not scored |
+| Teardown | 09:59 to 10:00 | PASS: m3org/f160-r3 deleted (204); m3-ci's flag restored (200, read back equal); the sweep killed the three shards (200) and found none left. At 10:00:37Z, all three m4a gitshard apps and `graft-runners-runnerbox` had 0 running |
+
+### `plain`'s three tries
+
+- Try 1 wrote `plain`'s own review comment before it read the pull request's comment and review lists, so each list
+  held one entry more than `base`'s (by m3-admin, body `f160-plain`). `base`'s two entries in each list were
+  byte-identical by id (checked by hand). The driver now reads before it writes within one row.
+- Try 2 ran with `F160_PRIOR=1`: each of `base`'s list entries byte-identical by id, and nothing else in the lists but
+  `plain`'s own. It failed only on GraphQL's `release(tagName:)`, because `F160_TRY=2` named a tag `base` never made.
+  The driver now takes `base`'s tag from its saved state.
+- Try 3: all nine checks pass. The release, the asset and GraphQL's release read byte-identical; the comment and
+  review lists keep `base`'s entries byte-identical by id; the user's release, upload and comment replies equal
+  `base`'s once ids, times and tags are masked; and the App's `base` release and comment keep `m3-ci[bot]`.
+
+### F165: the edge's `spread_line`s
+
+Workers Logs held **no `spread_line` of any kind** (`shed`, `elect` or `tierOff`) on graft-m4a-edge from 09:21:09Z to
+09:44:08Z. The same query with only the service filter returned the edge's own request lines, so the zero is a read,
+not a broken filter.
+
+### F168
+
+F168's spare lapse should stop a warmed shard that no client reads. In this row none of the three shards of the
+row's repository stopped in the 15 minutes after its last read, and none showed any sign of stopping across five
+samples. Either F168's lapse is longer than 15 minutes, or it does not cover a network's warm shards, or it did
+not run. This row cannot tell which: it read only the containers' running state, not the site's lapse decisions.
+
+### Spend
+
+**$0.25** from 09:21:09Z to 10:00Z (graft-m4a $0.25, `graft-agents-m4a-` $0, graft-runners $0.0), against the $1.50 stop and
+the estimate of $0.08 to $0.32. The 15 minutes the F168 read held three shards warm are part of it.
+
+**F160's hosted row is met**, its asset-upload cell included.
