@@ -12534,3 +12534,55 @@ the old rule at `Leader`. `a_shed_read_never_reaches_the_leader` is rewritten to
 the same pass with the miss counted as a shed would have held; or a hosted pass whose `shed` lines show misses standing
 in for load the members could not take.
 
+### `ssh-drain`: graft-sshd drains on SIGTERM, and a draining `SshFront` turns new sessions to the next front, 2026-11-30
+
+**Status.** Built at $0 on branch `b024a-drain` (the lead's ruling of 2026-11-30, after B0-24a's 24 h row on graft-m3f).
+Not deployed: the code is `containers/ssh` (a new `sshfront` image) and the site script, so it ships on a site day, and
+none runs during B0-24a's row. Native tests and plant301. Its hosted measure is a short planned-stops row (about 1 h,
+`tests/m6/hosted/b024a.mjs load --kill-mode stop`), which needs its own GO.
+
+**Decision.**
+- `graft-sshd` (`containers/ssh/server/main.go`, `serveUntil`): on SIGTERM or SIGINT it closes its listener and waits
+  for its connections in flight, at most `drainFor` (60 s), then exits. A connection in flight keeps its whole SSH
+  connection, new channels included, until its client ends it.
+- `SshFront` (`workers/site/ssh.mjs`, `open`): a container that has sent a banner and then closes a connection with
+  none is draining, and so is one a `stop` kill signalled. A new session on it is closed at once, with no byte sent and
+  no retry, and the object starts no second container while the first runs. A cold container's first connections,
+  which also close with no bytes (B0-24d), are still retried until its banner: the object tells them apart by whether
+  this container has sent a banner. A new start clears both marks.
+- Routing a turned-away session needs nothing new on the edge. `connect()` (`workers/edge/src/ssh.rs`) already takes
+  the next site's front in `order` when a front closes before its banner, and nothing reaches the client before a
+  banner, so the session is the next front's, whole.
+- A test install's `POST /kill?mode=stop` (the Registry's `/ssh_front_kill?mode=stop`, the tools edge's `/ssh_kill`
+  with `mode: "stop"`, `b024a.mjs load --kill-mode stop`) is a planned stop as the platform makes one: `signal(15)`,
+  then a `destroy()` of a container still running `DRAIN_MS` + 5 s later. `destroy`, the default, keeps B0-24a's
+  SIGKILL.
+
+**Why.**
+- B0-24a's 24 h row (graft-m3f, 2026-11-30): every failure was a session in flight on the front the harness killed,
+  each ending within 0.15 s of the kill; none came after a kill and none between kills, so the row reads about 99.75%
+  for 24 h against 99.9% [measured, this thread's classification of the row's `sessions.jsonl` and `kills.jsonl`;
+  `tests/m6/results/m6-wp2.md` takes the row's results]. The harness kill is `ctx.container.destroy()`, which
+  sends SIGKILL with no warning [doc: Cloudflare Containers, "Container Interface", `destroy`], and graft-sshd handled
+  no signal, so even a SIGTERM would have cut every session.
+- Cloudflare stops a container for a rollout, the inactivity stop or host maintenance with SIGTERM, then waits up to
+  15 minutes before SIGKILL [doc: Cloudflare Containers, "Lifecycle of a Container", "Container shutdown"]. Those are
+  the stops an install sees outside a crash, and a drain cuts none of their sessions that end within 60 s. B0-24a's
+  sessions took 3.4 s on average.
+- The object marks itself draining rather than keep retrying: a draining container never answers again, so `open`'s
+  retry for BANNER_WAIT_MS (45 s) would only hold the session while the next front could take it.
+
+**What it beat.**
+- A client retry: hides a failure only where the client retries, and 1 of B0-24a's 5 was cut mid ref advertisement.
+- The edge waiting out a draining front: it cannot tell a draining container from a cold one, and the object can.
+
+**Evidence.** `containers/ssh/server/main_test.go`, `TestPlannedStopDrainsTheConnectionsInFlight`: after the stop a new
+connection gets no banner, the connection in flight still opens a session, graft-sshd exits only when it ends, and one
+still open at the bound is left at the bound. `workers/site/tests/ssh.test.mjs`: a `stop` kill signals and destroys
+nothing while the container drains, a new session on the draining front closes at once with no byte and starts no
+container, the session in flight finishes, a container past the bound is destroyed, a platform SIGTERM the object never
+saw turns new sessions away too, and a cold front is still retried. `tests/m0carried/plant301.py`: 8 of 8 caught.
+Hosted: not run.
+
+**Flip.** A planned-stops row on which sessions in flight at a stop still fail, or on which turned-away sessions fail
+where the next front was up: then the drain's bound or the object's draining test is wrong.

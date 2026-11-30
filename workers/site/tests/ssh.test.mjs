@@ -271,6 +271,7 @@ test("kill answers only on an SSH_KILL version, and destroys a running front wit
   assert.equal(k.running, true);
   assert.equal(k.open, 2);
   assert.deepEqual(f.destroys, ["b024a kill"]);
+  assert.equal(k.mode, "destroy");
   // The kill ended every session on the front, and the count with them.
   await Promise.all([sa, sb, sd]);
   assert.equal((await ssh.status(f.o)).open, 0);
@@ -302,7 +303,7 @@ test("a session that never got its banner is not counted in flight", async () =>
 
 test("status answers a running front's banner without CR/LF and never starts a stopped one", async () => {
   const f = object({ coldTries: 0, image: "registry/sshfront@sha256:Y" });
-  assert.deepEqual(await ssh.status(f.o), { running: false, image: null, version_image: "registry/sshfront@sha256:Y", banner: null, open: 0 });
+  assert.deepEqual(await ssh.status(f.o), { running: false, image: null, version_image: "registry/sshfront@sha256:Y", banner: null, open: 0, draining: false });
   assert.equal(f.starts.length, 0);
   assert.equal(f.tries(), 0, "a stopped front is not dialled");
   await ssh.connect(f.o, socket(["SSH-2.0-OpenSSH_10.6\r\n"]));
@@ -312,7 +313,157 @@ test("status answers a running front's banner without CR/LF and never starts a s
     version_image: "registry/sshfront@sha256:Y",
     banner: "SSH-2.0-graftyard",
     open: 0,
+    draining: false,
   });
   assert.equal(f.starts.length, 1, "status started nothing");
   assert.deepEqual(f.destroys, []);
+});
+
+// A running front whose graft-sshd drains on SIGTERM, as containers/ssh/server/main.go's `serveUntil` does: the
+// listener closes, so a new connection gets no banner, the ones in flight keep going, and the container stops when
+// the last ends. `exitOnDrain: false` keeps it running past its last connection, as one stuck past the bound.
+function draining({ exitOnDrain = true } = {}) {
+  const f = live({ SSH_KILL: "1" });
+  const c = f.o.ctx.container;
+  const signals = [];
+  let listening = true;
+  const open = [];
+  const connect = c.getTcpPort().connect;
+  c.getTcpPort = () => ({
+    connect: () => {
+      if (!c.running || !listening) return socket([]);
+      const s = connect();
+      open.push(s);
+      const end = s.end.bind(s);
+      s.end = () => {
+        end();
+        open.splice(open.indexOf(s), 1);
+        if (!listening && !open.length && exitOnDrain) c.running = false;
+      };
+      return s;
+    },
+  });
+  c.signal = (n) => {
+    signals.push(n);
+    if (n === 15) listening = false;
+  };
+  // A new container listens again.
+  const start = c.start;
+  c.start = function (opts) {
+    listening = true;
+    return start.call(this, opts);
+  };
+  // The drain bound's timer is kept, so a test fires it when it wants; a retry's sleep passes at once.
+  const timers = [];
+  f.o.sleep = (ms) => (ms === ssh.DRAIN_MS + ssh.DRAIN_SLACK_MS ? new Promise((r) => timers.push({ ms, fire: r })) : Promise.resolve());
+  return { ...f, signals, timers, open };
+}
+
+test("a stop kill drains: SIGTERM, no new session on the draining front, the ones in flight finish", async () => {
+  const f = draining();
+  const a = held();
+  const sa = ssh.connect(f.o, a);
+  await tick();
+  const r = await ssh.kill(f.o, "stop");
+  const k = await r.json();
+  assert.deepEqual([k.running, k.open, k.mode], [true, 1, "stop"]);
+  assert.deepEqual(f.signals, [15], "SIGTERM, not a destroy");
+  assert.deepEqual(f.destroys, []);
+  assert.equal(f.o.ctx.container.running, true, "the container runs while it drains");
+  assert.equal((await ssh.status(f.o)).draining, true);
+  // A new session on the draining front is closed at once with no byte, so the edge tries the next site's front, and
+  // it starts no container and does not wait out BANNER_WAIT_MS.
+  const n = socket([]);
+  let closed = false;
+  n.close = () => (closed = true);
+  const t0 = Date.now();
+  await ssh.connect(f.o, n, 2000);
+  assert.ok(closed);
+  assert.deepEqual(n.written, []);
+  assert.ok(Date.now() - t0 < 1000, "it did not wait for a banner");
+  assert.equal(f.starts.length, 1, "no second container while one drains");
+  // The session in flight keeps going and is counted until it ends; then graft-sshd exits.
+  assert.equal((await ssh.status(f.o)).open, 1);
+  a.end();
+  await sa;
+  assert.equal((await ssh.status(f.o)).open, 0);
+  assert.equal(f.o.ctx.container.running, false);
+  // The bound passes with the container already gone: nothing is destroyed.
+  f.timers.find((t) => t.ms === ssh.DRAIN_MS + ssh.DRAIN_SLACK_MS).fire();
+  await tick();
+  assert.deepEqual(f.destroys, []);
+  // The next session starts a new container, which is not draining.
+  const b = held();
+  const sb = ssh.connect(f.o, b);
+  await tick();
+  assert.equal(f.starts.length, 2);
+  assert.equal((await ssh.status(f.o)).draining, false);
+  b.end();
+  await sb;
+});
+
+test("a stop kill destroys a container still running past the drain bound", async () => {
+  const f = draining({ exitOnDrain: false });
+  const a = held();
+  const sa = ssh.connect(f.o, a);
+  await tick();
+  await ssh.kill(f.o, "stop");
+  const t = f.timers.find((x) => x.ms === ssh.DRAIN_MS + ssh.DRAIN_SLACK_MS);
+  assert.ok(t, "a destroy is set for the bound");
+  assert.ok(ssh.DRAIN_MS + ssh.DRAIN_SLACK_MS < 15 * 60_000, "inside the platform's 15 minutes before SIGKILL");
+  t.fire();
+  await tick();
+  assert.deepEqual(f.destroys, ["b024a stop: past the drain"]);
+  await sa;
+  assert.equal(f.o.ctx.container.running, false);
+});
+
+test("a platform SIGTERM, which the object never sees, also turns new sessions away at once", async () => {
+  // The platform signals the container before a rollout or an inactivity stop; the object learns it only when the
+  // container, which sent a banner before, closes a connection with none.
+  const f = draining();
+  const a = held();
+  const sa = ssh.connect(f.o, a);
+  await tick();
+  f.o.ctx.container.signal(15);
+  const n = socket([]);
+  let closed = false;
+  n.close = () => (closed = true);
+  const t0 = Date.now();
+  await ssh.connect(f.o, n, 2000);
+  assert.ok(closed);
+  assert.ok(Date.now() - t0 < 1000, "it did not retry the draining container for BANNER_WAIT_MS");
+  assert.equal(f.starts.length, 1);
+  assert.equal((await ssh.status(f.o)).draining, true);
+  a.end();
+  await sa;
+});
+
+test("a cold front that closes before its first banner is retried, not taken for a draining one", async () => {
+  const f = object({ coldTries: 3 });
+  const client = socket(["SSH-2.0-OpenSSH_10.6\r\n"]);
+  await ssh.connect(f.o, client);
+  assert.deepEqual(client.written, ["SSH-2.0-graftyard\r\n", "rest"]);
+  assert.equal(f.tries(), 4);
+});
+
+test("kill refuses an unknown mode", async () => {
+  const f = live({ SSH_KILL: "1" });
+  assert.equal((await ssh.kill(f.o, "nuke")).status, 400);
+  assert.deepEqual(f.destroys, []);
+});
+
+test("a stop kill on an object that has served no session yet still turns new sessions away at once", async () => {
+  // The object was evicted and woke for the kill: its container runs, but this instance never saw a banner.
+  const f = draining();
+  f.o.ctx.container.running = true;
+  await ssh.kill(f.o, "stop");
+  const n = socket([]);
+  let closed = false;
+  n.close = () => (closed = true);
+  const t0 = Date.now();
+  await ssh.connect(f.o, n, 2000);
+  assert.ok(closed);
+  assert.ok(Date.now() - t0 < 1000, "it did not retry the draining container");
+  assert.equal(f.starts.length, 0, "nothing started while it drains");
 });

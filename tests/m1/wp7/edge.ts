@@ -463,7 +463,9 @@ export default {
           const ns = env[`REGISTRY_${site}` as "REGISTRY_0"];
           const stub = ns.get(ns.idFromName("ssh"), { locationHint: HINTS[site] });
           const kill = url.pathname === "/ssh_kill";
-          const r = await stub.fetch(kill ? "https://registry/ssh_front_kill" : "https://registry/ssh_front", { method: kill ? "POST" : "GET" });
+          // `mode: "stop"` asks the front for a planned stop (SIGTERM and a drain) instead of a destroy.
+          const killUrl = `https://registry/ssh_front_kill${body.mode ? `?mode=${encodeURIComponent(String(body.mode))}` : ""}`;
+          const r = await stub.fetch(kill ? killUrl : "https://registry/ssh_front", { method: kill ? "POST" : "GET" });
           const text = await r.text();
           let v: unknown = text;
           try { v = JSON.parse(text); } catch { /* text body */ }

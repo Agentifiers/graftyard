@@ -5,13 +5,16 @@
 // where it stopped. Run it as a supervised orb service.
 //
 //   node tests/m6/hosted/b024a.mjs setup <dir>                  a new key on m3-member, a repository with a README
-//   node tests/m6/hosted/b024a.mjs load <dir> [--hours 24] [--kill-every-min 10] [--row-from <ISO>]
+//   node tests/m6/hosted/b024a.mjs load <dir> [--hours 24] [--kill-every-min 10] [--row-from <ISO>] [--kill-mode stop]
 //   node tests/m6/hosted/b024a.mjs report <dir>                 <dir>/summary.json, by b024a-judge.mjs
 //   node tests/m6/hosted/b024a.mjs bf52 <dir>                   BF-52's revocation half, on its own key and repository
 //   node tests/m6/hosted/b024a.mjs kill <dir> <site>            one kill (teardown), printed
 //   node tests/m6/hosted/b024a.mjs drop-key <dir>               DELETE /user/keys/{id} for the row's key
 //
 // The smoke is `load` with `--hours 0.25 --kill-every-min 4`: about 300 sessions and one kill on each site.
+// `--kill-mode stop` makes each kill a planned stop (the front's `stop`: SIGTERM, a drain of up to 60 s, then a destroy
+// of a container still running), the drain's measure, where a session in flight at a kill should not fail; the default
+// `destroy` is B0-24a's SIGKILL.
 // Environment as tests/am1/lf13/env-m3f.sh, with TOOLS_TOKEN_FILE, and ~/.env for the cost stops (acctcost.py, read
 // from this driver, never from a request path). Tokens ride in headers and a credential helper only (`lib.mjs`).
 //
@@ -40,7 +43,7 @@ const ROOT = resolve(new URL("../../..", import.meta.url).pathname);
 // Run as a script, the arguments are the command line; imported (b024a.test.mjs), there are none and nothing runs.
 const isMain = import.meta.url === pathToFileURL(process.argv[1] ?? "").href;
 const { values: opt, positionals } = parseArgs({ args: isMain ? process.argv.slice(2) : [], allowPositionals: true, options: {
-  hours: { type: "string", default: "24" }, "kill-every-min": { type: "string", default: "10" }, "row-from": { type: "string" },
+  hours: { type: "string", default: "24" }, "kill-every-min": { type: "string", default: "10" }, "row-from": { type: "string" }, "kill-mode": { type: "string", default: "destroy" },
 } });
 const [cmd, dirArg, extra] = positionals;
 const dir = resolve(dirArg ?? ".");
@@ -151,7 +154,7 @@ async function costs(from) {
 
 async function killOnce(site) {
   const before = Date.now();
-  const k = await tools("/ssh_kill", { site });
+  const k = await tools("/ssh_kill", { site, mode: opt["kill-mode"] });
   const after = Date.now();
   if (k.status !== 200) throw new Error(`site ${site}: ssh_kill answered ${k.status} ${JSON.stringify(k.v).slice(0, 200)}`);
   return { site, ...k.v, orbClockOffsetMs: k.v.at - Math.round((before + after) / 2) };
