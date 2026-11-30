@@ -957,6 +957,12 @@ impl ShardHost<'_> {
         set_inactivity(&self.container()?, ms).await
     }
 
+    /// The inactivity timeout this shard's container holds now (`crate::shard::inactivity`): `PROMOTE_LAPSE` while the
+    /// object's lapse mark is newer than its last client request, else `INACTIVITY` (F168).
+    pub async fn inactivity(&self) -> Result<std::time::Duration, StoreError> {
+        inactivity_of(&self.state.storage()).await
+    }
+
     /// Starts the container if it is not running, waits for its server, and applies the start-time region check:
     /// a container outside the site's container regions is replaced at most `REGION_RETRIES` times, then kept with
     /// an alarm (`check` is `Alarm`).
@@ -980,7 +986,7 @@ impl ShardHost<'_> {
                     replaced += 1;
                 }
                 _ => {
-                    self.set_inactivity(crate::shard::INACTIVITY.as_millis() as u64).await?;
+                    self.set_inactivity(self.inactivity().await?.as_millis() as u64).await?;
                     return Ok(Started { health, replaced, check });
                 }
             }
@@ -995,8 +1001,9 @@ impl ShardHost<'_> {
         Ok(())
     }
 
-    /// Records a request and arms the renewal alarm (`renewal`), at most once per TOUCH_EVERY (`touch_due`). Returns
-    /// whether it wrote. The shard's `alarm` handler calls `on_alarm`.
+    /// Records a client's request and arms the renewal alarm (`renewal`), at most once per TOUCH_EVERY (`touch_due`),
+    /// and gives a running container marked lapsed its 6 h back (F168). Returns whether it wrote. The shard's `alarm`
+    /// handler calls `on_alarm`.
     pub async fn touch(&self, now: Timestamp) -> Result<bool, StoreError> {
         let s = self.state.storage();
         let last: Option<u64> = s.get("last_request").await.map_err(worker_err)?;
@@ -1006,6 +1013,12 @@ impl ShardHost<'_> {
         s.put("last_request", now.0).await.map_err(worker_err)?;
         if let Renewal::Renew { next } = renewal(now, now) {
             s.set_alarm(alarm_at(now, next)).await.map_err(worker_err)?;
+        }
+        // A client's request on a shard a move or promotion marked lapsed (F168): its running container goes back to
+        // 6 h now, not at its next start or alarm, so a client that reads it is never stopped 10 minutes in.
+        let lapsed: Option<u64> = s.get(crate::shard::LAPSED_KEY).await.map_err(worker_err)?;
+        if lapsed.is_some() && self.container()?.running() {
+            self.set_inactivity(self.inactivity().await?.as_millis() as u64).await?;
         }
         Ok(true)
     }
@@ -1035,7 +1048,7 @@ impl ShardHost<'_> {
         let r = renewal(now, Timestamp(last));
         if let Renewal::Renew { next } = r {
             if self.container()?.running() {
-                self.set_inactivity(crate::shard::INACTIVITY.as_millis() as u64).await?;
+                self.set_inactivity(self.inactivity().await?.as_millis() as u64).await?;
             }
             s.set_alarm(alarm_at(now, next)).await.map_err(worker_err)?;
         }
@@ -2056,9 +2069,18 @@ impl Saved for Io<'_, '_> {
     }
 }
 
+/// The timeout a shard object's storage names (`crate::shard::inactivity`, F168): its lapse mark and its last client
+/// request, one read each.
+pub async fn inactivity_of(s: &worker::Storage) -> Result<std::time::Duration, StoreError> {
+    let lapsed: Option<u64> = s.get(crate::shard::LAPSED_KEY).await.map_err(worker_err)?;
+    let last: Option<u64> = s.get("last_request").await.map_err(worker_err)?;
+    Ok(crate::shard::inactivity(lapsed.map(Timestamp), last.map(Timestamp)))
+}
+
 /// `setInactivityTimeout` on a container. The timeout belongs to the Durable Object instance that set it: an instance
 /// that restarts while its container runs starts without one, and the runtime then stops the container shortly after
-/// the object goes idle, so the shard object's constructor sets it again (`workers/site/src/shard.rs`).
+/// the object goes idle, so the shard object's constructor sets it again (`workers/site/src/shard.rs`), to the value
+/// its storage names (`inactivity_of`).
 pub async fn set_inactivity(c: &Container, ms: u64) -> Result<(), StoreError> {
     let f =
         js_sys::Reflect::get(c.as_ref(), &"setInactivityTimeout".into()).map_err(|_| StoreError("timeout".into()))?;

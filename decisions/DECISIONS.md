@@ -11427,6 +11427,7 @@ beta endpoint's `inherit`), or a binding type a read returns in a form an upload
 - `a_moves_warm_ask_starts_the_shard_but_keeps_it_no_longer_than_promote_lapse` (`workers/site/src/member.rs`) reads the move's own URL through the shard's `caller`, `serve` and `promote_lapse`. It fails on main, where the call reads as `Client`, and passes with the fix.
 - `tests/m0carried/plant266.py`: 3 mutants, all caught.
 - Hosted proof: the container count an hour after m6aL2's continuation, and BM-6's drill.
+- **F168 (2026-11-30).** BM-6's drill kept 75 warmed shards on the spare 21+ minutes after their moves: the warm set `PROMOTE_LAPSE`, but its own catch-up's `ShardHost::up`, a restart's `GitShard::new` and the alarm's renewal each set 6 h after it. The lapse is now a stored mark (`LAPSED_KEY`) that every writer reads through `graftyard_git::inactivity`; a client request after the mark brings 6 h back. A keep-warm (`warm=1`) on a lapsed shard keeps 10 minutes, as R67 means (the lead, 2026-11-30). Native test and plant299 (OPEN-QUESTIONS F168); the hosted cell is the spare's running shard count 15 minutes after a BM-6-shaped move.
 
 **Flip.** If a move's next leader site's shard is stopped by the lapse while that move's later steps still wait on it, so steps go cold that would have been warm: then the coordinator keeps the warm alive until its group is `Done`.
 

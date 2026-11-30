@@ -626,11 +626,26 @@ pub enum Caller {
 pub const PROMOTE_LAPSE: Duration = Duration::from_secs(600);
 
 /// The inactivity timeout to set once a call has been served, if it changes: `PROMOTE_LAPSE` after a `Caller::Start`
-/// call on a shard whose last client request (`last_request`) is `WARM_FOR` old or older, or that never had one; a
-/// client's later request touches the shard, which sets `INACTIVITY` again (`ShardHost::touch`).
+/// call on a shard whose last client request (`last_request`) is `WARM_FOR` old or older, or that never had one. The
+/// host stores the call's time as the lapse mark (`LAPSED_KEY`) before it sets the timeout, and every later writer
+/// reads it (`inactivity`); a client's later request touches the shard, which sets `INACTIVITY` again
+/// (`ShardHost::touch`).
 pub fn promote_lapse(caller: Caller, now: Timestamp, last_request: Option<Timestamp>) -> Option<Duration> {
     let idle = last_request.is_none_or(|l| renewal(now, l) == Renewal::Lapse);
     (caller == Caller::Start && idle).then_some(PROMOTE_LAPSE)
+}
+
+/// Storage key of the shard object's lapse mark: when a call last set `PROMOTE_LAPSE` (`promote_lapse`), in ms.
+pub const LAPSED_KEY: &str = "lapsed";
+
+/// The inactivity timeout any writer sets on the shard's container, given its lapse mark (`LAPSED_KEY`) and its last
+/// client request (`last_request`): `PROMOTE_LAPSE` while the shard is marked and no client request came after the
+/// mark, else `INACTIVITY` (F168). The start (`ShardHost::up`), which every catch-up piece calls, the object's restart
+/// with a running container (`GitShard::new`) and the alarm's renewal each set this, not `INACTIVITY`: each wrote 6 h
+/// over a move's 10-minute lapse, and BM-6 left 75 shards running on the spare 21 minutes after their moves.
+pub fn inactivity(lapsed: Option<Timestamp>, last_request: Option<Timestamp>) -> Duration {
+    let lapsing = lapsed.is_some_and(|l| last_request.is_none_or(|r| r.0 < l.0));
+    if lapsing { PROMOTE_LAPSE } else { INACTIVITY }
 }
 
 /// What the shard object does with a call, given whether its container runs.

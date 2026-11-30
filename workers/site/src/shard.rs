@@ -937,14 +937,16 @@ impl DurableObject for GitShard {
     fn new(state: State, env: Env) -> Self {
         // An unknown `SHARD_INSTANCE` budgets nothing here; every route refuses it below.
         let vcpu = instance(&env).map_or(0.0, |(_, v)| v);
-        // The 6 h inactivity timeout belongs to the object instance that set it, so one that restarts while its
+        // The inactivity timeout belongs to the object instance that set it, so one that restarts while its
         // container runs sets it again before any event; without it the runtime stopped hot-a's shards about a
-        // minute after their last request, each time on a new disk (`tests/am1/results/hot-shards.md`).
+        // minute after their last request, each time on a new disk (`tests/am1/results/hot-shards.md`). It sets the
+        // value storage names, `PROMOTE_LAPSE` on a shard whose lapse mark no client request followed: 6 h here held
+        // a move's warmed shards past their 10 minutes (F168).
         if let Some(c) = state.container().filter(|c| c.running()) {
+            let s = state.storage();
             let held = state.block_concurrency_while(async move {
-                graftyard_git::host::set_inactivity(&c, graftyard_git::shard::INACTIVITY.as_millis() as u64)
-                    .await
-                    .map_err(|e| Error::RustError(e.0))
+                let d = graftyard_git::host::inactivity_of(&s).await.map_err(|e| Error::RustError(e.0))?;
+                graftyard_git::host::set_inactivity(&c, d.as_millis() as u64).await.map_err(|e| Error::RustError(e.0))
             });
             wasm_bindgen_futures::spawn_local(async move {
                 if let Err(e) = held.await {
@@ -1153,10 +1155,16 @@ impl DurableObject for GitShard {
                 }
             }
             Serve::Run { touch: false } => {
-                // A due range's promotion started or found a shard no client used in `WARM_FOR`: it stops
-                // `PROMOTE_LAPSE` after this call, not after the 6 h a start sets (`graftyard_git::promote_lapse`).
-                let last: Option<u64> = self.state.storage().get("last_request").await?;
-                if let Some(d) = graftyard_git::promote_lapse(caller, Timestamp(now_ms()), last.map(Timestamp)) {
+                // A due range's promotion or a move's warm started or found a shard no client used in `WARM_FOR`:
+                // it stops `PROMOTE_LAPSE` after this call (`graftyard_git::promote_lapse`). The lapse mark is stored
+                // first, at this call's time, so a later promote moves it and every later writer of the timeout (the
+                // start each catch-up piece makes, a restart's constructor, the alarm) reads it before the timeout
+                // is set (F168): an object that restarts between the two finds the mark and sets the lapse itself.
+                let s = self.state.storage();
+                let last: Option<u64> = s.get("last_request").await?;
+                let now = Timestamp(now_ms());
+                if let Some(d) = graftyard_git::promote_lapse(caller, now, last.map(Timestamp)) {
+                    s.put(graftyard_git::LAPSED_KEY, now.0).await?;
                     if !running {
                         host.up().await.map_err(se)?;
                     }
