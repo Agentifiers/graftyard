@@ -1,0 +1,197 @@
+// F160's hosted row on graft-m4a (`tests/am3/results/f160-row.md`): an App's release create, asset upload and review
+// comment authored by its bot under repository format 32.38, and a repository create under 18.11 and 32.17 (F158's
+// finisher), driven through graft-m4a-edge with m3-admin's PAT and m3-ci's installation tokens. `f160-row.sh` runs
+// the edge day around these lines.
+//
+//   node tests/am3/hosted/f160.mjs <line> <out dir> <repo name>
+//
+// Lines, in order:
+//   repo     m3org/<repo name> with branch `f` and pull request A; m3-ci's installation permissions read (the App lines
+//            need contents and pull_requests write)
+//   base     before the edge day: the plain (non-App) requests, a user's release create, asset upload and review
+//            comment and their reads, saved raw for `plain`; and the App's release create and review comment answering
+//            201 with `author` and `user` null and its upload as main answers it, as on main
+//   plain    after the edge day, first: the same user requests; each reply equals its `base` reply byte for byte once
+//            the values that differ between any two creates (ids, node ids, numbers, times, names) are masked, and
+//            the reads of `base`'s objects are byte-identical. A difference is a FAIL, and the row stops
+//   app      after `plain`: m3-ci's release create, asset upload and review comment, each a 201 naming `m3-ci[bot]` with
+//            `type` `Bot`, then read back over REST: `GET releases/{id}`, `releases/{id}/assets`, `releases/assets/{id}`,
+//            `pulls/{n}/comments` and `pulls/{n}/reviews`
+//   smoke    a second repository create answering 201 (18.11 and 32.17, F158's finisher), read back, then deleted
+//   delete   the row's repository deleted
+// Each line appends JSON rows to <out>/<line>.jsonl and prints one `VERDICT <line> PASS|FAIL <why>` line. No token is
+// printed or put on argv (`lib.mjs`'s `scan`).
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Octokit } from "../../m0/wp15/node_modules/@octokit/rest/dist-src/index.js";
+import { createAppAuth } from "../../m0/wp15/node_modules/@octokit/auth-app/dist-node/index.js";
+import { EDGE, Git, api, log, scan, secret, sleep, state, tokens } from "../../am1/hosted/lib.mjs";
+
+const [line, out, name] = process.argv.slice(2);
+if (!line || !out || !name) { console.error("usage: f160.mjs <line> <out dir> <repo name>"); process.exit(2); }
+mkdirSync(out, { recursive: true });
+const OWNER = "m3org", R = `${OWNER}/${name}`, V3 = `/api/v3/repos/${R}`;
+const admin = tokens.admin;
+const BOT_LOGIN = "m3-ci[bot]";
+const rows = join(out, `${line}.jsonl`);
+const ev = (v) => { appendFileSync(rows, scan(JSON.stringify({ t: Date.now(), ...v })) + "\n"); log(JSON.stringify(v)); };
+const fails = [];
+const check = (ok, what, seen) => { ev({ check: what, ok, ...(ok ? {} : { seen }) }); if (!ok) fails.push(what); return ok; };
+const verdict = () => { console.log(`VERDICT ${line} ${fails.length ? "FAIL" : "PASS"} ${fails.join("; ")}`); process.exit(fails.length ? 1 : 0); };
+const saved = join(out, "..", `f160-${name}.json`);
+const S = () => JSON.parse(readFileSync(saved, "utf8"));
+const save = (s) => writeFileSync(saved, JSON.stringify(s));
+
+const gql = async (query, variables, tok = admin) => (await api("POST", "/api/graphql", tok, { query, variables })).body;
+// An m3-ci installation token, minted by @octokit/auth-app through the edge.
+const appToken = async () => {
+  const o = new Octokit({ baseUrl: `${EDGE}/api/v3`, authStrategy: createAppAuth,
+    auth: { appId: state.app, privateKey: readFileSync(`${process.env.M3_STATE}/app.pem`, "utf8"), installationId: state.installation } });
+  const a = await o.auth({ type: "installation" });
+  return { token: secret(a.token), permissions: a.permissions };
+};
+// One request whose reply is kept as the edge sent it, for the byte comparisons.
+const raw = async (method, path, token, body, type = "application/json") => {
+  const headers = { accept: "application/vnd.github+json", "user-agent": "graftyard-f160", authorization: `token ${token}` };
+  if (body !== undefined) headers["content-type"] = type;
+  const r = await fetch(`${EDGE}${path}`, { method, headers, body: body === undefined ? undefined : (type === "application/json" ? JSON.stringify(body) : body),
+    signal: AbortSignal.timeout(180_000) });
+  const text = await r.text();
+  let json = null; try { json = JSON.parse(text); } catch {}
+  return { status: r.status, text, json };
+};
+const upload = (rid, file, token) => raw("POST", `/api/uploads/repos/${R}/releases/${rid}/assets?name=${file}`, token, "f160 asset\n", "text/plain");
+// The values that differ between two creates of the same request: masked before a byte comparison.
+const mask = (text) => text
+  .replace(/"(id|number|size|line|original_line|position|original_position|pull_request_review_id)":\d+/g, '"$1":0')
+  .replace(/"node_id":"[^"]*"/g, '"node_id":"N"')
+  .replace(/"(created_at|updated_at|published_at|submitted_at)":"[^"]*"/g, '"$1":"T"')
+  .replace(/\/(releases|assets|comments|pulls|reviews)\/\d+/g, "/$1/0")
+  .replace(/#(discussion_r|pullrequestreview-)\d+/g, "#$10")
+  .replace(/f160-(base|plain)/g, "f160-X");
+const authorOf = (b) => b?.author ?? b?.uploader ?? b?.user;
+const isBot = (u) => u?.login === BOT_LOGIN && u?.type === "Bot";
+const who = (b) => JSON.stringify(authorOf(b) === null ? null : { login: authorOf(b)?.login, type: authorOf(b)?.type });
+
+// A user's writes and reads, the same requests in `base` and `plain`; `tag` names this run's objects.
+const userRequests = async (s, tag) => {
+  const rel = await raw("POST", `${V3}/releases`, admin, { tag_name: `f160-${tag}`, name: `f160-${tag}`, body: "b", target_commitish: "main" });
+  const up = rel.status === 201 ? await upload(rel.json.id, `f160-${tag}.txt`, admin) : { status: 0, text: "" };
+  const cm = await raw("POST", `${V3}/pulls/${s.pr}/comments`, admin, { body: `f160-${tag}`, commit_id: s.head, path: "f.txt", line: 1, side: "RIGHT" });
+  return { rel: rel.status === 201 ? rel.json.id : null, asset: up.json?.id ?? null, comment: cm.json?.id ?? null,
+    writes: { release: [rel.status, mask(rel.text)], upload: [up.status, mask(up.text)], comment: [cm.status, mask(cm.text)] } };
+};
+const userReads = async (s, ids) => {
+  const out = {};
+  for (const [k, p] of [["release", `${V3}/releases/${ids.rel}`], ["assets", `${V3}/releases/${ids.rel}/assets`],
+    ["asset", `${V3}/releases/assets/${ids.asset}`], ["comments", `${V3}/pulls/${s.pr}/comments`], ["reviews", `${V3}/pulls/${s.pr}/reviews`],
+    ["release graphql", null]]) {
+    if (p) { const r = await raw("GET", p, admin); out[k] = [r.status, r.text]; continue; }
+    const g = await raw("POST", "/api/graphql", admin, { query: `query { repository(owner: "${OWNER}", name: "${name}") {
+      release(tagName: "f160-base") { name author { login } } } }` });
+    out[k] = [g.status, g.text];
+  }
+  return out;
+};
+
+if (line === "repo") {
+  const made = await api("POST", `/api/v3/orgs/${OWNER}/repos`, admin, { name, private: true, auto_init: true });
+  check(made.status === 201, "the row's repository is created", made.status);
+  if (made.status !== 201) verdict();
+  const g = new Git(R).as(admin);
+  for (let i = 0; !g.clone().ok; i++) { if (i > 10) throw new Error("clone"); await sleep(3000); }
+  g.run(["checkout", "-q", "-b", "f"]);
+  writeFileSync(join(g.wt, "f.txt"), "f160\nsecond\nthird\n");
+  g.run(["add", "-A"]); g.run(["commit", "-q", "-m", "f"]);
+  check(g.run(["push", "-q", "origin", "HEAD:refs/heads/f"]).ok, "branch f pushed");
+  const repoId = (await gql(`query { repository(owner: "${OWNER}", name: "${name}") { id } }`))?.data?.repository?.id;
+  const pr = await gql("mutation($i: CreatePullRequestInput!) { createPullRequest(input: $i) { pullRequest { number headRefOid } } }",
+    { i: { repositoryId: repoId, baseRefName: "main", headRefName: "f", title: "f160 A", body: "a" } });
+  const p = pr?.data?.createPullRequest?.pullRequest;
+  const s = { pr: p?.number, head: p?.headRefOid };
+  ev({ seeded: s });
+  check(!!s.pr && /^[0-9a-f]{40}$/.test(s.head ?? ""), "pull request A is open with its head", pr);
+  const t = await appToken();
+  ev({ m3ci_permissions: t.permissions });
+  check(t.permissions?.contents === "write" && t.permissions?.pull_requests === "write",
+    "m3-ci's installation holds contents and pull_requests write (release, upload and review comment need them)", t.permissions);
+  save(s);
+} else if (line === "base") {
+  // Before the edge day (32.38, 18.11 and 32.17 off), as main answers.
+  const s = S();
+  const u = await userRequests(s, "base");
+  check(u.writes.release[0] === 201 && u.writes.upload[0] === 201 && u.writes.comment[0] === 201,
+    "base: a user's release create, upload and review comment answer 201", [u.writes.release[0], u.writes.upload[0], u.writes.comment[0]]);
+  const reads = await userReads(s, u);
+  check(Object.values(reads).every(([st]) => st === 200), "base: the reads of the user's objects answer 200", Object.fromEntries(Object.entries(reads).map(([k, v]) => [k, v[0]])));
+  // The App's commands as main authors them: no one (format 32.9).
+  const app = (await appToken()).token;
+  const rel = await raw("POST", `${V3}/releases`, app, { tag_name: "f160-app-base", name: "app base", target_commitish: "main" });
+  check(rel.status === 201 && rel.json?.author === null, "base: the App's release create is 201 with author null, as on main", [rel.status, who(rel.json)]);
+  const up = rel.status === 201 ? await upload(rel.json.id, "app-base.txt", app) : { status: 0 };
+  ev({ base_app_upload: up.status, message: up.json?.message });
+  const cm = await raw("POST", `${V3}/pulls/${s.pr}/comments`, app, { body: "app base", commit_id: s.head, path: "f.txt", line: 2, side: "RIGHT" });
+  check(cm.status === 201 && cm.json?.user === null, "base: the App's review comment is 201 with user null, as on main", [cm.status, who(cm.json)]);
+  save({ ...s, base: { rel: u.rel, asset: u.asset, comment: u.comment, writes: u.writes, reads }, appBase: { rel: rel.json?.id, comment: cm.json?.id, upload: up.status } });
+} else if (line === "plain") {
+  // After the edge day: a plain client sees what it saw before, byte for byte.
+  const s = S(), b = s.base;
+  const reads = await userReads(s, b);
+  for (const [k, [st, text]] of Object.entries(reads)) {
+    check(st === b.reads[k][0] && text === b.reads[k][1], `plain: the read of base's ${k} is byte-identical`, { before: b.reads[k][1].slice(0, 200), after: text.slice(0, 200) });
+  }
+  const u = await userRequests(s, "plain");
+  for (const k of ["release", "upload", "comment"]) {
+    const [st, text] = u.writes[k], [bst, btext] = b.writes[k];
+    check(st === bst && text === btext, `plain: a user's ${k} reply equals base's (masked ids, numbers, times, names)`, { before: btext.slice(0, 240), after: text.slice(0, 240) });
+  }
+  // The App's commands committed before 32.38 keep their null author.
+  const ar = await api("GET", `${V3}/releases/${s.appBase.rel}`, admin);
+  const ac = (await api("GET", `${V3}/pulls/${s.pr}/comments`, admin)).body?.find((c) => c.id === s.appBase.comment);
+  check(ar.body?.author === null && ac?.user === null, "plain: the App's release and comment from base still read author null", [who(ar.body), who(ac)]);
+} else if (line === "app") {
+  // After the edge day enabled 32.38: each write's 201 names the bot, and so does each REST read of it.
+  const s = S(), app = (await appToken()).token;
+  const rel = await raw("POST", `${V3}/releases`, app, { tag_name: "f160-app", name: "by app", body: "b", target_commitish: "main" });
+  check(rel.status === 201 && isBot(rel.json?.author), "app: the App's release create is 201, author m3-ci[bot] type Bot", [rel.status, who(rel.json)]);
+  const rid = rel.json?.id;
+  const up = rid ? await upload(rid, "by-app.txt", app) : { status: 0 };
+  check(up.status === 201 && isBot(up.json?.uploader), "app: the App's asset upload is 201, uploader m3-ci[bot] type Bot",
+    [up.status, up.json?.message ?? who(up.json)]);
+  const cm = await raw("POST", `${V3}/pulls/${s.pr}/comments`, app, { body: "by app", commit_id: s.head, path: "f.txt", line: 3, side: "RIGHT" });
+  check(cm.status === 201 && isBot(cm.json?.user), "app: the App's review comment is 201, user m3-ci[bot] type Bot", [cm.status, who(cm.json)]);
+  if (rid) {
+    const gr = await api("GET", `${V3}/releases/${rid}`, admin);
+    check(gr.status === 200 && isBot(gr.body?.author), "app: GET releases/{id} names the bot", [gr.status, who(gr.body)]);
+    const ga = (await api("GET", `${V3}/releases/${rid}/assets`, admin)).body ?? [];
+    const asset = Array.isArray(ga) ? ga.find((a) => a.name === "by-app.txt") : null;
+    check(isBot(asset?.uploader), "app: GET releases/{id}/assets names the bot as uploader", who(asset));
+    if (asset) {
+      const g1 = await api("GET", `${V3}/releases/assets/${asset.id}`, admin);
+      check(g1.status === 200 && isBot(g1.body?.uploader), "app: GET releases/assets/{id} names the bot", [g1.status, who(g1.body)]);
+    }
+  }
+  const comments = (await api("GET", `${V3}/pulls/${s.pr}/comments`, admin)).body ?? [];
+  const c = comments.find((x) => x.id === cm.json?.id);
+  check(isBot(c?.user), "app: GET pulls/{n}/comments names the bot", who(c));
+  const reviews = (await api("GET", `${V3}/pulls/${s.pr}/reviews`, admin)).body ?? [];
+  const rv = reviews.find((x) => x.id === cm.json?.pull_request_review_id);
+  check(isBot(rv?.user), "app: GET pulls/{n}/reviews names the bot on the comment's review", who(rv));
+  // The base objects keep their authors: the user's release and the App's null.
+  const ub = await api("GET", `${V3}/releases/${s.base.rel}`, admin), ab = await api("GET", `${V3}/releases/${s.appBase.rel}`, admin);
+  check(ub.body?.author?.type === "User" && ab.body?.author === null, "app: base's user release names its user and the App's base release stays null", [who(ub.body), who(ab.body)]);
+} else if (line === "smoke") {
+  const smoke = `${name}-smoke`;
+  const made = await api("POST", `/api/v3/orgs/${OWNER}/repos`, admin, { name: smoke, private: true, auto_init: true });
+  check(made.status === 201 && made.body?.full_name === `${OWNER}/${smoke}`, "smoke: a repository create answers 201 (18.11, 32.17)", [made.status, made.body?.message]);
+  const got = await api("GET", `/api/v3/repos/${OWNER}/${smoke}`, admin);
+  check(got.status === 200 && got.body?.default_branch === "main", "smoke: the new repository reads back 200 with branch main", [got.status, got.body?.default_branch]);
+  const del = await api("DELETE", `/api/v3/repos/${OWNER}/${smoke}`, admin);
+  check(del.status === 204, "smoke: the new repository is deleted", del.status);
+} else if (line === "delete") {
+  ev({ delete: R, status: (await api("DELETE", V3, admin)).status });
+} else {
+  console.error("line: repo base plain app smoke delete");
+  process.exit(2);
+}
+if (line !== "delete") verdict();
