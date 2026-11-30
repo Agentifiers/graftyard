@@ -42,8 +42,8 @@ MUTANTS = [
     ("the 32.32 mark is read for a review comment", CALL,
      '        c.rest_comment = comment && IssueCall::issue_comment(&c.op);', '        c.rest_comment = comment;', FORMAT),
     ("an App's REST comment is author-less", OPS,
-     '                    (Actor::App { app, .. }, CommentTarget::Issue(_)) if bot_author => Some(app.bot()),',
-     '                    (Actor::App { app, .. }, CommentTarget::Issue(_)) if bot_author && false => Some(app.bot()),',
+     '                    on,\n                    author: by,\n                    body: body.clone(),',
+     '                    on,\n                    author: me,\n                    body: body.clone(),',
      FORMAT),
 ]
 
