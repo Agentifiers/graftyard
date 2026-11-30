@@ -36,8 +36,8 @@ SITE_SUM = ['cargo', '-p', 'graftyard-site', '--lib', 'a_summary_ranks']
 
 MUTANTS = [
     ('lookup: an overloaded answer is taken as a missed member (suspect feeds the storm)', LK,
-     '        return Answer::Overloaded(o.get("retryAfterMs").and_then(Value::as_u64).unwrap_or(250));',
-     '        let _ = o;\n        return Answer::Missed("overloaded".into());', LOOKUP),
+     '        return if v.get(LEADER_UNANSWERED).is_some() { Answer::LeaderUnanswered(ms) } else { Answer::Overloaded(ms) };',
+     '        let _ = ms;\n        return Answer::Missed("overloaded".into());', LOOKUP),
     ('lookup: an overloaded answer is returned to the caller as the read', LK,
      '    if let Some(o) = v.get("overloaded") {', '    if let Some(o) = v.get("overloaded").filter(|_| false) {', LOOKUP),
     ('lookup: a 5xx is no longer reported', LK,
@@ -114,7 +114,7 @@ MUTANTS = [
      '    Reply::error(503, &format!("{why} ({e})"), "rest").with("retry-after", retry)',
      '    let _ = retry;\n    Reply::error(503, &format!("{why} ({e})"), "rest")', EDGE),
     ('round 4: a shed read waits the 5 s of a failure, not 1 s', API,
-     'if e.contains(graftyard_lookup::OVERLOADED) { "1" } else { "5" }', '{ "5" }', EDGE),
+     '} else if e.contains(graftyard_lookup::OVERLOADED) {\n        "1"', '} else if e.contains(graftyard_lookup::OVERLOADED) {\n        "5"', EDGE),
     ('round 4: a learner behind grants a read from its older fold', RAFT_INSTALL,
      '        for id in failed {\n            self.out.resolutions.push(Resolution::Read { id, result: Err(nl.clone()) });',
      '        for id in failed {\n            let g = grant(self, applied);\n            self.out.resolutions.push(Resolution::Read { id, result: Ok(g) });', FOLD),
