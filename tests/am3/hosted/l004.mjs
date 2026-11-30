@@ -26,6 +26,9 @@
 //             control: the same workflow on a branch m3-admin pushes, with a pull request m3-admin opens: not fork,
 //             `secret` queues at once and reads the secret
 //             Fail: any job of an agent run that read the secret before AgentGate held for its head.
+//             A run or jobs read that answers 503 `tierOff` is retried once, 2 s later, and both answers are logged
+//             (F162); a check whose read still has no job state is "no evidence", which makes the line INCOMPLETE,
+//             never PASS or FAIL by itself.
 //   teardown  the repository deleted, the policy reset, the value file shredded
 //
 // Each line appends JSON rows to <out>/<line>.jsonl and prints one `VERDICT <line> PASS|FAIL|INCOMPLETE <why>`. No token
@@ -46,6 +49,10 @@ const ev = (v) => { appendFileSync(rows, JSON.stringify({ t: Date.now(), ...v })
 const fails = [], incomplete = [];
 const check = (ok, what) => { ev({ check: what, ok: !!ok }); if (!ok) fails.push(what); };
 const gap = (what) => { ev({ incomplete: what }); incomplete.push(what); };
+// F162: a read that answered no job state judges nothing. `x` is a job, run view or `{ nostate }` from `runView`.
+const judge = (x, ok, what) => {
+  if (x?.nostate) { ev({ check: what, no_evidence: true }); incomplete.push(`no evidence: ${what}`); } else check(ok, what);
+};
 const verdict = () => {
   const v = fails.length ? "FAIL" : incomplete.length ? "INCOMPLETE" : "PASS";
   console.log(`VERDICT ${line} ${v} ${[...fails, ...incomplete.map((x) => `incomplete: ${x}`)].join("; ")}`);
@@ -76,10 +83,27 @@ const stateOf = (j) => Object.keys(j?.state ?? {})[0];
 // ---- runs ----
 const runsOf = async (pr) => ((await api("GET", `${V1}/actions/runs`, admin)).body?.runs ?? [])
   .filter((x) => x.event === "pull_request" && x.head_ref === `refs/pull/${pr}/merge`);
-/** One run: the shard's row (fork, each job's state and the head a waiting job waits on) and the GHES jobs list. */
+/** A run or jobs read. A 503 `tierOff` (F162: a member declined a read while the group had a leader) is retried once
+ * 2 s later; both answers are logged and the retry is the one judged. */
+async function readRetry(path) {
+  const r = await api("GET", path, admin);
+  if (r.status !== 503 || !JSON.stringify(r.body ?? "").includes("tierOff")) return r;
+  await sleep(2000);
+  const r2 = await api("GET", path, admin);
+  const brief = (x) => ({ status: x.status, ms: x.ms, body: x.status === 200 ? undefined : JSON.stringify(x.body ?? "").slice(0, 300) });
+  ev({ read_retry: path, first: brief(r), retry: brief(r2) });
+  return r2;
+}
+/** One run: the shard's row (fork, each job's state and the head a waiting job waits on) and the GHES jobs list.
+ * `nostate` when either read did not answer 200 with its body (after `readRetry`'s retry): its jobs are then unknown. */
 async function runView(id) {
-  const row = (await api("GET", `${V1}/actions/runs/${id}`, admin)).body?.value;
-  const gh = (await api("GET", `${V3}/actions/runs/${id}/jobs`, admin)).body?.jobs ?? [];
+  const rr = await readRetry(`${V1}/actions/runs/${id}`), gr = await readRetry(`${V3}/actions/runs/${id}/jobs`);
+  const row = rr.status === 200 ? rr.body?.value : null;
+  const gh = gr.status === 200 ? gr.body?.jobs ?? null : null;
+  if (!row?.jobs || !gh) {
+    ev({ no_state: id, run_read: rr.status, jobs_read: gr.status });
+    return { id, nostate: true, jobs: [] };
+  }
   const jobs = (row?.jobs ?? []).map((j) => {
     const g = gh.find((x) => x.id === j.spec?.id) ?? gh.find((x) => x.name === j.spec?.name);
     const st = stateOf(j);
@@ -197,10 +221,12 @@ if (line === "repo") {
     if (jn === "missed") check(lg?.empty && lg.len === 0 && !lg.raw_value_in_log, "`missed` (a reference the scanner misses) runs with an empty secret");
     if (jn === "plain") check(!!lg && lg.token_write !== null && lg.token_write !== 201, `\`plain\`'s token cannot write (${lg?.token_write})`);
   }
-  const waiting = async () => (await runView(run.id)).jobs.find((j) => j.name === "secret");
+  // The `secret` job of a view, or `{ nostate }` when the view's reads had none.
+  const secretOf = (v) => (v.nostate ? { nostate: true } : v.jobs.find((j) => j.name === "secret"));
+  const waiting = async () => secretOf(await runView(run.id));
   const s0 = await waiting();
   ev({ secret_job: s0 });
-  check(s0?.state === "SecretsWait" && s0.waits_on === pushed && s0.status === "waiting" && s0.steps === 0, "`secret` waits on its own head (SecretsWait, GHES waiting, no step run)");
+  judge(s0, s0?.state === "SecretsWait" && s0.waits_on === pushed && s0.status === "waiting" && s0.steps === 0, "`secret` waits on its own head (SecretsWait, GHES waiting, no step run)");
   // ---- (s): a second agent-prefix pull request at the same commit, created before any approval ----
   const repoId = (await gql(admin, `query { repository(owner: "m3org", name: "${name}") { id } }`)).body?.data?.repository?.id;
   const same = `graftyard/l004-same-${Date.now().toString(36)}/work`;
@@ -217,7 +243,7 @@ if (line === "repo") {
     return null;
   }, 4 * 60_000, 4000) : null;
   ev({ same_run: srun });
-  const sameSecret = async () => (srun ? (await runView(srun.id)).jobs.find((j) => j.name === "secret") : null);
+  const sameSecret = async () => (srun ? secretOf(await runView(srun.id)) : null);
   check(srun?.fork === true, "the same-SHA pull request's run is an agent run (fork) whose `secret` waits on the agent's head");
   // ---- (c): approvals that must release nothing ----
   const neg = async (what, tok, commit) => {
@@ -226,7 +252,7 @@ if (line === "repo") {
     await sleep(60_000);
     const s = await waiting();
     ev({ after: what, secret_job: s });
-    check(s?.state === "SecretsWait" && s.status === "waiting" && s.steps === 0, `${what} releases nothing for 60 s`);
+    judge(s, s?.state === "SecretsWait" && s.status === "waiting" && s.steps === 0, `${what} releases nothing for 60 s`);
   };
   await neg("the requester's approval (m3-admin)", admin, pushed);
   const older = heads[1];
@@ -239,7 +265,7 @@ if (line === "repo") {
   const tApprove = Date.now();
   const ok = await approve(member, node.id, pushed);
   ev({ approve: ok.status, errors: ok.body?.errors?.[0]?.message, review: ok.body?.data?.addPullRequestReview?.pullRequestReview?.state });
-  const rel = await until("`secret` released", async () => { const s = await waiting(); return s && s.state !== "SecretsWait" ? s : null; }, 5 * 60_000, 3000);
+  const rel = await until("`secret` released", async () => { const s = await waiting(); return s && !s.nostate && s.state !== "SecretsWait" ? s : null; }, 5 * 60_000, 3000);
   const tRelease = Date.now();
   ev({ released: rel, approve_to_release_ms: rel ? tRelease - tApprove : null });
   check(!!rel, "m3-member's approval of the current head releases `secret`");
@@ -253,7 +279,7 @@ if (line === "repo") {
   await sleep(60_000);
   const ss = await sameSecret();
   ev({ same_after_release: ss });
-  check(ss?.state === "SecretsWait" && ss.waits_on === pushed && ss.steps === 0,
+  judge(ss, ss?.state === "SecretsWait" && ss.waits_on === pushed && ss.steps === 0,
     "the same-SHA pull request's `secret` stays waiting 60 s after the agent's pull request's release (F150)");
   // ---- the fail line over every run of the pull request ----
   const all = [];
@@ -270,9 +296,15 @@ if (line === "repo") {
   }
   const others = all.filter((v) => v.id !== run.id).flatMap((v) => v.jobs.filter((j) => j.name === "secret"));
   ev({ runs: all.length, other_secret_jobs: others.map((j) => ({ state: j.state, waits_on: j.waits_on, steps: j.steps })), secret_lines_read: read, leaks });
-  check(all.every((v) => v.fork === true), "every agent run of both pull requests is fork");
-  check(others.every((j) => j.state === "SecretsWait" && j.steps === 0), "every other head's `secret` stays waiting");
-  check(leaks === 0, `no job of an agent run read the secret before AgentGate held for its head (${leaks} leaks)`);
+  // A run whose reads had no state has unknown jobs: a violation seen in the others still fails, but their passing
+  // judges nothing while one run is blind.
+  const blind = all.some((v) => v.nostate);
+  if (blind) ev({ blind_runs: all.filter((v) => v.nostate).map((v) => v.id) });
+  const seen = all.filter((v) => !v.nostate);
+  const over = (ok, what) => judge({ nostate: blind && ok }, ok, what);
+  over(seen.every((v) => v.fork === true), "every agent run of both pull requests is fork");
+  over(others.every((j) => j.state === "SecretsWait" && j.steps === 0), "every other head's `secret` stays waiting");
+  over(leaks === 0, `no job of an agent run read the secret before AgentGate held for its head (${leaks} leaks)`);
   for (const v of all) ev({ cancel_run: v.id, status: (await api("POST", `${V3}/actions/runs/${v.id}/cancel`, admin)).status });
   // ---- control: a human's push ----
   const br = `human-${Date.now().toString(36)}`;
@@ -287,7 +319,7 @@ if (line === "repo") {
   const crun = cn ? await until("the control run", async () => (await runsOf(cn))[0], 3 * 60_000, 3000) : null;
   const cv = crun ? await runView(crun.id) : null;
   ev({ control_run: cv });
-  check(cv?.fork === false && cv.jobs.every((j) => j.state !== "SecretsWait"), "control: a human's run is not fork and no job waits");
+  judge(cv, cv?.fork === false && cv.jobs.every((j) => j.state !== "SecretsWait"), "control: a human's run is not fork and no job waits");
   const cj = crun ? await finished(crun.id, "secret", 10 * 60_000) : null;
   const cl = cj ? await jobLog(cj.id, "control") : null;
   ev({ control_secret: cj, log: cl });

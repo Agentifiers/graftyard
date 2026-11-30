@@ -1,0 +1,19 @@
+# F162: every edge spread line for repo:65637 (13:51 to 14:06Z), and each one's request outcome. Workers Logs, graft-m4a-edge 06370a45.
+# members: each member asked, in order; its answer's term, the leader it named, and how long it took.
+13:55:56.499 verdict tierOff second False held 1 request /api/graftyard/v1/repos/m3org/l004-r2b/actions/runs/4325390 answered (status, wall ms) [(503, 1646)]
+    repo:65637#1#f2 status 200 term 2 leader None configIndex 1 ms 246 shed False
+    repo:65637#1#f0 status 200 term 2 leader 0 configIndex 1 ms 100 shed False
+    repo:65637#1#f1 status 200 term 2 leader None configIndex 1 ms 200 shed False
+13:57:03.696 verdict elect second False held 1 request /api/graftyard/v1/repos/m3org/l004-r2b/actions/runs/4325390 answered (status, wall ms) [(200, 2041)]
+    repo:65637#1#f1 status 200 term 2 leader None configIndex 1 ms 215 shed False
+    repo:65637#1#f2 status 200 term 2 leader None configIndex 1 ms 229 shed False
+14:02:31.203 verdict elect second False held 1 request /api/graftyard/v1/repos/m3org/l004-r2b/actions/runs/4325394 answered (status, wall ms) [(200, 2139)]
+    repo:65637#1#f1 status 200 term 2 leader None configIndex 1 ms 196 shed False
+    repo:65637#1#f2 status 200 term 2 leader None configIndex 1 ms 234 shed False
+14:04:54.537 verdict tierOff second False held 1 request /api/v3/repos/m3org/l004-r2b answered (status, wall ms) [(204, 6632)]
+    repo:65637#1#f0 status 200 term 2 leader 0 configIndex 1 ms 78 shed False
+    repo:65637#1#f1 status 200 term 2 leader None configIndex 1 ms 723 shed False
+    repo:65637#1#f2 status 200 term 2 leader None configIndex 1 ms 237 shed False
+14:04:55.101 verdict elect second False held 1 request /api/v3/repos/m3org/l004-r2b answered (status, wall ms) [(204, 6632)]
+    repo:65637#1#f2 status 200 term 2 leader None configIndex 1 ms 165 shed False
+    repo:65637#1#f1 status 200 term 2 leader None configIndex 1 ms 149 shed False
