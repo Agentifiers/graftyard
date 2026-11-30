@@ -54,6 +54,17 @@ pub(super) struct RemoteReads {
     serving: BTreeMap<ReadId, (SiteId, u64)>,
 }
 
+/// `Member::remote_read_state`: where a follower's or learner's read-index read waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteRead {
+    /// The leader has not answered it: queued, or in a batch sent and not answered.
+    Unanswered,
+    /// The leader answered at this index, which this member has not applied yet.
+    Applying(Index),
+    /// Not waiting: granted, failed, or never started on this member.
+    Gone,
+}
+
 impl RemoteReads {
     /// Batches numbered from `boot`'s high half: an answer the leader sent this member's previous boot, held for its
     /// next call or late on the network, names a batch this boot never sends, so it grants no read. Numbered from 1
@@ -204,6 +215,18 @@ impl<C: Command> Member<C> {
         self.finish(r)
     }
 
+    /// Where this member's read-index read `id` waits (F173), read only: a host whose read waited out its deadline
+    /// answers `leaderUnanswered` when the leader never answered the read's batch, and `overloaded` when this member is
+    /// behind the index the leader gave. Changes nothing.
+    pub fn remote_read_state(&self, id: ReadId) -> RemoteRead {
+        let r = &self.remote;
+        if let Some(&(_, _, i)) = r.waiting.iter().find(|w| w.0 == id) {
+            return RemoteRead::Applying(i);
+        }
+        let queued = r.queued.iter().chain(r.inflight.iter().flat_map(|b| &b.2)).any(|q| q.0 == id);
+        if queued { RemoteRead::Unanswered } else { RemoteRead::Gone }
+    }
+
     fn queue_remote(&mut self) -> ReadStart {
         if self.leader.is_none_or(|l| l == self.cfg.me) {
             return Err(self.not_leader());
@@ -233,12 +256,11 @@ impl<C: Command> Member<C> {
         self.send(leader, Message::ReadIndex { batch });
     }
 
-    /// The leader's side: a read for the asker's batch, granted by the same lease or round as the leader's own.
+    /// The leader's side: a read for the asker's batch, granted by the same lease or round as the leader's own. A
+    /// restarted leader resumes `led_term` here as on a write (`start_read`'s `lead_or_resume`), so a group read only
+    /// through its followers keeps its leader across a restart (F173): before, a member that did not lead answered
+    /// none, its followers forgot it at CAMPAIGN_DEADLINE and elected [measured, sim: 10 terms on seeds 0 to 11].
     pub(super) fn on_read_index(&mut self, from: SiteId, batch: u64) {
-        if self.role != Role::Leader {
-            self.send(from, Message::ReadIndexRes { batch, index: None });
-            return;
-        }
         let id = ReadId(self.next_read);
         self.remote.serving.insert(id, (from, batch));
         if self.start_read().is_err() {

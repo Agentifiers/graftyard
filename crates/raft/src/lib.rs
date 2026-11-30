@@ -37,8 +37,8 @@ pub use member::{
     HOLD_ENTRIES, HOME_DEFER_MAX, HOME_QUIET_QUEUE, IdBlockError, InstallError, InstallSnapshot, InstallSource,
     InstallWanted, LEARNER_READ_EVERY, LEARNERS_OUT_MAX, LogBase, Member, MemberConfig, Message, OUT_KEEP, OUT_MAX,
     OUTCOME_KEEP, Out, PEER_OUT_MAX, PIPELINE, READ_PIPELINE, READ_RESEND, READ_ROUND_GAP, ReadId, ReadStart, Ready,
-    ReconfigError, Refusal, Resolution, RestoreError, Role, SelfAck, StepDownWhy, StepDownWindow, Storage, Stored,
-    TransferWhy, Verdict, VoteReq, VoteRes, Write, verify,
+    ReconfigError, Refusal, RemoteRead, Resolution, RestoreError, Role, SelfAck, StepDownWhy, StepDownWindow, Storage,
+    Stored, TransferWhy, Verdict, VoteReq, VoteRes, Write, verify,
 };
 pub use outcome::Acked;
 pub use quorum::{DurableAck, QuorumProof};

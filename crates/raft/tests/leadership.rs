@@ -1658,8 +1658,9 @@ fn reports_about_an_unheard_transfer_target_do_not_bar_it() {
 /// F67's idle shape: the member holding `led_term` restarts as a follower (an idle eviction), so all three are
 /// followers with no leader. Campaigns are request-driven, so one ordinary request must elect, with the edge's
 /// reports as `graftyard_lookup` sends them: a write to the member holding `led_term` resumes it; a write a follower
-/// refuses is reported about the member it named; and a follower's read-index read, which the restarted member answers
-/// as not leading, fails naming no leader, which `call_opt` reports to every voter. Each elects within a few seconds.
+/// refuses is reported about the member it named; and a follower's read-index read resumes it too (F173: before, the
+/// restarted member answered it as not leading, and the read failed naming no leader, which `call_opt` reported to
+/// every voter). Each elects within a few seconds; the read resumes A in its own term with no report.
 #[test]
 fn one_request_elects_an_idle_group_whose_leader_restarted() {
     // (to, write): the request's target and kind.
@@ -1674,25 +1675,21 @@ fn one_request_elects_an_idle_group_whose_leader_restarted() {
         assert_eq!(c.leader(), None, "the idle group has no leader");
         assert_eq!(c.m(A).state().led_term, Some(c.m(A).term()));
         let t0 = c.now;
-        let report_all = |c: &mut Cluster, about: SiteId| {
-            for s in [A, B, C] {
-                let term = c.m(s).term();
-                c.on(s, |m, now| m.suspect(now, Colo(1), about, term));
-            }
-        };
         if write {
             if c.on(to, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(9)), put("k", "v"))).is_err() {
                 // The follower names A; A, asked next, resumes.
                 c.on(A, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(9)), put("k", "v"))).expect("A resumes");
             }
         } else {
+            let term = c.m(A).term();
             let id = c.on(to, |m, now| m.read_index(now)).expect("a follower naming A queues the read");
             c.run(1_000, 100, |_| true);
-            let failed = c.resolutions.iter().any(|(s, r)| {
-                *s == to && matches!(r, Resolution::Read { id: i, result: Err(nl) } if *i == id && nl.leader.is_none())
-            });
-            assert!(failed, "the read fails naming no leader");
-            report_all(&mut c, to);
+            let granted = c
+                .resolutions
+                .iter()
+                .any(|(s, r)| *s == to && matches!(r, Resolution::Read { id: i, result: Ok(_) } if *i == id));
+            assert!(granted, "to {to:?}: the read is granted");
+            assert_eq!((c.leader(), c.m(A).term()), (Some(A), term), "to {to:?}: A resumed its term on the read");
         }
         c.run(4_000, 100, |_| true);
         assert!(c.leader().is_some(), "to {to:?} write {write}: no leader {} ms after one request", c.now.0 - t0.0);
@@ -1856,6 +1853,142 @@ fn each_read_index_answer_grants_only_its_own_batch() {
         // Reversed, the second answer granted the first read as well, at its own index (`read-newest`).
         assert!(granted(&c, first).is_some(), "reversed {reversed}: the first read is granted");
     }
+}
+
+/// F173: a follower's read-index read is `Unanswered` while the leader has not answered its batch (sent or still
+/// queued), `Applying` once the leader answered at an index the follower has not applied, and `Gone` once granted. The
+/// host answers a read that waited out FOLLOWER_WAIT `leaderUnanswered` only in the first state: a leader restart left
+/// every follower's batch unanswered, and the reads were shed as `overloaded`, as a follower behind is.
+#[test]
+fn a_read_index_read_says_whether_the_leader_answered_it() {
+    use graftyard_raft::RemoteRead;
+    let mut c = Cluster::new(75);
+    c.elect(A);
+    c.sync(A);
+    // A write commits through A and C while B hears nothing, so A's answer names an index B has not applied.
+    c.on(A, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(7_500)), put("k", "new"))).expect("admitted");
+    c.deliver(|e| e.to != B && e.from != B);
+    c.inbox.retain(|e| e.to != B);
+    let acked = c.m(A).state().commit;
+    assert!(c.m(B).group_fold().applied() < acked, "B has not applied the write");
+    c.resolutions.clear();
+    let first = c.on(B, |m, now| m.read_index(now)).expect("queued for A");
+    // A second read inside FOLLOWER_READ_EVERY waits in B's queue, unsent.
+    let second = c.on(B, |m, now| m.read_index(now)).expect("queued for A");
+    assert_eq!(c.m(B).remote_read_state(first), RemoteRead::Unanswered, "sent, not answered");
+    assert_eq!(c.m(B).remote_read_state(second), RemoteRead::Unanswered, "queued, not sent");
+    assert_eq!(c.m(B).remote_read_state(graftyard_raft::ReadId(u64::MAX)), RemoteRead::Gone, "never started");
+    // A answers the first batch; its appends to B are held back.
+    let asks: Vec<_> = c.inbox.iter().filter(|e| matches!(e.msg, Message::ReadIndex { .. })).cloned().collect();
+    c.inbox.retain(|e| !matches!(e.msg, Message::ReadIndex { .. }));
+    for graftyard_raft::Envelope { from, to, msg } in asks {
+        c.on(to, |m, now| m.step(now, from, msg));
+    }
+    let res: Vec<_> = c.inbox.iter().filter(|e| matches!(e.msg, Message::ReadIndexRes { .. })).cloned().collect();
+    c.inbox.retain(|e| e.to != B);
+    for graftyard_raft::Envelope { from, to, msg } in res {
+        c.on(to, |m, now| m.step(now, from, msg));
+    }
+    let at = match c.m(B).remote_read_state(first) {
+        RemoteRead::Applying(i) => i,
+        s => panic!("answered above B's applied index, the read is applying, not {s:?}"),
+    };
+    assert!(at >= acked, "A answered at {at:?}, below its commit {acked:?}");
+    // The queued read is not granted by an earlier batch's answer (`read-newest`): the leader has not answered it.
+    assert_eq!(c.m(B).remote_read_state(second), RemoteRead::Unanswered, "an earlier answer grants no later read");
+    // A's next append brings B the write, and the read is granted.
+    c.sync(A);
+    assert!(
+        c.resolutions
+            .iter()
+            .any(|(s, r)| *s == B && matches!(r, Resolution::Read { id, result: Ok(_) } if *id == first))
+    );
+    assert_eq!(c.m(B).remote_read_state(first), RemoteRead::Gone, "granted");
+}
+
+/// F173: a restarted leader that takes no write resumes `led_term` on a follower's ReadIndex, as it does on a write,
+/// and serves the read: same term, no campaign. Before, it answered none because it did not lead yet, so a group read
+/// only through its followers had them forget it at CAMPAIGN_DEADLINE and elect (B0-24a #11081's 2.7 s restart).
+#[test]
+fn a_restarted_leader_resumes_its_term_on_a_follower_read_index() {
+    let mut c = Cluster::new(76);
+    c.elect(A);
+    c.on(A, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(7_600)), put("k", "v"))).expect("admitted");
+    c.deliver_all();
+    let (term, boot) = (c.m(A).term(), c.m(A).boot());
+    c.crash(A);
+    c.advance(2_700);
+    c.restart(A);
+    assert_eq!((c.m(A).role(), c.m(A).state().led_term), (Role::Follower, Some(term)), "restarted, not leading");
+    // B reads by read-index; A's only input is B's ReadIndex.
+    c.resolutions.clear();
+    let id = c.on(B, |m, now| m.read_index(now)).expect("B names A");
+    c.deliver_all();
+    assert_eq!(c.m(A).role(), Role::Leader, "A resumed on B's ReadIndex");
+    assert_ne!(c.m(A).boot(), boot);
+    assert!(SITES.iter().all(|s| c.m(*s).term() == term), "resumed, not re-elected");
+    let grant = c
+        .resolutions
+        .iter()
+        .find_map(|(s, r)| match r {
+            Resolution::Read { id: i, result: Ok(g) } if *s == B && *i == id => Some(g.clone()),
+            _ => None,
+        })
+        .expect("B's read was granted");
+    assert_eq!(c.m(B).fresh(&grant).unwrap().fold().0["k"], "v");
+}
+
+/// F173: a restarted leader with no traffic at all resumes `led_term` at restore (`Member::resume`, which the host
+/// calls then): same term, a new boot, its resumed round reaches the followers, and it serves with no election. A
+/// member that did not lead its stored term resumes nothing.
+#[test]
+fn a_restarted_leader_resumes_its_term_at_restore() {
+    let mut c = Cluster::new(77);
+    c.elect(A);
+    c.sync(A);
+    let (term, boot) = (c.m(A).term(), c.m(A).boot());
+    c.crash(A);
+    c.advance(2_700);
+    c.restart(A);
+    assert!(c.on(A, |m, now| m.resume(now)), "A resumed at restore");
+    assert_eq!((c.m(A).role(), c.m(A).term()), (Role::Leader, term));
+    assert_ne!(c.m(A).boot(), boot);
+    let before = c.m(A).state().commit;
+    c.deliver_all();
+    assert!(c.m(A).state().commit > before, "the resumed round committed its Noops");
+    assert!(SITES.iter().all(|s| c.m(*s).term() == term), "no election");
+    // A follower never resumes, and a resumed leader is not resumed twice.
+    assert!(!c.on(B, |m, now| m.resume(now)));
+    assert!(!c.on(A, |m, now| m.resume(now)));
+    assert_eq!(c.m(B).role(), Role::Follower);
+}
+
+/// F173: a former leader that restarts after its group moved to a higher term resumes its stored `led_term` at
+/// restore and is refused: the followers hold the higher term, so its round steps it down, and the new leader keeps
+/// its term and keeps committing. A boot never starts an election.
+#[test]
+fn a_restarted_former_leader_does_not_disturb_a_newer_leader() {
+    let mut c = Cluster::new(78);
+    c.elect(A);
+    c.sync(A);
+    let old = c.m(A).term();
+    c.crash(A);
+    c.advance(ms(graftyard_raft::ELECTION_AFTER) * 3);
+    c.elect(B);
+    let new = c.m(B).term();
+    assert!(new > old);
+    c.sync(B);
+    c.restart(A);
+    assert_eq!((c.m(A).term(), c.m(A).state().led_term), (old, Some(old)), "A heard nothing while down");
+    c.on(A, |m, now| m.resume(now));
+    c.deliver_all();
+    assert_eq!(c.m(A).role(), Role::Follower, "the followers' higher term stepped A down");
+    assert_eq!((c.m(B).role(), c.m(B).term()), (Role::Leader, new), "B still leads its term");
+    assert!(SITES.iter().all(|s| c.m(*s).term() == new), "no term past B's");
+    let commit = c.m(B).state().commit;
+    c.on(B, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(7_800)), put("k", "after"))).expect("B admits");
+    c.deliver_all();
+    assert!(c.m(B).state().commit > commit, "B kept committing");
 }
 
 /// `read-newest`: an answer to a later batch grants every batch sent before it, and only the newest batch in flight

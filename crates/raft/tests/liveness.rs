@@ -176,7 +176,7 @@ const GAP_MS: u64 = 1_000;
 /// half-hung leaders in 20.6 to 21.4 s here, but broke the long sweep's live bound (`tests/am1/results/lm1-memory.md`).
 #[test]
 fn a_gray_leader_moves_within_the_target_at_the_suspect_gap() {
-    let edge = Edge { follower_reads: false, suspect_gap_ms: GAP_MS, reads_only: false };
+    let edge = Edge { follower_reads: false, suspect_gap_ms: GAP_MS, ..Edge::default() };
     let only = std::env::var("RAFT_GAP_KIND").ok();
     for (name, kind, bound) in
         [("calls 30%", FaultKind::Calls(300), TARGET_MS), ("half-hung", FaultKind::HalfHung(1000), 30_000)]
@@ -251,7 +251,7 @@ fn a_healthy_group_keeps_its_leader() {
 fn a_read_only_group_elects_off_a_half_hung_leader() {
     for seed in (0..SEEDS).chain([21, 31, 92]) {
         let mut sim = Sim::new(seed, Faults::WAN, 8, 3);
-        sim.edge = Edge { follower_reads: true, suspect_gap_ms: GAP_MS, reads_only: false };
+        sim.edge = Edge { follower_reads: true, suspect_gap_ms: GAP_MS, ..Edge::default() };
         sim.run(1_500);
         let sick = leader_now(&sim).expect("leader after warm-up");
         sim.edge.reads_only = true;
@@ -268,6 +268,56 @@ fn a_read_only_group_elects_off_a_half_hung_leader() {
         assert!(led.is_some_and(|ms| ms <= 30_000), "seed {seed}: no leader off the half-hung site ({led:?} ms)");
         assert!(sim.serving(&others).is_some(), "seed {seed}: no member off the half-hung site serves");
     }
+}
+
+/// F173: a group read through its followers by read-index, beside writes to its leader, whose leader object restarts
+/// for 2.7 s (B0-24a #11081: the leader's last read ended at 16:06:28.692Z and it booted again at 16:06:31.389Z). Every
+/// follower's read-index batch to it goes unanswered, so each such read waits out FOLLOWER_WAIT. Answered `overloaded`,
+/// the edge shed it; answered `leaderUnanswered`, it asks once more after LEADER_RESTART_MS, by when the leader has
+/// resumed its term, and sheds none. Neither starts a new term. `reads_only`: no writes, so only the followers'
+/// ReadIndex wakes the restarted leader. Returns (sheds, term rise, unanswered answers).
+fn leader_restart(seed: u64, retry: bool, reads_only: bool, down_ms: u64) -> (u64, u64, u64) {
+    let mut sim = Sim::new(seed, Faults::WAN, 8, 3);
+    sim.edge = Edge { follower_reads: true, suspect_gap_ms: GAP_MS, reads_only, unanswered_retry: retry };
+    sim.run(1_500);
+    let sick = leader_now(&sim).expect("leader after warm-up");
+    let term = |sim: &Sim| SITES.iter().filter_map(|s| sim.member(*s)).map(|m| m.term().0).max().unwrap_or(0);
+    let (before, shed, unanswered) = (term(&sim), sim.stats.shed, sim.stats.unanswered);
+    sim.crash_now(sick, down_ms);
+    let until = Timestamp(sim.now.0 + 15_000);
+    while sim.now < until {
+        sim.step(true);
+    }
+    (sim.stats.shed - shed, term(&sim) - before, sim.stats.unanswered - unanswered)
+}
+
+/// On seeds 0 to 63 at 8 and 16 clients the retry shed none and raised no term; without it the same restarts shed 193
+/// reads on 57 of 64 seeds.
+///
+/// A group read only through followers: a restarted leader resumes `led_term` at restore and on a follower's ReadIndex
+/// (F173), so a 1.8 s restart sheds none and raises no term on seeds 0 to 11 (6 terms on 3 seeds before either). After
+/// a 2.7 s restart, seeds 0 to 63 raised the term on 3 (1, 5 and 50; 43 before the resumes, 26 with only the ReadIndex
+/// one) and shed on 21. The residual: reads that arrived as the leader went down still reach CAMPAIGN_DEADLINE after
+/// the resumed leader's first append, and the follower forgets a leader it hears from (F67 rule 12) and campaigns. On
+/// seed 1 the leader resumed at 41,629 and appended; the followers forgot it at 42,068 and 42,131. Not forgetting a
+/// leader heard within CALL_DEADLINE took all 64 seeds to 0 sheds and 0 terms (`f174-rule12`, not this change).
+#[test]
+fn a_leader_restart_under_follower_reads_sheds_none_and_keeps_its_term() {
+    let mut unanswered = 0;
+    let mut rose_2700 = 0;
+    for seed in 0..SEEDS {
+        let (shed, rose, u) = leader_restart(seed, true, false, 2_700);
+        assert_eq!((shed, rose), (0, 0), "seed {seed}: {shed} reads shed, term rose {rose}");
+        unanswered += u;
+        let (shed, rose, _) = leader_restart(seed, true, true, 1_800);
+        assert_eq!((shed, rose), (0, 0), "seed {seed}, reads only: {shed} reads shed, term rose {rose}");
+        rose_2700 += leader_restart(seed, true, true, 2_700).1;
+    }
+    // Seeds 0 to 11's measured residual: seeds 1 and 5, one term each.
+    assert!(rose_2700 <= 2, "reads only, 2.7 s: the term rose {rose_2700} times on seeds 0 to 11, past the residual 2");
+    assert!(unanswered > 0, "no read waited on the restarting leader, so this test checks nothing");
+    let shed: u64 = (0..SEEDS).map(|seed| leader_restart(seed, false, false, 2_700).0).sum();
+    assert!(shed > 0, "without the retry the restart shed no read, so this test checks nothing");
 }
 
 #[test]

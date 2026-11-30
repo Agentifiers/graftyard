@@ -345,7 +345,7 @@ pub(crate) fn step_down_line(w: &graftyard_raft::StepDownWindow) -> String {
 }
 
 /// Keys of `Stats::shed_by`, in count order.
-pub const SHED_GATES: [&str; 6] = ["readsMax", "answerBytes", "heavyReads", "rebuild", "late", "forgot"];
+pub const SHED_GATES: [&str; 7] = ["readsMax", "answerBytes", "heavyReads", "rebuild", "late", "forgot", "unanswered"];
 
 #[derive(Default)]
 pub struct Stats {
@@ -424,7 +424,7 @@ pub struct Stats {
     /// Reads shed past `crate::member::READS_MAX` or `HEAVY_READS`, or before a dump rebuild was due.
     pub shed_reads: u32,
     /// Reads shed by gate or later overload cause, indexed by `SHED_GATES`.
-    pub shed_by: [u32; 6],
+    pub shed_by: [u32; 7],
     /// Every stamp's lag (`crate::clock`), stamp minus the member clock at its arrival, by bucket: 0, then below 2^i
     /// ms for i from 1, the last bucket open; and the largest seen.
     pub clock_lag: [u32; 16],
@@ -2511,6 +2511,12 @@ impl<F: Family> Host<F> {
             dep_reads: HashMap::new(),
         });
         self.stats.borrow_mut().restores += 1;
+        // F173: a restarted leader resumes `led_term` now rather than on its first request, so a group read only
+        // through its followers hears it before they forget it (`raft::Member::resume`: never a new term). A member
+        // that may not lead, or did not lead its stored term, stays as it was.
+        if F::may_lead(self) && self.core.borrow().as_ref().is_some_and(|c| c.m.state().led_term == Some(c.m.term())) {
+            let _ = self.input_quiet(|m, t| m.resume(t));
+        }
         F::restored(self);
         if F::needs_leader(self) {
             self.arm_in(KEEP_LED_EVERY);
