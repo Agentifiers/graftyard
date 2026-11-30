@@ -21,8 +21,8 @@ const losses = [
   ['One member\'s storage corrupted', 'Two other members hold the same log, and each voter rehashes its rows weekly against what it applied to catch silent damage', ok('0 lost') + ', two copies remain'],
   ['A branch deleted or force-pushed by mistake', 'Every ref value of the last 35 days is kept as a garbage-collection root, so any past state is restorable', ok('Restored') + ' on day 30, 0 objects missing'],
   ['R2 failing everywhere', 'Pushes up to 1 MiB ride inside the log entry instead of a bucket', 'Small pushes still land'],
-  ['The account itself compromised', 'A vault in a separate account, with locked buckets, holds snapshots, log tails and packs', 'Restore to a chosen cutoff (Milestone 5)'],
-  ['Cloudflare down everywhere', 'An optional lifeboat on the customer\'s own hosts keeps the log and packs and serves clones and reads', 'Read-only until it returns (Milestone 6)'],
+  ['The account itself compromised', 'A vault in a separate account, with locked buckets, holds snapshots, log tails and packs', 'Vault built and copying (Milestone 5); restore tested in Milestone 7'],
+  ['Cloudflare down everywhere', 'An optional lifeboat on the customer\'s own hosts keeps the log and packs and serves clones and reads', 'Read-only until it returns; ' + ok('5 of 5') + ' reads with the edge blocked'],
 ];
 
 // GitHub's own incident classes and what the design does about each (DESIGN, "Downtime"; research/uptime.md)
@@ -141,7 +141,7 @@ html[data-theme="light"] .layers .n { color: #4f7a1f; }
       <div class="sec-head">
         <p class="eyebrow">Every way to lose a write</p>
         <h2 id="losses-h">What happens when each part fails</h2>
-        <p>Layered from the data center up to Cloudflare itself. The vault and the lifeboat, the last two rows, arrive with Milestones 5 and 6.</p>
+        <p>Layered from the data center up to Cloudflare itself. The vault, the second-to-last row, copies every entry and pack today, and its restore is tested in Milestone 7. The lifeboat, the last row, served reads with the edge blocked in Milestone 6's drill.</p>
       </div>
       <Table head={['What fails', 'What Graftyard does', 'Result']} rows={losses} />
     </div>

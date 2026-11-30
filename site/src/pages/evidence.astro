@@ -4,7 +4,8 @@
 // am1-wp5.md, am1-rest.md, lf4-rest.md, merge-p99.md, tests/m0/results/carried.md, carried-8.md, f67.md,
 // tests/m4/results/m4-wp1-hosted.md, m4-wp2.md, m4-wp3.md, m4-wp4.md, tests/am1/results/b029-m3fmf.md, lm1-rows-m3f.md,
 // b033-closing.md, b033-h1-set.md, b034-mt19.md, tests/m5/results/m5-wp3.md to m5-wp6.md, m5-wp5-hosted.md and
-// design/DESIGN.md ("Scale"), as of 2026-11-24. The Rust test count is a full `cargo test --workspace` run. Update this page when those files change.
+// tests/m4/results/m4-wp3*.md, tests/m5/results/m5-wp4.md (B0-07 r2), tests/am3/results/lm3-gate.md, lm3-kill-real.md,
+// lf8.md, tests/m6/results/bm6-lifeboat.md and design/DESIGN.md ("Scale"), as of 2026-11-30. The Rust test count is a full `cargo test --workspace` run. Update this page when those files change.
 import Page from '../layouts/Page.astro';
 import Film from '../components/Film.astro';
 import Table from '../components/Table.astro';
@@ -44,6 +45,8 @@ const gateRows = [
   ['Receipts that miss their deadline (BF-14)', '2,400 commands', ok('2,400 of 2,400') + ' decided once; 0 forwarded'],
   ['One site\'s member class failing (B0-03)', '26 runs plus 6 reruns', ok('11.0 to 12.9 s') + ' to recover; 0 failed operations'],
   ['A gray site during another site\'s deploy, on the Rust host (B0-07)', '3 days, 200 groups, 100 writes/s', ok('235 of 235') + ' groups led on the gray site moved within 20 s (max 17.2 s); 0 failed writes'],
+  ['The same, with <code>graft-ops</code> draining the gray site itself (B0-07)', 'During a real site day, 2026-11-25', ok('32 of 32') + ' chains led there moved within 20 s (max 18.6 s); it undrained on its own after the fault lifted'],
+  ['Cloudflare unreachable: a failed site and the main edge blocked (BM-6)', '5 rounds on the lifeboat, 2026-11-30', ok('5 of 5') + ' enrolled <code>gh pr list</code> answered; every acknowledged push on the lifeboat'],
   ['A half-hung leader: its followers\' answers lost (F67)', 'Hosted, 60 s fault under writes and reads', ok('12.8 s') + ' to a new leader, with no operator action'],
   ['22% of member calls and storage writes failing (B0-25)', '9 runs, 300 pushes each', ok('92.3% to 98.7%') + ' of pushes land within three attempts'],
   ['Every member of 4 or 8 groups reset inside 60 s (B0-26)', '4 runs at 100 writes/s', ok('Pass') + '. Every group commits within 1.2 s of its last reset'],
@@ -77,6 +80,18 @@ const actionsRows = [
   ['Hosted runners on Cloudflare Sandboxes, cap 20 per owner, from a cold start (BF-60)', '50 <code>ubuntu-latest</code> jobs for one owner', ok('50 of 50') + ' succeeded; at most 20 Sandboxes at once; none left 10 minutes after the last job; $0.59'],
   ['The Milestone 4 gate: a site taken down mid-matrix (BM-4)', 'A 2 by 4 matrix of 5-minute jobs', ok('8 of 8') + ' legs succeeded, each matched, run and finished exactly once'],
 ];
+const parityRows = [
+  ['<code>actions/cache@v4</code> and <code>@v5</code>: save, restore, branch scopes and the 1 GiB limit (BF-69)', '200 MiB entries, 7 chunks each', ok('Every line') + ': exact and fallback restores SHA-256 equal; a branch\'s entry hidden from <code>main</code>; oldest entries evicted first'],
+  ['OIDC through unmodified <code>configure-aws-credentials</code> v6.2.0 (BF-70)', 'Before and after a signing-key rotation', ok('Assumed the role') + ' and read S3 both times; a job without <code>id-token: write</code> got 403'],
+  ['<code>upload-artifact</code> and <code>download-artifact</code> v3 (BF-71)', '6 jobs, gzipped and random files, a re-upload', ok('6 of 6') + ' jobs succeeded; every file SHA-256 identical; other runs, repositories and shards refused'],
+  ['Reusable workflows across repositories (BF-72)', 'Inputs, <code>secrets: inherit</code>, outputs', ok('9 of 9') + ' lines; <code>job_workflow_ref</code> names the called file'],
+  ['OIDC claims a trust policy reads, and the <code>sub</code> customization (BF-73)', '3 runs: a pull request, a dispatch, then a custom <code>sub</code>', ok('3 of 3') + ' tokens accepted by their policy; each refused under another actor or branch'],
+  ['An install on its own hostname, verified by Python\'s urllib (BF-74)', '<code>m4a.graftyard.dev</code>', ok('Pass') + '. The JWKS answered 403 before Graftyard\'s rule and 200 after; the token verified'],
+  ['Artifacts over REST, the zip, <code>gh run download</code> and delete (BF-75)', 'One run, two artifacts, one kept 1 day', ok('25 of 25') + ' checks; downloads SHA-256 identical; GHES\'s fields and expiry'],
+  ['<code>upload-artifact@v4</code> through pinned forks (BF-76)', 'An unapproved SHA pin, then the approved pin map', ok('Fails as GHES does') + ', with Graftyard\'s annotation first on the check run; passes once approved'],
+  ['A job\'s own <code>GITHUB_TOKEN</code>, and a repository delete (BF-77)', 'Default, read-only and write permissions', ok('No token wrote past its permissions') + '; the deleted repository\'s cache gone in 63 s'],
+  ['<code>on: push</code> with branch, tag and path filters (BF-78)', '9 pushes, a force push and a branch delete among them', ok('Exactly') + ' the matching pushes started one run each, at the pushed SHA; 20 of 20 jobs succeeded'],
+];
 const agentRows = [
   ['500 agents pushing distinct refs to one repository, 10 merges a minute, 200 API reads/s (B0-29)', '3 ten-minute runs', ok('p99 756 ms') + ' commit and ' + ok('1,663 ms') + ' merge on the median run; every API read served; 0 leader changes'],
   ['A burst of 500 agent pushes of 256 KiB in one second, with merges queued (B0-32)', '1 run, a 28.5 ms leader host', ok('495 of 500') + ' acknowledged within 5 s or refused as full; 23 of 24 merges within 2 s; met at 90%'],
@@ -96,6 +111,14 @@ const releaseRows = [
   ['A deliberately unreadable format sent to one site (BM-5)', '3 repositories homed there', ok('Nothing committed') + '; the site handed its groups to another, and pushes landed there'],
   ['The vendor\'s token revoked mid-roll (BM-5)', 'Halt, remove the vendor key, abort', ok('Every site back') + ' on its earlier version in 34 s; a vendor-signed intent refused'],
   ['A bad <code>graft-ops</code> at 1% with its deploy token made invalid (BM-5)', 'About 700 token mints through the edge', ok('Swapped back') + ' by its pre-signed pointer with no deploy or API call; back on the last good version once unblocked'],
+];
+const agentRunRows = [
+  ['A task\'s Sandbox killed mid-task, a real <code>claude</code> agent doing the work (LM-3)', '10 tasks, 60 model turns', ok('10 of 10') + ' resumed in a new Sandbox from their last push; at most 4.4 s lost; 20 of 20 late replays refused'],
+  ['A bad controller at 1%, the deploy token invalid (LM-3)', 'Webhooks under live load', ok('Swapped back') + ': its 5xx tripped the gate, and <code>graft-ops</code> pinned the last good version itself'],
+  ['Escape attempts from a task\'s Sandbox (L0-02)', '100 attempts in each of 8 classes', ok('0 of 800') + ' got through the outbound router; 4 of 4 controls still worked'],
+  ['Writes past a task\'s scope (L0-03)', 'Shipped and widened App permissions', ok('1,200 of 1,200') + ' refused each time'],
+  ['Agent CI and secrets (L0-04)', 'An agent push, then approvals on old and current heads', ok('0 leaks') + '; a job reading secrets waits for a person\'s approval of its own head'],
+  ['Release entries a controller\'s front must refuse (LF-8)', 'Wrong install, wrong signer, gaps, replays', ok('300 of 300') + ' moved nothing; a valid entry after them was taken'],
 ];
 const latencyRows = [
   ['One cross-region round, enam to weur, under 100 commands/s', 'p50 107 to 189 ms', 'p99 283 to 473 ms', 'B0-01, Milestone 0'],
@@ -121,7 +144,7 @@ const latencyRows = [
       <div class="doc-head">
         <p class="eyebrow">Evidence overview</p>
         <h1 id="ev-h">What we tested, and what it showed</h1>
-        <p class="t-lead">Graftyard ran on Cloudflare in test installs across North America, Europe and Asia-Pacific. Real clients hit it, a chaos driver attacked it, and checkers read back every site's log. These are the results through 24 November 2026, failures included.</p>
+        <p class="t-lead">Graftyard ran on Cloudflare in test installs across North America, Europe and Asia-Pacific. Real clients hit it, a chaos driver attacked it, and checkers read back every site's log. These are the results through 30 November 2026, failures included.</p>
         <p class="more"><a class="link" href="/evidence/all/">Every check, benchmark and baseline, in full<Fragment set:html={ARROW} /></a></p>
       </div>
       <ul class="kpis">
@@ -195,6 +218,8 @@ const latencyRows = [
         <p>Jobs run on the stock <code>actions/runner</code>, the same binary GitHub ships. Each check kills something mid-run and then reads back what every job and check ended as.</p>
       </div>
       <Table head={['Check', 'Runs', 'Result']} rows={actionsRows} />
+      <h3 style="margin-top: var(--s-8)">GitHub Actions parity, 25 and 26 November</h3>
+      <Table head={['Check', 'Runs', 'Result']} rows={parityRows} />
       <p class="note">On the hosted test install <code>graft-m4a</code> and the separate runner account, 14 to 17 November 2026, with runner 2.338.2. Every gate row of Milestone 4 passes, the Actions parity rows of 25 and 26 November included, and it closed on 26 November; the <a href="/status/#m4">Status page</a> lists them.</p>
     </div>
   </section>
@@ -208,6 +233,18 @@ const latencyRows = [
       </div>
       <Table head={['Check', 'Runs', 'Result']} rows={agentRows} />
       <p class="note">On hosted test installs, 18 to 24 November 2026. A row with three runs is judged on its median run. B0-32, B0-33 and B0-34 are met on the lead's rulings, which the operator accepted by closing AM1 on 24 November.</p>
+    </div>
+  </section>
+
+  <section class="section" id="agent-runs" aria-labelledby="agent-runs-h">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="eyebrow">Graftyard-run agents</p>
+        <h2 id="agent-runs-h">An agent's Sandbox can die, and nothing escapes it</h2>
+        <p>AM3's controller turns an assigned issue into a task and runs it in a Sandbox whose network is closed by default. These checks kill the Sandbox, ship a bad controller, and try to get out.</p>
+      </div>
+      <Table head={['Check', 'Runs', 'Result']} rows={agentRunRows} />
+      <p class="note">On the hosted test install <code>graft-m4a</code>, with the runner account standing in for the agents account, 24 to 30 November 2026. The <a href="/status/#am3">Status page</a> lists what AM3 still needs.</p>
     </div>
   </section>
 

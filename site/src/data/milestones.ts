@@ -3,8 +3,9 @@
 // Sources: the plan's milestone status tables and work-package notes, tests/RESULTS.md, tests/am1/results/merge-p99.md,
 // narrow-reads-3.md (gates 17 to 19), tests/m4/results/m4-wp1-hosted.md, m4-wp2.md, m4-wp3.md, m4-wp5.md,
 // tests/m5/results/m5-wp1.md to m5-wp6.md, tests/am1/results/b033-closing.md, b034-mt19.md, b029-m3fmf.md,
-// tests/am2/results/am2-wp1.md, am2-wp3.md, am2-wp4.md and tests/m6/results/m6-wp2.md. The plan wins wherever this file is shorter or older.
-export const asOf = '26 November 2026';
+// tests/am2/results/am2-wp1.md, am2-wp3.md, am2-wp4.md, tests/am3/results/lm3-gate.md, lm3-kill.md, lm3-kill-real.md,
+// lm3-inrepo.md, lf7.md, lf8.md, and tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md. The plan wins wherever this file is shorter or older.
+export const asOf = '30 November 2026';
 const row = (id: string) => ` <span class="rid">${id}</span>`;
 
 export type State = 'done' | 'now' | 'next';
@@ -141,22 +142,33 @@ export const milestones: Milestone[] = [
     id: 'am3', code: 'AM3', name: 'The controller and Graftyard-run agents', state: 'now', when: 'Controller rows on a test install',
     lead: 'Graftyard\'s own agents, off until an org turns them on. A controller in a separate account turns an assigned issue into a task, runs it in a Sandbox workspace whose network is closed by default, and keeps a session log for every run.',
     groups: [
-      { title: 'Built so far, in memory', items: [
-        'The agents release view and its refusals, and the controller\'s task and workspace rules as a pure state machine. Test installs use the runner account as the agents account until go-live',
+      { title: 'Passed on a hosted test install', items: [
+        'A Sandbox killed mid-task resumes: 10 of 10 tasks restarted in a new Sandbox from their last acknowledged push, at most 4.4 s of work lost and 20 of 20 late replays refused, with a real <code>claude</code> agent doing the work' + row('LM-3'),
+        'A bad controller at 1% swaps back: its 5xx tripped the gate, and <code>graft-ops</code> pinned the last good version with the deploy token invalid' + row('LM-3'),
+        'Containment: 0 of 800 escape attempts from a task\'s Sandbox got through the outbound router, and the controls still worked' + row('L0-02'),
+        'Ceiling: 1,200 of 1,200 writes past a task\'s scope refused, with the App\'s shipped permissions and with widened ones' + row('L0-03'),
+        'Agent CI: an agent\'s jobs start as a fork\'s would, and a job that reads secrets waits for a person\'s approval of its own head' + row('L0-04'),
+        'Task rules with agents off and on, every create and cancel at the controller within 5 s; a pinned controller that held through a 10-minute release blackhole; 300 of 300 bad release entries refused; tokens scoped to the task' + row('L0-14, LF-7, LF-8, LF-9'),
       ] },
-      { title: 'Gate', items: [
-      'An issue to a merged pull request end to end, in a fork and in the repository; a Sandbox killed mid-task resumes; a bad controller at 1% swaps back' + row('LM-3'),
-    ] },
+      { title: 'Still to pass', items: [
+        'An assigned issue to a draft pull request, end to end in the repository. Every step up to the draft passed hosted',
+        'Fork mode, which waits on base forks in their network, now being built' + row('BF-79'),
+        'The provenance row moves to Milestone 7\'s gate, where the vault restore it needs is built' + row('L0-10'),
+      ] },
     ],
   },
   {
-    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Region-loss drill 27 to 29 November',
+    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Region-loss drill ends 1 December',
     lead: 'Replacing a lost region\'s members with every account API token revoked, opt-in native SSH on port 22 through Cloudflare Spectrum, and the lifeboat: a read-only copy on the customer\'s own hosts that serves clones and reads when Cloudflare is down.',
     groups: [
       { title: 'Started early', items: [
         'Stock <code>git clone</code> and <code>git push</code> over SSH through Spectrum on a Pro zone, a removed key refused, and a session held 10 minutes' + row('B0-24d'),
         'SSH host keys rotated with clients learning the new set, and 20 of 20 SSH pushes from a suspended user refused' + row('BF-51, BF-52'),
-        'Region-loss replacement and the lifeboat\'s learners, built and tested in code',
+        'The lifeboat: the main edge refuses its token, and it pulls the log and packs from followers with the R2 feed stopped' + row('BF-53'),
+      ] },
+      { title: 'The drill, on a hosted test install (30 November)', items: [
+        'With a site failed and the main edge blocked, enrolled <code>gh pr list</code> worked against the lifeboat 5 of 5 times, and every acknowledged push was on it' + row('BM-6'),
+        'Still to come: groups return home and the drill tears down on 1 December, then the rest of the gate is judged' + row('BM-6'),
       ] },
       { title: 'Gate', items: [
       'One site fails for a day and its members are replaced with no new script version, every acknowledged write present, and <code>gh pr list</code> working against the lifeboat' + row('BM-6'),

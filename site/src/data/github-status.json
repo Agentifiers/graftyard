@@ -1,19 +1,14 @@
 {
   "source": "https://mrshu.github.io/github-statuses/",
   "sourceAuthor": "Marek Šuppa",
-  "asOf": "2026-11-25",
-  "from": "2026-08-28",
-  "incidents": 65,
-  "uptime": "93.35",
-  "downtimeMinutes": 8614,
-  "daysWithIncident": 42,
+  "asOf": "2026-11-30",
+  "from": "2026-09-02",
+  "incidents": 69,
+  "uptime": "93.15",
+  "downtimeMinutes": 8873,
+  "daysWithIncident": 44,
   "days": [
     "none",
-    "none",
-    "none",
-    "minor",
-    "minor",
-    "none",
     "minor",
     "major",
     "none",
@@ -96,39 +91,44 @@
     "none",
     "none",
     "none",
+    "minor",
+    "critical",
+    "minor",
     "none",
+    "none",
+    "minor",
     "none"
   ],
   "services": [
     {
       "name": "Git Operations",
-      "uptime": "99.46",
-      "downtimeMinutes": 702
+      "uptime": "99.41",
+      "downtimeMinutes": 759
     },
     {
       "name": "Webhooks",
-      "uptime": "99.37",
-      "downtimeMinutes": 822
+      "uptime": "99.32",
+      "downtimeMinutes": 879
     },
     {
       "name": "API Requests",
-      "uptime": "98.34",
-      "downtimeMinutes": 2151
+      "uptime": "98.30",
+      "downtimeMinutes": 2208
     },
     {
       "name": "Issues",
-      "uptime": "98.81",
-      "downtimeMinutes": 1541
+      "uptime": "98.77",
+      "downtimeMinutes": 1598
     },
     {
       "name": "Pull Requests",
       "uptime": "98.17",
-      "downtimeMinutes": 2375
+      "downtimeMinutes": 2371
     },
     {
       "name": "Actions",
-      "uptime": "97.55",
-      "downtimeMinutes": 3181
+      "uptime": "97.48",
+      "downtimeMinutes": 3264
     }
   ],
   "longest": {
