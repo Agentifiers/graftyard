@@ -31,7 +31,7 @@ MUTANTS = [
      '  let front;\n  try {\n    front = await open(o, Date.now() + wait);',
      '  let front;\n  o.inFlight = (o.inFlight ?? 0) + 1;\n  try {\n    front = await open(o, Date.now() + wait);', NODE),
     ("a session's end is never counted", SSH,
-     '  } finally {\n    o.inFlight--;\n  }\n', '  } finally {\n  }\n', NODE),
+     '  } finally {\n    o.inFlight--;\n', '  } finally {\n', NODE),
     ("the judge passes at 99%", JUDGE,
      'export const PASS = 0.999;', 'export const PASS = 0.99;', ROW),
     ("a lost acknowledged push does not fail the row", JUDGE,
