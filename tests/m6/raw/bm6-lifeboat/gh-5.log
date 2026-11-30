@@ -1,0 +1,7 @@
+2026-11-30T10:06:00Z
+a8631a1e
+gh: 1	bm6 lifeboat pr	f	OPEN	2026-11-27T02:41:54Z
+gh pr list rc 0
+gh api: {"number":1,"state":"open","title":"bm6 lifeboat pr"}
+x-graftyard-lifeboat-lag: 6482
+2026-11-30T10:06:00Z

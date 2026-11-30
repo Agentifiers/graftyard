@@ -34,7 +34,7 @@
 #                 bytes against the x3 floor (flagged over 2.5)
 #   leaders <snap.jsonl> <read.jsonl>  line 3: judges M6-WP1's two `bm6-leaders.sh` outputs
 #   sample        line 7's sampler: the puller's current_at every 5 s into $K/status.jsonl (an orb service)
-#   lag           line 7: the pass lines since <ISO> (`LAG_FROM`): cycle times and the worst lag once current
+#   lag           line 7: the samples from `LAG_FROM` to `LAG_TO`: cycle times and the worst lag once current
 #   gh            the gate: enrolled `gh pr list` and `gh api` against the lifeboat, and the lag header
 #   spend         graft-m6a's spend since the line's start
 #   teardown      the R2 token deleted, this line's /etc/hosts lines removed, the services stopped; then M6-WP1 runs
@@ -270,14 +270,22 @@ print(("ok    " if lead == 0 and foll > 0 else "FAIL  ") + f"line 3: /log_rows o
 PY
   } 2>&1 | log ;;
 lag)
-  # Line 7: the pass lines since LAG_FROM (ISO): every change of current_at, the cycle between changes, and the worst lag
-  # once current (now - current_at at each pass after the first change).
-  { FROM=$(date -u -d "${LAG_FROM:?ISO}" +%s%3N)
-    python3 - "$K/workerd.log" "$K/status.jsonl" "$FROM" <<'PY'
+  # Line 7: the samples from LAG_FROM to LAG_TO (ISO; default now): every change of current_at, the cycle between
+  # changes, and the worst lag once current (now - current_at at each sample after the first change). End it at an edge
+  # block: with the edge and the feed both cut off the copy cannot prove itself current, and its lag climbs by design.
+  # The file can hold NUL padding from a restart (day 2 had it from the pause): such lines are skipped.
+  { FROM=$(date -u -d "${LAG_FROM:?ISO}" +%s%3N); TO=$(date -u -d "${LAG_TO:-now}" +%s%3N)
+    python3 - "$K/status.jsonl" "$FROM" "$TO" <<'PY'
 import json, sys
-logf, statf, frm = sys.argv[1], sys.argv[2], int(sys.argv[3])
-rows = [json.loads(l) for l in open(statf) if l.strip()]
-rows = [r for r in rows if r["now"] >= frm]
+statf, frm, to = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+rows = []
+for l in open(statf, errors="replace"):
+    try:
+        r = json.loads(l.strip().strip("\x00"))
+    except ValueError:
+        continue
+    if r.get("current_at") is not None and frm <= r["now"] < to:
+        rows.append(r)
 changes, prev = [], None
 for r in rows:
     if r["current_at"] != prev:

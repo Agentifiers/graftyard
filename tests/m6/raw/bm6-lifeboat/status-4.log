@@ -1,0 +1,11 @@
+2026-11-30T09:35:41Z
+a8631a1e
+{"decoder":"fd2dc2f99b2f","current_at":1796026679213,"owed":0,"unserved":0,"unserved_alarm":0,"packs":10,"objects":885,"halted":[],"gone":["repo:6001","repo:6002","repo:6003","repo:6004","repo:6005","repo:6006","repo:6007","repo:6008","repo:6009","repo:6010","repo:6011","repo:6012","repo:6013","repo:6014","repo:6015","repo:6016","repo:6017","repo:6018","repo:6019","repo:6020","repo:6021","repo:6022","repo:6023","repo:6024","repo:6099","repo:6101","repo:6102","repo:6103","repo:6104","repo:6105","repo:6106","repo:6107","repo:6108","repo:6201","repo:6202","repo:6203","repo:6204","repo:6211","repo:6212","repo:6213","repo:6214","repo:7001","repo:7002","repo:7003","repo:7004","repo:7005","repo:7006","repo:7007","repo:7008","repo:7009","repo:7010","repo:7011","repo:7012","repo:7013","repo:7014","repo:7015","repo:7016","repo:7017","repo:7018","repo:7019","repo:7020","repo:7021","repo:7022","repo:7023","repo:7024","repo:7101","repo:7102","repo:7103","repo:7104","repo:7105","repo:7106","repo:7107","repo:7108","repo:7211","repo:7212","repo:7213","repo:7214","repo:8001","repo:8002","repo:8003","repo:8004","repo:8005","repo:8006","repo:8007","repo:8008","repo:8009","repo:8010","repo:8011","repo:8012","repo:8013","repo:8014","repo:8015","repo:8016","repo:8017","repo:8018","repo:8019","repo:8020","repo:8021","repo:8022","repo:8023","repo:8024","repo:8101","repo:8102","repo:8103","repo:8104","repo:8105","repo:8106","repo:8107","repo:8108","repo:8211","repo:8212","repo:8213","repo:8214"],"chains":3195,"bm6":236}
+bm6 git: {"state":"ready","at":236,"lag_ms":0}
+now 1796031341581
+halt lines: 0
+wasm traps: 0
+grep: ~/.graft-m6a-lb/workerd.log: binary file matches
+{"decoder":null,"git":[],"halted":[],"lag_s":"1","lifeboat_pass":{"edge_chains":[],"feed_error":null,"gone":[],"halted":[],"more":false,"objects":0,"owed":0,"packs":0,"pages":0,"probes":0,"rolled_off":0,"stale":false,"unserved":0,"unserved_alarm":0},"scrub":null,"scrub_lost":[]}
+{"decoder":null,"git":[],"halted":[],"lag_s":"1","lifeboat_pass":{"edge_chains":[],"feed_error":null,"gone":[],"halted":[],"more":false,"objects":0,"owed":0,"packs":0,"pages":0,"probes":0,"rolled_off":0,"stale":false,"unserved":0,"unserved_alarm":0},"scrub":null,"scrub_lost":[]}
+2026-11-30T09:35:41Z

@@ -1,0 +1,20 @@
+2026-11-30T05:05:26Z
+a8631a1e
+install.toml: 600
+genesis.signed: 600
+pat: 600
+owner: 600
+boat/lifeboat.json: 600
+boat/lifeboat.key: 600
+genesis matches install.toml
+build site: ok
+build edge: ok
+build lifeboat: ok
+build lifeboat-git/shard-server: ok
+build lifeboat-git/usr/local/bin/git: ok
+build graftyard: ok
+build graft-blob: ok
+git version 2.56.0
+owner r66-bm6-1879; repo bm6
+{"id":131072,"full_name":"r66-bm6-1879/bm6"}
+2026-11-30T05:05:32Z

@@ -1,0 +1,16 @@
+2026-11-30T08:07:39Z
+a8631a1e
+ids 1 ids#1#f1 follower->follower rise 1
+ids 2 ids#1#f2 follower->follower rise 0
+ids 3 ids#6#f0 None->follower rise 0
+names:618 2 names:618#1#f2 follower->follower rise 0
+names:618 1 names:618#2#f1 follower->follower rise 0
+names:618 3 names:618#3#f0 None->follower rise 0
+release 2 release#1#f2 follower->follower rise 0
+release 1 release#2#f1 follower->follower rise 1
+release 3 release#7#f0 None->follower rise 0
+repo:131072 1 repo:131072#1#f1 follower->follower rise 0
+repo:131072 2 repo:131072#1#f2 follower->follower rise 0
+repo:131072 3 repo:131072#2#f0 None->follower rise 0
+ok    line 3: /log_rows on leaders 0, on followers 2
+2026-11-30T08:07:39Z

@@ -1,0 +1,4 @@
+2026-11-30T10:10:02Z
+a8631a1e
+{"workers_requests": 54192, "workers_cpu_ms": 2464207, "do_requests": 1516106, "do_rows_written": 702452, "do_active_s": 231798, "containers_cpu_s": 1049, "containers_gib_s": 660100, "containers_gb_s": 1100167, "containers_usd": 1.75, "usd": 3.11, "install": "graft-m6a", "account": "Graftyard"}
+2026-11-30T10:10:05Z
