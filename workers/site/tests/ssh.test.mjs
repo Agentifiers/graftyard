@@ -94,6 +94,32 @@ test("a front that never sends its banner closes the client with nothing written
   assert.ok(f.tries() > 1, "retried before giving up");
 });
 
+test("F170: a session gives up on a front with no banner by BANNER_WAIT_MS, under the edge's 10 s, and the start goes on", async () => {
+  assert.ok(ssh.BANNER_WAIT_MS < 10_000, "the object must give up inside the edge's FRONT_WAIT");
+  // A clock that only `sleep` moves, so the default wait is measured, not waited.
+  const now = Date.now;
+  let t = 1_000_000;
+  Date.now = () => t;
+  try {
+    const f = object({ coldTries: Infinity });
+    f.o.sleep = async (ms) => (t += ms);
+    const client = socket([]);
+    let closed = false;
+    client.close = () => (closed = true);
+    await ssh.connect(f.o, client);
+    assert.ok(closed);
+    assert.deepEqual(client.written, []);
+    assert.ok(t - 1_000_000 >= ssh.BANNER_WAIT_MS - ssh.RETRY_MS && t - 1_000_000 <= ssh.BANNER_WAIT_MS + ssh.RETRY_MS,
+      `gave up after ${t - 1_000_000} ms`);
+    // The container it started is left starting, not destroyed, and the next session takes it without a second start.
+    assert.equal(f.starts.length, 1);
+    assert.deepEqual(f.destroys, []);
+    assert.equal(f.o.ctx.container.running, true);
+  } finally {
+    Date.now = now;
+  }
+});
+
 test("a version with no ssh image refuses to start and says why", async () => {
   const f = object({ image: null });
   await assert.rejects(ssh.open(f.o, 0), /no image "ssh"/);

@@ -16,7 +16,11 @@
 //
 // `o` is the object: `ctx.container`, `ctx.storage`, `ctx.exports`, and `sleep(ms)`.
 
-export const BANNER_WAIT_MS = 45_000; // [guess]: a cold start took about 2 s (B0-24d), and placement can be slower
+// How long a session waits here for graft-sshd's banner, under the edge's 10 s per front (`FRONT_WAIT`,
+// workers/edge/src/ssh.rs), so the object gives up and says why before the edge takes the next front (F170). A cold
+// start is 2 to 6 s [measured, B0-24d and B0-24a, tests/m6/results/m6-wp2.md]. Giving up stops nothing: a container
+// this session started keeps starting, and the next session finds it warm.
+export const BANNER_WAIT_MS = 9_000;
 export const RETRY_MS = 500; // [guess]
 // How long `status` waits for a running front's banner [guess]: under graft-ops' 2 s `VIEW_CALL` (workers/ops/src/exec.rs),
 // so a slow banner reads as `banner: null`, which the probe refuses by name, not as a call that did not answer.

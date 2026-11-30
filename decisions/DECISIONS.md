@@ -12572,7 +12572,7 @@ none runs during B0-24a's row. Native tests and plant301. Its hosted measure is 
   the stops an install sees outside a crash, and a drain cuts none of their sessions that end within 60 s. B0-24a's
   sessions took 3.4 s on average.
 - The object marks itself draining rather than keep retrying: a draining container never answers again, so `open`'s
-  retry for BANNER_WAIT_MS (45 s) would only hold the session while the next front could take it.
+  retry for BANNER_WAIT_MS (45 s then, 9 s since F170) would only hold the session while the next front could take it.
 
 **What it beat.**
 - A client retry: hides a failure only where the client retries, and 1 of B0-24a's 5 was cut mid ref advertisement.
@@ -12588,3 +12588,5 @@ Hosted: not run.
 
 **Flip.** A planned-stops row on which sessions in flight at a stop still fail, or on which turned-away sessions fail
 where the next front was up: then the drain's bound or the object's draining test is wrong.
+
+- **F170 (2026-11-30).** B0-24a's push #4736 waited 30 s on site c's warm SSH front, which sent no banner, while a and b served: the edge's `connect()` had no bound per front and the object retried for 45 s. The edge now races each front's banner against `FRONT_WAIT` (10 s) and the search against `FRONTS_WAIT` (27 s), logging `gave no banner in 10 s` and taking the next front in `order`; the object's `BANNER_WAIT_MS` is 9 s, and a start it began goes on. What it beat: racing every front at once (each session would wake all three containers, and a client gets one banner, so the losers' sockets are waste), and a client retry (hides the failure only where the client retries). Native tests in `workers/edge/src/ssh.rs` (a silent front, a front at 9 s, a front that dies mid-wait) and `workers/site/tests/ssh.test.mjs`; plant303, 9 of 9 (OPEN-QUESTIONS F170). Flip: a hosted row where a front that would have served is passed at 10 s (a `gave no banner in 10 s` line on a front that then serves its next session within a few seconds, or cold starts past 10 s), or where clients still see banner timeouts.
