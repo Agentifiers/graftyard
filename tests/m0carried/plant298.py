@@ -19,15 +19,15 @@ MB = 'workers/site/src/member.rs'
 LOOK = ['cargo', 'test', '-q', '-p', 'graftyard-lookup', '--lib', '--', 'leaders_own_decline',
         'whole_tier_read_every_member', 'leaderless_group_read_only']
 SITE = ['cargo', 'test', '-q', '-p', 'graftyard-site', '--lib', '--', 'the_claim_wait_covers']
-NAMED = '.and_then(Value::as_u64).is_some_and(|l| from.get(i).is_none_or(|s| u64::from(s.0) != l)))'
+NAMED = '.and_then(Value::as_u64).is_some_and(|l| site.is_none_or(|s| u64::from(s.0) != l)))'
 FROM = '        let from: Vec<SiteId> = asked.iter().map(|(t, _)| t.site).collect();'
 MUTANTS = [
     ("main's rule: a leader naming itself counts as a named leader, so r2b's read is TierOff", LK, NAMED,
-     '.and_then(Value::as_u64).is_some_and(|_| { let _ = (i, from); true }))', LOOK),
+     '.and_then(Value::as_u64).is_some_and(|_| { let _ = site; true }))', LOOK),
     ("any member naming site 0 counts as no leader, so another member's leader is ignored", LK, NAMED,
-     '.and_then(Value::as_u64).is_some_and(|l| { let _ = (i, from); l != 0 }))', LOOK),
+     '.and_then(Value::as_u64).is_some_and(|l| { let _ = site; l != 0 }))', LOOK),
     ("every named leader counts as none, so a known leader's decline elects", LK, NAMED,
-     '.and_then(Value::as_u64).is_some_and(|_| { let _ = (i, from); false }))', LOOK),
+     '.and_then(Value::as_u64).is_some_and(|_| { let _ = site; false }))', LOOK),
     ("the pass gives the verdict no sites, so the leader's own name still counts", LK, FROM,
      '        let from: Vec<SiteId> = Vec::new();\n        let _ = &asked;', LOOK),
     ("the pass gives the sites in reverse, so each answer is matched to the wrong member", LK, FROM,

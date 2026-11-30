@@ -2241,6 +2241,8 @@ Round 3 of `lm1-memory` moved API tier reads and the read gate's rows to followe
 
 **Flip.** Clients that turn the 503s into a retry storm larger than the shed load, or rows that pass only with reads on the leader.
 
+**Amended by `miss-no-evidence` (2026-11-30, F165).** A 5xx or no answer is no longer a shed: it is no evidence either way, and only `overloaded` or `busy` (or a fetch that threw "Durable Object is overloaded") keeps a read off the leader. A pass where every member asked missed is still a 503.
+
 ### F65 follow-up: API tier reads and the read gate's rows go to followers by read-index, 2026-11-11
 
 Round 2 of `lm1-memory` held memory at 500 agents, but every row failed on the leader's one thread: up to 942 ms of CPU a second in `/read`, so its storage confirms and AppendEntries replies stepped late and `STEP_DOWN` fired (`tests/am1/results/lm1-memory.md`, sections 6d and 9).
@@ -6407,7 +6409,7 @@ another member as leader is `TierOff` as before. Evidence: `a_leaders_own_declin
 (`crates/lookup/src/lib.rs`) drives r2b's answers in r2b's order through a whole pass: it is `Elect`, only the probe goes
 the leader's way, once, a follower serves the dump, and one Elect line is logged; with followers the probe does not
 teach it sheds `(elect)` after two passes; with a follower naming site 1 it is `TierOff`, nothing goes the leader's
-way, and one pass runs; F165's faulted-site shapes (a 503 or unanswered stale leader) stay `Shed`, unchanged by this rule, since a miss is not a decline. It fails on main's rule at the verdict. `tests/m0carried/plant298.py` (shared with
+way, and one pass runs; F165's faulted-site shapes (a 503 or unanswered stale leader) stayed `Shed`, unchanged by this rule, since a miss was not a decline (until `miss-no-evidence`). It fails on main's rule at the verdict. `tests/m0carried/plant298.py` (shared with
 `claim-wait`). Edge code only (`crates/lookup`), so it ships on an edge day, M4-WP4's F160 day. Not settled: why the
 followers knew no leader 20 s after the group went quiet (OPEN-QUESTIONS F162).
 
@@ -12484,4 +12486,51 @@ Hosted proof: the first repository create after the next site day on graft-m4a a
 
 **Flip.** A registry object whose first request takes over 10 s on a hosted install, or a claim answered late whose
 create still fails: then a retry or the warm-up comes back.
+
+### `miss-no-evidence`: a member that fails a spread read is no evidence, 2026-11-30
+
+**Status.** Built at $0 on branch `f165` (F165, found by BM-6 on graft-m6a; the lead's GO). Edge code only
+(`crates/lookup`), so it ships with F162 on the next graft-m4a edge day. Not yet run hosted.
+
+**Decision.** In `graftyard_lookup::spread_verdict`, a member's miss (a 5xx, no answer within `FOLLOWER_CALL`, or a fetch
+that threw without `overloaded`) is taken out of the pass with its site before the verdict: the other answers decide
+it as they would alone, so a faulted member beside a follower naming the live leader goes `Leader` for a read the leader
+serves, `TierOff` for a dump, and `Elect` when the rest name no leader. Three cases still shed: an `overloaded` or
+`busy` answer, a fetch that threw "Durable Object is overloaded" (the spread pass now keeps it as a thrown answer, where
+`post_by` made it no answer), and a pass where every member asked missed. A pass that would be `Absent` (none joined)
+with a miss among it is shed too, since the failed member may be joined. A shed pass logs a `spread_line` named `shed`,
+as `TierOff` and `Elect` do. This reverses the part of "F65 follow-up: a read the members shed is 503, never the
+leader's" that counted "a 5xx, or no answer within `FOLLOWER_CALL`" as a shed, and the matching words of
+`design/DESIGN.md`, "Follower read".
+
+**Why.**
+- F165 (BM-6, graft-m6a, 2026-11-30, 06:38:32 to 06:46:10Z): site 0's members were faulted and answered 503 "member
+  class failing (injected site fault)". 14 of 28 pushes to repo:131072 failed receive-pack's info/refs 503 "authz:7663093:
+  every member asked shed the read: overloaded" (17 edge `fivexx` lines). At about 06:41Z f1 led at term 3 with f2
+  following it, f0 still called itself leader at term 2, and f1 and f2 had `shedReads` 0 [measured,
+  `tests/m6/raw/m6a/bm6-span/f165-fivexx.jsonl`, `authz-shed-0643.jsonl`, on BM-6's orb]. No member shed, and the
+  `Authz` name read is one the leader serves.
+- The pass most likely asked f0 (503) and f2, which named f1 or nothing; the isolate leaves its cached leader out of
+  the members asked (`timed_spread_order`) [inference: no line logged a `Shed` pass's members, which this change adds].
+  With a miss counted as a shed, neither F162's rule nor any answer from f2 short of a value could serve it.
+- A miss says nothing about the group's load: `follower_answer_usable` already treats it as no reason to `suspect` the
+  leader. The F65 follow-up's cause was followers that shed (51,000 to 78,000 `overloaded` a row), and those still shed.
+
+**What it beat.**
+- Keeping the miss as a shed and lowering the faulted member in `timed_spread_order`: each isolate learns it only after
+  a failed read, and a pass of three still meets it when only two other members exist.
+- Treating every miss as a decline, all-missed included: a group whose members all time out under load would then send
+  each read to the leader, the storm the F65 follow-up stopped.
+
+**Evidence.** `crates/lookup/src/lib.rs`, `a_faulted_members_miss_is_no_evidence_so_the_live_leader_serves`: F165's
+answers in m6a's order give `Leader` and `TierOff`; a stale self-named f0 beside f1 unanswered gives `Elect`; a shed
+beside a miss stays `Shed(400)`; and the whole pass, with f1 cached, asks f0 and f2, then sends the read itself once to
+f1, which answers. With f2 shedding, the pass sheds and logs one `shed` line naming both members' statuses. It fails on
+the old rule at `Leader`. `a_shed_read_never_reaches_the_leader` is rewritten to the new rule (misses alone, a thrown
+`overloaded`, and `busy` shed; a miss beside a decline goes to the leader; a miss beside unjoined members is never
+`Absent`). `tests/m0carried/plant300.py`, 7 of 7 caught; `plant298.py` re-anchored, 7 of 7.
+
+**Flip.** A row where reads that the members failed and that went on to the leader move it, or step it down, while
+the same pass with the miss counted as a shed would have held; or a hosted pass whose `shed` lines show misses standing
+in for load the members could not take.
 

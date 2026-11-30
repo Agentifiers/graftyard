@@ -1129,15 +1129,19 @@ fn elect_why(chain: ChainId) -> String {
     )
 }
 
+/// `spread_line`'s name for a `Shed` pass.
+const SHED: &str = "shed";
+
 /// What `read_spread` does with the answers it got, in order.
 #[derive(Debug, PartialEq, Eq)]
 enum Spread {
     /// The answer at this position is the read's value.
     Use(usize),
     /// None answered a value and at least one could not take it: `overloaded` (at its caps, behind, or installing),
-    /// `busy`, a 5xx, or no answer within FOLLOWER_CALL ("Durable Object is overloaded" is a failed call).
-    /// The leader is not asked, so a read the members shed never lands on the leader's thread. The ms to wait before
-    /// asking again: the largest `retryAfterMs` an `overloaded` answer named, else OVERLOAD_RETRY_MS.
+    /// `busy`, or a fetch that threw "Durable Object is overloaded"; or every member asked missed (a 5xx, or no answer
+    /// within FOLLOWER_CALL). The leader is not asked, so a read the members shed never lands on the leader's thread.
+    /// The ms to wait before asking again: the largest `retryAfterMs` an `overloaded` answer named, else
+    /// OVERLOAD_RETRY_MS.
     Shed(u64),
     /// Every one asked declined it as not its to serve: it answered `notLeader` (a leader-only query, its metadata
     /// tier is loading, or it knows no leader) or a 4xx (not joined: a group not created yet), or none was asked. The
@@ -1158,6 +1162,9 @@ enum Spread {
     Absent,
 }
 
+/// One member's answer as `spread_verdict` reads it.
+type Seen<'a> = Option<(u16, &'a Value)>;
+
 /// `read_spread`'s choice from the answers of the members `spread_order` named, in order; `from[i]` is the site that
 /// gave `answers[i]`, where known. `leader_ok` is false for a read the leader never serves: one that every member
 /// declined is then `TierOff` if any named another member as leader, `Elect` if some answered `notLeader` and none did,
@@ -1165,23 +1172,35 @@ enum Spread {
 /// nothing of whether a follower knows it: on F162 (graft-m4a, repo:65637) f0 named itself and both followers named
 /// none, and counted as named it made `TierOff`, which sends no probe and asks no second time, so a quiet group's read
 /// was shed. As `Elect`, the probe goes to that leader, whose read round reaches the followers.
+///
+/// A miss (a 5xx, or no answer within FOLLOWER_CALL) is no evidence either way (F165, `miss-no-evidence`): the verdict
+/// is the other answers', so a faulted member beside members that decline goes `Leader`, `TierOff` or `Elect` as they
+/// alone would. On F165 (graft-m6a) site 0's members answered 503 "member class failing" while f1 led at term 3, and
+/// counted as a shed that made 14 of 28 pushes' `Authz` name reads 503 though the leader answered. A pass where every
+/// member asked missed is `Shed`, and one that would be `Absent` with a miss among it is `Shed` too: a member that did
+/// not answer may be joined.
 fn spread_verdict(answers: &[Option<(u16, &Value)>], from: &[SiteId], leader_ok: bool) -> Spread {
     if let Some(i) = answers.iter().position(|r| follower_answer_usable(*r)) {
         return Spread::Use(i);
     }
+    let missed = |r: &Option<(u16, &Value)>| matches!(classify(*r, false), Answer::Missed(_));
+    let heard: Vec<(Option<SiteId>, &Seen)> =
+        answers.iter().enumerate().filter(|(_, r)| !missed(r)).map(|(i, r)| (from.get(i).copied(), r)).collect();
+    let any_missed = heard.len() < answers.len();
     let not_leader = |r: &Option<(u16, &Value)>| matches!(r, Some((200, v)) if v.pointer("/error/notLeader").is_some() || v.pointer("/done/notLeader").is_some());
     let declined = |r: &Option<(u16, &Value)>| not_leader(r) || matches!(r, Some((s, _)) if (400..500).contains(s));
-    if answers.iter().all(declined) {
-        let named = |(i, r): (usize, &Option<(u16, &Value)>)| {
+    if !(heard.is_empty() && any_missed) && heard.iter().all(|(_, r)| declined(r)) {
+        let named = |&(site, r): &(Option<SiteId>, &Seen)| {
             matches!(r, Some((200, v)) if v.pointer("/error/notLeader/leader").or(v.pointer("/done/notLeader/leader"))
-                .and_then(Value::as_u64).is_some_and(|l| from.get(i).is_none_or(|s| u64::from(s.0) != l)))
+                .and_then(Value::as_u64).is_some_and(|l| site.is_none_or(|s| u64::from(s.0) != l)))
         };
-        return match (leader_ok, answers.iter().enumerate().any(named), answers.iter().any(not_leader)) {
-            (true, _, _) => Spread::Leader,
-            (false, true, _) => Spread::TierOff,
-            (false, false, true) => Spread::Elect,
-            (false, false, false) => Spread::Absent,
-        };
+        match (leader_ok, heard.iter().any(named), heard.iter().any(|(_, r)| not_leader(r))) {
+            (true, _, _) => return Spread::Leader,
+            (false, true, _) => return Spread::TierOff,
+            (false, false, true) => return Spread::Elect,
+            (false, false, false) if !any_missed => return Spread::Absent,
+            (false, false, false) => {}
+        }
     }
     let wait = answers.iter().filter_map(|r| match classify(*r, false) {
         Answer::Overloaded(ms) => Some(ms),
@@ -1200,9 +1219,10 @@ fn follower_answer_usable(r: Option<(u16, &Value)>) -> bool {
 }
 
 /// A read off the leader (`design/DESIGN.md`, "Follower read"): `body` (`{"q": ..}`) goes with `"index": true` to
-/// the members `timed_spread_order` names, learners first, until one answers with a value. If none did and one shed it,
-/// the read fails with an error naming OVERLOADED, which the caller answers 503 with `Retry-After`, and the leader is
-/// never asked; only if none shed it does it go to the leader by `call_opt` (`spread_verdict`). A member's answer
+/// the members `timed_spread_order` names, learners first, until one answers with a value. If none did and one shed it
+/// (or every one missed), the read fails with an error naming OVERLOADED, which the caller answers 503 with
+/// `Retry-After`, and the leader is never asked; only if none shed it does it go to the leader by `call_opt`, a miss
+/// counting as no answer either way (`spread_verdict`). A member's answer
 /// holds every entry acknowledged before the read arrived: it waited for the leader's confirmed commit index.
 /// Learners and followers never raise `suspect` and never count as missed. Each learner asked records its answer
 /// time in this isolate's moving average and deviation (`answer_sample`, `Timed`), whose score orders the learners
@@ -1339,7 +1359,8 @@ async fn spread_once(
         now: &now_ms,
         pick: (js_sys::Math::random() * 1024.0) as usize,
         post: &async |t: &Target, bytes: &[u8]| {
-            post_by(b, t.site, &t.do_name, "/read", bytes, FOLLOWER_CALL, SentBy::Spread).await
+            // A fetch that threw `overloaded` stays THROWN, a shed; `post_by` would make it no answer, a miss.
+            post_kind(b, t.site, &t.do_name, "/read", bytes, FOLLOWER_CALL, SentBy::Spread).await
         },
         leader: &async |bytes: &[u8]| call_opt(b, chain, record, "/read", bytes).await,
         refresh: &async |t: &Target, v: &Value| refresh_config(b, chain, t, v).await,
@@ -1468,7 +1489,7 @@ where
             };
             note(&tries, &end);
         }
-        if matches!(verdict, Spread::TierOff | Spread::Elect) {
+        if matches!(verdict, Spread::TierOff | Spread::Elect | Spread::Shed(_)) {
             spread_line(chain, &verdict, &asked, &seen, !again);
         }
         return match verdict {
@@ -1508,7 +1529,8 @@ where
     }
 }
 
-/// One line per `TierOff` or `Elect` verdict, on every install: each member asked, its object, how long it took and
+/// One line per `TierOff`, `Elect` or `Shed` verdict (SHED, F165: no line said which members a shed pass asked or what
+/// each answered), on every install: each member asked, its object, how long it took and
 /// what it answered (the term, leader and config index it named, and whether it said it was removed), with the config
 /// index this isolate held. F128's first window (07:34 to 07:39Z on graft-m4a) sent reads to a voter replaced at
 /// 07:30:09.8Z, and no line said which members a pass asked or what each answered. `second` marks `elect-again`'s pass.
@@ -1535,7 +1557,11 @@ fn spread_line(
         })
         .collect();
     let held = KNOWN.with(|k| k.borrow().get(&chain).map(|e| e.config_index));
-    let what = if *verdict == Spread::Elect { ELECT } else { TIER_OFF };
+    let what = match verdict {
+        Spread::Elect => ELECT,
+        Spread::Shed(_) => SHED,
+        _ => TIER_OFF,
+    };
     let line =
         json!({ "spread": what, "chain": chain.to_string(), "second": second, "held": held, "members": members })
             .to_string();
@@ -3766,9 +3792,11 @@ mod tests {
         assert_eq!(o.iter().map(|t| t.do_name.as_str()).collect::<Vec<_>>(), ["near300", "far1800", "c"]);
     }
 
-    /// When no member asked answers a value: if any shed it (`overloaded`, `busy`, a 5xx, no answer), the read is
-    /// answered 503 and never sent to the leader; only when every one declined it as not its own (`notLeader`, or a
-    /// 4xx) does it go to the leader by `call_opt`.
+    /// When no member asked answers a value: if any shed it (`overloaded`, `busy`, a thrown "Durable Object is
+    /// overloaded"), the read is answered 503 and never sent to the leader; only when every one that answered declined
+    /// it as not its own (`notLeader`, or a 4xx) does it go to the leader by `call_opt`. A miss (a 5xx, no answer, a
+    /// thrown fetch that is not `overloaded`) is no evidence (F165, `miss-no-evidence`), and a pass of misses alone
+    /// is shed.
     #[test]
     fn a_shed_read_never_reaches_the_leader() {
         let value = json!({ "value": 1, "index": 3 });
@@ -3779,16 +3807,21 @@ mod tests {
         // send the read to the leader while another member sheds it.
         let leaderless = json!({ "error": { "notLeader": { "term": 3, "leader": null } } });
         let null = Value::Null;
+        let thrown_over = thrown("Durable Object is overloaded. Too many requests queued.", true, false, true);
+        let thrown_lost = thrown("Network connection lost.", false, true, false);
         assert_eq!(spread_verdict(&[Some((200, &shed)), Some((200, &value))], &[], true), Spread::Use(1));
         for answers in [
             vec![Some((200, &shed)), Some((200, &shed)), Some((200, &shed))],
             vec![Some((200, &named)), Some((200, &shed))],
             vec![Some((200, &shed)), Some((200, &named))],
             vec![Some((200, &busy)), Some((200, &named))],
-            vec![None, Some((200, &named))],
-            vec![Some((503, &null)), Some((200, &named))],
-            vec![Some((200, &named)), Some((409, &null)), None],
             vec![Some((200, &leaderless)), Some((200, &shed))],
+            vec![None, Some((200, &shed)), Some((200, &named))],
+            vec![Some((503, &null)), Some((200, &busy))],
+            vec![Some((THROWN, &thrown_over)), Some((200, &named))],
+            // Every member asked missed: nothing says the group can take it.
+            vec![None, None, None],
+            vec![Some((503, &null)), None, Some((THROWN, &thrown_lost))],
         ] {
             assert!(matches!(spread_verdict(&answers, &[], true), Spread::Shed(_)), "{answers:?}");
         }
@@ -3798,9 +3831,18 @@ mod tests {
             vec![Some((200, &named)), Some((404, &null))],
             vec![Some((200, &leaderless)), Some((200, &named))],
             vec![],
+            vec![None, Some((200, &named))],
+            vec![Some((503, &null)), Some((200, &named))],
+            vec![Some((200, &named)), Some((409, &null)), None],
+            vec![Some((THROWN, &thrown_lost)), Some((200, &leaderless))],
         ] {
             assert_eq!(spread_verdict(&answers, &[], true), Spread::Leader, "{answers:?}");
         }
+        // A read the leader never serves: a miss beside members that named no leader and none joined may still be a
+        // joined member, so it is shed, never `Absent` (which creates the group).
+        let unjoined = [Some((409, &null)), None];
+        assert!(matches!(spread_verdict(&unjoined, &[], false), Spread::Shed(_)));
+        assert_eq!(spread_verdict(&unjoined[..1], &[], false), Spread::Absent);
     }
 
     /// `tier-off-leader`: a whole-tier dump or an `ls-refs` is a read the leader never serves; a merge's rows, a narrow
@@ -4031,21 +4073,11 @@ mod tests {
             assert_eq!(spread_verdict(&answers, &from, false), Spread::TierOff, "{answers:?} from {from:?}");
             assert_eq!(spread_verdict(&answers, &from, true), Spread::Leader, "{answers:?} from {from:?}");
         }
-        // F165 (BM-6, graft-m6a): a stale leader on a faulted site. Its member answers 503 or nothing, a miss, not a
-        // decline, so the pass is `Shed` with or without this rule; and a stale self-named leader at term 2 beside the
-        // live one at term 3, with a follower naming the live one, is `TierOff`.
-        let failing = json!({ "error": "member class failing (injected site fault)" });
-        let (stale, live) = (json!({ "error": { "notLeader": { "term": 2, "leader": 0 } } }), one.clone());
+        // A stale self-named leader at term 2 beside the live one at term 3, with a follower naming the live one, is
+        // `TierOff`. F165's faulted-site shapes are `a_faulted_members_miss_is_no_evidence_so_the_live_leader_serves`.
+        let stale = json!({ "error": { "notLeader": { "term": 2, "leader": 0 } } });
         let three = json!({ "error": { "notLeader": { "term": 3, "leader": 1 } } });
-        for (answers, from) in [
-            (vec![Some((503, &failing)), Some((200, &live)), Some((200, &none))], [s0, s2, s1]),
-            (vec![None, Some((200, &stale))], [s1, s0, s2]),
-        ] {
-            for ok in [false, true] {
-                assert!(matches!(spread_verdict(&answers, &from, ok), Spread::Shed(_)), "{answers:?} {ok}");
-            }
-        }
-        let stale_live = [Some((200, &stale)), Some((200, &three)), Some((200, &live))];
+        let stale_live = [Some((200, &stale)), Some((200, &three)), Some((200, &one))];
         assert_eq!(spread_verdict(&stale_live, &[s0, s1, s2], false), Spread::TierOff);
 
         // The whole pass, as r2b ran it: no leader cached, order f2, f0, f1. `taught`: the probe's round has reached the
@@ -4109,6 +4141,95 @@ mod tests {
         let why = out.expect_err("shed").0;
         assert!(why.contains(TIER_OFF), "{why}");
         assert_eq!((asked.len(), to_leader.len(), spreads), (3, 0, vec![TIER_OFF.to_owned()]));
+    }
+
+    /// F165 (BM-6, graft-m6a, 06:38 to 06:46Z): site 0's members were faulted and answered 503 "member class failing";
+    /// f1 led at term 3 and f2 followed it. 14 of 28 pushes failed their `Authz` name read 503 "every member asked shed
+    /// the read" with no member shedding. A miss is no evidence (`miss-no-evidence`): the faulted member's 503 or
+    /// silence beside a follower naming the live leader goes `Leader` for a read the leader serves (the whole pass
+    /// reaches f1 by `call_opt`), `TierOff` for a dump, and `Elect` when the rest name no leader; an `overloaded` or
+    /// `busy` answer is still a shed, a pass of misses alone is shed, and a shed pass logs a SHED line naming each
+    /// member asked.
+    #[test]
+    fn a_faulted_members_miss_is_no_evidence_so_the_live_leader_serves() {
+        use futures_util::FutureExt;
+        let (s0, s1, s2) = (SiteId(0), SiteId(1), SiteId(2));
+        let failing = json!({ "error": "member class failing (injected site fault)" });
+        let live = json!({ "error": { "notLeader": { "term": 3, "leader": 1 } } });
+        let none = json!({ "error": { "notLeader": { "term": 3, "leader": null } } });
+        let stale = json!({ "error": { "notLeader": { "term": 2, "leader": 0 } } });
+        let shed = overloaded_reply(400);
+        let busy = json!({ "busy": true });
+        let named_live = [Some((503, &failing)), Some((200, &live)), Some((200, &none))];
+        assert_eq!(spread_verdict(&named_live, &[s0, s2, s1], true), Spread::Leader);
+        assert_eq!(spread_verdict(&named_live, &[s0, s2, s1], false), Spread::TierOff);
+        // f0's stale self-naming beside f1 unanswered: no leader named by another member, so the probe elects.
+        let silent = [None, Some((200, &stale))];
+        assert_eq!(spread_verdict(&silent, &[s1, s0], true), Spread::Leader);
+        assert_eq!(spread_verdict(&silent, &[s1, s0], false), Spread::Elect);
+        // The miss is taken out with its site: f0's answer naming 0 is still its own, so no `TierOff`.
+        let shifted = [Some((503, &failing)), Some((200, &stale))];
+        assert_eq!(spread_verdict(&shifted, &[s1, s0], false), Spread::Elect);
+        // A real shed beside the miss is still a shed, with its own wait.
+        assert_eq!(spread_verdict(&[Some((503, &failing)), Some((200, &shed))], &[s0, s2], true), Spread::Shed(400));
+        assert!(matches!(spread_verdict(&[None, Some((200, &busy))], &[s0, s2], false), Spread::Shed(_)));
+        assert!(matches!(spread_verdict(&[Some((503, &failing)), None], &[s0, s2], true), Spread::Shed(_)));
+
+        // The whole pass as an `Authz` name read on m6a ran it [inference: the order follows `timed_spread_order`]:
+        // this isolate holds f1 as leader at term 3, so it asks f0 (503) and f2 (names f1), and the read goes to f1.
+        let run = |id: i64, f2: Value| {
+            let chain = ChainId::Authz(graftyard_types::AccountId(graftyard_types::DbId(id)));
+            let m = |s: u8| graftyard_types::Member::new(chain, SiteId(s), graftyard_types::MemberKind::Full, s, 1);
+            let cfg = json!({ "index": 1, "config": { "normal": {
+                "voters": [m(0), m(1), m(2)], "learners": [], "home": 0, "generation": 1 } } });
+            learn(chain, &json!({ "config": cfg }));
+            learn_leader(chain, &json!({ "meta": { "term": 3, "leader": 1 } }));
+            let q = json!({ "q": { "authz": { "name": "o/r" } } });
+            let (asked, to_leader) = (RefCell::new(Vec::<u8>::new()), RefCell::new(Vec::<String>::new()));
+            let io = PassIo {
+                now: &|| 0,
+                pick: 0,
+                post: &async |t: &Target, _bytes: &[u8]| {
+                    asked.borrow_mut().push(t.site.0);
+                    match t.site.0 {
+                        0 => Some((503, json!("member class failing (injected site fault)"))),
+                        _ => Some((200, f2.clone())),
+                    }
+                },
+                leader: &async |bytes: &[u8]| {
+                    to_leader.borrow_mut().push(String::from_utf8(bytes.to_vec()).unwrap());
+                    Ok(Some((
+                        json!({ "value": 7_663_093 }),
+                        Step::Cached,
+                        Target { site: SiteId(1), do_name: "f1".into() },
+                    )))
+                },
+                refresh: &async |_: &Target, _: &Value| {},
+                report: &async |_: Target, _: u64| {},
+            };
+            let out = spread_pass(chain, &rec(1, None), &q, true, None, &io).now_or_never().expect("no real wait");
+            let lines = SPREAD_LINES.with(|l| std::mem::take(&mut *l.borrow_mut()));
+            (out, asked.into_inner(), to_leader.into_inner(), lines)
+        };
+        let (out, asked, to_leader, lines) = run(7_663_093, live.clone());
+        let (v, _, t) = out.expect("not shed").expect("no error").expect("a value");
+        assert_eq!(asked, [0, 2], "the cached leader is left out of the members asked");
+        assert_eq!((v["value"].as_u64(), t.site), (Some(7_663_093), s1), "the live leader answered");
+        assert_eq!(to_leader, [json!({ "q": { "authz": { "name": "o/r" } } }).to_string()], "the read itself, once");
+        assert!(lines.is_empty(), "a Leader pass logs no spread line: {lines:?}");
+        // f2 sheds: the pass is shed, never the leader's, and its line names both members and what each answered.
+        let (out, asked, to_leader, lines) = run(7_663_094, overloaded_reply(250));
+        let why = out.expect_err("shed").0;
+        assert!(why.contains("every member asked shed the read") && why.contains(OVERLOADED), "{why}");
+        assert_eq!((asked, to_leader.len()), (vec![0, 2], 0));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(line["spread"].as_str(), Some(SHED), "{line}");
+        let members = line["members"].as_array().expect("members");
+        let got: Vec<(Option<&str>, Option<u64>, Option<bool>)> =
+            members.iter().map(|m| (m["do"].as_str(), m["status"].as_u64(), m["shed"].as_bool())).collect();
+        assert_eq!(got.len(), 2, "{line}");
+        assert_eq!((got[0].1, got[0].2, got[1].1, got[1].2), (Some(503), Some(false), Some(200), Some(true)), "{line}");
     }
 
     /// `b032-shed` A: a member that forgot its leader sheds the read and names it. Every such answer is `Shed`, never a
