@@ -147,7 +147,7 @@ if (line === "repo") {
   // Read last, so the pull request's comments and reviews hold everything `base` wrote.
   const reads = await userReads(s, u);
   check(Object.values(reads).every(([st]) => st === 200), "base: the reads of the user's objects answer 200", Object.fromEntries(Object.entries(reads).map(([k, v]) => [k, v[0]])));
-  save({ ...s, base: { rel: u.rel, asset: u.asset, comment: u.comment, writes: u.writes, reads }, appBase: { rel: rel.json?.id, comment: cm.json?.id, upload: up.status, author: who(rel.json), user: who(cm.json) } });
+  save({ ...s, base: { tag: u.tag, rel: u.rel, asset: u.asset, comment: u.comment, writes: u.writes, reads }, appBase: { rel: rel.json?.id, comment: cm.json?.id, upload: up.status, author: who(rel.json), user: who(cm.json) } });
 } else if (line === "plain") {
   // After the change under test: a plain client sees what it saw before, byte for byte.
   // F160_BASE names an earlier row's saved state (r2 after r1's repository was deleted): that row's pre-day replies are
@@ -158,10 +158,25 @@ if (line === "repo") {
   const b = (cross ? JSON.parse(readFileSync(process.env.F160_BASE, "utf8")) : s).base;
   const same = cross ? (x) => mask(x).replace(/f160-r\d+/g, "f160-rN")
     .replace(/"(sha|commit_id|original_commit_id|target_commitish)":"[0-9a-f]{40}"/g, '"$1":"S"') : (x) => x;
-  const u = await userRequests(s, `plain${TRY}`);
-  const reads = await userReads(s, cross ? u : b);
+  // Within one row the reads come first, before `plain` adds its own comment to the pull request's lists (r3's first
+  // `plain`); across rows they read the objects `plain` itself writes.
+  let u, reads;
+  if (cross) { u = await userRequests(s, `plain${TRY}`); reads = await userReads(s, u); }
+  else { reads = await userReads(s, { tag: "f160-base", ...b }); u = await userRequests(s, `plain${TRY}`); }
   for (const [k, [st, text]] of Object.entries(reads)) {
     if (cross && (k === "comments" || k === "reviews")) continue;
+    // F160_PRIOR=1: an earlier `plain` of this row already added entries to the lists, so each of base's entries must
+    // read byte-identical by id, and nothing else in the list but entries by m3-admin whose body names a `plain`.
+    if (process.env.F160_PRIOR === "1" && (k === "comments" || k === "reviews")) {
+      const was = JSON.parse(b.reads[k][1]), now = JSON.parse(text);
+      const ids = new Set(was.map((x) => x.id));
+      const kept = was.every((x) => JSON.stringify(now.find((n) => n.id === x.id)) === JSON.stringify(x));
+      const extra = now.filter((n) => !ids.has(n.id));
+      const ours = extra.every((n) => n.user?.login === "m3-admin" && (k === "reviews" || /^f160-plain/.test(n.body ?? "")));
+      check(st === b.reads[k][0] && kept && ours, `plain: base's ${k} entries are byte-identical by id (only plain's own added)`,
+        { kept, extra: extra.map((n) => [n.id, n.user?.login, n.body]) });
+      continue;
+    }
     check(st === b.reads[k][0] && same(text) === same(b.reads[k][1]), `plain: the read of base's ${k} is byte-identical${cross ? " (masked, across rows)" : ""}`,
       { before: same(b.reads[k][1]).slice(0, 200), after: same(text).slice(0, 200) });
   }
