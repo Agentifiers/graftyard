@@ -6,6 +6,7 @@ use graftyard_git::*;
 use graftyard_types::{DbId, NetworkId, Region, SiteId, Timestamp};
 
 const H: u64 = 3_600_000;
+const M: u64 = 60_000;
 
 fn net(n: i64) -> NetworkId {
     NetworkId(DbId(n))
@@ -171,7 +172,6 @@ fn alarm_renews_hourly_until_a_day_after_the_last_request() {
 /// in about 1 s). The day of warmth then runs from at most a minute before the last request.
 #[test]
 fn a_shard_records_its_last_request_at_most_once_a_minute() {
-    const M: u64 = 60_000;
     assert_eq!(TOUCH_EVERY.as_millis() as u64, M);
     assert!(touch_due(Timestamp(5 * H), None), "a shard with no request stored records the first");
     // A burst: 434 requests across one second after a write record nothing more.
@@ -261,6 +261,36 @@ fn a_due_range_promotion_starts_a_shard_and_lets_a_quiet_one_lapse() {
         assert_eq!(promote_lapse(c, now, None), None, "{c:?}");
     }
     assert!(PROMOTE_LAPSE < RENEW_EVERY && PROMOTE_LAPSE < INACTIVITY);
+}
+
+/// F168: once a move's warm or a due promotion marks a shard lapsed (`promote_lapse`, the mark at the call's time),
+/// every later writer of the container's timeout sets `PROMOTE_LAPSE`, not 6 h: the start each catch-up piece makes
+/// and the object's restart with its container running read `inactivity` from the mark and `last_request`. BM-6 left
+/// 75 warmed shards on the spare for 21+ minutes after their moves with each writer setting `INACTIVITY`. Only a
+/// client request after the mark brings 6 h back; a second promote moves the mark; a shard never marked, a pool slot
+/// among them, keeps 6 h.
+#[test]
+fn a_lapsed_shard_keeps_promote_lapse_through_its_catch_up_and_a_restart_until_a_client_reads_it() {
+    let t = Timestamp(100 * H);
+    // The move's warm on a shard no client ever read: it marks the shard at its own time.
+    assert_eq!(promote_lapse(Caller::Start, t, None), Some(PROMOTE_LAPSE));
+    let mark = Some(t);
+    // Its catch-up's starts and a restart of the object read the mark: still the lapse, minutes or hours on.
+    assert_eq!(inactivity(mark, None), PROMOTE_LAPSE, "the catch-up's start after the warm");
+    // A client request before the mark (a day ago or more, or the mark would not have been set) does not undo it.
+    assert_eq!(inactivity(mark, Some(Timestamp(t.0 - 24 * H))), PROMOTE_LAPSE, "a client before the mark");
+    assert_eq!(inactivity(mark, Some(Timestamp(t.0 - 1))), PROMOTE_LAPSE, "a client 1 ms before the mark");
+    // A client request after the mark is a real read: 6 h again, at the same millisecond too.
+    assert_eq!(inactivity(mark, Some(Timestamp(t.0 + 5 * M))), INACTIVITY, "a client 5 minutes after the move");
+    assert_eq!(inactivity(mark, Some(t)), INACTIVITY, "a client in the mark's millisecond");
+    // A shard never marked keeps 6 h, read or not: a client's shard, and a pool slot, whose callers never mark.
+    assert_eq!(inactivity(None, None), INACTIVITY);
+    assert_eq!(inactivity(None, Some(t)), INACTIVITY);
+    assert_eq!(promote_lapse(Caller::PoolWarm, t, None), None, "a pool slot's warm sets no mark");
+    // A second promote a day after that client read marks the shard again, from the latest promote.
+    let later = Timestamp(t.0 + 5 * M + 24 * H);
+    assert_eq!(promote_lapse(Caller::Start, later, Some(Timestamp(t.0 + 5 * M))), Some(PROMOTE_LAPSE));
+    assert_eq!(inactivity(Some(later), Some(Timestamp(t.0 + 5 * M))), PROMOTE_LAPSE, "lapses from the latest promote");
 }
 
 #[test]
