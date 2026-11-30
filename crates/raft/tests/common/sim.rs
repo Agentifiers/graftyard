@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use graftyard_raft::{
     Admitted, Alarm, ByRequest, CallError, CallFailure, Colo, CommitError, ConfirmId, ConfirmTimes, Digest, EntryBody,
-    Envelope, Index, Member, MemberConfig, Message, Out, ReadId, Receipt, ReleaseTag, RequestId, Resolution, Role,
-    SelfAck, Stored, Term, Ticket, Write,
+    Envelope, Index, Member, MemberConfig, Message, Out, ReadId, Receipt, ReleaseTag, RemoteRead, RequestId,
+    Resolution, Role, SelfAck, Stored, Term, Ticket, Write,
 };
 use graftyard_types::{ChainId, DbId, PlacementName, PlacementRecord, Region, ReleaseId, RepoId, SiteId, Timestamp};
 
@@ -201,10 +201,17 @@ pub struct Edge {
     pub suspect_gap_ms: u64,
     /// Clients only read: an `Authz` group under API load, whose writes are rare (LM-1 round 5).
     pub reads_only: bool,
+    /// F173: a spread read whose follower waited out FOLLOWER_WAIT while the leader never answered its read index
+    /// (`leaderUnanswered`) is asked again once, LEADER_RESTART_MS later, rather than shed; unanswered again, it is
+    /// shed with one `suspect` report about that leader. Off, it is shed as `overloaded`, as before F173.
+    pub unanswered_retry: bool,
 }
 
 /// FOLLOWER_WAIT in `workers/site/src/member.rs`.
 pub const FOLLOWER_WAIT_MS: u64 = 1_000;
+/// F173: how long the edge waits before it asks again a read every member answered `leaderUnanswered`: one leader
+/// object restart (B0-24a #11081's booted again 2.7 s after its last read), LEADER_RESTART in `crates/lookup`.
+pub const LEADER_RESTART_MS: u64 = 3_000;
 /// Granted spread reads answered later through `Member::fresh_after`, per mille: a learner's narrow API answer whose
 /// build was not due (`workers/site/src/member.rs`).
 const LATER_SHARE: u64 = 300;
@@ -310,6 +317,8 @@ struct Op {
     receipt: Option<Receipt<KvCmd>>,
     /// A get already asked a follower by read-index (`Edge::follower_reads`).
     spread: bool,
+    /// F173: a get already asked again after a `leaderUnanswered` shed (`Edge::unanswered_retry`).
+    unanswered: bool,
 }
 
 #[derive(Clone)]
@@ -378,6 +387,8 @@ pub struct Stats {
     pub shed: u64,
     /// `suspect` reports the edge's damping held back.
     pub damped: u64,
+    /// F173: spread reads a follower answered `leaderUnanswered` (`Edge::unanswered_retry`).
+    pub unanswered: u64,
     pub drains: u64,
     /// AppendEntries with entries that left for a member while an earlier call to it was still pending (PIPELINE),
     /// and pipelined calls a member received after a later round from the same leader instance, or twice.
@@ -1323,6 +1334,7 @@ impl Sim {
             term: Term(0),
             receipt,
             spread: false,
+            unanswered: false,
         });
     }
 
@@ -1367,8 +1379,14 @@ impl Sim {
                 }
                 continue;
             }
-            if matches!(op.wait, Some(Wait::Spread(..))) {
-                // The follower did not answer within FOLLOWER_WAIT: `overloaded`, a 503, no `suspect`.
+            if let Some(Wait::Spread(s, rid)) = op.wait {
+                // The follower did not answer within FOLLOWER_WAIT: `overloaded`, a 503, no `suspect`. F173: unless
+                // the leader never answered its read index, which the edge asks again once after a leader restart.
+                let unanswered = self.edge.unanswered_retry
+                    && self.member(s).is_some_and(|m| m.remote_read_state(rid) == RemoteRead::Unanswered);
+                if unanswered && self.unanswered_retry(c, s) {
+                    continue;
+                }
                 let op = self.ops[c].take().expect("op");
                 self.stats.shed += 1;
                 self.finish(op, None);
@@ -1536,6 +1554,39 @@ impl Sim {
         self.handle(to, res);
     }
 
+    /// F173: a spread read `from` answered `leaderUnanswered`. Its first such answer is asked again LEADER_RESTART_MS
+    /// later (`ask_after_restart`), and true; its second is shed with one `suspect` report about the leader `from`
+    /// names, to the other voters, damped as every report is, and false.
+    fn unanswered_retry(&mut self, c: usize, from: SiteId) -> bool {
+        if self.ask_after_restart(c) {
+            return true;
+        }
+        let client = self.ops[c].as_ref().expect("op").client;
+        let Some((about, term)) = self.member(from).and_then(|m| Some((m.leader().or(m.forgot())?, m.term()))) else {
+            return false;
+        };
+        let reports: Vec<graftyard_raft::Suspect> = graftyard_raft::quorums::voters(&self.config_of())
+            .into_iter()
+            .filter(|s| *s != about)
+            .map(|s| graftyard_raft::Suspect { to: s, from: Colo(client as u32 + 1), about, term })
+            .collect();
+        self.send_suspects(c, reports);
+        false
+    }
+
+    /// F173: a read answered `leaderUnanswered` goes by read-index again LEADER_RESTART_MS later, once: true if it
+    /// will, false if it was asked again already.
+    fn ask_after_restart(&mut self, c: usize) -> bool {
+        self.stats.unanswered += 1;
+        let now = self.now;
+        let Some(o) = self.ops[c].as_mut().filter(|o| !o.unanswered) else { return false };
+        o.unanswered = true;
+        o.spread = false;
+        o.wait = None;
+        o.retry_at = Timestamp(now.0 + LEADER_RESTART_MS);
+        true
+    }
+
     /// `b032-shed` A: a follower's read-index read that failed `NotLeader` naming none while the follower forgot its
     /// leader (F67 rule 12) is shed, a 503, and the edge reports the forgotten leader once to the other voters, damped
     /// as every report is; the read never goes to the leader's path. False for any other decline.
@@ -1550,6 +1601,11 @@ impl Sim {
             .map(|s| graftyard_raft::Suspect { to: s, from: Colo(client as u32 + 1), about, term: nl.term })
             .collect();
         self.send_suspects(c, reports);
+        // F173: the leader left the batch unanswered for CAMPAIGN_DEADLINE, as a restart that ends just after it does,
+        // so the answer carries `leaderUnanswered`: reported as above, and asked again once rather than shed.
+        if self.edge.unanswered_retry && self.ask_after_restart(c) {
+            return true;
+        }
         if let Some(op) = self.ops[c].take() {
             self.stats.shed += 1;
             self.finish(op, None);

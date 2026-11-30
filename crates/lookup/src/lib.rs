@@ -1713,6 +1713,18 @@ pub fn overloaded_reply(retry_after_ms: u64) -> Value {
     json!({ "busy": true, "overloaded": { "retryAfterMs": retry_after_ms } })
 }
 
+/// The key of a follower's or learner's answer to a read-index read the leader never answered within FOLLOWER_WAIT
+/// (F173): `{"site", "term", "waitedMs"}`, the leader it asked (or null), its term, and how long the read waited.
+pub const LEADER_UNANSWERED: &str = "leaderUnanswered";
+
+/// `overloaded_reply` with LEADER_UNANSWERED beside it (F173): a lookup that reads the key tells a leader that did not
+/// answer from a member that is behind, and one that does not sheds it as `overloaded`, as it did before.
+pub fn leader_unanswered_reply(retry_after_ms: u64, leader: Option<u64>, term: u64, waited_ms: u64) -> Value {
+    let mut v = overloaded_reply(retry_after_ms);
+    v[LEADER_UNANSWERED] = json!({ "site": leader, "term": term, "waitedMs": waited_ms });
+    v
+}
+
 /// How `call_opt` takes one member's answer.
 #[derive(Debug, PartialEq, Eq)]
 enum Answer {

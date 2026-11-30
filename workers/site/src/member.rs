@@ -207,7 +207,9 @@ fn gate(
 fn not_leader_reply(index: bool, nl: &raft::NotLeader, forgot: Option<SiteId>) -> Value {
     match forgot {
         Some(f) if index && nl.leader.is_none() => {
-            let mut v = graftyard_lookup::overloaded_reply(OVERLOAD_RETRY_MS);
+            // F173: forgotten because it left a batch unanswered for CAMPAIGN_DEADLINE, so `leaderUnanswered` too.
+            let wait = raft::CALL_DEADLINE.as_millis() as u64 * (1 + u64::from(raft::COMMIT_RETRIES));
+            let mut v = graftyard_lookup::leader_unanswered_reply(OVERLOAD_RETRY_MS, Some(f.0.into()), nl.term.0, wait);
             v["forgot"] = json!({ "site": f.0, "term": nl.term.0 });
             v
         }
@@ -225,7 +227,7 @@ fn percentiles(xs: &[u32]) -> Value {
 }
 
 /// `Stats::shed_by` as `{gate: count}`, by `host::SHED_GATES`, so a row reads which gate shed a member's reads.
-fn shed_by_json(by: &[u32; 6]) -> Value {
+fn shed_by_json(by: &[u32; 7]) -> Value {
     Value::Object(host::SHED_GATES.iter().zip(by).map(|(k, n)| ((*k).to_owned(), json!(n))).collect())
 }
 
@@ -268,6 +270,16 @@ fn read_wait(index: bool) -> (Duration, Value) {
     } else {
         (raft::CALL_DEADLINE * 3, json!({ "busy": true }))
     }
+}
+
+/// F173: the answer to a read-index read that waited out FOLLOWER_WAIT while the leader never answered its batch
+/// (`raft::RemoteRead::Unanswered`): `overloaded`, which a lookup built before F173 sheds as it did, with
+/// `leaderUnanswered` naming the leader asked, so the edge tells a leader that did not answer (a restart: B0-24a
+/// #11081's leader object booted again 2.7 s after its last read) from a member that is behind. `None` for any other
+/// state: a member behind the leader's index answers plain `overloaded` (`read_wait`).
+fn unanswered_reply(state: raft::RemoteRead, leader: Option<u64>, term: u64, waited_ms: u64) -> Option<Value> {
+    (state == raft::RemoteRead::Unanswered)
+        .then(|| graftyard_lookup::leader_unanswered_reply(OVERLOAD_RETRY_MS, leader, term, waited_ms))
 }
 
 /// One read in flight on this member, counted in `Host::reads_in_flight` (and a whole-tier one in
@@ -2387,6 +2399,7 @@ impl<F: Family> Routes<F> {
             let rx = r.as_ref().ok().map(|id| self.host.wait_read(*id, q.clone()));
             self.host.dispatch(out, None);
             let forgot = || self.host.core.borrow().as_ref().and_then(|c| c.m.forgot());
+            let read_id = r.as_ref().ok().copied();
             let rx = match (r, rx) {
                 (Ok(_), Some(rx)) => rx,
                 (Err(nl), _) => {
@@ -2452,16 +2465,24 @@ impl<F: Family> Routes<F> {
                 }
                 Some(Err(_)) => Response::error("member reset", 503),
                 None => {
+                    // F173: the leader never answered this read's batch, or this member is behind the index it gave.
+                    let unanswered = self.host.core.borrow().as_ref().filter(|_| index && !leading).and_then(|c| {
+                        let id = read_id?;
+                        let st = c.m.remote_read_state(id);
+                        let waited = now_ms().saturating_sub(t0);
+                        let leader = c.m.leader().or(c.m.forgot()).map(|s| u64::from(s.0));
+                        unanswered_reply(st, leader, c.m.term().0, waited)
+                    });
                     if index {
                         let mut s = self.host.stats.borrow_mut();
                         s.follower_late += 1;
-                        s.shed_by[4] += 1;
+                        s.shed_by[if unanswered.is_some() { 6 } else { 4 }] += 1;
                     }
                     // F113: a read that waited out FOLLOWER_WAIT may be on a removed member; the next one learns it.
                     if index && !leading {
                         check_superseded(&self.host);
                     }
-                    self.reply(late)
+                    self.reply(unanswered.unwrap_or(late))
                 }
             };
         }
@@ -4001,6 +4022,7 @@ mod tests {
         let shed = super::not_leader_reply(true, &none, Some(SiteId(0)));
         assert!(shed.pointer("/overloaded/retryAfterMs").is_some(), "{shed}");
         assert_eq!(shed["forgot"], serde_json::json!({ "site": 0, "term": 4 }));
+        assert_eq!(shed["leaderUnanswered"], serde_json::json!({ "site": 0, "term": 4, "waitedMs": 3_000 }), "F173");
         for (index, nl, forgot) in
             [(true, &named, Some(SiteId(0))), (true, &none, None), (false, &none, Some(SiteId(0)))]
         {
@@ -4014,7 +4036,7 @@ mod tests {
 
     use super::{
         DAY_MS, Gate, HEAVY_READS, InFlight, NearStep, READS_MAX, ShedGate, gate, heavy_read, near_due, near_next,
-        percentiles, read_kind, read_wait, shed_by_json, site_field,
+        percentiles, raft, read_kind, read_wait, shed_by_json, site_field, unanswered_reply,
     };
     use crate::host;
 
@@ -4522,8 +4544,8 @@ mod tests {
     #[test]
     fn shed_counts_are_named_by_their_gate() {
         assert_eq!(
-            shed_by_json(&[1, 2, 3, 4, 5, 6]),
-            json!({"readsMax":1,"answerBytes":2,"heavyReads":3,"rebuild":4,"late":5,"forgot":6})
+            shed_by_json(&[1, 2, 3, 4, 5, 6, 7]),
+            json!({"readsMax":1,"answerBytes":2,"heavyReads":3,"rebuild":4,"late":5,"forgot":6,"unanswered":7})
         );
     }
 
@@ -4643,6 +4665,13 @@ mod tests {
         let (wait, late) = read_wait(false);
         assert!(wait > super::FOLLOWER_WAIT);
         assert_eq!(late, json!({ "busy": true }));
+        // F173: a read the leader never answered names it, and stays `overloaded` for a lookup that does not know the
+        // key; one the leader answered while this member is behind, or one no longer waiting, is plain `overloaded`.
+        let u = unanswered_reply(raft::RemoteRead::Unanswered, Some(2), 7, 1_003).expect("unanswered");
+        assert_eq!(u["leaderUnanswered"], json!({ "site": 2, "term": 7, "waitedMs": 1_003 }));
+        assert!(u.get("overloaded").is_some() && u.get("value").is_none(), "{u}");
+        assert_eq!(unanswered_reply(raft::RemoteRead::Applying(raft::Index(9)), Some(2), 7, 1_003), None);
+        assert_eq!(unanswered_reply(raft::RemoteRead::Gone, Some(2), 7, 1_003), None);
     }
 
     /// A learner serves whole-tier reads past HEAVY_READS, because its reads at one state share one dump and it never

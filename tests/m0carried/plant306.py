@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""F173, the site and raft half (`decisions/OPEN-QUESTIONS.md`, F173): a follower's read-index read that waited out
+FOLLOWER_WAIT answered `overloaded` whether the leader never answered its batch or the follower was behind the index
+the leader gave, so a leader restart shed reads. `Member::remote_read_state` tells the two apart, and the site answers
+the first `leaderUnanswered` (`unanswered_reply`, `not_leader_reply`). The lookup half is plant307's. Run from the
+repository root:
+
+    python3 tests/m0carried/plant306.py          # every mutant
+    python3 tests/m0carried/plant306.py 0 2      # by number
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+from plant121 import run  # noqa: E402
+
+I = 'crates/raft/src/member/install.rs'
+M = 'workers/site/src/member.rs'
+S = 'crates/raft/tests/common/sim.rs'
+L = 'crates/lookup/src/lib.rs'
+LEAD = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'leadership', 'a_read_index_read_says_whether']
+LIVE = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'liveness', 'a_leader_restart_under_follower_reads']
+SITE = ['cargo', 'test', '-q', '-p', 'graftyard-site', '--lib', 'member::tests::a_']
+FORGOT = ('            let mut v = graftyard_lookup::leader_unanswered_reply(OVERLOAD_RETRY_MS, Some(f.0.into()), '
+          'nl.term.0, ')
+MUTANTS = [
+    ("a read the leader answered counts as unanswered (every late read is the leader's fault)", I,
+     '            return RemoteRead::Applying(i);\n',
+     '            let _ = i;\n            return RemoteRead::Unanswered;\n', LEAD),
+    ("a read still queued, never sent, counts as gone", I,
+     '        let queued = r.queued.iter().chain(r.inflight.iter().flat_map(|b| &b.2)).any(|q| q.0 == id);\n',
+     '        let queued = r.inflight.iter().flat_map(|b| &b.2).any(|q| q.0 == id);\n', LEAD),
+    ("the site answers every late read `leaderUnanswered`, a follower behind included", M,
+     '    (state == raft::RemoteRead::Unanswered)\n', '    (state != raft::RemoteRead::Gone)\n', SITE),
+    ("`leaderUnanswered` drops `overloaded`, so a lookup reading no key takes it as a value", L,
+     '    let mut v = overloaded_reply(retry_after_ms);\n    v[LEADER_UNANSWERED]',
+     '    let mut v = json!({});\n    v[LEADER_UNANSWERED]', SITE),
+    ("a member that forgot its leader for an unanswered batch does not say so", M, FORGOT + 'wait);\n',
+     '            let _ = wait;\n'
+     '            let mut v = graftyard_lookup::overloaded_reply(OVERLOAD_RETRY_MS);\n', SITE),
+    ("the sim's edge sheds a `leaderUnanswered` read as before (the retry the row tests)", S,
+     '        let Some(o) = self.ops[c].as_mut().filter(|o| !o.unanswered) else { return false };\n',
+     '        let Some(o) = self.ops[c].as_mut().filter(|_| false) else { return false };\n', LIVE),
+]
+
+if __name__ == '__main__':
+    run(MUTANTS)

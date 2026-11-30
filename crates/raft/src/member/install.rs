@@ -54,6 +54,17 @@ pub(super) struct RemoteReads {
     serving: BTreeMap<ReadId, (SiteId, u64)>,
 }
 
+/// `Member::remote_read_state`: where a follower's or learner's read-index read waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteRead {
+    /// The leader has not answered it: queued, or in a batch sent and not answered.
+    Unanswered,
+    /// The leader answered at this index, which this member has not applied yet.
+    Applying(Index),
+    /// Not waiting: granted, failed, or never started on this member.
+    Gone,
+}
+
 impl RemoteReads {
     /// Batches numbered from `boot`'s high half: an answer the leader sent this member's previous boot, held for its
     /// next call or late on the network, names a batch this boot never sends, so it grants no read. Numbered from 1
@@ -202,6 +213,18 @@ impl<C: Command> Member<C> {
         self.begin(now);
         let r = if self.role == Role::Leader { self.start_read() } else { self.queue_remote() };
         self.finish(r)
+    }
+
+    /// Where this member's read-index read `id` waits (F173), read only: a host whose read waited out its deadline
+    /// answers `leaderUnanswered` when the leader never answered the read's batch, and `overloaded` when this member is
+    /// behind the index the leader gave. Changes nothing.
+    pub fn remote_read_state(&self, id: ReadId) -> RemoteRead {
+        let r = &self.remote;
+        if let Some(&(_, _, i)) = r.waiting.iter().find(|w| w.0 == id) {
+            return RemoteRead::Applying(i);
+        }
+        let queued = r.queued.iter().chain(r.inflight.iter().flat_map(|b| &b.2)).any(|q| q.0 == id);
+        if queued { RemoteRead::Unanswered } else { RemoteRead::Gone }
     }
 
     fn queue_remote(&mut self) -> ReadStart {

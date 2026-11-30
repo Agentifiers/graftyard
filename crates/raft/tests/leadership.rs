@@ -1858,6 +1858,57 @@ fn each_read_index_answer_grants_only_its_own_batch() {
     }
 }
 
+/// F173: a follower's read-index read is `Unanswered` while the leader has not answered its batch (sent or still
+/// queued), `Applying` once the leader answered at an index the follower has not applied, and `Gone` once granted. The
+/// host answers a read that waited out FOLLOWER_WAIT `leaderUnanswered` only in the first state: a leader restart left
+/// every follower's batch unanswered, and the reads were shed as `overloaded`, as a follower behind is.
+#[test]
+fn a_read_index_read_says_whether_the_leader_answered_it() {
+    use graftyard_raft::RemoteRead;
+    let mut c = Cluster::new(75);
+    c.elect(A);
+    c.sync(A);
+    // A write commits through A and C while B hears nothing, so A's answer names an index B has not applied.
+    c.on(A, |m, now| m.commit(now, RequestId(graftyard_raft::Ulid(7_500)), put("k", "new"))).expect("admitted");
+    c.deliver(|e| e.to != B && e.from != B);
+    c.inbox.retain(|e| e.to != B);
+    let acked = c.m(A).state().commit;
+    assert!(c.m(B).group_fold().applied() < acked, "B has not applied the write");
+    c.resolutions.clear();
+    let first = c.on(B, |m, now| m.read_index(now)).expect("queued for A");
+    // A second read inside FOLLOWER_READ_EVERY waits in B's queue, unsent.
+    let second = c.on(B, |m, now| m.read_index(now)).expect("queued for A");
+    assert_eq!(c.m(B).remote_read_state(first), RemoteRead::Unanswered, "sent, not answered");
+    assert_eq!(c.m(B).remote_read_state(second), RemoteRead::Unanswered, "queued, not sent");
+    assert_eq!(c.m(B).remote_read_state(graftyard_raft::ReadId(u64::MAX)), RemoteRead::Gone, "never started");
+    // A answers the first batch; its appends to B are held back.
+    let asks: Vec<_> = c.inbox.iter().filter(|e| matches!(e.msg, Message::ReadIndex { .. })).cloned().collect();
+    c.inbox.retain(|e| !matches!(e.msg, Message::ReadIndex { .. }));
+    for graftyard_raft::Envelope { from, to, msg } in asks {
+        c.on(to, |m, now| m.step(now, from, msg));
+    }
+    let res: Vec<_> = c.inbox.iter().filter(|e| matches!(e.msg, Message::ReadIndexRes { .. })).cloned().collect();
+    c.inbox.retain(|e| e.to != B);
+    for graftyard_raft::Envelope { from, to, msg } in res {
+        c.on(to, |m, now| m.step(now, from, msg));
+    }
+    let at = match c.m(B).remote_read_state(first) {
+        RemoteRead::Applying(i) => i,
+        s => panic!("answered above B's applied index, the read is applying, not {s:?}"),
+    };
+    assert!(at >= acked, "A answered at {at:?}, below its commit {acked:?}");
+    // The queued read is not granted by an earlier batch's answer (`read-newest`): the leader has not answered it.
+    assert_eq!(c.m(B).remote_read_state(second), RemoteRead::Unanswered, "an earlier answer grants no later read");
+    // A's next append brings B the write, and the read is granted.
+    c.sync(A);
+    assert!(
+        c.resolutions
+            .iter()
+            .any(|(s, r)| *s == B && matches!(r, Resolution::Read { id, result: Ok(_) } if *id == first))
+    );
+    assert_eq!(c.m(B).remote_read_state(first), RemoteRead::Gone, "granted");
+}
+
 /// `read-newest`: an answer to a later batch grants every batch sent before it, and only the newest batch in flight
 /// is resent. On B0-35 m61 a learner's ReadIndex calls each waited for their own answer, so every call still open at
 /// HEDGE was copied and every batch open at CALL_DEADLINE was resent: duplicates were 30 to 40% of the learners'
