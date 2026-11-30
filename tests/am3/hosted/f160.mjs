@@ -8,7 +8,7 @@
 // Lines, in order:
 //   repo     m3org/<repo name> with branch `f` and pull request A; m3-ci's installation permissions read (the App lines
 //            need contents and pull_requests write)
-//   base     before the edge day: the plain (non-App) requests, a user's release create, asset upload and review
+//   base     before the days (F160_LIVE=1 on the combined day: the App's writes by its bot, its upload 403): the plain (non-App) requests, a user's release create, asset upload and review
 //            comment and their reads, saved raw for `plain`; and the App's release create and review comment answering
 //            201 with `author` and `user` null and its upload as main answers it, as on main
 //   plain    after the edge day, first: the same user requests; each reply equals its `base` reply byte for byte once
@@ -132,18 +132,22 @@ if (line === "repo") {
   const u = await userRequests(s, `base${TRY}`);
   check(u.writes.release[0] === 201 && u.writes.upload[0] === 201 && u.writes.comment[0] === 201,
     "base: a user's release create, upload and review comment answer 201", [u.writes.release[0], u.writes.upload[0], u.writes.comment[0]]);
-  // The App's commands as main authors them: no one (format 32.9).
+  // The App's commands as the live install authors them. F160_LIVE=1 (the combined day, 32.38 already on): by the bot,
+  // and the upload refused 403 at the edge's gate until F163 ships. Otherwise as main before 32.38: by no one.
+  const live = process.env.F160_LIVE === "1";
+  const authored = (u) => (live ? isBot(u) : u === null);
   const app = (await appToken()).token;
   const rel = await raw("POST", `${V3}/releases`, app, { tag_name: `f160-app-base${TRY}`, name: "app base", target_commitish: "main" });
-  check(rel.status === 201 && rel.json?.author === null, "base: the App's release create is 201 with author null, as on main", [rel.status, who(rel.json)]);
+  check(rel.status === 201 && authored(rel.json?.author), `base: the App's release create is 201 with author ${live ? "m3-ci[bot]" : "null, as on main"}`, [rel.status, who(rel.json)]);
   const up = rel.status === 201 ? await upload(rel.json.id, "app-base.txt", app) : { status: 0 };
   ev({ base_app_upload: up.status, message: up.json?.message });
+  if (live) check(up.status === 403 && up.json?.message === "Resource not accessible by integration", "base: the App's upload is refused 403 at the edge's gate (F163 not yet live)", [up.status, up.json?.message]);
   const cm = await raw("POST", `${V3}/pulls/${s.pr}/comments`, app, { body: "app base", commit_id: s.head, path: "f.txt", line: 2, side: "RIGHT" });
-  check(cm.status === 201 && cm.json?.user === null, "base: the App's review comment is 201 with user null, as on main", [cm.status, who(cm.json)]);
+  check(cm.status === 201 && authored(cm.json?.user), `base: the App's review comment is 201 with user ${live ? "m3-ci[bot]" : "null, as on main"}`, [cm.status, who(cm.json)]);
   // Read last, so the pull request's comments and reviews hold everything `base` wrote.
   const reads = await userReads(s, u);
   check(Object.values(reads).every(([st]) => st === 200), "base: the reads of the user's objects answer 200", Object.fromEntries(Object.entries(reads).map(([k, v]) => [k, v[0]])));
-  save({ ...s, base: { rel: u.rel, asset: u.asset, comment: u.comment, writes: u.writes, reads }, appBase: { rel: rel.json?.id, comment: cm.json?.id, upload: up.status } });
+  save({ ...s, base: { rel: u.rel, asset: u.asset, comment: u.comment, writes: u.writes, reads }, appBase: { rel: rel.json?.id, comment: cm.json?.id, upload: up.status, author: who(rel.json), user: who(cm.json) } });
 } else if (line === "plain") {
   // After the change under test: a plain client sees what it saw before, byte for byte.
   // F160_BASE names an earlier row's saved state (r2 after r1's repository was deleted): that row's pre-day replies are
@@ -166,12 +170,14 @@ if (line === "repo") {
     check(st === bst && same(text) === same(btext), `plain: a user's ${k} reply equals base's (masked ids, numbers, times, names)`,
       { before: same(btext).slice(0, 240), after: same(text).slice(0, 240) });
   }
-  // The App's commands committed before 32.38 keep their null author (within one row only).
+  // The App's commands from `base` keep the author they committed with (within one row only): null before 32.38,
+  // the bot after.
   if (s.appBase) {
     const ar = await api("GET", `${V3}/releases/${s.appBase.rel}`, admin);
     const cs = (await api("GET", `${V3}/pulls/${s.pr}/comments`, admin)).body;
     const ac = Array.isArray(cs) ? cs.find((c) => c.id === s.appBase.comment) : null;
-    check(ar.body?.author === null && ac?.user === null, "plain: the App's release and comment from base still read author null", [who(ar.body), who(ac)]);
+    const was = [s.appBase.author ?? "null", s.appBase.user ?? "null"];
+    check(who(ar.body) === was[0] && who(ac) === was[1], "plain: the App's release and comment from base keep the authors they committed with", { was, now: [who(ar.body), who(ac)] });
   }
 } else if (line === "app") {
   // After the edge day enabled 32.38: each write's 201 names the bot, and so does each REST read of it.
@@ -207,7 +213,8 @@ if (line === "repo") {
   // The base objects keep their authors: the user's release and the App's null.
   if (s.base && s.appBase) {
     const ub = await api("GET", `${V3}/releases/${s.base.rel}`, admin), ab = await api("GET", `${V3}/releases/${s.appBase.rel}`, admin);
-    check(ub.body?.author?.type === "User" && ab.body?.author === null, "app: base's user release names its user and the App's base release stays null", [who(ub.body), who(ab.body)]);
+    check(ub.body?.author?.type === "User" && who(ab.body) === (s.appBase.author ?? "null"),
+      "app: base's user release names its user and the App's base release keeps its author", [who(ub.body), who(ab.body)]);
   }
 } else if (line === "smoke") {
   const smoke = `${name}-smoke`;

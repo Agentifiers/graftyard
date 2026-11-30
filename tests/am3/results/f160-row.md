@@ -164,3 +164,38 @@ graft-m4a after the row: sites `1c5107c5`, `4de6dd2f`, `9fecc508` (`5f11e9a0`), 
 
 $0.19 from 06:40:58Z (r1 and r2 together, the site day included; graft-m4a $0.19, `graft-agents-m4a-` $0, graft-runners
 $0.0), against the $1.50 stop.
+
+## Plan r3: the combined graft-m4a day (F162, F163, F165, and F168 if it is ready)
+
+The lead's ruling (2026-11-30): one m4a day from a main head the lead names, carrying F162 (elect-self, edge), F163
+(the App upload gate, edge), F165 (a missed answer counts as no evidence, edge) and, if ready, F168 (spare lapse,
+site). If F165 is not on main by 12:00Z, the lead sends whatever head is ready. **Stop: $1.50**, counted from r3's
+`repo` step. $0 until the head arrives. Rows go in `tests/am3/raw/f160-r3/`.
+
+None of these fixes adds a repository format, so `edge` runs with `ADDFMT=""`. The F167 guard
+(`tests/m4/wp3/readers.py`) still runs on any format a day adds; with none added it passes trivially, and the sites'
+record (`5f11e9a0`) stays the one the next format-adding day reads until this day's site step records the new head.
+
+Order, each step refused past the stop:
+1. `state`: sites a `1c5107c5`, b `4de6dd2f`, c `9fecc508` (`5f11e9a0`); edge `316db4b1` with 47 formats.
+2. `repo`: m3org/f160-r3 with pull request A; m3-ci's AgentApp flag saved and removed.
+3. `base` with `F160_LIVE=1`: a user's release, upload and review comment, and their reads, saved raw. The App's release
+   and comment are 201 by `m3-ci[bot]` (32.38 is live), and its upload is **403 "Resource not accessible by
+   integration"** (F163 not yet live).
+4. `edge` with `ADDFMT=""`: the head's edge with the live 47 formats, nothing added. The binding diff must show no
+   plain-text var moved (`EDGE DIFF` otherwise), and edgever must exit 0. This ships F162, F163 and F165.
+5. `site`: a site day from the head with test-faults. Every live `GRAFTYARD_*` flag of site a is kept and none added,
+   and each site's vars are diffed before and after. It ships F161's `CLAIM_WAIT` and F168 if present, and records the
+   head for F167's guard.
+6. `plain`: byte-identical reads of `base`'s objects, and the same user writes equal to `base`'s, masked. A difference
+   is a FAIL, and the row stops.
+7. `app` without `F160_NO_UPLOAD`: the App's release create, **asset upload** and review comment each 201 naming
+   `m3-ci[bot]` with type `Bot`, and read back over REST. The asset's uploader is read from `GET releases/{id}`'s
+   `assets` and from `GET releases/assets/{id}`. This is the F160 cell F163 closes.
+8. `smoke`: a repository create 201, read back, deleted.
+9. `teardown`, then a second running-instance check a minute later on all three m4a gitshard apps and on runnerbox,
+   since r1 saw a late restart.
+10. `cost`.
+
+Estimate: edge day $0.01 to $0.03, site day $0.02 to $0.08, two repositories' shards warm for about 20 minutes $0.05 to
+$0.20, calls $0.01, runner account $0. **Total $0.08 to $0.32**, against the $1.50 stop.

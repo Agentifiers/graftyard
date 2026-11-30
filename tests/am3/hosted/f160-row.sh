@@ -35,7 +35,9 @@ D=$REPO/tests/m4/raw/wp3/f160/$TAG; mkdir -p "$D"
 WD=graft-m4a-edge.$CF_WORKERS_SUBDOMAIN.workers.dev
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 STOP=1.50
-WANT="32.38,18.11,32.17"
+# The formats the edge day adds: F160's three by default; ADDFMT overrides it ("" for an edge day that adds none, as
+# the combined day of F162, F163 and F165 may).
+WANT=${ADDFMT-32.38,18.11,32.17}
 SITES="graft-m4a-site-a graft-m4a-site-b graft-m4a-site-c"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CLOUDFLARE_RUNNER_ACCOUNT_ID/<runner-account>/g" \
@@ -102,19 +104,19 @@ edge)
     passed base || { echo "not run: no passing base"; exit 3; }
     [ -d "${WEB:?WEB, the web build}" ] || { echo "no web build at $WEB"; exit 1; }
     before=$(formats)
-    for f in ${WANT//,/ }; do [ "$(has "$before" "$f")" = 1 ] && { echo "EDGE DIFF: $f is already on; the row expects all three off"; exit 1; }; done
-    echo "adding: $WANT"; echo "edge from TREE $(git -C "${TREE:?}" rev-parse --short HEAD)"
+    for f in ${WANT//,/ }; do [ "$(has "$before" "$f")" = 1 ] && { echo "EDGE DIFF: $f is already on; the row expects each one it adds off"; exit 1; }; done
+    echo "adding: ${WANT:-none}"; echo "edge from TREE $(git -C "${TREE:?}" rev-parse --short HEAD)"
     # F167: every site's recorded build must read each format added (bf74/row.sh's edge checks it again).
-    python3 tests/m4/wp3/readers.py check m4a "$WANT" || { echo "not run: a site does not read a format the day adds (F167)"; exit 3; }
+    [ -z "$WANT" ] || python3 tests/m4/wp3/readers.py check m4a "$WANT" || { echo "not run: a site does not read a format the day adds (F167)"; exit 3; }
     [ -d /tmp/bf71web ] && { rm -rf /tmp/bf71web.prev; mv /tmp/bf71web /tmp/bf71web.prev; }
     cp -r "$WEB" /tmp/bf71web
-    ROW=f160 ADDFMT=$WANT HOSTV=$WD bash "$REPO/tests/m4/wp3/bf74/row.sh" "$TAG" edge
+    ROW=f160 ADDFMT="$WANT" HOSTV=$WD bash "$REPO/tests/m4/wp3/bf74/row.sh" "$TAG" edge
     after=$(formats)
     python3 - "$before" "$after" "$WANT" "$D/edge-before.json" "$D/edge-after.json" <<'PY'
 import json, sys
 before, after, add, fb, fa = sys.argv[1:]
 b, a = set(before.split(",")), set(after.split(","))
-want = set(add.split(","))
+want = set(filter(None, add.split(",")))
 ok = a - b == want and not b - a
 print(f"FORMATS_ENABLED {len(b)} -> {len(a)}: added {sorted(a - b)}, removed {sorted(b - a)}")
 try:
