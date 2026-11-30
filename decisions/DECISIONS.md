@@ -6389,6 +6389,28 @@ adds five plants (no second pass, the second pass as a loop, the second pass pas
 the edge logging an Elect shed as `tierOff`). The rejected alternative was a raft change, a leader appending to a
 follower it hears was restored: it changes member behaviour for what the edge fixes in one place.
 
+**Amended by `elect-self` (2026-11-30, F162; the lead's GO).** L0-04's r2b row on graft-m4a (edge `06370a45`) answered
+a quiet repository's run read 503 `(tierOff)` at 13:55:56Z. The pass asked `#1#f2`, `#1#f0` and `#1#f1`, all at term 2
+and config index 1: f2 and f1 named no leader, and f0, the leader, declined the dump and named itself, as this rule
+has it do. One named leader made `spread_verdict` answer `TierOff`, which sends no probe and asks no second time, so
+the read was shed though neither follower knew the leader; reads of the same group that asked only f1 and f2 went
+`Elect` and were served on the second pass (`tests/am3/raw/l004-r2b/f162-spread.txt`). Now a `notLeader` that names
+the very member that gave it counts as no leader named: `spread_verdict` takes the site of each answer, and only a
+member naming another member makes `TierOff`. A self-named leader is then reached as `Elect` reaches any leader: the
+probe goes the leader's way by `call_opt`, which finds that leader by its cached or walked lookup; a leader whose
+lease lapsed answers the probe after a read round that sends each follower an AppendEntries, so the followers name it,
+and `elect-again`'s second pass is served by a follower; one whose lease still runs answers from its lease and sends
+nothing, so the second pass is declined again and shed `(elect)` once, never a third pass, the same bound as before
+[the raft half: a scratch cluster test, a leader idle 30 s past its lease with B and C restarted, taught both on one
+`read`; within the lease, neither; not kept]. The dump never runs on the leader, and a group where a follower names
+another member as leader is `TierOff` as before. Evidence: `a_leaders_own_decline_names_no_leader_so_a_quiet_groups_dump_is_served`
+(`crates/lookup/src/lib.rs`) drives r2b's answers in r2b's order through a whole pass: it is `Elect`, only the probe goes
+the leader's way, once, a follower serves the dump, and one Elect line is logged; with followers the probe does not
+teach it sheds `(elect)` after two passes; with a follower naming site 1 it is `TierOff`, nothing goes the leader's
+way, and one pass runs; F165's faulted-site shapes (a 503 or unanswered stale leader) stay `Shed`, unchanged by this rule, since a miss is not a decline. It fails on main's rule at the verdict. `tests/m0carried/plant298.py` (shared with
+`claim-wait`). Edge code only (`crates/lookup`), so it ships on an edge day, M4-WP4's F160 day. Not settled: why the
+followers knew no leader 20 s after the group went quiet (OPEN-QUESTIONS F162).
+
 **A note on earlier counts.** Until `elect-again`, an `Elect` shed carried TIER_OFF's reason and was logged
 `{"shed": "tierOff"}`. So every `tierOff` count recorded before it, the flip's halves and B0-33 m53 to m57's rows
 included, counts the sheds of leaderless groups too. Those numbers stand as written; read each as an upper bound on
@@ -12421,3 +12443,42 @@ Container calls:
 - `bash tests/edgeboot/run.sh` and `PRODUCT=1 bash tests/edgeboot/run.sh`, with the six milestone routes among their requests: each answers its bed's repository-lookup 503 as every repository route there does, with no 500 and 0 wasm traps; `tests/plaindiff/run.sh`, with 32.37 off: every milestone route and an issue `PATCH` naming `milestone` answer as main does (404), 39 request pairs, 0 unexpected differences. Head 2 adds GraphQL's milestone list, `milestone(number: 1)` and the issue and pull-request lists' `milestone` to plaindiff, each byte-identical to main's (`undefinedField` for the two repository fields, `null` for an item's): 42 request pairs, 0 unexpected differences. F149 adds `updateIssue` with `milestoneId` and `createIssue` with `milestoneId`, each byte-identical to main's with 32.37 off: 44 request pairs, 0 unexpected differences; both edgeboots pass with 0 wasm traps.
 
 **Flip.** A GHES capture whose milestone title rule is case-sensitive, or whose `open_issues` counts only issues and not pull requests; or a client that needs milestones before 32.37 is enabled.
+
+### `claim-wait`: a bootstrap member waits 10 s for its registry claim, 2026-11-30
+
+**Status.** Built at $0 on branch `f162-f161` (F161; the lead's ruling, option B). Native test and plant298. Site code,
+so it ships on the next site day.
+
+**Decision.** `check_source` waits `CLAIM_WAIT` (10 s) for the `MemberRegistry` `/claim` answer, where it waited 5 s.
+Nothing else changes: one request, the same answer handling (`claimedBy`, `claim unanswered`).
+
+**Why.**
+- F158 and F161 (graft-m4a, 2026-11-27, `tests/am3/results/lm3-l004.md`): right after site day 3, repo:65636's three
+  bootstrap claims on site 0's `registry#N` answered in 5,246, 5,848 and 6,045 ms with 0 to 9 ms of CPU, every
+  `/join` was refused `claim unanswered`, and the create answered 503 with no `InitRepo`. All 29 Registry requests over
+  2 s that day took 2.0 to 10.1 s; 13 of the 19 objects were a first request after a deploy, 6 after hours idle
+  [measured, `tests/am3/raw/l004-r2/f161-registry-slow.txt`, `f161-first-request.txt`]. 10 s covers every claim
+  among them and 23 of the 29 requests.
+- Waiting longer is safe [code read]: `/claim` is `INSERT ... ON CONFLICT (chain) DO NOTHING` then `SELECT` the stored
+  generation, first writer wins, and the row is never updated or deleted, so a late answer is the stored generation,
+  never the caller's own; `check_source` stores nothing before it returns.
+- It fits the create path. The edge's `create` gives each `/join` `graftyard_lookup::JOIN_WAIT` (60 s). A repository
+  member's join reads `RepoOwner` and the owner's `Placement` first, each a lookup within LOOKUP_FOR (20 s) at worst,
+  then the claim: 20 + 20 + 10 = 50 s of 60. The repository create itself has no deadline of its own: an HTTP request
+  has no wall limit [doc, `research/cloudflare.md`], and r2's 503 at 19.4 s was `create`'s answer to the refused joins
+  (no member joined, so `refused`), not a timeout. The test pins this sum.
+
+**What it beat.**
+- One retry of the claim on a missed answer (A): as safe, since the claim is idempotent, and the same coverage, but
+  its worst case is two waits for the same answer, and the edge waits that out on every join.
+- A site-day warm-up of the 64 `registry#N` objects per site (C): covers only a first request after a deploy, 13 of
+  the 19 slow objects; an object evicted after idle starts cold whatever the day did.
+
+**Evidence.** `workers/site/src/member.rs`,
+`the_claim_wait_covers_the_measured_claims_and_fits_inside_the_join`: the three measured claims are under CLAIM_WAIT,
+and LOOKUP_FOR x 2 + CLAIM_WAIT is at most JOIN_WAIT; it fails at 5 s and at 30 s. `tests/m0carried/plant298.py`.
+Hosted proof: the first repository create after the next site day on graft-m4a answers 201 [not yet run].
+
+**Flip.** A registry object whose first request takes over 10 s on a hosted install, or a claim answered late whose
+create still fails: then a retry or the warm-up comes back.
+
