@@ -68,6 +68,7 @@ fn main() {
                 changed: Vec::new(),
                 leases: false,
                 test_format: false,
+                base_owner: None,
             };
             assert_eq!(push.format(), REPO_FORMAT_SSH);
             assert_eq!(Push::from_wire(&push.to_wire()).as_ref(), Ok(&push), "the push round-trips");

@@ -116,6 +116,34 @@ pub enum IdentityDep {
     Names(NamesFold),
     Tokens(TokensFold),
     Authz(AuthzFold),
+    /// A base repository's rows that a workspace fork's `decide` checks (AM3-WP3's fork mode,
+    /// `decisions/DECISIONS.md`, "`fork-mode`"): read from `ChainId::Repo(base)` through `fresh`.
+    Repo(BaseRows),
+}
+
+/// The rows of a base repository's core tier that its workspace fork's `decide` reads: `settings`, `agent_policy`,
+/// the tasks, and the leases (`graftyard_git::repo::base_rows` picks them). Only these, never the whole fold, whose refs
+/// and items grow without bound.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseRows {
+    pub repo: graftyard_types::RepoId,
+    pub rows:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<graftyard_fold::Key, Vec<graftyard_fold::Val>>>,
+}
+
+impl graftyard_fold::Read for BaseRows {
+    fn get(&self, table: &str, key: &[graftyard_fold::Val]) -> Option<Vec<graftyard_fold::Val>> {
+        self.rows.get(table)?.get(key).cloned()
+    }
+    fn scan(
+        &self,
+        table: &str,
+        from: &[graftyard_fold::Val],
+        limit: usize,
+    ) -> Vec<(graftyard_fold::Key, Vec<graftyard_fold::Val>)> {
+        let Some(t) = self.rows.get(table) else { return Vec::new() };
+        t.range(from.to_vec()..).take(limit).map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
 }
 
 /// Why the leader refused a command with 401.

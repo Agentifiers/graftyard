@@ -391,6 +391,7 @@ id::IdentityOut 1 Grant 010201610001000000
 id::IdentityDep 0 Names 00000000000000010100000000000000000101
 id::IdentityDep 1 Tokens 01000001000000000000000101
 id::IdentityDep 2 Authz 020000000000010001010000000000000000000000010000000101
+id::IdentityDep 3 Repo 030200
 id::CredentialRefusal 0 NoAccount 0002
 id::CredentialRefusal 1 Suspended 0102
 id::CredentialRefusal 2 SignedOut 02

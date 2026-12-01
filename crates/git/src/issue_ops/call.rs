@@ -146,6 +146,9 @@ pub struct IssueCall {
     pub rest_label: bool,
     /// Format 32.38 (`REPO_FORMAT_APP_AUTHOR`): an App's command `bot_mark` names, authored by its bot.
     pub app_bot: bool,
+    /// Format 32.39 (`crate::repo::REPO_FORMAT_FORK_MODE`): a Graftyard-run create the edge marked once 32.39 was
+    /// enabled, whose `decide` takes `agents_workspace: Fork` (`fork-mode`). An unmarked create keeps 32.28's 422.
+    pub fork_mode: bool,
     /// What the leader renders from the `&Acked`, opaque here (`graftyard_api::hosted::Render`).
     pub render: Value,
     /// The blob `op` names, rebuilt by the member that admits the command. Never sent.
@@ -221,6 +224,10 @@ impl IssueCall {
         if self.op.is_lease() || self.leases {
             return crate::repo::REPO_FORMAT_LEASES;
         }
+        // 32.39 before 32.28: a create a release that reads only 32.28 would refuse under `Fork`.
+        if self.fork_mode {
+            return crate::repo::REPO_FORMAT_FORK_MODE;
+        }
         // 32.28 before 32.12: a Graftyard-run create, which a release that reads only 32.12 cannot decode.
         if matches!(self.op, IssueOp::CreateRun(_)) {
             return crate::repo::REPO_FORMAT_RUNS;
@@ -274,6 +281,7 @@ impl IssueCall {
             rest_edit: false,
             rest_label: false,
             app_bot: false,
+            fork_mode: false,
         }
     }
 
@@ -420,6 +428,7 @@ impl<'de> Deserialize<'de> for IssueCall {
             REPO_FORMAT_LABEL_UPDATE,
             REPO_FORMAT_MILESTONES,
             REPO_FORMAT_APP_AUTHOR,
+            crate::repo::REPO_FORMAT_FORK_MODE,
         ];
         if !reads.iter().any(|r| f == serde_json::json!([r.family, r.version])) {
             return Err(serde::de::Error::custom(format!("issue command format {f} is not one this release reads")));
@@ -428,7 +437,9 @@ impl<'de> Deserialize<'de> for IssueCall {
         let leases = fmt(crate::repo::REPO_FORMAT_LEASES);
         // 32.28 (a Graftyard-run create) carries any principal, so an App's or a claimed token's create reaches
         // `decide` and is refused there, as 32.12 does.
-        let runs = fmt(crate::repo::REPO_FORMAT_RUNS);
+        // 32.39 is 32.28's create, marked for fork mode.
+        let fork = fmt(crate::repo::REPO_FORMAT_FORK_MODE);
+        let runs = fmt(crate::repo::REPO_FORMAT_RUNS) || fork;
         // 32.14 is a superset of 32.12: it carries a task claim and a session as 32.12 does.
         let tasks = fmt(crate::repo::REPO_FORMAT_TASKS) || leases || runs;
         let (app, agent) = (fmt(REPO_FORMAT_APP_CALLS), fmt(crate::repo::REPO_FORMAT_AGENT));
@@ -489,6 +500,7 @@ impl<'de> Deserialize<'de> for IssueCall {
         c.rest_edit = edit && IssueCall::edit_mark(&c.op);
         c.rest_label = label && IssueCall::label_mark(&c.op);
         c.app_bot = bots && IssueCall::bot_mark(&c.op);
+        c.fork_mode = fork && matches!(c.op, IssueOp::CreateRun(_));
         // One form per command: a format that does not match the command is malformed.
         let got = c.format();
         if !fmt(got) {
@@ -547,7 +559,7 @@ impl IssueCall {
         let edit = matches!(self.op, IssueOp::Edit { .. } | IssueOp::EditWithMilestone { .. });
         let leases = self.format() == crate::repo::REPO_FORMAT_LEASES || self.pause || edit;
         let (evs, out) = if self.op.is_task() {
-            cmd.decide_task(&view, deps, s.at(), s.applied(), leases, s.actor_writes())?
+            cmd.decide_task(&view, deps, s.at(), s.applied(), leases, s.actor_writes(), self.fork_mode)?
         } else if self.op.is_lease() {
             cmd.decide_lease(&view, deps, s.at())?
         } else {
@@ -601,13 +613,15 @@ impl IssueCall {
         self.render.get("dir").is_some_and(|d| d.get("authz").is_none_or(Value::is_null))
     }
 
-    /// Whether the command's entry may carry the agent events: formats 32.8, 32.12, and 32.14.
+    /// Whether the command's entry may carry the agent events: formats 32.8, 32.12, 32.14, 32.28, and 32.39, which is
+    /// 32.28's create and reads the install's rows as it does.
     pub fn agent_events(&self) -> bool {
         let f = self.format();
         f == crate::repo::REPO_FORMAT_AGENT
             || f == crate::repo::REPO_FORMAT_TASKS
             || f == crate::repo::REPO_FORMAT_LEASES
             || f == crate::repo::REPO_FORMAT_RUNS
+            || f == crate::repo::REPO_FORMAT_FORK_MODE
     }
 
     pub fn replay(&self, events: &[RepoEvent]) -> IssueCallOut {

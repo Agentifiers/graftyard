@@ -2671,6 +2671,7 @@ async fn receive_pack(
         changed: Vec::new(),
         leases: false,
         test_format: false,
+        base_owner: None,
     };
     // A push under a `ghs_` token is format 32.7, sent only once `FormatsEnable` enabled it (M3-WP4); one whose token
     // carries a `task` claim is 32.12 (AM1-WP3), on the same terms; one over SSH is 32.26 (M6-WP2).
@@ -2704,6 +2705,7 @@ async fn receive_pack(
     // (`agents::agentish`). A default push asks for none, so its calls and bytes are unchanged.
     let mut agent = api::timed(c, "context", agents::push_context(c, repo, &push)).await;
     let detail = graftyard_git::agent::detail_lines(&push.updates, agent.is_some());
+    let base = agent.as_ref().and_then(agents::AgentPush::basehead);
     // Only updates with a new tip get detail, so a push of deletes alone asks for none.
     let mut got: Vec<graftyard_git::agent::RefDetail> = Vec::new();
     if !deletes_only {
@@ -2758,7 +2760,7 @@ async fn receive_pack(
             None => {
                 let stage = Stage { network: repo.network(), id, meta, bytes: pack, inline, part: c.cfg.part };
                 let validate = async {
-                    let (ix, d) = validate(c, repo, pack, &tips, &detail, agent.is_some()).await?;
+                    let (ix, d) = validate(c, repo, pack, &tips, &detail, agent.is_some(), base.as_deref()).await?;
                     *detail_out.borrow_mut() = d;
                     ix.ok_or_else(|| ShardRefusal::Invalid("validate gave no index".to_owned()))
                 };
@@ -2771,7 +2773,8 @@ async fn receive_pack(
                 let pack = futures_util::stream::once(std::future::ready(Ok(std::mem::take(&mut t.pack))));
                 let pipe = graftyard_git::Pipe::default();
                 let validate = async {
-                    let r = validate_streamed(c, repo, pipe.reader(), &tips, &detail, agent.is_some()).await;
+                    let r = validate_streamed(c, repo, pipe.reader(), &tips, &detail, agent.is_some(), base.as_deref())
+                        .await;
                     // The shard answered: whatever it did not read, the tee hands it no more.
                     pipe.stop();
                     let (ix, d) = r?;
@@ -2984,7 +2987,7 @@ impl std::fmt::Display for ShardRefusal {
 /// through changed 502, which moves the push to the next shard, rather than refusing it `unpacker error`: on B0-32
 /// m3fpc1 and m3fr13, 4 pushes' bodies reached a pool shard's container with pack bytes where their detail lines
 /// had been framed (`decisions/OPEN-QUESTIONS.md`, G35).
-fn validate_url(repo: &Repo, head: &[u8], tipsn: usize, agent: bool, pack: &[u8]) -> String {
+fn validate_url(repo: &Repo, head: &[u8], tipsn: usize, agent: bool, pack: &[u8], base: Option<&str>) -> String {
     use sha2::{Digest as _, Sha256};
     let sum = |b: &[u8]| Digest(Sha256::digest(b).into()).hex();
     let record = serde_json::to_string(&repo.record).unwrap_or_default();
@@ -3000,6 +3003,11 @@ fn validate_url(repo: &Repo, head: &[u8], tipsn: usize, agent: bool, pack: &[u8]
     }
     if agent {
         url.push_str("&class=agent");
+    }
+    // A workspace fork's push: merge bases with its base's default branch, not the fork's HEAD (`fork-mode`).
+    if let Some(b) = base {
+        let b: String = url::form_urlencoded::byte_serialize(b.as_bytes()).collect();
+        url.push_str(&format!("&basehead={b}"));
     }
     if let Some(t) = pack.len().checked_sub(20).and_then(|at| <[u8; 20]>::try_from(&pack[at..]).ok()) {
         url.push_str(&format!("&trailer={}", graftyard_git::refs::ObjectId(t).hex()));
@@ -3165,6 +3173,7 @@ pub(crate) async fn validate(
     tips: &[String],
     detail: &str,
     agent: bool,
+    base: Option<&str>,
 ) -> std::result::Result<(Option<PackIndex>, Vec<graftyard_git::agent::RefDetail>), ShardRefusal> {
     let mut head = if tips.is_empty() { Vec::new() } else { tips.join("\n").into_bytes() };
     if !tips.is_empty() || detail.is_empty() {
@@ -3172,7 +3181,7 @@ pub(crate) async fn validate(
     }
     let tipsn = head.len();
     head.extend_from_slice(detail.as_bytes());
-    let url = validate_url(repo, &head, tipsn, agent, pack);
+    let url = validate_url(repo, &head, tipsn, agent, pack, base);
     head.extend_from_slice(pack);
     #[cfg(feature = "test-faults")]
     let pinned = c.shard;
@@ -3344,6 +3353,7 @@ async fn validate_streamed(
     tips: &[String],
     detail: &str,
     agent: bool,
+    base: Option<&str>,
 ) -> std::result::Result<(Option<PackIndex>, Vec<graftyard_git::agent::RefDetail>), ShardRefusal> {
     let mut head = tips.join("\n").into_bytes();
     if !tips.is_empty() || detail.is_empty() {
@@ -3351,7 +3361,7 @@ async fn validate_streamed(
     }
     let tipsn = head.len();
     head.extend_from_slice(detail.as_bytes());
-    let url = validate_url(repo, &head, tipsn, agent, &[]);
+    let url = validate_url(repo, &head, tipsn, agent, &[], base);
     let chunks = futures_util::stream::once(std::future::ready(Ok(head)))
         .chain(pack)
         .map(|c| c.map(|b| js_sys::Uint8Array::from(&b[..]).into()).map_err(|e| wasm_bindgen::JsValue::from_str(&e)));
@@ -3575,7 +3585,7 @@ pub(crate) async fn push_init(
     ensure_group(c, repo).await?;
     // A default push's validate: no agent detail, so the shard answers only the pack's index.
     let check = async {
-        let (ix, _) = validate(c, repo, &init.pack, &tips, "", false).await.map_err(|e| e.to_string())?;
+        let (ix, _) = validate(c, repo, &init.pack, &tips, "", false, None).await.map_err(|e| e.to_string())?;
         ix.ok_or_else(|| "validate gave no index".to_owned())
     };
     let (d, _) = store.place_teed(stage, check).await.map_err(|e| e.to_string())?;
@@ -3593,6 +3603,7 @@ pub(crate) async fn push_init(
         // A new repository has no lease, so the README push keeps its earlier format.
         leases: false,
         test_format: false,
+        base_owner: None,
     };
     let body = serde_json::to_value(CommitReq { rid: rid.to_string(), cmd: push }).map_err(|e| e.to_string())?;
     match commit(c, repo, &body, None, None, None).await.map_err(|e| e.to_string())? {
@@ -4460,6 +4471,7 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
                 changed: Vec::new(),
                 leases: false,
                 test_format: false,
+                base_owner: None,
             };
             let t0 = now().0;
             // lifeboatbed's check 8: a real git pack (`pack`, base64), inline or placed as a stored pack.
@@ -5592,7 +5604,7 @@ mod tests {
             u.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect::<Vec<_>>()
         };
         let tip = [b'a'; 41];
-        let pairs = q(&validate_url(&repo, &tip, 41, true, &pack));
+        let pairs = q(&validate_url(&repo, &tip, 41, true, &pack, None));
         let get = |k: &str| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(get("trailer"), Some("01".repeat(20)));
         assert_eq!(
@@ -5607,10 +5619,14 @@ mod tests {
         let hex = |b: &[u8]| graftyard_types::Digest(<sha2::Sha256 as sha2::Digest>::digest(b).into()).hex();
         assert_eq!((get("headsum"), get("packsum")), (Some(hex(&tip)), Some(hex(&pack))));
         let head = b"\nabcdefghi";
-        let pairs = q(&validate_url(&repo, head, 1, false, &[]));
+        let pairs = q(&validate_url(&repo, head, 1, false, &[], None));
         assert!(pairs.iter().any(|(k, v)| k == "detailn" && v == "9"));
         assert!(pairs.iter().any(|(k, v)| k == "headsum" && *v == hex(head)));
-        assert!(!pairs.iter().any(|(k, _)| k == "class" || k == "trailer" || k == "packsum"));
+        assert!(!pairs.iter().any(|(k, _)| k == "class" || k == "trailer" || k == "packsum" || k == "basehead"));
+        // A workspace fork's push names its base's default branch, encoded, for the merge base (`fork-mode`).
+        let base = "refs/namespaces/9/refs/heads/a&b";
+        let pairs = q(&validate_url(&repo, head, 1, false, &[], Some(base)));
+        assert!(pairs.iter().any(|(k, v)| k == "basehead" && v == base));
     }
 
     /// The body a push's commit asks `/outcome_by_request` with while its send is open names the same request id and
@@ -5644,6 +5660,7 @@ mod tests {
             changed: Vec::new(),
             leases: false,
             test_format: false,
+            base_owner: None,
         };
         let body = super::lookup_body(rid, &push);
         assert!(body.len() < 4 << 10, "{} bytes: the pack went with it", body.len());

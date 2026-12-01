@@ -855,6 +855,7 @@ impl Family for Repo {
             git::issue_ops::call::REPO_FORMAT_LABEL_UPDATE,
             git::issue_ops::call::REPO_FORMAT_MILESTONES,
             git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
+            git::repo::REPO_FORMAT_FORK_MODE,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1372,8 +1373,10 @@ impl Family for Repo {
         let v = repo_read(fold, q);
         crate::split::since(m0).unwrap_or(v)
     }
-    fn fold_bytes(_fold: &git::repo::RepoFold) -> Vec<u8> {
-        Vec::new()
+    /// A base's rows for its workspace fork's `deps` (`fork-mode`): `BASE_TABLES` of the core tier, never the whole
+    /// fold.
+    fn fold_bytes(fold: &git::repo::RepoFold) -> Vec<u8> {
+        codec::to_bytes(&git::repo::base_rows(fold))
     }
     fn dep(chain: ChainId, bytes: &[u8]) -> Result<IdentityDep, String> {
         identity_dep(chain, bytes)
@@ -1698,6 +1701,11 @@ fn identity_dep(chain: ChainId, bytes: &[u8]) -> Result<IdentityDep, String> {
         ChainId::Names(_) => Ok(IdentityDep::Names(codec::from_bytes(bytes).map_err(e)?)),
         ChainId::Tokens(_) => Ok(IdentityDep::Tokens(codec::from_bytes(bytes).map_err(e)?)),
         ChainId::Authz(_) => Ok(IdentityDep::Authz(codec::from_bytes(bytes).map_err(e)?)),
+        // A workspace fork's base (`fork-mode`): a chain with no repository yet answers `None`.
+        ChainId::Repo(_) => match codec::from_bytes::<Option<id::BaseRows>>(bytes).map_err(e)? {
+            Some(r) => Ok(IdentityDep::Repo(r)),
+            None => Err(format!("{chain} holds no repository")),
+        },
         other => Err(format!("{other} is not an identity dependency")),
     }
 }

@@ -387,9 +387,10 @@ pub enum TaskTokenError {
 }
 
 /// The minting check for `graftyard_task` (`design/SHARED.md`, "Identity and tokens"), on the task's repository's
-/// fold and its owner's `Authz`, both read fresh: the token names repositories, every one is `repo` (workspace forks
-/// are AM3-WP3's), and the task is a live Graftyard-run task of the requesting App or the App is the install's
-/// `graftyard-workspace`. Returns the claim to sign.
+/// fold and its owner's `Authz`, both read fresh: the token names repositories, every one is `repo` or, for the
+/// install's `graftyard-workspace` only, `fork`, the task's workspace fork the edge found (`fork-mode`: a repository of
+/// `<owner>-agents` in `repo`'s network with `repo`'s name), and the task is a live Graftyard-run task of the
+/// requesting App or the App is `graftyard-workspace`. Returns the claim to sign.
 #[allow(clippy::too_many_arguments)]
 pub fn token_task(
     core: &(impl Read + ?Sized),
@@ -398,6 +399,7 @@ pub fn token_task(
     at: Timestamp,
     app: AppId,
     repo: RepoId,
+    fork: Option<RepoId>,
     repos: &RepoScope,
     session: &SessionId,
 ) -> Result<SessionId, TaskTokenError> {
@@ -405,7 +407,8 @@ pub fn token_task(
     if ids.is_empty() {
         return Err(TaskTokenError::NeedsRepositories);
     }
-    if ids.iter().any(|r| *r != repo) {
+    let fork = fork.filter(|_| is_workspace(install, app));
+    if ids.iter().any(|r| *r != repo && Some(*r) != fork) {
         return Err(TaskTokenError::OtherRepository);
     }
     let t = task_core(core, session).ok_or(TaskTokenError::NoTask)?;
@@ -485,10 +488,14 @@ pub fn run_session(request: graftyard_types::RequestId) -> SessionId {
 /// The install's `graftyard-agent` and its live installation on the repository's owner, when `graftyard-workspace` is
 /// installed there too: the App and installation a Graftyard-run task records, from the install's `AgentApp` rows and
 /// the owner's installations. `None` when either App is not registered as `GraftyardRun`, or not installed on `repo`.
+/// With `fork` (the owner's `agents_workspace: Fork`, `fork-mode`), `graftyard-workspace` is installed on the
+/// workspace org, never on the base, so it need only be registered; the workspace endpoint and the token mint check
+/// its installation where it binds.
 pub fn run_apps(
     install: &graftyard_identity::AuthzFold,
     owner: &graftyard_identity::AuthzFold,
     repo: RepoId,
+    fork: bool,
 ) -> Option<(AppId, InstallationId)> {
     let run_app = |slug: &str| {
         install.more.more.agent_apps.values().find_map(|r| {
@@ -510,7 +517,10 @@ pub fn run_apps(
                 .then_some(*id)
         })
     };
-    installed(run_app(WORKSPACE_SLUG)?)?;
+    let workspace = run_app(WORKSPACE_SLUG)?;
+    if !fork {
+        installed(workspace)?;
+    }
     let agent = run_app(AGENT_SLUG)?;
     Some((agent, installed(agent)?))
 }
@@ -542,7 +552,8 @@ pub enum TaskErr {
     NotWriter,
     /// 422: the org's `OrgPolicy.agents_enabled` is off, its default.
     AgentsOff,
-    /// 422: the org's `agents_workspace` is `Fork`, which is not built yet (in-repo mode only, AM3-WP3's minimum).
+    /// 422: the org's `agents_workspace` is `Fork`, and the create is not marked 32.39 (`fork-mode`), so a release
+    /// before fork mode decides it.
     ForkMode,
     /// 422: the install's `graftyard-agent` or `graftyard-workspace` is not registered as `GraftyardRun`, or not
     /// installed on the repository.
@@ -572,6 +583,8 @@ pub struct TaskCtx<'a> {
     pub human_writer: bool,
     /// `run_apps`, read for a Graftyard-run create only.
     pub run: Option<(AppId, InstallationId)>,
+    /// The create is marked 32.39 (`IssueCall::fork_mode`), so `agents_workspace: Fork` is taken.
+    pub fork_mode: bool,
     /// The creator's committed writes in the last `DEMOTE_WINDOW` at this entry, from the group's replicated window
     /// (`graftyard_raft::Scratch::set_actor_writes`): at DEMOTE_PER_MIN the actor is demoted, and a Graftyard-run
     /// create needs a human. Task commands are not counted in it.
@@ -668,7 +681,7 @@ pub fn decide(
         IssueOp::CreateRun(n) => {
             // A human writer's create (`design/AGENT-LAYER.md`, Shape, "Tasks and the activity feed"), or the
             // controller's: `graftyard-agent`'s own installation token, with no task claim, from an issue whose latest
-            // `Assigned` entry names its bot, for that entry's actor (F20). Fork mode is AM3-WP3's rest. The org's switch
+            // `Assigned` entry names its bot, for that entry's actor (F20). Fork mode only in 32.39. The org's switch
             // comes before the creator rule: while it is off every create answers 422, whoever sends it (F147, L0-14).
             let owner = ctx.owner.ok_or(TaskErr::NotYours)?;
             let policy = owner.policy();
@@ -694,7 +707,7 @@ pub fn decide(
                     }
                 }
             };
-            if policy.agents_workspace != graftyard_identity::WorkspaceMode::InRepo {
+            if policy.agents_workspace != graftyard_identity::WorkspaceMode::InRepo && !ctx.fork_mode {
                 return Err(TaskErr::ForkMode);
             }
             let (app, installation) = ctx.run.ok_or(TaskErr::NoRunApps)?;

@@ -53,8 +53,8 @@ pub use authz::{
 };
 pub use cache::{IDENTITY_BUDGET_PER_ISOLATE, IdentityCache, Lookup, READ_CACHE, RequestClass};
 pub use credential::{
-    Actor, Credential, CredentialRefusal, IdentityDep, OrgId, Own, Principal, UserId, WebSessionId, check_credential,
-    credential_chains,
+    Actor, BaseRows, Credential, CredentialRefusal, IdentityDep, OrgId, Own, Principal, UserId, WebSessionId,
+    check_credential, credential_chains,
 };
 pub use identity::{
     AUDIT_KEEP, AccountCapture, AuditEvent, CredentialEvent, CredentialRef, GrantRow, IDENTITY_FORMAT,

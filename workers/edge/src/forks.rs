@@ -111,6 +111,21 @@ async fn create(c: &Ctx<'_>, rd: &Read, who: Option<&graftyard_identity::Princip
         Ok(t) => t,
         Err(r) => return Ok(r),
     };
+    let id = match commit(c, rd, who.credential_shard(), owner, &name).await? {
+        Ok(id) => id,
+        Err(r) => return Ok(r),
+    };
+    Ok(Reply::json(202, fork_json(c, rd, id.0.0, owner, &login, name.as_str(), org).await))
+}
+
+/// `CreateFork` of `rd` as `owner/name` under `cred`, then its in-band finish: the fork's id, or the refusal's reply.
+async fn commit(
+    c: &Ctx<'_>,
+    rd: &Read,
+    cred: graftyard_types::CredentialShard,
+    owner: AccountId,
+    name: &RepoName,
+) -> Result<std::result::Result<RepoId, Reply>> {
     // A fork keeps the parent's settings but its own owner and no enterprise of the parent's; the finisher sets the
     // owner and enterprise its owner's `Authz` names (`lifecycle::init_settings`).
     let mut settings: graftyard_git::issues::RepoSettings =
@@ -119,26 +134,26 @@ async fn create(c: &Ctx<'_>, rd: &Read, who: Option<&graftyard_identity::Princip
     settings.enterprise = None;
     let network = rd.repo.network();
     let init = serde_json::to_string(&settings)?;
-    let cmd = json!({ "cred": who.credential_shard(), "op": create_op(&name, &init, rd.repo.id, network) });
+    let cmd = json!({ "cred": cred, "op": create_op(name, &init, rd.repo.id, network) });
     let done = match crate::ident::commit_owner(c, ChainId::Authz(owner), owner, cmd).await {
         Ok(d) => d,
-        Err(x) => return Ok(x),
+        Err(x) => return Ok(Err(x)),
     };
     match crate::ident::refused(&done).as_deref() {
         None => {}
-        Some("Taken") => return Ok(taken(DOC_CREATE)),
+        Some("Taken") => return Ok(Err(taken(DOC_CREATE))),
         Some("Forbidden") => {
-            return Ok(Reply::error(
+            return Ok(Err(Reply::error(
                 403,
                 "You do not have permission to create repositories on this account",
                 DOC_FORK,
-            ));
+            )));
         }
-        Some("Unauthorized") => return Ok(Reply::error(401, "Bad credentials", "rest")),
-        Some(e) => return Ok(crate::api::unavailable(&format!("the fork did not commit: {e}"))),
+        Some("Unauthorized") => return Ok(Err(Reply::error(401, "Bad credentials", "rest"))),
+        Some(e) => return Ok(Err(crate::api::unavailable(&format!("the fork did not commit: {e}")))),
     }
     let Some(id) = done.pointer("/ok/out/Repo/repo").and_then(Value::as_i64) else {
-        return Ok(crate::api::unavailable(&format!("CreateFork answered {done}")));
+        return Ok(Err(crate::api::unavailable(&format!("CreateFork answered {done}"))));
     };
     let repo = RepoId(graftyard_types::DbId(id));
     // Test installs: the edge dies right after the commit point, so only the `Audit` consumer can finish it.
@@ -147,12 +162,101 @@ async fn create(c: &Ctx<'_>, rd: &Read, who: Option<&graftyard_identity::Princip
     #[cfg(not(feature = "test-faults"))]
     let killed = false;
     if !killed {
-        let owed = owed(owner, &name, repo, &init, rd.repo.id, network, crate::now());
+        let owed = owed(owner, name, repo, &init, rd.repo.id, network, crate::now());
         if let Err(e) = crate::transfer::finish(c, owner, &owed).await {
             console_error!("fork {id}: in-band finish not started: {e}");
         }
     }
-    Ok(Reply::json(202, fork_json(c, rd, id, owner, &login, name.as_str(), org).await))
+    Ok(Ok(repo))
+}
+
+const DOC_WORKSPACE: &str = "graftyard/agents";
+/// The workspace endpoint's 422 for an org in in-repo mode, which the controller reads as that mode
+/// (`workers/controller/src/taskbox.rs`, `workspace_target`).
+const IN_REPO: &str = "this organization's agents_workspace is in_repo";
+
+/// `POST /api/graftyard/v1/repos/{owner}/{repo}/workspace` (`design/AGENT-LAYER.md`, "API reference";
+/// `decisions/DECISIONS.md`, "`fork-mode`"): the base's workspace fork `<owner>-agents/<repo>`, created by the host.
+/// Only an installation token of the install's `graftyard-workspace` whose installation is on `<owner>-agents` may
+/// ask; `CreateFork` needs an admin or the operator, so the edge commits it under the operator credential once that
+/// check passed, as `app_hook_config` commits `SetAppHook`. 422 when the org's agents are off or `in_repo`, or the
+/// fork's name is taken outside the base's network; 200 with `created: false` when the fork exists.
+pub async fn workspace(
+    c: &Ctx<'_>,
+    who: Option<&graftyard_identity::Principal>,
+    owner: &str,
+    name: &str,
+) -> Result<Reply> {
+    use graftyard_identity::AuthzRead;
+    let Some(who) = who else { return Ok(Reply::error(401, "Requires authentication", "rest")) };
+    if let Err(r) = enabled(c) {
+        return Ok(r);
+    }
+    let f = graftyard_git::repo::REPO_FORMAT_FORK_MODE;
+    if !c.cfg.enabled.contains(&f) {
+        return Ok(crate::api::unavailable(&format!(
+            "a workspace fork needs record format {}.{}, which FormatsEnable has not enabled on this install",
+            f.family, f.version
+        )));
+    }
+    let refuse = || Reply::error(403, "Only graftyard-workspace on the workspace org may create it", DOC_WORKSPACE);
+    let Actor::App { app, installation } = who.actor else { return Ok(refuse()) };
+    let install = crate::install_authz(c).await;
+    if !graftyard_git::task::is_workspace(install.as_ref().map(|a| a as &dyn AuthzRead), app) {
+        return Ok(refuse());
+    }
+    // The base is read as the host: the token's installation is on the workspace org, not on the base.
+    let rd = match crate::api::read_as_host(c, owner, name).await? {
+        Ok(r) => r,
+        Err(r) => return Ok(r),
+    };
+    let base_authz = match crate::ident::authz_of(c, rd.repo.owner).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Ok(Reply::not_found()),
+        Err(e) => return Ok(crate::api::unavailable(&e)),
+    };
+    let policy = base_authz.policy();
+    if !policy.agents_enabled {
+        return Ok(Reply::error(422, "agents_enabled is off for this organization", DOC_WORKSPACE));
+    }
+    if policy.agents_workspace != graftyard_identity::WorkspaceMode::Fork {
+        return Ok(Reply::error(422, IN_REPO, DOC_WORKSPACE));
+    }
+    let base = graftyard_identity::Login::parse(&rd.at.owner)
+        .ok()
+        .zip(RepoName::parse(&rd.at.name).ok())
+        .map(|(owner, name)| graftyard_git::controller::RepoRef { owner, name });
+    let Some(graftyard_git::controller::Workspace::Fork(ws)) =
+        base.and_then(|b| graftyard_git::controller::workspace(graftyard_identity::WorkspaceMode::Fork, &b).ok())
+    else {
+        return Ok(Reply::error(422, "workspace org missing", DOC_WORKSPACE));
+    };
+    let ws_owner = match crate::ident::account_of(c, ws.owner.as_str()).await.map_err(Error::RustError)? {
+        Some((a, AccountKind::Org)) => a,
+        _ => return Ok(Reply::error(422, "workspace org missing", DOC_WORKSPACE)),
+    };
+    let ws_authz = match crate::ident::authz_of(c, ws_owner).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Ok(Reply::error(422, "workspace org missing", DOC_WORKSPACE)),
+        Err(e) => return Ok(crate::api::unavailable(&e)),
+    };
+    if !ws_authz.installation(installation).and_then(|s| s.row.as_ref()).is_some_and(|r| r.app == app) {
+        return Ok(refuse());
+    }
+    let full_name = format!("{}/{}", ws.owner.as_str(), ws.name.as_str());
+    if let Some((id, _)) = ws_authz.resolve(&ws.name.key()) {
+        return Ok(match crate::repo_by_id(c, id).await {
+            Ok(r) if r.network() == rd.repo.network() => {
+                Reply::json(200, json!({ "full_name": full_name, "created": false }))
+            }
+            Ok(_) => taken(DOC_CREATE),
+            Err(e) => crate::api::unavailable(&e),
+        });
+    }
+    Ok(match commit(c, &rd, graftyard_types::CredentialShard::NONE, ws_owner, &ws.name).await? {
+        Ok(_) => Reply::json(201, json!({ "full_name": full_name, "created": true })),
+        Err(r) => r,
+    })
 }
 
 /// `CreateFork`'s op as the edge sends it to the owner's `Authz` leader.

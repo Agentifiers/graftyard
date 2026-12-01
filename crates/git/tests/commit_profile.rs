@@ -401,6 +401,7 @@ impl Sim {
                             IdentityDep::Names(f) => codec::to_bytes(&f),
                             IdentityDep::Tokens(f) => codec::to_bytes(&f),
                             IdentityDep::Authz(f) => codec::to_bytes(&f),
+                            IdentityDep::Repo(f) => codec::to_bytes(&f),
                         };
                         self.deps.insert(*c, hex(&b));
                     }

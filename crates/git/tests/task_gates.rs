@@ -514,7 +514,7 @@ fn a_task_token_needs_a_live_run_task_of_the_app_on_its_repository() {
     let check = |w: &mut World, app: AppId, repos: &RepoScope, s: &SessionId| {
         let f = w.fold();
         let install = w.install.fresh(w.now);
-        task::token_task(&*f.core, &w.ident.owner, Some(&install as &dyn AuthzRead), w.now, app, REPO, repos, s)
+        task::token_task(&*f.core, &w.ident.owner, Some(&install as &dyn AuthzRead), w.now, app, REPO, None, repos, s)
     };
     assert_eq!(check(&mut w, RUN, &one, &s), Ok(s.clone()));
     assert_eq!(check(&mut w, WS, &one, &s), Ok(s.clone()), "the install's graftyard-workspace");
@@ -954,7 +954,7 @@ fn a_non_writer_s_edit_pauses_the_issue_s_run_task() {
     assert_eq!(task_err(&o), Some(TaskErr::Final(TaskApiState::WaitingForUser)));
     let f = w.fold();
     let scope = RepoScope::Selected(smallvec![REPO]);
-    let t = task::token_task(&*f.core, &w.ident.owner, None, w.now, RUN, REPO, &scope, &s);
+    let t = task::token_task(&*f.core, &w.ident.owner, None, w.now, RUN, REPO, None, &scope, &s);
     assert_eq!(t, Err(TaskTokenError::NotLive));
 }
 

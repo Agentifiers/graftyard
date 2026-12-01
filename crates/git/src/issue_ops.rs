@@ -1275,9 +1275,10 @@ impl IssueCmd {
                 }
                 let have = crate::tiers::assignees(v.meta(), *n);
                 // The one assignable bot: `graftyard-agent`'s, where it and `graftyard-workspace` are installed.
+                // Under `Fork` the workspace App is installed on the workspace org, not here (`fork-mode`).
                 let bot = authz_fold(deps, graftyard_identity::install_account())
                     .zip(authz_fold(deps, owner))
-                    .and_then(|(i, o)| crate::task::run_apps(i, o, v.tiers.repo))
+                    .and_then(|(i, o)| crate::task::run_apps(i, o, v.tiers.repo, fork_policy(o)))
                     .map(|(app, _)| app.bot());
                 let assignable = |a: &AccountId| match graftyard_identity::AppId::of_bot(*a) {
                     Some(_) => Some(*a) == bot,
@@ -1761,7 +1762,8 @@ impl IssueCmd {
 
     /// A task command's `decide` (`crate::task::decide`): the credential check, then the caller's permission, then the
     /// task rules, at the entry's time `at` after index `applied`. An installation token needs `issues: write` and
-    /// `contents: read`, as the design gates external create and cancel.
+    /// `contents: read`, as the design gates external create and cancel. `fork_mode` is a 32.39 create's mark.
+    #[allow(clippy::too_many_arguments)]
     pub fn decide_task(
         &self,
         v: &RepoView<'_>,
@@ -1770,6 +1772,7 @@ impl IssueCmd {
         applied: graftyard_types::Index,
         leases: bool,
         writes: u32,
+        fork_mode: bool,
     ) -> Result<(SmallVec<[RepoEvent; 4]>, IssueOut), IssueErr> {
         let cred = self.actor.credential_shard();
         let app = match (&self.actor.actor, &self.actor.credential) {
@@ -1816,9 +1819,10 @@ impl IssueCmd {
                 let agent_token =
                     self.credential_app(deps).is_some_and(|a| crate::agent::agent_app(install, a).is_some());
                 let human = app.is_none() && own == Decision::Allow && !agent_token;
+                let fork = fork_mode && authz_fold(deps, owner).is_some_and(fork_policy);
                 let run = authz_fold(deps, graftyard_identity::install_account())
                     .zip(authz_fold(deps, owner))
-                    .and_then(|(i, o)| crate::task::run_apps(i, o, v.tiers.repo));
+                    .and_then(|(i, o)| crate::task::run_apps(i, o, v.tiers.repo, fork));
                 (human, run)
             }
             _ => (false, None),
@@ -1840,6 +1844,7 @@ impl IssueCmd {
             request: self.request,
             human_writer,
             run,
+            fork_mode,
             writes,
             assigner,
         };
@@ -2138,6 +2143,12 @@ impl RepoAccess for Access<'_> {
 }
 
 /// Account `o`'s own `Authz` fold among the deps.
+/// The owner's `agents_workspace` is `Fork` (`fork-mode`).
+fn fork_policy(o: &graftyard_identity::AuthzFold) -> bool {
+    use graftyard_identity::AuthzRead;
+    o.policy().agents_workspace == graftyard_identity::WorkspaceMode::Fork
+}
+
 fn authz_fold(deps: &[(ChainId, IdentityDep)], o: AccountId) -> Option<&graftyard_identity::AuthzFold> {
     deps.iter().find_map(|(c, d)| match (c, d) {
         (ChainId::Authz(x), IdentityDep::Authz(f)) if *x == o && f.owner == Some(o) => Some(f),

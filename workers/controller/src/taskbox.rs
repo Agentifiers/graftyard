@@ -44,7 +44,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::future::{Either, select};
-use graftyard_git::controller::{Delivery, Resume, SandboxId, TASK_WALL, Task, TaskBudget, TaskEvent};
+use graftyard_git::controller::{
+    Delivery, RepoRef, Resume, SandboxId, TASK_WALL, Task, TaskBudget, TaskEvent, Workspace,
+};
 use graftyard_git::issues::IssueNumber;
 use graftyard_git::outbound::{Allowed, Arm, Cred, OutReq, Route, Scheme, outbound};
 use graftyard_git::refs::ObjectId;
@@ -83,8 +85,9 @@ const BUDGET: TaskBudget = TaskBudget { task_tokens: 2_000_000, org_month_tokens
 /// for the start held every later one (F156). The start, with `graftyard-workspace`'s installation, runs in the box's
 /// alarm (`first_start`), which Cloudflare retries, and the stop in its next alarm. Bindings: `GRAFTYARD_HOST`, the install's
 /// host; `HARNESS`, the harness's command as a JSON array; `ROUTE_OTHERS`, the route's model and registry arms as JSON
-/// (`graftyard_git::outbound::Allowed`), `[]` for a harness that calls no model. In-repo mode only (AM3-WP3's
-/// minimum): the host refuses a fork-mode create, so the workspace is the base.
+/// (`graftyard_git::outbound::Allowed`), `[]` for a harness that calls no model. The box is stored in-repo; its first
+/// start learns the org's mode from the workspace endpoint and moves a fork-mode task to its fork (`workspace_target`,
+/// `decisions/DECISIONS.md`, "`fork-mode`"), since the delivery does not carry the org's settings.
 pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
     let Some((action, task)) = Task::of_delivery(payload, WorkspaceMode::InRepo, BUDGET) else {
         return reply(422, json!({ "message": "not a Graftyard-run task delivery" }));
@@ -192,6 +195,63 @@ pub async fn follow(env: &Env, payload: &Value) -> Result<usize> {
         console_log!("graft-controller: task {id} follows the base's {} from {full}#{n}: {code}", state.as_str());
     }
     Ok(open)
+}
+
+/// The workspace endpoint's 422 for an org in in-repo mode (`workers/edge/src/forks.rs`, `IN_REPO`).
+const IN_REPO: &str = "agents_workspace is in_repo";
+
+/// `graftyard-workspace`'s installation and, in fork mode, the workspace fork the task pushes to
+/// (`decisions/DECISIONS.md`, "`fork-mode`"): its installation on `<owner>-agents` (`GET /orgs/{org}/installation`),
+/// then `POST /api/graftyard/v1/repos/{owner}/{repo}/workspace` under a token of it, which creates the fork once and
+/// answers 200 after. No installation there, or the endpoint's in-repo 422, is in-repo mode: the installation on the
+/// base, and no fork.
+async fn workspace_target(env: &Env, host: &str, task: &Task) -> Result<(i64, Option<RepoRef>)> {
+    let ws = match graftyard_git::controller::workspace(WorkspaceMode::Fork, &task.base) {
+        Ok(Workspace::Fork(ws)) => ws,
+        _ => return Ok((workspace_installation(env, host, task).await?, None)),
+    };
+    let jwt = app_jwt(env, "WORKSPACE").await?;
+    let h = Headers::new();
+    h.set("authorization", &format!("Bearer {jwt}"))?;
+    h.set("accept", "application/vnd.github+json")?;
+    h.set("content-type", "application/json")?;
+    h.set("user-agent", "graft-controller")?;
+    let get = |url: String, h: Headers| async move {
+        let mut init = RequestInit::new();
+        init.with_method(Method::Get).with_headers(h);
+        let mut r = Fetch::Request(Request::new_with_init(&url, &init)?).send().await?;
+        Ok::<_, Error>((r.status_code(), r.json::<Value>().await.unwrap_or(Value::Null)))
+    };
+    let org = ws.owner.as_str();
+    let installation = match get(format!("https://{host}/api/v3/orgs/{org}/installation"), h.clone()).await? {
+        (200, v) => v["id"].as_i64().ok_or_else(|| err("the workspace org's installation has no id"))?,
+        (404, _) => return Ok((workspace_installation(env, host, task).await?, None)),
+        (code, v) => return Err(err(format!("graftyard-workspace installation on {org}: {code} {}", v["message"]))),
+    };
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_headers(h.clone()).with_body(Some("{}".into()));
+    let url = format!("https://{host}/api/v3/app/installations/{installation}/access_tokens");
+    let mut r = Fetch::Request(Request::new_with_init(&url, &init)?).send().await?;
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    let Some(token) = v["token"].as_str().filter(|_| r.status_code() == 201) else {
+        return Err(err(format!("WORKSPACE access_tokens: {} {}", r.status_code(), v["message"])));
+    };
+    h.set("authorization", &format!("token {token}"))?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_headers(h);
+    let (o, n) = (task.base.owner.as_str(), task.base.name.as_str());
+    let url = format!("https://{host}/api/graftyard/v1/repos/{o}/{n}/workspace");
+    let mut r = Fetch::Request(Request::new_with_init(&url, &init)?).send().await?;
+    let code = r.status_code();
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    console_log!("graft-controller: task {} workspace of {o}/{n}: {code} {}", task.id.text(), v["full_name"]);
+    match code {
+        200 | 201 => Ok((installation, Some(ws))),
+        422 if v["message"].as_str().is_some_and(|m| m.contains(IN_REPO)) => {
+            Ok((workspace_installation(env, host, task).await?, None))
+        }
+        _ => Err(err(format!("workspace of {o}/{n}: {code} {}", v["message"]))),
+    }
 }
 
 /// `graftyard-workspace`'s installation on the task's push target, the base in-repo: `GET
@@ -450,7 +510,8 @@ impl TaskBox {
     }
 
     /// A queued box's first start (F156), in the alarm, off the delivery's path: `graftyard-workspace`'s installation on
-    /// the push target, then the first Sandbox from the base. The box is loaded again after each await, since a
+    /// the push target, and in fork mode the workspace fork, which becomes the task's workspace and its route's push
+    /// target (`workspace_target`), then the first Sandbox from the base. The box is loaded again after each await, since a
     /// `cancelled` delivery may have landed meanwhile: a final box starts nothing, and a container a start began before
     /// the cancel stops (`after_start`). A failed read counts toward `START_TRIES`, after which the task fails and the
     /// base is told, so no delivery answered 202 leaves its task queued.
@@ -461,15 +522,24 @@ impl TaskBox {
         }
         let host = host(&s.start.route).ok_or_else(|| err("the route names no host"))?.to_owned();
         let read = match &s.start.workspace {
-            Some(w) => Ok(w.installation),
-            None => workspace_installation(&self.env, &host, &s.b.task).await,
+            Some(w) => Ok((w.installation, None)),
+            None => workspace_target(&self.env, &host, &s.b.task).await,
         };
         let Some(mut s) = self.load().await? else { return Ok(false) };
         if !s.b.start_due() {
             return Ok(false);
         }
         let installation = match read {
-            Ok(i) => i,
+            Ok((i, None)) => i,
+            Ok((i, Some(ws))) => {
+                s.b.task.workspace = Workspace::Fork(ws.clone());
+                for a in &mut s.start.route.arms {
+                    if let Allowed::GraftyardHost { fork, .. } = a {
+                        *fork = Some(ws.clone());
+                    }
+                }
+                i
+            }
             Err(e) => {
                 console_log!("graft-controller: task {} first start: {e}", s.b.task.id.text());
                 s.b.unstarted(&e.to_string());
@@ -767,7 +837,10 @@ impl TaskBox {
             Ok(Some(a)) => a,
             _ => return self.opened_fail(&id, "no workspace token").await,
         };
-        let mut leased = s.b.leased;
+        // In fork mode no token of the controller may write the base's leases: `graftyard-agent` reads contents, and
+        // `graftyard-workspace`'s installation is on the workspace org (OPEN-QUESTIONS A60). The task takes none.
+        let fork = matches!(s.b.task.workspace, Workspace::Fork(_));
+        let mut leased = s.b.leased || fork;
         if !leased {
             let url = format!("https://{host}/api/graftyard/v1/repos/{o}/{n}/leases");
             let body = json!({ "paths": ["**"], "mode": "shared", "ttl_seconds": TASK_WALL.as_secs(),
@@ -794,6 +867,21 @@ impl TaskBox {
     /// (`tb::draft_push`), then `createPullRequest`. `None` when a step failed, logged.
     async fn draft(&self, s: &Stored, host: &str, api: &str, ws: &str) -> Result<Option<IssueNumber>> {
         let session = s.b.task.id.text();
+        // The base is read under `graftyard-agent`'s token in fork mode, where the workspace token reaches the fork
+        // alone, and the fork's node id names the pull request's head repository (`fork-mode`).
+        let fork = match &s.b.task.workspace {
+            Workspace::Fork(f) => Some(f.clone()),
+            Workspace::InRepo => None,
+        };
+        let read = match fork {
+            Some(_) => match self.credential(Cred::Agent(Scheme::Bearer), s).await? {
+                Ok(Some(a)) => a,
+                _ => return Ok(None),
+            },
+            None => ws.to_owned(),
+        };
+        let ws_read = ws;
+        let ws = read.as_str();
         let (code, repo) = self.call(Method::Get, api, ws, None, &[]).await?;
         let (Some(branch), Some(node)) = (repo["default_branch"].as_str(), repo["node_id"].as_str()) else {
             console_log!("graft-controller: task {session} draft: repository {code}");
@@ -848,10 +936,20 @@ impl TaskBox {
         let body = format!(
             "Draft opened by graftyard-agent for task {session}. Session: {origin}/_graftyard/sessions/{session}"
         );
+        let mut input = json!({ "repositoryId": node, "baseRefName": branch, "headRefName": short,
+                                "title": title, "body": body, "draft": true });
+        if let Some(f) = &fork {
+            let url = format!("https://{host}/api/v3/repos/{}/{}", f.owner.as_str(), f.name.as_str());
+            let (code, v) = self.call(Method::Get, &url, ws_read, None, &[]).await?;
+            let Some(head) = v["node_id"].as_str() else {
+                console_log!("graft-controller: task {session} draft: workspace fork {code}");
+                return Ok(None);
+            };
+            input["headRepositoryId"] = json!(head);
+        }
         let q = json!({
             "query": "mutation($input: CreatePullRequestInput!) { createPullRequest(input: $input) { pullRequest { number } } }",
-            "variables": { "input": { "repositoryId": node, "baseRefName": branch, "headRefName": short,
-                                      "title": title, "body": body, "draft": true } },
+            "variables": { "input": input },
         });
         let url = format!("https://{host}/api/graphql");
         let (code, v) =

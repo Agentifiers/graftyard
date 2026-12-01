@@ -1376,10 +1376,15 @@ impl DurableObject for GitShard {
                 let disk = if on_disk { OnDisk::AsItStands } else { OnDisk::CaughtUp };
                 // The edge's digests of the body (G35), and an agent's slot wait (`slot_ms`, `slot-bound`), only from
                 // a caller that sent them and only hex digits; a forward to a pool shard keeps them in its URL.
-                let sums: Vec<(&str, String)> = ["headsum", "packsum", "slot_ms"]
+                let mut sums: Vec<(&str, String)> = ["headsum", "packsum", "slot_ms"]
                     .into_iter()
                     .filter_map(|k| q(&url, k).filter(|v| v.bytes().all(|b| b.is_ascii_hexdigit())).map(|v| (k, v)))
                     .collect();
+                // A workspace fork's merge-base ref (`fork-mode`), only as a plain ref name; anything else is dropped
+                // and the container takes HEAD, as before.
+                sums.extend(
+                    q(&url, "basehead").filter(|v| graftyard_git::agent::plain_ref(v)).map(|v| ("basehead", v)),
+                );
                 let r = match host.validate(net, tipsn, detailn, agent, derived, disk, body(), &sums, refns).await {
                     // The container sweeps the request it kept within the hour.
                     Ok(Validated::MissingBase { .. }) if back => return sent_back(),

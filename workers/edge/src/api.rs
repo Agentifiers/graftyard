@@ -388,6 +388,17 @@ pub(crate) async fn read_command(
     read_repo(c, repo, owner, name, viewer, None, Rows::Command(spec), Gate::Readers).await
 }
 
+/// `read` as the host, with no viewer and no read gate: the workspace endpoint reads the base for
+/// `graftyard-workspace`, whose installation is on the workspace org (`crate::forks::workspace`).
+pub(crate) async fn read_as_host(c: &Ctx<'_>, owner: &str, name: &str) -> Result<std::result::Result<Read, Reply>> {
+    let repo = match resolve(c, owner, name).await? {
+        Ok(Some(r)) => r,
+        Ok(None) => return Ok(Err(Reply::not_found())),
+        Err(e) => return Ok(Err(read_failed("the repository lookup failed; retry", &e))),
+    };
+    read_repo(c, repo, owner, name, None, None, Rows::Core, Gate::Invitees).await
+}
+
 /// `read` for the invitee's side of a repository invitation (`crate::collab::user_invitation`), with no read gate: an
 /// invitee is not yet a collaborator. The caller answers 404 unless the viewer holds an invitation or `readable`.
 pub(crate) async fn read_for_invitee(
@@ -942,6 +953,7 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
             (Method::Get, ["repos", owner, repo, "installation"]) => {
                 crate::ident::repo_installation(c, req, owner, repo).await
             }
+            (Method::Get, ["orgs", org, "installation"]) => crate::ident::org_installation(c, req, org).await,
             (Method::Delete, ["applications", client, "token"]) => crate::ident::revoke_app_token(c, req, client).await,
             (Method::Post, ["applications", client, "token", "scoped"]) => {
                 crate::mcp::token_scoped(c, req, client).await
@@ -1128,6 +1140,9 @@ async fn commit_issue_rid(
         && IssueCall::bot_mark(&call.op)
         && c.cfg.enabled.contains(&graftyard_git::issue_ops::call::REPO_FORMAT_APP_AUTHOR);
     call.reviews |= call.app_bot && IssueCall::single_comment(&call.op);
+    // 32.39 (`fork-mode`) for a Graftyard-run create, whose `decide` then takes `agents_workspace: Fork`.
+    call.fork_mode =
+        matches!(call.op, IssueOp::CreateRun(_)) && c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_FORK_MODE);
     // F155: a row this command's `decide` writes may name the App's bot account, which the tiers did not name when the
     // edge read its logins; its login goes into the render, or the reply names `ghost[bot]`.
     if let Some(app) = call.names_bot()
@@ -1482,7 +1497,7 @@ pub(crate) async fn task_claim(
     let Some(session) = field.as_str().and_then(|s| graftyard_identity::SessionId::parse(s, None)) else {
         return Ok(Err(Reply::error(422, "graftyard_task is not a task id", doc)));
     };
-    let repo = match &grant.repos {
+    let first = match &grant.repos {
         graftyard_identity::RepoScope::Selected(ids) if !ids.is_empty() => ids[0],
         _ => {
             return Ok(Err(Reply::error(
@@ -1492,10 +1507,19 @@ pub(crate) async fn task_claim(
             )));
         }
     };
-    let Ok(Some(record)) = crate::placement(c, owner).await else {
-        return Ok(Err(Reply::error(422, "no such repository", doc)));
+    // A token on a workspace fork names the fork, and its task lives on the base (`fork-mode`): checked there, with
+    // the base owner's `Authz`.
+    let (repo, fork, base_authz) = match workspace_base(c, first).await {
+        Some((base, a)) => (base, Some(first), Some(a)),
+        None => {
+            let Ok(Some(record)) = crate::placement(c, owner).await else {
+                return Ok(Err(Reply::error(422, "no such repository", doc)));
+            };
+            (crate::Repo::new(first, owner, record), None, None)
+        }
     };
-    let repo = crate::Repo::new(repo, owner, record);
+    let owner = repo.owner;
+    let owner_authz = base_authz.as_ref().unwrap_or(owner_authz);
     // The task's own rows (`command-rows`): `token_task` reads only its `agent_task` row.
     let spec = CommandSpec { session: Some(session.clone()), owner: owner.0.0, ..CommandSpec::default() };
     let (rows, install) = futures_util::future::join(command_tier_rows(c, &repo, &spec), crate::install_authz(c)).await;
@@ -1514,10 +1538,30 @@ pub(crate) async fn task_claim(
         crate::now(),
         grant.app,
         repo.id,
+        fork,
         &grant.repos,
         &session,
     );
     Ok(checked.map_err(|e| Reply::error(422, &e.to_string(), doc)))
+}
+
+/// `fork`'s base and the base owner's `Authz`, when `fork` is a workspace fork once 32.39 is enabled (`fork-mode`):
+/// a repository of `<login>-agents` whose `fork` row names a base of `<login>` with the same name. `None` otherwise.
+async fn workspace_base(c: &Ctx<'_>, fork: graftyard_types::RepoId) -> Option<(Repo, AuthzFold)> {
+    if !c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_FORK_MODE) {
+        return None;
+    }
+    let f = crate::repo_by_id(c, fork).await.ok()?;
+    if f.network().root() == fork {
+        return None;
+    }
+    let rows = core_rows(c, &f, "access").await.ok()?.ok()?;
+    let (base, _) = graftyard_git::tiers::fork(&rows)?.fork_of?;
+    let base = crate::repo_by_id(c, base).await.ok()?;
+    let (fork_named, base_named) = futures_util::future::join(repo_named(c, f), repo_named(c, base)).await;
+    let ((fl, fname, _, _), (bl, bname, base, a)) = (fork_named?, base_named?);
+    let ok = fl.eq_ignore_ascii_case(&format!("{bl}-agents")) && fname.eq_ignore_ascii_case(&bname);
+    ok.then_some((base, a))
 }
 
 /// A merge's conflict, as `mergePullRequest` reports it [unverified: GitHub's text for a conflicting merge].
@@ -1712,6 +1756,7 @@ async fn delete_ref(c: &Ctx<'_>, rd: &Read, who: &Principal, u: graftyard_git::r
         changed: Vec::new(),
         leases: false,
         test_format: false,
+        base_owner: None,
     };
     let admit = crate::admission(c, who, &[], true, 0).await;
     let mut body = serde_json::to_value(CommitReq { rid: c.rid.to_string(), cmd: push })?;

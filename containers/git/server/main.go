@@ -20,6 +20,9 @@
 //	     validated packs older than an hour (PACK_COMMIT_WINDOW) are deleted
 //	     [&headsum=S][&packsum=P]    the SHA-256 of the tips and detail, and of the pack, as sent: a body that
 //	                                 does not match came through changed, 502, which is not the pack's answer
+//	     [&basehead=R]               the ref whose tip is the merge base's other side instead of HEAD: a workspace
+//	                                 fork's push names its base's default branch (refs/heads/<b>, or a fork base's
+//	                                 refs/namespaces/<id>/refs/heads/<b>), read from the network's disk (fork-mode)
 //	     [&detailn=D]                after the tips, D bytes of "<new> <old> <ref>" lines: the reply's "detail" holds,
 //	                                 per update with a new tip, its new commits (raw, newest first), the paths it
 //	                                 changes against its merge base with HEAD and against the old tip, whether it is a
@@ -788,6 +791,7 @@ type heldHead struct {
 	Updates []update `json:"updates"`
 	Sum     string   `json:"sum"`
 	N       int64    `json:"n"`
+	Base    string   `json:"base,omitempty"`
 }
 
 var heldSeq atomic.Int64
@@ -1070,6 +1074,11 @@ func handleValidate(w http.ResponseWriter, r *http.Request) {
 	var updates []update
 	var file, sum string
 	var n int64
+	base := query.Get("basehead")
+	if base != "" && !headRe.MatchString(base) {
+		fail(w, 400, "bad basehead")
+		return
+	}
 	if heldID != "" {
 		hd := heldDir(heldID)
 		defer os.RemoveAll(hd)
@@ -1083,7 +1092,7 @@ func handleValidate(w http.ResponseWriter, r *http.Request) {
 			fail(w, 503, "no held request %s", heldID)
 			return
 		}
-		tips, updates, sum, n, file = h.Tips, h.Updates, h.Sum, h.N, filepath.Join(hd, "pack")
+		tips, updates, sum, n, file, base = h.Tips, h.Updates, h.Sum, h.N, filepath.Join(hd, "pack"), h.Base
 	} else {
 		if t := query.Get("tips"); t != "" {
 			tips = strings.Split(t, ",")
@@ -1163,7 +1172,7 @@ func handleValidate(w http.ResponseWriter, r *http.Request) {
 	// A disk=1 failure on an object the disk lacks keeps the request for the shard's retry; any other is the pack's.
 	refuse := func(what string, err error) {
 		if disk && (err == errBehind || missingBase(err)) {
-			hold(w, file, heldHead{tips, updates, sum, n}, err)
+			hold(w, file, heldHead{tips, updates, sum, n, base}, err)
 			return
 		}
 		fail(w, 422, "%s: %v", what, err)
@@ -1180,7 +1189,7 @@ func handleValidate(w http.ResponseWriter, r *http.Request) {
 	defer l.RUnlock()
 	if _, err := os.Stat(rp); err != nil {
 		if disk {
-			hold(w, file, heldHead{tips, updates, sum, n}, errBehind)
+			hold(w, file, heldHead{tips, updates, sum, n, base}, errBehind)
 		} else {
 			fail(w, 404, "no repository for network %s", net)
 		}
@@ -1216,7 +1225,7 @@ func handleValidate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		d, err := details(rp, validateEnv, snap, updates)
+		d, err := details(rp, validateEnv, snap, updates, base)
 		if err != nil {
 			refuse("detail", err)
 			return
@@ -1276,7 +1285,7 @@ func handleValidate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		d, err := details(rp, env, snap, updates)
+		d, err := details(rp, env, snap, updates, base)
 		if err != nil {
 			refuse("detail", err)
 			return
@@ -1600,14 +1609,19 @@ func parseUpdates(head string) ([]update, error) {
 	return us, nil
 }
 
-func details(rp string, env []string, snap refSnap, us []update) ([]refDetail, error) {
+// details reads each update's commits and paths. base, when set, is the ref whose tip the merge base is taken with
+// instead of the snapshot's HEAD: a workspace fork's frozen HEAD never matters, its base's default branch does
+// (fork-mode). A base ref the disk does not hold leaves no merge base, as a missing HEAD does.
+func details(rp string, env []string, snap refSnap, us []update, base string) ([]refDetail, error) {
 	emptyTree, err := git(rp, env, strings.NewReader(""), "hash-object", "-t", "tree", "--stdin")
 	if err != nil {
 		return nil, err
 	}
 	empty := strings.TrimSpace(string(emptyTree))
 	var head []byte
-	if h := snap.refs["HEAD"]; h != "" {
+	if base != "" {
+		head, _ = git(rp, env, nil, "rev-parse", "--verify", "-q", base+"^{commit}")
+	} else if h := snap.refs["HEAD"]; h != "" {
 		head, _ = git(rp, env, nil, "rev-parse", "--verify", "-q", h+"^{commit}")
 	}
 	var out []refDetail

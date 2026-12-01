@@ -89,7 +89,7 @@ MUTANTS = [
      '.filter(|v| crate::tiers::agent_policy(v.core).leases == crate::agent::LeaseEnforce::AgentsExclusive);',
      '.filter(|_| true);', GIT),
     ('a lease refusal refuses the whole 32.14 push, not the ref', R,
-     '                Some(AgentRule::Leased) => self.format() == REPO_FORMAT_LEASES,',
+     '                Some(AgentRule::Leased) => self.lease_mark(),',
      '                Some(AgentRule::Leased) => false,', GIT),
     ('a cancel does not release its task\'s leases in the same command', T,
      '    (!ids.is_empty()).then_some(crate::repo::RepoEvent::LeaseRelease { ids, by })', '    let _ = (ids, by);\n    None',

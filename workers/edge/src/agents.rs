@@ -60,6 +60,10 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, rest: &str) -> Result<Respons
     };
     let r = match route {
         Route::Policy { owner, repo } => crate::api::agent_policy(c, req, owner, repo, who, method, &body).await?,
+        Route::Workspace { owner, repo } if method == Method::Post => {
+            crate::forks::workspace(c, who.as_ref(), owner, repo).await?
+        }
+        Route::Workspace { .. } => Reply::error(405, "Method Not Allowed", "graftyard/agents"),
         Route::Tasks(t) => {
             let query = req.url()?.query().unwrap_or("").to_owned();
             crate::api::tasks(c, t, who, method, &body, &query).await?
@@ -465,6 +469,23 @@ pub(crate) struct AgentPush {
     /// The rows came from the read gate's isolate entry, read up to `READ_CACHE` before this push
     /// (`agent-rows-cache`), not by this request.
     cached: bool,
+    /// A workspace fork's base, for a push under a token with a `task` claim once 32.39 is enabled (`fork-mode`):
+    /// `core` then holds the base's access and agent rows, and the push names the base's owner (`Push::base_owner`).
+    base: Option<crate::Repo>,
+}
+
+impl AgentPush {
+    /// The ref whose tip a fork push's `validate` takes merge bases with: the base's default branch on the network's
+    /// disk, namespaced when the base is itself a fork (`fork-mode`). `None` for any other push, which uses HEAD.
+    pub(crate) fn basehead(&self) -> Option<String> {
+        let base = self.base.as_ref()?;
+        let branch = graftyard_git::tiers::default_branch(&*self.core);
+        let branch = String::from_utf8_lossy(branch.as_bytes()).into_owned();
+        Some(match graftyard_git::refns(base.id, base.network()) {
+            Some(f) => format!("refs/namespaces/{}/{branch}", f.0.0),
+            None => branch,
+        })
+    }
 }
 
 pub(crate) async fn push_context(
@@ -487,7 +508,32 @@ pub(crate) async fn push_context(
         Some(held) => held,
         None => (agent_rows(c, repo).await, false),
     };
-    Some(AgentPush { install, core, cached })
+    // A task-claimed push to a fork judges its task on the base (`fork-mode`). The fork's `fork` row rides with the
+    // gate's access rows; rows read here alone hold none, so a repository outside its network's root reads it. A base
+    // that does not resolve leaves the push on the fork's own rows, where its claim binds nothing.
+    let fork_mode = c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_FORK_MODE)
+        && graftyard_git::task::claim(&push.actor).is_some()
+        && repo.network().root() != repo.id;
+    let fork_of = match graftyard_git::tiers::fork(&*core) {
+        _ if !fork_mode => None,
+        Some(f) => f.fork_of,
+        None => match crate::api::core_rows(c, repo, "access").await {
+            Ok(Ok(rows)) => graftyard_git::tiers::fork(&rows).and_then(|f| f.fork_of),
+            _ => None,
+        },
+    };
+    if let Some((base, _)) = fork_of
+        && let Ok(base) = crate::repo_by_id(c, base).await
+    {
+        // The base's access rows too: its `settings` names the default branch the merge base is taken with.
+        c.timing.put("ctx_read", 1.0);
+        let core = match crate::api::push_rows(c, &base).await {
+            Ok(Ok((rows, _))) => rows,
+            _ => graftyard_fold::MemStore::default(),
+        };
+        return Some(AgentPush { install, core: std::rc::Rc::new(core), cached: false, base: Some(base) });
+    }
+    Some(AgentPush { install, core, cached, base: None })
 }
 
 /// The push's own agent-rows read (`ctx_read` in `server-timing`), empty when it fails, as before.
@@ -540,7 +586,13 @@ pub(crate) async fn fresh_if_unlinked(
 ) {
     if unlinked_by_cache(a, push, detail, &format!("https://{}/{path}", c.cfg.host)) {
         c.timing.put("ctx_stale", 1.0);
-        a.core = agent_rows(c, repo).await;
+        a.core = match &a.base {
+            None => agent_rows(c, repo).await,
+            Some(b) => std::rc::Rc::new(match crate::api::push_rows(c, b).await {
+                Ok(Ok((rows, _))) => rows,
+                _ => graftyard_fold::MemStore::default(),
+            }),
+        };
         a.cached = false;
     }
 }
@@ -584,6 +636,7 @@ fn fill(
     push.changed = v.changed.into_iter().filter(|x| under(&x.refname)).collect();
     push.protected = v.protected.into_iter().filter(|x| under(&x.refname)).collect();
     push.leases = leases;
+    push.base_owner = a.base.as_ref().map(|b| b.owner);
 }
 
 /// `POST /git/refs` and `PATCH /git/refs/{ref}` as a one-update `Push` (`design/DESIGN.md`, Shape, `ChangedPaths`:
@@ -613,10 +666,12 @@ pub(crate) async fn write_ref(
         changed: Vec::new(),
         leases: false,
         test_format: false,
+        base_owner: None,
     };
     let mut agent = push_context(c, &rd.repo, &push).await;
     let lines = graftyard_git::agent::detail_lines(&push.updates, true);
-    let detail = match crate::validate(c, &rd.repo, &[], &[], &lines, false).await {
+    let base = agent.as_ref().and_then(AgentPush::basehead);
+    let detail = match crate::validate(c, &rd.repo, &[], &[], &lines, false, base.as_deref()).await {
         Ok((_, d)) => d,
         Err(_) => return Ok(Reply::error(422, "Object does not exist", doc)),
     };
@@ -954,6 +1009,7 @@ mod tests {
             changed: Vec::new(),
             leases: false,
             test_format: false,
+            base_owner: None,
         }
     }
 
@@ -989,7 +1045,12 @@ mod tests {
     /// for an agent's update and dropped for a user's push outside every agent prefix; `leases` follows 32.14.
     #[test]
     fn fill_links_the_claim_and_keeps_paths_only_for_agent_updates() {
-        let a = AgentPush { install: Some(install("refs/heads/claude/**")), core: Default::default(), cached: false };
+        let a = AgentPush {
+            install: Some(install("refs/heads/claude/**")),
+            core: Default::default(),
+            cached: false,
+            base: None,
+        };
         let mut p = empty_push(app_token(Some("1114112.t1")), "refs/heads/claude/a");
         let d = [detail(
             "refs/heads/claude/a",
@@ -1051,7 +1112,8 @@ mod tests {
             &format!("Graftyard-Session: {ORIGIN}/_graftyard/sessions/1114112.t2"),
             &["src/x.rs"],
         )];
-        let with = |core, cached| AgentPush { install: Some(install("refs/heads/claude/**")), core, cached };
+        let with =
+            |core, cached| AgentPush { install: Some(install("refs/heads/claude/**")), core, cached, base: None };
         let empty = std::rc::Rc::new(graftyard_fold::MemStore::default());
         assert!(unlinked_by_cache(&with(empty.clone(), true), &push, &d, ORIGIN), "a cached fill without the task");
         assert!(!unlinked_by_cache(&with(empty.clone(), false), &push, &d, ORIGIN), "this request's own read");
