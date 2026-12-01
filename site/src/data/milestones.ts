@@ -5,7 +5,7 @@
 // tests/m5/results/m5-wp1.md to m5-wp6.md, tests/am1/results/b033-closing.md, b034-mt19.md, b029-m3fmf.md,
 // tests/am2/results/am2-wp1.md, am2-wp3.md, am2-wp4.md, tests/am3/results/lm3-gate.md, lm3-kill.md, lm3-kill-real.md,
 // lm3-inrepo.md, lf7.md, lf8.md, and tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md. The plan wins wherever this file is shorter or older.
-export const asOf = '30 November 2026';
+export const asOf = '1 December 2026';
 const row = (id: string) => ` <span class="rid">${id}</span>`;
 
 export type State = 'done' | 'now' | 'next';
@@ -152,13 +152,13 @@ export const milestones: Milestone[] = [
       ] },
       { title: 'Still to pass', items: [
         'An assigned issue to a draft pull request, end to end in the repository. Every step up to the draft passed hosted',
-        'Fork mode, which waits on base forks in their network, now being built' + row('BF-79'),
+        'Fork mode, built in code. Its hosted run waits on base forks in their network' + row('BF-79'),
         'The provenance row moves to Milestone 7\'s gate, where the vault restore it needs is built' + row('L0-10'),
       ] },
     ],
   },
   {
-    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Region-loss drill ends 1 December',
+    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Gate met 1 December',
     lead: 'Replacing a lost region\'s members with every account API token revoked, opt-in native SSH on port 22 through Cloudflare Spectrum, and the lifeboat: a read-only copy on the customer\'s own hosts that serves clones and reads when Cloudflare is down.',
     groups: [
       { title: 'Started early', items: [
@@ -166,13 +166,16 @@ export const milestones: Milestone[] = [
         'SSH host keys rotated with clients learning the new set, and 20 of 20 SSH pushes from a suspended user refused' + row('BF-51, BF-52'),
         'The lifeboat: the main edge refuses its token, and it pulls the log and packs from followers with the R2 feed stopped' + row('BF-53'),
       ] },
-      { title: 'The drill, on a hosted test install (30 November)', items: [
-        'With a site failed and the main edge blocked, enrolled <code>gh pr list</code> worked against the lifeboat 5 of 5 times, and every acknowledged push was on it' + row('BM-6'),
-        'Still to come: groups return home and the drill tears down on 1 December, then the rest of the gate is judged' + row('BM-6'),
+      { title: 'The gate, a 24-hour region-loss drill on a hosted test install', items: [
+        'A site\'s members and containers failed for a day with every account API token revoked. <code>graft-ops</code> replaced them on the spare by itself: 3,169 of 3,169 groups moved, none left out, and no restore while the site was down' + row('BF-50'),
+        'No script version created, and the spare read every enabled format' + row('BM-6'),
+        'Every acknowledged write present: 36 of 36 register chains read back, and all 15 acknowledged pushes in a fresh clone, <code>fsck</code> clean' + row('BM-6'),
+        'Groups return home: 3,169 of 3,169 back on their own sites after the fault lifted' + row('BM-6'),
+        'With the main edge blocked, enrolled <code>gh pr list</code> worked against the lifeboat 5 of 5 times' + row('BM-6'),
       ] },
-      { title: 'Gate', items: [
-      'One site fails for a day and its members are replaced with no new script version, every acknowledged write present, and <code>gh pr list</code> working against the lifeboat' + row('BM-6'),
-    ] },
+      { title: 'Still to pass', items: [
+        'SSH sessions through a day of front kills, at 99.9%. It is being rerun' + row('B0-24a'),
+      ] },
     ],
   },
   {
