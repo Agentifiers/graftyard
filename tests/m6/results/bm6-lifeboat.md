@@ -97,7 +97,16 @@ graft-m6a's account cost from 05:05Z to 10:10Z on 11-30 was $3.11 (`spend.log`),
 install, BM-6's span included; the lifeboat's share (its edge probes and export reads) is not separable on the account
 reads.
 
-## Still owed
+## Day 3, teardown (2026-12-01)
 
-Day 3, after `home` on 12-01: `teardown` deletes the feed token and removes this line's `/etc/hosts` lines, then M6-WP1
-runs `lifeboat remove` (`LifeboatRemove`) and reads that the `Release` group's `lifeboats` is empty.
+BM-6's `home` passed at 08:58Z (M6-WP1). Then, with no graft-m6a version deployed (the version lists byte-identical to
+`before`, M6-WP1's read):
+
+- **Feed token deleted** at 09:02:39Z (`teardown.log`): `graft-m6a-bm6-lifeboat-read`, active before the step, answered
+  `token_deleted: true`, and a read of it afterwards answered 1003 (not found). No bm6lb `/etc/hosts` line is left and
+  no service of this line runs.
+- **`LifeboatRemove`** at 09:03:04Z, run by M6-WP1 with the customer key: 201, `Release` index 164, signer the customer
+  (`b6b987`). M6-WP1's replay of the `Release` view against the install's anchor reads `lifeboats` =
+  `{"lifeboat.bm6.test": "9a07d2"}` through index 163 and `{}` at head 164.
+
+Nothing is left of the line on graft-m6a.
