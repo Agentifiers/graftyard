@@ -1,0 +1,3 @@
+0 authz:7663093#3#f0 {"role":"leader","term":6,"commit":37}
+1 authz:7663093#1#f1 {"role":"follower","term":6,"commit":37}
+2 authz:7663093#1#f2 {"role":"follower","term":6,"commit":37}

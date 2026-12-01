@@ -1,0 +1,50 @@
+2026-12-01T10:27:22Z
+bbe4a240
+live FORMATS_ENABLED: 32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,32.26,17.5
+image graft-m6a-gitshard@sha256:280e4e4dceb6a085ba81b353db8b883c45c6784aada6d0b5375245956ba43349
+Deployed graft-m6a-site-c triggers (1.54 sec)
+Current Version ID: dc899202-8043-4fa9-9140-5890eea9a2b1
+Deployed graft-m6a-spare-wnam triggers (1.26 sec)
+Current Version ID: 506bc81d-cd20-4793-9a0c-79db8611109f
+Deployed graft-m6a-site-a triggers (1.16 sec)
+Current Version ID: 8843c1c8-b9e7-435a-a3e1-978a9f9cde8f
+Deployed graft-m6a-site-b triggers (2.17 sec)
+Current Version ID: 28498493-c57e-43e1-8b04-c90921225268
+Deployed graft-m6a-site-c triggers (2.27 sec)
+Current Version ID: 800bd260-fde2-4ecb-b8c9-3afed1267ddf
+Deployed graft-m6a-spare-wnam triggers (1.43 sec)
+Current Version ID: 7f11ed3f-2c0a-4c01-8a49-03597a6553ed
+site exit 0
+2026-12-01T10:45:22Z
+Deployed graft-m6a-edge triggers (0.68 sec)
+Current Version ID: 1fa00a71-c9e9-441d-917f-7fda575a1a63
+edge exit 0
+2026-12-01T10:48:16Z
+
+thread 'main' (325036) panicked at src/bin/relview.rs:22:57:
+usage: relview <install> <customer key> <from>
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+workflows exit 1
+2026-12-01T10:48:17Z
+now FORMATS_ENABLED: 32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,32.26,17.5
+{"script":"graft-m6a-site-a","created_on":"2026-12-01T10:44:53.79066Z","versions":["8843c1c8 100"]}
+{"script":"graft-m6a-site-a","crons":["*/15 * * * *"]}
+{"script":"graft-m6a-site-b","created_on":"2026-12-01T10:45:02.524813Z","versions":["28498493 100"]}
+{"script":"graft-m6a-site-b","crons":["*/15 * * * *"]}
+{"script":"graft-m6a-site-c","created_on":"2026-12-01T10:45:13.828594Z","versions":["800bd260 100"]}
+{"script":"graft-m6a-site-c","crons":["*/15 * * * *"]}
+{"script":"graft-m6a-spare-wnam","created_on":"2026-12-01T10:45:23.613464Z","versions":["7f11ed3f 100"]}
+{"script":"graft-m6a-spare-wnam","crons":["*/15 * * * *"]}
+{"script":"graft-m6a-edge","created_on":"2026-12-01T10:48:19.335194Z","versions":["1fa00a71 100"]}
+{"script":"graft-m6a-edge","crons":[]}
+{"script":"graft-m6a-workflows","created_on":"2026-11-27T02:27:17.30823Z","versions":["7449f436 100"]}
+{"script":"graft-m6a-workflows","crons":[]}
+2026-12-01T10:48:20Z
+workflows (rerun: day.sh's F clobbered bf50.sh's F, so view panicked)
+2026-12-01T10:48:46Z
+{"count":165,"current":null,"drained":[]}
+Deployed graft-m6a-workflows triggers (1.44 sec)
+Current Version ID: 55a5395c-fee9-4b88-a969-dab7303394fb
+workflows exit 0
+{"created_on":"2026-12-01T10:48:55.259198Z","versions":["55a5395c 100"]}
+2026-12-01T10:48:52Z

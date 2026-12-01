@@ -1868,8 +1868,8 @@ It also carries BM-6's "enrolled `gh pr list` works against the lifeboat with th
 - Enrolled `gh pr list` against the lifeboat with the edge blocked: 5 of 5 rounds.
 
 **Open long tail, not gate lines.**
-- F165 (`decisions/OPEN-QUESTIONS.md`): 13 of 28 real pushes failed before any ack while A was faulted, with no acknowledged push lost. `miss-no-evidence` (main 53f11b61) is not yet on graft-m6a's sites.
-- R67/F168: 266's warm lapse did not stop either move's 75 warmed shards. Manual kills through each shard's `/teardown` stopped them. F168's fix (main 035c2ce3) has not shipped to m6a.
+- F165 (`decisions/OPEN-QUESTIONS.md`): 13 of 28 real pushes failed before any ack while A was faulted, with no acknowledged push lost. `miss-no-evidence` (main 53f11b61) is not yet on graft-m6a's sites. On 12-01's F165+F168 cell, with it deployed, 26 of 27 acked and 0 reads shed. Push 6 failed on F173's restart window being too short for a two-follower pass; the fix is `f165-restart-budget` ($0), and its hosted proof rides the next m6a fault window.
+- R67/F168: 266's warm lapse did not stop either move's 75 warmed shards. Manual kills through each shard's `/teardown` stopped them. F168's fix (main 035c2ce3) has not shipped to m6a. **Passed 12-01** (F165+F168 cell, main bbe4a240): every warm lapsed by itself within 12 min of its move, and 0 were running at t0+15.
 
 ## AM4: insights, the predictor, and Code Mode (after M6)
 
