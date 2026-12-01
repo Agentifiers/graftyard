@@ -3,7 +3,7 @@
 // replayed run skips the steps it finished.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ASKS_MAX, candidates, coordinate, expire, group, handle } from "../move.mjs";
+import { ASKS_MAX, NEVER_FORMED_ASKS, candidates, coordinate, expire, group, handle } from "../move.mjs";
 
 const SITES = [
   { id: 0, region: "enam", spare: false },
@@ -375,3 +375,82 @@ for (const [kind, spec] of [
     assert.ok(!("unmoved" in out), `the ${kind} ended unmoved: ${JSON.stringify(out)}`);
   });
 }
+
+// repo:0 on graft-m6a (BM-6's restore, 2026-12-01): three placement tries of different generations, none ever formed.
+// Every ask answered `notLeader` with no config, no leader, term 1 and `meta.configIndex` 0, and every campaign
+// `bootstrapping`, for 720 asks: an hour holding the coordinator's poll cursor. It now ends `never formed` once each
+// member the rows name has answered so, after NEVER_FORMED_ASKS, and pages once naming the generations.
+const EMPTY = { error: { notLeader: { config: null, leader: null, term: 1 } }, meta: { configIndex: 0, leader: null, term: 1 } };
+
+function neverFormedEnv(answer2) {
+  const asked = [];
+  const env = { sites: SITES, EXPIRE: workflow([]) };
+  const member = (s, answer) =>
+    ns(async (name, url) => {
+      asked.push(`${name}${url.slice(url.lastIndexOf("/"))}`);
+      if (url.endsWith("/campaign")) return ok({ verdict: "bootstrapping" });
+      return answer(name);
+    });
+  env.MEMBER_0 = member(0, () => ok(EMPTY));
+  env.MEMBER_2 = member(2, answer2);
+  return { env, asked };
+}
+
+const repo0 = (instanceId) => ({
+  instanceId,
+  payload: { from: 3, to: 0, dead: false, home: 0, chain: "repo:0", row: { site: 0, do_name: "repo:0#1795514676#f0" },
+    rows: [{ site: 0, do_name: "repo:0#1795514676#f0" }, { site: 2, do_name: "repo:0#1795514675#f0" }] },
+});
+
+test("a group no member of which ever formed ends never formed after NEVER_FORMED_ASKS and pages its generations", async () => {
+  const { env, asked } = neverFormedEnv(() => ok(EMPTY));
+  const pages = [];
+  const error = console.error;
+  console.error = (line) => pages.push(line);
+  try {
+    const step = new Step();
+    const out = await group(env, repo0("g8"), step);
+    assert.equal(out.asks, NEVER_FORMED_ASKS);
+    assert.equal(out.unmoved, "never formed: no member holds a committed config (generations 1795514675, 1795514676)");
+    assert.ok(asked.includes("repo:0#1795514675#f0/move") && asked.includes("repo:0#1795514676#f0/move"), `${asked}`);
+    await group(env, repo0("g8"), step);
+    assert.deepEqual(pages, [`PAGE graft-workflows: repo:0 unmoved: ${out.unmoved}`]);
+  } finally {
+    console.error = error;
+  }
+});
+
+test("a group that forms during the move keeps asking and moves", async () => {
+  const cfg = { normal: P([V(3, 2), V(1), V(2)], 0) };
+  // Site 2's member answers empty to its first 2 asks, so every member has answered empty; then, its bootstrap stored
+  // by a quorum, it campaigns for term 2 with no config applied yet, for its next 20 asks, past NEVER_FORMED_ASKS in
+  // all; then it names a config and itself as leader, and steps to Done. Site 0's stays empty throughout, so only the
+  // term-2 answers keep the group going.
+  let m = 0;
+  const { env } = neverFormedEnv(() => {
+    m++;
+    if (m <= 2) return ok(EMPTY);
+    if (m <= 22) return ok({ error: { notLeader: { config: null, leader: null, term: 2 } }, meta: { configIndex: 0, leader: null, term: 2 } });
+    if (m === 23) return ok({ error: { notLeader: { term: 2, leader: 2, config: { index: 1, config: cfg } } }, meta: { configIndex: 1, term: 2 } });
+    return ok({ step: "Done", ok: { step: "Done" }, config: [1, cfg] });
+  });
+  const out = await group(env, repo0("g9"), new Step());
+  assert.ok(!("unmoved" in out), JSON.stringify(out));
+  assert.ok(out.asks > NEVER_FORMED_ASKS, JSON.stringify(out));
+  assert.equal(m, 24);
+});
+
+test("a member that never answers is no evidence: the group is not called never formed", async () => {
+  const pages = [];
+  const error = console.error;
+  console.error = (line) => pages.push(line);
+  try {
+    for (const silent of [async () => { throw new Error("call timed out"); }, async () => new Response("member reset", { status: 503 })]) {
+      const { env } = neverFormedEnv(silent);
+      const out = await group(env, repo0(`g10-${pages.length}`), new Step());
+      assert.match(out.unmoved, /^no leader after 720 asks/, JSON.stringify(out));
+    }
+  } finally {
+    console.error = error;
+  }
+});

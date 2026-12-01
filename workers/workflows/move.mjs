@@ -24,7 +24,8 @@
 // Done at once. A `notLeader` answer names the leader to ask next; a member that does not answer is passed over for
 // the next voter its last config names. A group that no leader answered in ASKS_MAX asks (no live joined voter quorum
 // without `from`) ends unmoved: it writes one `PAGE graft-workflows` line naming the chain and why, and returns
-// `{chain, unmoved}`. One a leader did answer, and every other failure, still errors.
+// `{chain, unmoved}`. One a leader did answer, and every other failure, still errors. A group that never formed ends
+// unmoved sooner, after NEVER_FORMED_ASKS, the same way (`neverFormed`, `decisions/DECISIONS.md`, "`never-formed`").
 //
 // The expiry instance is `deleteAll()` after 35 days (`workers/site/src/replace.rs`): it sleeps `DELETE_AFTER` from the
 // move, then asks the removed member `/expire`, naming the member that replaced it, once a day until it wipes.
@@ -36,6 +37,10 @@ export const BATCH = 100;
 export const ASK_EVERY = "5 seconds";
 // How many asks a group instance makes before it errors: a group stuck an hour pages through `graft-ops` [guess].
 export const ASKS_MAX = 720;
+// How many asks a group instance makes before it ends a group no member of which ever formed (`neverFormed`): two
+// minutes at ASK_EVERY, past `claim-wait`'s 10 s and a bootstrap round, so a chain still forming shows a config first
+// [guess].
+export const NEVER_FORMED_ASKS = 24;
 // How long the coordinator waits between looks at its group instances [guess].
 export const POLL_EVERY = "30 seconds";
 // The group instances one coordinator step looks at, at most: a step's subrequests stay bounded at any group count.
@@ -203,6 +208,29 @@ export function judge(answer, members, lost = null) {
   return { stepped: answer.step };
 }
 
+// What one `/move` answer says about whether the group ever formed: `formed` when it carries a committed config, a step,
+// a config index past 0 or a term past 1 (a group's bootstrap member campaigns for term 2 once a quorum stores the
+// bootstrap entry); `empty` when it is a joined member's `notLeader` naming no config, no leader, term 1 or less, and
+// `meta.configIndex` 0; else nothing, as no answer, a call error, a 4xx or 5xx are: silence is no evidence.
+export function formedOf(r) {
+  const nl = r.error?.notLeader;
+  const term = Math.max(nl?.term ?? 0, r.meta?.term ?? 0);
+  if (r.step || r.config || nl?.config || (r.meta?.configIndex ?? 0) > 0 || term > 1) return "formed";
+  if (nl && nl.config == null && nl.leader == null && r.meta?.configIndex === 0) return "empty";
+  return null;
+}
+
+// Whether a group never formed: after NEVER_FORMED_ASKS asks, every member its rows name on a site the move may ask
+// answered `empty` and none answered `formed`. Each formed group's bootstrap committed on a quorum of its voters and every
+// acknowledged write committed on one too, and each such quorum holds a voter on a site the move asks, which has
+// applied index 1 and so answers with a config; so a group whose asked members all answer `empty` acknowledged nothing
+// (`decisions/DECISIONS.md`, "`never-formed`"). Returns the generations its members named, or null.
+export function neverFormed(asks, members, seen) {
+  if (asks < NEVER_FORMED_ASKS || members.length === 0 || seen.formed) return null;
+  if (!members.every((m) => seen.empty.has(m.do_name))) return null;
+  return [...new Set(members.map((m) => String(m.do_name).split("#")[1]))].sort();
+}
+
 // A group instance's run (`MoveGroup`).
 export async function group(env, event, step) {
   const p = event.payload;
@@ -217,6 +245,9 @@ export async function group(env, event, step) {
   let campaigned = null;
   // Whether any answer came from a leader (a step planned, held or taken).
   let led = false;
+  // What the members' answers said about whether the group ever formed (`formedOf`): any `formed`, and each member
+  // that answered `empty`.
+  const seen = { formed: false, empty: new Set() };
   for (let k = 0; k < ASKS_MAX; k++) {
     const r = await step.do(`ask ${k}`, STEP_RETRY, async () => {
       try {
@@ -231,6 +262,15 @@ export async function group(env, event, step) {
         return { error: `call: ${e.message}` };
       }
     });
+    const f = formedOf(r);
+    if (f === "formed") seen.formed = true;
+    if (f === "empty") seen.empty.add(member.do_name);
+    const gens = neverFormed(k + 1, members.filter((m) => !(p.dead && m.site === p.from)), seen);
+    if (gens) {
+      const unmoved = `never formed: no member holds a committed config (generations ${gens.join(", ")})`;
+      await page(step, p.chain, unmoved);
+      return { chain: p.chain, asks: k + 1, unmoved };
+    }
     const named = configMembers(r.config ?? r.error?.notLeader?.config);
     if (named) {
       members = named;
@@ -301,11 +341,16 @@ export async function group(env, event, step) {
   // so the group stays where it is until a restore brings `from` back. Paged once, from a step, so a replay does not
   // page again.
   const unmoved = `no leader after ${ASKS_MAX} asks: no live joined voter quorum without site ${p.from}`;
+  await page(step, p.chain, unmoved);
+  return { chain: p.chain, asks: ASKS_MAX, unmoved };
+}
+
+// An unmoved group's one page, from a step, so a replay does not page again.
+async function page(step, chain, unmoved) {
   await step.do("unmoved", STEP_RETRY, async () => {
-    console.error(`PAGE graft-workflows: ${p.chain} unmoved: ${unmoved}`);
+    console.error(`PAGE graft-workflows: ${chain} unmoved: ${unmoved}`);
     return true;
   });
-  return { chain: p.chain, asks: ASKS_MAX, unmoved };
 }
 
 // An expiry instance's run (`MoveExpire`): `{member, by, since}` from its group instance.
