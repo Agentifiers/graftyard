@@ -50,14 +50,19 @@ export default class extends site {
     const env = this.env;
     const url = new URL(req.url);
     if (url.pathname === "/drive") return Response.json(await drive(env, url.searchParams.get("chain") ?? "repo:900001"));
-    // Resets every member of a chain (`/abort`, BF-56's kill): each restores as a follower from storage, and with no
-    // caller its group never elects again, so no leader of it reports.
+    // Resets every member of a chain (`/abort`, BF-56's kill), each restoring from storage; `?retire=<site>` retires
+    // that site's member instead (storage and alarm deleted). A reset leader resumes its stored term at restore (F173,
+    // `Host::restore`), so a group with no leader needs its leader retired, not reset: the others restore as
+    // followers, and with no caller the group never elects again, so no leader of it reports.
     if (url.pathname === "/abort") {
       const chain = url.searchParams.get("chain");
+      const retire = url.searchParams.get("retire");
       const out = [];
       for (const s of [0, 1, 2]) {
         try {
-          const r = await env[`MEMBER_${s}`].getByName(`${chain}#1#f${s}`).fetch("https://member/abort", { method: "POST" });
+          const r = String(s) === retire
+            ? await env[`MEMBER_${s}`].getByName(`${chain}#1#f${s}`).fetch("https://member/retire", { method: "POST", body: "{}" })
+            : await env[`MEMBER_${s}`].getByName(`${chain}#1#f${s}`).fetch("https://member/abort", { method: "POST" });
           out.push(r.status);
         } catch (e) {
           out.push(String(e));

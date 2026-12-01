@@ -52,10 +52,12 @@ u() { curl -s -m 60 "http://127.0.0.1:$P$1"; }
 ok=1
 d=$(u "/drive?chain=repo:900001"); echo "drive: $d"
 grep -q '"role":"leader"' <<<"$d" && grep -q '"put":200' <<<"$d" || { echo "FAIL: no leader or the put failed"; ok=0; }
-# A second group whose leader never reports: it commits, then every member resets at once, before the leader's alarm
-# (DRAIN_CHECK_MS, 2 s) could report, and nothing calls it again, so it never elects. `repo:900099` is in
-# `MemberRegistry` shard 0, the sweep's first slot (site 0's), so the first round probes it (`export::sweep_slots`).
-d2=$(u "/drive?chain=repo:900099"); a2=$(u "/abort?chain=repo:900099"); echo "drive idle: $d2 abort: $a2"
+# A second group whose leader never reports: it commits, then its leader (site 0, which `/drive` campaigns) is retired
+# and the two followers reset, at once, before the leader's alarm (DRAIN_CHECK_MS, 2 s) could report, and nothing
+# calls it again, so it never elects. Resetting the leader too no longer holds: since F173 a reset leader resumes its
+# stored term at restore, and its own alarm restores it. `repo:900099` is in `MemberRegistry` shard 0, the sweep's
+# first slot (site 0's), so the first round probes it (`export::sweep_slots`).
+d2=$(u "/drive?chain=repo:900099"); a2=$(u "/abort?chain=repo:900099&retire=0"); echo "drive idle: $d2 abort: $a2"
 grep -q '"put":200' <<<"$d2" || { echo "FAIL: the idle group's put failed"; ok=0; }
 # The leader reports from its alarm, beside its tick: give it a few ticks.
 sleep 5
