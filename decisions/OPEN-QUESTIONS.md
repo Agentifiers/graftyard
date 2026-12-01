@@ -448,10 +448,10 @@ One occurrence is not a claim and has no row: `design/SHARED.md`, "Read this fir
 
 | Group | Rows |
 | --- | --- |
-| Foundation and protocol | 160 |
+| Foundation and protocol | 161 |
 | Cloudflare platform facts | 26 |
 | Git and storage | 42 |
 | Release and operations | 67 |
 | Agents | 50 |
 | Costs | 13 |
-| Total | 358 |
+| Total | 359 |
