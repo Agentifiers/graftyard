@@ -2,7 +2,7 @@
 
 This file records M6-WP2's hosted rows on `graft-m3f` (`tests/am1/results/install-m3f.md`, the 2026-11-20 04:20Z site day), on branch `ssh-spectrum-worker` (main `f413f2ac` plus native SSH). The design is `design/DESIGN.md`, Shape, "SSH front", and `decisions/DECISIONS.md`, "SSH goes through a Spectrum Worker application to the SSH front (2026-11-19)". Raw logs are in `tests/m6/raw/b024d/`; the drivers are `tests/m6/hosted/ssh-e2e.sh` and `tests/m6/hosted/bf52-ssh-suspend.sh`.
 
-Status: **B0-24d passes** (all four parts). **BF-51 passes** its client half; the per-replica fingerprint check was not run separately. **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below).
+Status: **B0-24d passes** (all four parts). **BF-51 passes** its client half; the per-replica fingerprint check was not run separately. **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below). **B0-24a d4 is NOT MET, stopped early** by the lead after 2.08 h: kills apart 99.84%, no lost push (819/819); its four banner timeouts are F177 ("B0-24a d4", below). By the lead's two-fails rule no further B0-24a row runs until the operator rules on the gate.
 
 ## B0-24d, part 1: the Durable Object and container hops (2026-11-20 01:41Z)
 
@@ -630,3 +630,78 @@ From 01:16 to 01:33Z, and again at 05:04:27Z, graft-m3f-edge logged connects on 
 - **Key.** Dropped, answered 204.
 - **Check.** At 05:06:02Z no graft-m3f container was running: every sshfront and gitshard instance was `failed` or `stopped`.
 - **Kept.** The site versions stay on the fix: a `1f11c6ca`, b `f03401fa`, c `f204ad9d`. The repositories stay.
+
+## B0-24a d4, the 24 h row from main `0b7e0a02` (2026-12-01, `graft-m3f`)
+
+**Verdict: NOT MET, stopped early.** The lead stopped the row at 08:41:18Z, after 2.08 h. At the background rate it showed, it could not reach 99.9%, and it was the second B0-24a row in a row to fail with banner timeouts in its background class. The readings are the row as stopped. They are not a 24 h result.
+
+### Site day, the loop gate, and the roll-forward
+
+- **Site day d4** from main `0b7e0a02` (d3's results, AM2's follower-resend fix `f468163a`, and the driver stop fix `6d5a1374`), `--test-faults --ssh` (`day-d4.log`). Site, edge and tools-edge exits were all 0.
+  - Sites: a `9b7c3dbe`, b `95a7c2b2`, c `c740474c`, rolled 05:52:43–05:53:03Z. Edge `2afd1dc7`, tools edge `92f5119e`.
+  - The images are d3's: gitshard `c8cd9817…`, sshfront tail `4a032077dcb3`. `SSH_KILL=1` on every site; crons `[]` on all five scripts; `meta/ssh` slot A; every `ssh_status` 200.
+  - Outside connects had left three fronts up. All three were destroyed at 05:57:26–28Z, before the gate.
+- **The first gate, 05:54–06:10Z, failed on one reading.** Site a's Member alarms were 98, 184 and 72 at 06:00–06:02Z, and 0 in every other minute. Every other reading held:
+  - no minute was at 2,000 or more (max 1,290);
+  - both runs over 300/min ended: 06:00–06:02Z (the alarms), and 06:05–06:16Z (the export feed's sweep phase, with about 340 Member objects on site a, `/log_rows` and `/status`, `probed=66/66`);
+  - ea123d70 and b4888ead were quiet.
+- **Rollback** to d3's versions (a `1f11c6ca`, b `f03401fa`, c `f204ad9d`) at 06:12:50–51Z, by the GO's standing order.
+- **The cause, [inference]: the site cron fired after the site day had cleared it.** The lead ruled that an F row follows if it happens again on a later site day.
+  - The site day cleared the crons on all five scripts. It read `crons []` at 05:56:48Z, and the schedules API still read `[]` at 06:12Z and 06:19Z.
+  - Workers Logs still shows `scheduled` events for `*/15 * * * *` in the 06:00 slot: site b at 06:00:15Z and 06:00:43Z, site a at 06:01:26Z and 06:02:02Z (two events), and none on site c.
+  - On site a that cron ran the sweep (`GET /sweep` at 06:00:11Z, its report at 06:01:26Z), then `fold_audit::run`. The fold audit's 24 h refold was due on d3's four kept repositories: `fold audit refold` on repo:3932165, 3932166, 3932167 and 3932168 at 06:01:57–06:02:03Z. Those refolds are the alarms, on 9 Member objects.
+  - The events are observed. That the schedules clear took effect late is an inference: the cron's own state was not read.
+- **Roll-forward** to d4's versions at 06:19:40–41Z (the lead's ruling (a)).
+- **The rerun gate, 06:20–06:35Z, held.**
+  - Site a's Member alarms were 0 every minute, and requests were 19–55/min.
+  - No run went over 300/min, and ea123d70 and b4888ead were quiet.
+  - No `scheduled` event fired on any of the five scripts from 06:19 to 06:36Z, so the 06:30 slot the lead named was empty.
+
+### The row
+
+The row was repo:3932169 (`m3-member/b024a-12010636`), loaded from 06:36:54.501Z. It ran a destroy kill every 10 min, round robin, with `--row-from` 05:33:54Z (the site day's start), so the $10 row stop counted the day. The watcher ran as its own service: $10, or Durable Object requests over a 5,000 five-minute median or 10,000 in any minute. It never fired. The driver was stopped by SIGTERM at 08:41:18Z on the lead's order and stored `stopped`.
+
+| Reading | d4 |
+| --- | --- |
+| Sessions | 2,464, 7 failed |
+| Kills | 12, 0 kill errors; sessions open at the kills: 4 in all; restart p50 11.4 s, max 35.8 s |
+| Failures in flight at a kill | 3: #594 (kill 3, site c), #1784 (kill 9, site c), #2376 (kill 12, site c), each ended 0.00–0.03 s after its kill |
+| Failures outside every kill | 4, all banner timeouts at the client's 30 s: #870 and #871 (07:20:40Z), #2050 and #2051 (08:20:09Z) |
+| **Gate: kills apart** | **99.84%** ((2,464 − 3 − 4) / (2,464 − 3)) against 99.9% |
+| Session time p50 / p99 / max | clone 3.82 / 5.69 / 8.70 s; fetch 3.03 / 4.18 / 5.80 s; push 3.85 / 5.14 / 7.71 s |
+| Pushes | 819 acknowledged, 819 in the group log |
+| DO requests per minute (watcher) | 5-min median about 1,000 at load; highest minute 2,106 |
+| Row cost | $1.12 at 08:37:42Z (driver); graft-m3f $1.18 from 05:33:54Z to 08:45Z (`acctcost.py`, `prefix_usd`) |
+
+- **The acknowledged-push check.** The SIGTERM ended the driver's log checker before its last pass. Its last pass had read to index 847 at about 08:40:18Z, so the first report listed six pushes acknowledged after that (#2447 to #2462) as lost.
+  - After teardown the group had no leader. The log was read from each member with `LOG_SITE`: sites a and c hold all six, committed at indexes 848–854; site b answered no entries.
+  - Those entries were appended to `d4/logged.jsonl` (each marked `readAfterStop`), and the report reads 819 of 819.
+- **The background class is F177**, not the F170 the first reading named:
+  - **Which front:** #870 and #871 reached site b's front; #2050 reached site a's; #2051 reached site b's. Each edge `connect()` trace holds exactly one `SshFront` event.
+  - **Its state:** each front was warm. It had been running since its restart at 07:17Z (b) and 08:17:01Z (a). The watcher's 2-s samples show no `running:false` near the failures. graft-sshd's container lines show it serving other sessions seconds before and after.
+  - **The bytes** (`d4/ssh-hops.json.gz`, every `cf-worker` line of the three sites in 2-min chunks, 2,509 hops lines, none capped):
+    - graft-sshd's 21-byte banner and its 800-byte key exchange (`edgeOut` 821) were written into the edge's socket within 60–153 ms;
+    - the client's 22-byte version line came up (`edgeIn` 22), and nothing more;
+    - the session ended "Can't read from request stream because client disconnected." at 55.4–55.8 s.
+  - **Reading:** OpenSSH sends its key exchange only after it reads the server's version, so the client never received bytes the edge had written. The edge writes the banner and awaits that write before it starts the pipes [inference: below the Worker].
+  - **F170's bounds never fired.** There is no `ssh: site N's front …` line and no `SshFront: no SSH banner` line in the row: the banner came in under 0.2 s.
+  - **Both workers at once:** the second pair hit two different fronts, so what the two sessions shared was the client-to-edge path, not a front.
+  - **The kill:** "4 min after a site-0 kill" is not the cause [inference]. #870 and #871 never touched site a, and with a kill every 10 min, every session is within 10 min of one. d1's 18 F170-class sessions fell 1.1 to 9.7 min after their kills.
+  - **d1's shape:** the same. Each was an edge `connect()` canceled at 40–56 s, with a warm front's session canceled at about 55 s (for example 11:27, 12:15, 12:29 and 19:05Z on 2026-11-30). d1's image had no `ssh-hops` to show the bytes.
+  - **Stop and destroy kills:** d3's stop row had 0 of these in 1,255 sessions over 1.05 h. At d4's rate of about 1 pair per hour, that has a probability of about 0.35 by chance, so it says nothing about the kill mode. These sessions were on fronts that were not being killed.
+  - **Sweep phases:** both pairs fell in or at the edge of export sweep minutes (07:21Z, 08:18–08:30Z), as 11 of d1's first 16 failures did. That is a weak association and it is not tested.
+- **Sessions that sent only a version line.** 12 hops lines show a client that sent 22 bytes or fewer:
+  - the four failures above;
+  - six of 0 bytes ending `closed` within 4 s, clients that closed before sending anything;
+  - two long ones of 0 bytes at 08:32:57Z (70.8 s) and 08:36:15Z (44.1 s), and one at 06:42:59Z (285 s). None matches a driver session, so these were outside connects to `ssh.graftyard.dev`.
+
+### Teardown
+
+- **Driver and services.** SIGTERM at 08:41:18Z; `b024a-d4row` and `b024a-d4watch` stopped; both schedules cleared.
+- **Shards.** `git#0..2#net:3932169` got `POST /teardown` through the scratch Worker `b024a-d4-teardown-scratch`, named outside `graft-m3f-`, at 08:42Z. All three answered 200 `{"torn_down":true}`, and the Worker was deleted.
+- **Fronts.** `/ssh_kill` on all three at 08:42:32–34Z.
+- **Key.** Dropped, answered 204.
+- **Check.** At 08:43:24Z no graft-m3f container was running.
+- **Later.** Outside connects started all three fronts again (edge `connect()` at 08:50:52, 09:05:43 and 09:24:18Z). They were destroyed at 09:33:54–56Z on the lead's watchdog, and 0 were running at 09:34:22Z.
+- **Kept.** The site versions stay on d4's (a `9b7c3dbe`, b `95a7c2b2`, c `c740474c`). The repositories stay.
+

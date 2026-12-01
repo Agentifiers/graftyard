@@ -1,0 +1,15 @@
+2026-12-01T06:36:54.508Z b024a load start/resume: n=0 kills=0 until 2026-12-02T06:36:54.501Z
+2026-12-01T06:47:06.104Z kill 1 site 0: open 1 restart 11421 ms
+2026-12-01T06:57:30.487Z kill 2 site 1: open 0 restart 35766 ms
+2026-12-01T07:07:04.706Z kill 3 site 2: open 1 restart 9924 ms
+2026-12-01T07:17:09.822Z kill 4 site 0: open 0 restart 15140 ms
+2026-12-01T07:27:06.964Z kill 5 site 1: open 0 restart 12214 ms
+2026-12-01T07:37:10.128Z kill 6 site 2: open 0 restart 15303 ms
+2026-12-01T07:47:10.445Z kill 7 site 0: open 0 restart 15786 ms
+2026-12-01T07:57:04.242Z kill 8 site 1: open 0 restart 9392 ms
+2026-12-01T08:07:10.532Z kill 9 site 2: open 1 restart 15716 ms
+2026-12-01T08:16:58.315Z kill 10 site 0: open 0 restart 3659 ms
+2026-12-01T08:27:04.888Z kill 11 site 1: open 0 restart 10157 ms
+2026-12-01T08:37:05.429Z kill 12 site 2: open 1 restart 10659 ms
+2026-12-01T08:41:18.930Z STOP: SIGTERM
+load exit 0
