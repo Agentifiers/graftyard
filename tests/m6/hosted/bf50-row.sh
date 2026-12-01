@@ -157,15 +157,18 @@ case $PHASE in
     instance "$WF-movecoordinator" "$id" >"$R/coordinator.json"
     : >"$R/groups.jsonl"
     snapshot after "[1,2,3]"
-    # One REST read per group, 16 at a time: one after another, 3,118 groups took hours.
+    # One REST read per group, 16 at a time: one after another, 3,118 groups took hours. Each reader writes its own
+    # file, merged once all end: 16 readers appending to one file interleaved a 20 KB line (bm6-span, tokens:953).
     group1() {
       local gid="$1-$(echo "$2" | sed 's/[^a-zA-Z0-9_-]/_/g')"
       api "/workflows/$WF-movegroup/instances/$gid" | jq -c --arg id "$gid" '{id: $id, status: .result.status,
         error: .result.error, output: .result.output, steps: [.result.steps[]? | .name],
-        verdicts: [.result.steps[]? | select((.name // "") | startswith("campaign ")) | .output]}'
+        verdicts: [.result.steps[]? | select((.name // "") | startswith("campaign ")) | .output]}' >"$3/$gid.json"
     }
     export -f group1 api; export WF CFAPI CLOUDFLARE_API_TOKEN
-    jq -r '.[].chain' "$R/chains-after.json" | xargs -P 16 -I{} bash -c 'group1 "$0" "$1"' "$id" {} >>"$R/groups.jsonl"
+    one=$(mktemp -d)
+    jq -r '.[].chain' "$R/chains-after.json" | xargs -P 16 -I{} bash -c 'group1 "$0" "$1" "$2"' "$id" {} "$one"
+    find "$one" -name '*.json' -exec cat {} + >>"$R/groups.jsonl"; rm -rf "$one"
     versions | scrub >"$R/versions-after.jsonl"
     log "\"versions_same\":$(cmp -s "$R/versions-before.jsonl" "$R/versions-after.jsonl" && echo true || echo false)"
     for c in line2 signers line3 campaign; do $J "$c" | tee -a "$R/judge.jsonl"; done ;;
