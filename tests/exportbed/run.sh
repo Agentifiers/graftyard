@@ -223,6 +223,19 @@ ok = bool(acked) and all(r["acked"] == r["exportable"] for r in acked) and all(n
 print("ok    idle chain: acked at its exportable commit, no alarm armed" if ok else "FAIL: the idle chain is not acked, or arms an alarm")
 sys.exit(0 if ok else 1)
 PY
+# `/stats` and `/stats?summary=1` carry `/status`'s export fields: on repo:900104's owed member before its reset, whose
+# acked (3), exportable (4), reports (2) and alarm all differ, and on the idle chain. The driver reads the three routes
+# back to back; armedAt only moves when an alarm runs, so it is compared as armed or not.
+python3 - "$r5" "$ro" <<'PY' || ok=0
+import json, sys
+rows = [r for a in sys.argv[1:] for r in json.loads(a)]
+want = lambda r: {"exportAcked": r["acked"], "exportable": r["exportable"], "exportReports": r["reports"], "armed": bool(r["armedAt"])}
+got = lambda x: x and {**{k: x[k] for k in ("exportAcked", "exportable", "exportReports")}, "armed": bool(x["armedAt"])}
+bad = [(r["site"], k) for r in rows for k in ("stats", "summary") if got(r[k]) != want(r)]
+ok = not bad and any(r["reports"] and r["armedAt"] for r in rows)
+print("ok    /stats and /stats?summary=1 carry /status's export fields" if ok else f"FAIL: /stats export differs from /status at {bad}")
+sys.exit(0 if ok else 1)
+PY
 before1=$(u "/batches" | python3 -c 'import json,sys; print(sum(1 for b in json.load(sys.stdin) for c in b["chains"] if c[0] == "repo:900001"))')
 c1=$(u "/campaign?chain=repo:900001&site=1"); echo "campaign site 1: $c1"
 sleep 12; u "/__scheduled?cron=*/15+*+*+*+*" >/dev/null; sleep 60
