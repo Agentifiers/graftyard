@@ -21,7 +21,8 @@ printf 'Authorization: token %s\nUser-Agent: graftyard-ssh-e2e\ncontent-type: ap
 api() { curl -sS -o "$w/body" -w '%{http_code}' -H @"$w/h" -X "$1" "$EDGE$2" ${3:+--data-binary "$3"}; }
 repo="ssh-$tag"
 ssh-keygen -q -t ed25519 -N "" -C "ssh-e2e-$tag" -f "$w/id"
-SSHC="ssh -i $w/id -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/known -o BatchMode=yes -o ConnectTimeout=30"
+. "$(dirname "$0")/ssh-ports.sh" "$state/ssh-ports-$tag.txt"
+SSHC="ssh -i $w/id -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/known -o BatchMode=yes -o ConnectTimeout=30 $SSH_DIAL"
 export GIT_SSH_COMMAND="$SSHC" GIT_TERMINAL_PROMPT=0
 g() { git -c user.name=ssh-e2e -c user.email=ssh-e2e@x "$@"; }
 

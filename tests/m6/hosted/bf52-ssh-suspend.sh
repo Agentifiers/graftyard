@@ -55,7 +55,8 @@ log "seed: $(grep -c '"ok"' "$w/seed.log") of $(wc -l < "$w/seed.log") ok"
 log "key add: $(api POST /api/v3/user/keys "{\"title\":\"bf52\",\"key\":\"$(cat "$w/id.pub")\"}")"
 repo="bf52-$(date +%s)"
 log "repo create: $(api POST /api/v3/user/repos "{\"name\":\"$repo\",\"private\":true,\"auto_init\":true}") $login/$repo"
-export GIT_SSH_COMMAND="ssh -i $w/id -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/known -o BatchMode=yes -o ConnectTimeout=30" GIT_TERMINAL_PROMPT=0
+. "$here/ssh-ports.sh" "${PORTS_FILE:-$w/ssh-ports.txt}"
+export GIT_SSH_COMMAND="ssh -i $w/id -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/known -o BatchMode=yes $SSH_DIAL -o ConnectTimeout=30" GIT_TERMINAL_PROMPT=0
 g() { git -c user.name=bf52 -c user.email=bf52@x "$@"; }
 printf '#!/bin/sh\n[ "$1" = get ] || exit 0\necho username=x\necho "password=$(cat %s)"\n' "$w/pat" > "$w/cred"; chmod +x "$w/cred"
 head_https() { git -c credential.helper= -c credential.helper="$w/cred" ls-remote "$EDGE/$login/$repo.git" refs/heads/main | cut -f1; }

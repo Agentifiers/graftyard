@@ -2,7 +2,7 @@
 
 This file records M6-WP2's hosted rows on `graft-m3f` (`tests/am1/results/install-m3f.md`, the 2026-11-20 04:20Z site day), on branch `ssh-spectrum-worker` (main `f413f2ac` plus native SSH). The design is `design/DESIGN.md`, Shape, "SSH front", and `decisions/DECISIONS.md`, "SSH goes through a Spectrum Worker application to the SSH front (2026-11-19)". Raw logs are in `tests/m6/raw/b024d/`; the drivers are `tests/m6/hosted/ssh-e2e.sh` and `tests/m6/hosted/bf52-ssh-suspend.sh`.
 
-Status: **B0-24d passes** (all four parts). **BF-51 passes** its client half; the per-replica fingerprint check was not run separately. **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below). **B0-24a d4 is NOT MET, stopped early** by the lead after 2.08 h: kills apart 99.84%, no lost push (819/819); its four banner timeouts are F177 ("B0-24a d4", below). By the lead's two-fails rule no further B0-24a row runs until the operator rules on the gate.
+Status: **B0-24d passes** (all four parts). **BF-51 passes** its client half; the per-replica fingerprint check was not run separately. **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below). **B0-24a d4 is NOT MET, stopped early** by the lead after 2.08 h: kills apart 99.84%, no lost push (819/819); its four banner timeouts are F177 ("B0-24a d4", below). By the lead's two-fails rule no further B0-24a row runs until the operator rules on the gate. Both rows' background classes are likely the client orb's dead source-port band, harness and not product [inference] ("The F177 echo probe", below); a rerun with the band reserved and ports logged scores it.
 
 ## B0-24d, part 1: the Durable Object and container hops (2026-11-20 01:41Z)
 
@@ -676,7 +676,7 @@ The row was repo:3932169 (`m3-member/b024a-12010636`), loaded from 06:36:54.501Z
 - **The acknowledged-push check.** The SIGTERM ended the driver's log checker before its last pass. Its last pass had read to index 847 at about 08:40:18Z, so the first report listed six pushes acknowledged after that (#2447 to #2462) as lost.
   - After teardown the group had no leader. The log was read from each member with `LOG_SITE`: sites a and c hold all six, committed at indexes 848–854; site b answered no entries.
   - Those entries were appended to `d4/logged.jsonl` (each marked `readAfterStop`), and the report reads 819 of 819.
-- **The background class is F177**, not the F170 the first reading named:
+- **The background class is F177**, not the F170 the first reading named. The echo probe below traced F177 to a dead band of source ports upstream of this client orb; d4's driver logged no source ports, so tying these four to it is [inference]:
   - **Which front:** #870 and #871 reached site b's front; #2050 reached site a's; #2051 reached site b's. Each edge `connect()` trace holds exactly one `SshFront` event.
   - **Its state:** each front was warm. It had been running since its restart at 07:17Z (b) and 08:17:01Z (a). The watcher's 2-s samples show no `running:false` near the failures. graft-sshd's container lines show it serving other sessions seconds before and after.
   - **The bytes** (`d4/ssh-hops.json.gz`, every `cf-worker` line of the three sites in 2-min chunks, 2,509 hops lines, none capped):
@@ -705,3 +705,28 @@ The row was repo:3932169 (`m3-member/b024a-12010636`), loaded from 06:36:54.501Z
 - **Later.** Outside connects started all three fronts again (edge `connect()` at 08:50:52, 09:05:43 and 09:24:18Z). They were destroyed at 09:33:54–56Z on the lead's watchdog, and 0 were running at 09:34:22Z.
 - **Kept.** The site versions stay on d4's (a `9b7c3dbe`, b `95a7c2b2`, c `c740474c`). The repositories stay.
 
+## The F177 echo probe (2026-12-01, `graft-m3f`)
+
+The lead's GO, with a $2 stop. It used no new product, no Spectrum plan change, no new site or edge version, and the same client orb as d4's driver. Scratch files only; the counts below are from them.
+
+- **Shape.** For 3 h, 09:54:10Z to 12:54:11Z, it ran two paths, each with 2 workers opening a fresh connection about every second.
+  - **Spectrum path:** a TCP connection to `ssh.graftyard.dev:22`, through the Spectrum app, the edge's `connect()`, an `SshFront` and graft-sshd. The client sent OpenSSH's version line at once and read until the banner and key exchange (821 bytes) arrived.
+  - **Control path:** a TLS WebSocket echo to a scratch Worker on workers.dev, through Cloudflare's HTTP edge and not Spectrum.
+- **Spectrum path: 16,522 sessions, 6 failed**, every one in d4's shape: connect ok, then no byte in 30 s.
+  - The failures came in pairs: 10:34:24.075Z and 10:34:24.909Z, 10:40:25.997Z and 10:40:27.286Z, 12:52:32.600Z and 12:52:33.443Z.
+  - Each failed session's `ssh-hops` line reads `edgeOut` 821, `edgeIn` 22, ending "client disconnected" at about 55 s.
+  - Sessions that worked: p50 327 ms, p99 434 ms, max 1.18 s.
+- **Control path: 18,742 sessions, 15 failed**, each a TLS handshake timeout at 10 s, mostly in pairs: 10:00:52/53, 10:33:52/56, 10:34:15/16, 11:31:49/50, 11:45:45/46, 12:26:00/02, 12:34:47 and 12:46:01/03Z.
+  - This run logged no source port on the control path.
+- **The source ports [measured].** All 6 failed Spectrum sessions used local ports 51002–51016, and none of the 16,516 that worked used a port from 51001 to 51020.
+- **The hand-bound port test.** After the probe, I bound each source port by hand:
+  - ports 51001–51020 opened TCP and then got no reply byte, from `ssh.graftyard.dev:22`, from `github.com:22` (not Cloudflare) and from `cloudflare.com:443`;
+  - ports 51000 and 51021 and up answered everywhere.
+  - The orb has no NAT or filter rule on those ports, so the drop is upstream of it [inference about where].
+- **Reading.** F177 is a dead band of source ports in the client orb's network, not the product and not Spectrum. A session fails whenever the kernel picks one of those 20 ports. Pairs happen because the two workers open about 1 s apart and get neighbouring ports. d1's and d4's background classes fit it [inference: neither logged ports]; their NOT MET verdicts stand as recorded.
+- **Harness change.** B0-24a's driver and the SSH scripts now reserve 51001-51020 before they connect, and log each SSH connection's source port (`decisions/OPEN-QUESTIONS.md`, F177).
+- **Cost.** graft-m3f `prefix_usd` $0.20, 09:54:10Z to 13:05Z (`acctcost.py`).
+- **Teardown.**
+  - Probe services stopped; scratch Worker deleted (its URL answers 404).
+  - Fronts destroyed. Outside connects and then the port test itself restarted them, so they were destroyed again.
+  - 0 sshfronts running at 13:12:07Z.

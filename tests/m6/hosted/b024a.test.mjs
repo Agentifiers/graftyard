@@ -24,6 +24,60 @@ test("the driver loads and has every subcommand", async () => {
   for (const [k, f] of Object.entries(COMMANDS)) assert.equal(typeof f, "function", k);
 });
 
+// F177: the load holds back source ports 51001-51020, which the client orb's network never answers. The check reads
+// the kernel's own syntax (comma-separated ports and ranges) and passes only when every port of the band is held.
+test("the dead source-port band counts as reserved only when every port of it is", async () => {
+  const { reserves, DEAD_PORTS } = await import("./b024a.mjs");
+  assert.deepEqual(DEAD_PORTS, [51001, 51020]);
+  assert.equal(reserves("51001-51020\n", DEAD_PORTS), true);
+  assert.equal(reserves("8080,51000-51030,60000\n", DEAD_PORTS), true);
+  assert.equal(reserves("51001-51010,51011-51020\n", DEAD_PORTS), true);
+  assert.equal(reserves("\n", DEAD_PORTS), false);
+  // One port short at either end of the band.
+  assert.equal(reserves("51002-51020\n", DEAD_PORTS), false);
+  assert.equal(reserves("51001-51019\n", DEAD_PORTS), false);
+  // A gap in the middle, and single ports that are not the band.
+  assert.equal(reserves("51001-51009,51011-51020\n", DEAD_PORTS), false);
+  assert.equal(reserves("51001,51020\n", DEAD_PORTS), false);
+});
+
+// The dialer is OpenSSH's ProxyCommand: it records the connection's source port and passes the bytes through both
+// ways, unchanged, keeping half-closes: here the server sends its banner and closes its side first, and the client's
+// bytes sent after that still reach it, as OpenSSH's do after a server's half-close.
+test("the SSH dialer logs its source port and passes bytes both ways", async () => {
+  const { createServer } = await import("node:net");
+  const { spawn } = await import("node:child_process");
+  const { mkdtempSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  let peerPort;
+  let got = "";
+  const heard = new Promise((done) => {
+    const srv = createServer({ allowHalfOpen: true }, (c) => {
+      peerPort = c.remotePort;
+      c.end("SSH-2.0-test\r\n");
+      c.on("data", (d) => { got += d; });
+      c.on("end", () => { srv.close(); done(); });
+    });
+    srv.listen(0, "127.0.0.1", () => {
+      const file = `${mkdtempSync(`${tmpdir()}/b024a-dial-`)}/ports`;
+      const p = spawn(process.execPath, [new URL("./b024a-dial.mjs", import.meta.url).pathname, "127.0.0.1", String(srv.address().port)],
+        { env: { ...process.env, B024A_PORT_FILE: file } });
+      let out = "";
+      p.stdout.on("data", (d) => {
+        out += d;
+        if (out === "SSH-2.0-test\r\n") setTimeout(() => p.stdin.end("hi"), 100);
+      });
+      p.on("close", (code) => Object.assign(heard, { code, out, ports: readFileSync(file, "utf8") }));
+    });
+  });
+  await heard;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(heard.out, "SSH-2.0-test\r\n");
+  assert.equal(got, "hi");
+  assert.equal(heard.code, 0);
+  assert.deepEqual(heard.ports.split("\n").filter(Boolean).map(Number), [peerPort]);
+});
+
 test("the verdict is the gate's, on both sides of each line", () => {
   assert.equal(verdict(1, 0), "pass");
   assert.equal(verdict(0.999, 0), "pass");

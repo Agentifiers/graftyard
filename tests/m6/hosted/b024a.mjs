@@ -18,6 +18,8 @@
 // Environment as tests/am1/lf13/env-m3f.sh, with TOOLS_TOKEN_FILE, and ~/.env for the cost stops (acctcost.py, read
 // from this driver, never from a request path). Tokens ride in headers and a credential helper only (`lib.mjs`).
 //
+// Before it loads, the driver holds source ports 51001-51020 back from the kernel (F177: the client orb's network
+// answers nothing on them), and every session records the source ports its SSH connections used (`ports`).
 // A session succeeds when git exits 0; a push also needs the remote's porcelain report to name its ref as updated,
 // and is then acknowledged. Every acknowledged (ref, commit) must appear in a committed entry of the repository
 // leader's log (test-faults `/log`, tailed every minute). A deleter removes verified branches over HTTPS, 50 every 5
@@ -55,13 +57,39 @@ const save = (f, v) => writeFileSync(P(f), JSON.stringify(v));
 
 // ---- git over SSH ----
 
+// F177: the client orb's network answers nothing on these source ports (the hand-bound port test, 2026-12-01). The
+// load refuses to start unless the kernel holds them back, and every session logs the source ports it used.
+export const DEAD_PORTS = [51001, 51020];
+const DIAL = join(ROOT, "tests/m6/hosted/b024a-dial.mjs");
+
+// Whether /proc/sys/net/ipv4/ip_local_reserved_ports (`text`: comma-separated ports and ranges) holds every port in
+// `[lo, hi]`.
+export function reserves(text, [lo, hi]) {
+  const spans = text.trim().split(",").filter(Boolean).map((p) => p.split("-").map(Number)).map(([a, b = a]) => [a, b]);
+  for (let port = lo; port <= hi; port++) if (!spans.some(([a, b]) => a <= port && port <= b)) return false;
+  return true;
+}
+
+// Holds DEAD_PORTS back from the kernel's ephemeral choice, with sudo if it must, or throws.
+function reserveDeadPorts() {
+  const f = "/proc/sys/net/ipv4/ip_local_reserved_ports";
+  let now = readFileSync(f, "utf8");
+  if (!reserves(now, DEAD_PORTS)) {
+    const want = [now.trim(), DEAD_PORTS.join("-")].filter(Boolean).join(",");
+    execFileSync("sudo", ["-n", "sysctl", "-q", "-w", `net.ipv4.ip_local_reserved_ports=${want}`]);
+    now = readFileSync(f, "utf8");
+  }
+  if (!reserves(now, DEAD_PORTS)) throw new Error(`source ports ${DEAD_PORTS.join("-")} are not reserved: ${now.trim()}`);
+  log(`b024a: source ports ${DEAD_PORTS.join("-")} reserved (${now.trim()})`);
+}
+
 function sshCommand(s) {
   return `ssh -i ${s.key} -o IdentitiesOnly=yes -o UserKnownHostsFile=${s.known} -o StrictHostKeyChecking=yes -o BatchMode=yes `
-    + "-o ConnectTimeout=30 -o ServerAliveInterval=15";
+    + `-o ConnectTimeout=30 -o ServerAliveInterval=15 -o "ProxyCommand=${process.execPath} ${DIAL} %h %p"`;
 }
 
 // git in its own process group, killed whole at the session timeout, as B0-24a's driver learned (tests/m0/run/wp7.ts).
-function git(args, cwd, s, env = {}) {
+function gitRun(args, cwd, s, env = {}) {
   return new Promise((done) => {
     const p = spawn("git", ["-c", "user.name=b024a", "-c", "user.email=b024a@x", ...args], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, GIT_SSH_COMMAND: sshCommand(s), GIT_TERMINAL_PROMPT: "0", ...env } });
@@ -78,6 +106,7 @@ function git(args, cwd, s, env = {}) {
   });
 }
 
+const git = (args, cwd, s) => gitRun(args, cwd, s);
 const remote = (s) => `git@${HOST}:${s.repo}.git`;
 
 async function newKey(s, title) {
@@ -117,13 +146,16 @@ async function setup() {
 async function session(s, n, worker, op, work) {
   const t0 = Date.now();
   const x = { n, worker, op, start: t0, ms: 0, ok: false };
+  // Every SSH connection this session's git opens appends its source port here (`b024a-dial.mjs`).
+  const ports = join(tmpdir(), `b024a-ports-${process.pid}-${n}`);
+  const ssh = (args, cwd) => gitRun(args, cwd, s, { B024A_PORT_FILE: ports });
   let r;
   if (op === "clone") {
     const d = mkdtempSync(join(tmpdir(), "b024a-clone-"));
-    r = await git(["clone", "-q", remote(s), join(d, "c")], d, s);
+    r = await ssh(["clone", "-q", remote(s), join(d, "c")], d);
     rmSync(d, { recursive: true, force: true });
   } else if (op === "fetch") {
-    r = await git(["fetch", "-q", "origin", "main"], work, s);
+    r = await ssh(["fetch", "-q", "origin", "main"], work);
   } else {
     x.ref = `refs/heads/b024a/${n}`;
     writeFileSync(join(work, "push.txt"), `${s.tag} ${n} ${new Date(t0).toISOString()}\n`);
@@ -131,11 +163,13 @@ async function session(s, n, worker, op, work) {
     await git(["commit", "-q", "-m", `b024a ${n}`], work, s);
     x.sha = (await git(["rev-parse", "HEAD"], work, s)).out.trim();
     x.start = Date.now(); // the session is the push; the local commit is not one
-    r = await git(["push", "--porcelain", "origin", `HEAD:${x.ref}`], work, s);
+    r = await ssh(["push", "--porcelain", "origin", `HEAD:${x.ref}`], work);
     await git(["reset", "-q", "--hard", "origin/main"], work, s);
     x.acked = r.code === 0 && r.out.split("\n").some((l) => /^[* +]\t/.test(l) && l.split("\t")[1]?.endsWith(`:${x.ref}`));
   }
   x.ms = Date.now() - x.start;
+  x.ports = existsSync(ports) ? readFileSync(ports, "utf8").split("\n").filter(Boolean).map(Number) : [];
+  rmSync(ports, { force: true });
   x.ok = r.code === 0 && (op !== "push" || x.acked);
   if (!x.ok) x.err = r.out.replace(/\s+/g, " ").trim().slice(-600);
   return x;
@@ -161,6 +195,7 @@ async function killOnce(site) {
 }
 
 async function load() {
+  reserveDeadPorts();
   const s = readJson("setup.json");
   const everyMs = Number(opt["kill-every-min"]) * 60_000;
   const st = existsSync(P("state.json")) ? readJson("state.json") : {
