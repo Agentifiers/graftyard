@@ -83,10 +83,12 @@ pub async fn source_record(env: &Env, chain: ChainId) -> Result<PlacementRecord,
 }
 
 /// Any chain's record: a system chain's from the `Release` view, an owner chain's (`Authz(owner)`, `Identity(owner)`)
-/// from the owner's `Placement` row on `Names`.
+/// from the owner's `Placement` row on `Names`, and a repository's (a workspace fork's base, `fork-mode`) from its
+/// owner's, as audit's `repo_target` finds it.
 pub async fn record_for(env: &Env, chain: ChainId) -> Result<PlacementRecord, String> {
     match chain {
         ChainId::Authz(owner) | ChainId::Identity(owner) => crate::member::owner_record(env, owner).await,
+        ChainId::Repo(repo) => crate::member::owner_record(env, crate::member::repo_owner(env, repo).await?).await,
         c => system_record(env, c).await,
     }
 }

@@ -357,6 +357,21 @@ pub async fn access_tokens(c: &Ctx<'_>, req: &mut Request, id: &str) -> Result<R
 /// finds `graftyard-workspace`'s installation for a task's repository this way (AM3-WP3).
 pub async fn repo_installation(c: &Ctx<'_>, req: &Request, owner: &str, repo: &str) -> Result<Reply> {
     let doc = "rest/apps/apps#get-a-repository-installation-for-the-authenticated-app";
+    installation_of(c, req, owner, Some(repo), doc).await
+}
+
+/// `GET /orgs/{org}/installation` (GHES 3.22's "Get an organization installation for the authenticated app"):
+/// `repo_installation` with no repository, so any live installation of the App on the org. The controller finds
+/// `graftyard-workspace`'s installation on the workspace org `<owner>-agents` this way, before the fork exists
+/// (`decisions/DECISIONS.md`, "`fork-mode`").
+pub async fn org_installation(c: &Ctx<'_>, req: &Request, org: &str) -> Result<Reply> {
+    let doc = "rest/apps/apps#get-an-organization-installation-for-the-authenticated-app";
+    installation_of(c, req, org, None, doc).await
+}
+
+/// The App's live installation on `owner` whose selection reaches `repo`, or any of its installations there with no
+/// `repo`; 404 when there is none.
+async fn installation_of(c: &Ctx<'_>, req: &Request, owner: &str, repo: Option<&str>, doc: &str) -> Result<Reply> {
     let Some(jwt) = crate::token_of(req)? else { return Ok(Reply::error(401, "Requires authentication", doc)) };
     let jwt_401 =
         |e: &dyn std::fmt::Display| Reply::error(401, &format!("A JSON web token could not be decoded ({e})"), doc);
@@ -380,14 +395,18 @@ pub async fn repo_installation(c: &Ctx<'_>, req: &Request, owner: &str, repo: &s
         Ok(None) => return Ok(not_found()),
         Err(e) => return Ok(crate::api::unavailable(&e)),
     };
-    let Some((repo_id, _)) = RepoName::parse(repo).ok().and_then(|n| authz.resolve(&n.key())) else {
-        return Ok(not_found());
+    let repo_id = match repo {
+        Some(repo) => match RepoName::parse(repo).ok().and_then(|n| authz.resolve(&n.key())) {
+            Some((r, _)) => Some(r),
+            None => return Ok(not_found()),
+        },
+        None => None,
     };
     let found = authz.more.installations.iter().find_map(|(id, st)| {
         let row = st.row.as_ref().filter(|r| r.app == app)?;
-        let reaches = match &row.repos {
-            RepoScope::All => true,
-            RepoScope::Selected(ids) => ids.contains(&repo_id),
+        let reaches = match (&row.repos, repo_id) {
+            (_, None) | (RepoScope::All, _) => true,
+            (RepoScope::Selected(ids), Some(r)) => ids.contains(&r),
         };
         reaches.then_some((*id, row, st.not_before))
     });

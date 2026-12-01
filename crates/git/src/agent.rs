@@ -449,6 +449,12 @@ pub fn classes(list: &[Provenance]) -> bool {
 
 /// The session a `Graftyard-Session` value names: exactly `<origin>/_graftyard/sessions/<id>`, where `origin` is
 /// `https://<host>/<base owner>/<base repo>` as the edge that took the push wrote it. Anything else is `None`.
+/// A ref name that rides a URL query unencoded: `refs/` then ASCII letters, digits, `/`, `-`, `_` and `.`, with no
+/// `..` (the shard's `basehead`, `fork-mode`).
+pub fn plain_ref(v: &str) -> bool {
+    v.starts_with("refs/") && !v.contains("..") && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
+}
+
 pub fn session_from_url(value: &str, origin: &str, app: AppId) -> Option<SessionId> {
     let lower = |s: &str| s.to_ascii_lowercase();
     if !lower(origin).starts_with("https://") || value.len() <= origin.len() {

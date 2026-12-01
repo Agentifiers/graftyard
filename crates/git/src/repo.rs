@@ -74,6 +74,13 @@ pub const REPO_FORMAT_REPOS: Format = Format { family: 0x20, version: 13 };
 /// package's. An edge sends it only once `FormatsEnable` has enabled it; a command without the mark never takes it, so
 /// every earlier form keeps its bytes.
 pub const REPO_FORMAT_LEASES: Format = Format { family: 0x20, version: 14 };
+/// AM3-WP3's fork mode (`decisions/DECISIONS.md`, "`fork-mode`"): a push to a workspace fork under a token with a
+/// `task` claim carries the base owner's account (`Push::base_owner`), so `deps` reads the base's chain and its
+/// owner's `Authz`, and `decide` judges the task, the policy and the leases on the base's rows. Laid out as 32.14,
+/// with the base owner after the task claim, and a superset of it: the push may write `PathSet` and store `Leased`. A
+/// Graftyard-run create under `agents_workspace: Fork` takes it too (`IssueCall::fork_mode`). Main's highest
+/// repository format plus one (`format-order`). An edge sends it only once `FormatsEnable` has enabled it.
+pub const REPO_FORMAT_FORK_MODE: Format = Format { family: 0x20, version: 39 };
 /// `fanout` (`design/DESIGN.md`, Shape, `NetworkLoad` and `fanout`): `RepoEvent::Fanout`, tag 39, which a network
 /// group's leader records itself when k changes. No client command carries it, so every earlier form keeps its bytes.
 pub const REPO_FORMAT_FANOUT: Format = Format { family: 0x20, version: 15 };
@@ -123,6 +130,10 @@ pub struct Push {
     /// Format `REPO_FORMAT_TEST` (BM-5): set only by a test-faults edge, on a push 32.2 could carry. Not encoded: the
     /// format tag carries it.
     pub test_format: bool,
+    /// Format 32.39 (`REPO_FORMAT_FORK_MODE`): the base repository's owner, for a push to a workspace fork under a
+    /// token with a `task` claim, as the edge read it from the fork's `fork` row and the base's `RepoOwner`.
+    /// `decide` checks it against the base's own `settings` row.
+    pub base_owner: Option<AccountId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1144,7 +1155,69 @@ pub(crate) fn authz_chains(owner: Option<AccountId>, enterprise: Option<AccountI
     owner.into_iter().chain(enterprise).map(ChainId::Authz)
 }
 
+/// The core tables a workspace fork's `decide` reads on its base (`fork-mode`): the settings, the agent policy, the
+/// tasks, and the leases.
+pub const BASE_TABLES: [&str; 13] = [
+    "settings",
+    "agent_policy",
+    "agent_task",
+    "agent_task_meta",
+    "agent_task_open",
+    "lease",
+    "lease_by_app",
+    "lease_by_holder",
+    "lease_by_session",
+    "lease_exclusive",
+    "lease_expiry",
+    "lease_plan",
+    "lease_seq",
+];
+
+/// What a repository chain's `dep` read answers: `BASE_TABLES`' rows of its core tier, never the whole fold.
+pub fn base_rows(fold: &RepoFold) -> Option<graftyard_identity::BaseRows> {
+    let repo = fold.repo?;
+    let rows = BASE_TABLES
+        .iter()
+        .map(|t| ((*t).to_owned(), Read::prefix(&*fold.core, t, &[]).into_iter().collect()))
+        .filter(|(_, r): &(String, std::collections::BTreeMap<_, _>)| !r.is_empty())
+        .collect();
+    Some(graftyard_identity::BaseRows { repo, rows })
+}
+
 impl Push {
+    /// Whether the push's entry may carry `PathSet` and store `Leased`: 32.14, and 32.39, its superset.
+    fn lease_mark(&self) -> bool {
+        matches!(self.format(), REPO_FORMAT_LEASES | REPO_FORMAT_FORK_MODE)
+    }
+
+    /// For a fork push in 32.39 (`fork-mode`): the base's rows and its owner's `Authz`, both read once for this entry.
+    /// The base is the fork's `fork_of`, and the rows' own `settings` must name the owner the edge sent, so a wrong or
+    /// unread base refuses as a missing dependency and is never decided on the fork's own rows. `None` for any other
+    /// push.
+    fn base<'d>(
+        &self,
+        s: &RepoScratch<'_>,
+        deps: &'d [(ChainId, IdentityDep)],
+    ) -> Result<Option<(&'d graftyard_identity::BaseRows, &'d dyn AuthzRead)>, PushErr> {
+        let Some(owner) = self.base_owner else { return Ok(None) };
+        let not_read = |c| Err(PushErr::Unauthorized(CredentialRefusal::NotRead(c)));
+        let me = ChainId::Repo(s.fold().repo.unwrap_or(RepoId(graftyard_types::DbId(0))));
+        let Some((base, _)) = crate::tiers::fork(s.core()).and_then(|f| f.fork_of) else { return not_read(me) };
+        let chain = ChainId::Repo(base);
+        let rows = deps.iter().find_map(|(c, d)| match d {
+            IdentityDep::Repo(r) if *c == chain && r.repo == base => Some(r),
+            _ => None,
+        });
+        let Some(rows) = rows.filter(|r| get_rec::<RepoSettings>(*r, "settings", &[]).map(|x| x.owner) == Some(owner))
+        else {
+            return not_read(chain);
+        };
+        match authz_folds(deps).into_iter().find(|a| a.owner() == Some(owner)) {
+            Some(a) => Ok(Some((rows, a))),
+            None => not_read(ChainId::Authz(owner)),
+        }
+    }
+
     /// Whether the push carries any `validate` output, which only format 8 encodes.
     pub fn validated(&self) -> bool {
         !(self.provenance.is_empty() && self.protected.is_empty() && self.changed.is_empty())
@@ -1157,9 +1230,11 @@ impl Push {
     /// Last, under `AgentsExclusive` (`lease`): an update whose `changed` paths overlap another holder's live
     /// Exclusive lease is refused `Leased`, per ref in format 32.14 and whole in an earlier one, whose entries cannot
     /// carry the new rule.
+    #[allow(clippy::too_many_arguments)]
     fn agent_rules(
         &self,
         s: &RepoScratch<'_>,
+        rows: &dyn Read,
         a: &crate::agent::AgentActor,
         install: Option<&dyn AuthzRead>,
         session_ref: Option<&RefName>,
@@ -1171,7 +1246,7 @@ impl Push {
             app: Some(a.app),
             session: a.task.clone(),
         });
-        let extra = crate::tiers::agent_policy(s.core()).extra_paths;
+        let extra = crate::tiers::agent_policy(rows).extra_paths;
         for (u, r) in self.updates.iter().zip(refs.iter_mut()) {
             if *r != RefOutcome::Ok || Some(&u.name) == session_ref {
                 continue;
@@ -1199,7 +1274,7 @@ impl Push {
                 why = crate::agent::leased(&v.exclusive_conflicts(&globs, h));
             }
             let per_ref = match why.as_ref().map(|w| w.rule) {
-                Some(AgentRule::Leased) => self.format() == REPO_FORMAT_LEASES,
+                Some(AgentRule::Leased) => self.lease_mark(),
                 Some(AgentRule::Reclass) | None => false,
                 Some(_) => per_ref_agent(self.format()),
             };
@@ -1220,7 +1295,7 @@ impl Push {
         lease: Option<&crate::lease::LeaseView<'_>>,
         applied: &[RefUpdate],
     ) -> Vec<crate::agent::PathSet> {
-        if self.format() != REPO_FORMAT_LEASES {
+        if !self.lease_mark() {
             return Vec::new();
         }
         let planned: Vec<Box<str>> = match (lease, crate::lease::ActorId::of(&self.actor)) {
@@ -1261,9 +1336,12 @@ impl Push {
             .collect()
     }
 
+    /// `rows` holds the task and policy rows the agent rules and the session links read: the repository's own, or the
+    /// base's for a fork push (`fork-mode`).
     fn decide_refs(
         &self,
         s: &RepoScratch<'_>,
+        rows: &dyn Read,
         agent: Option<(&crate::agent::AgentActor, Option<&dyn AuthzRead>)>,
         session_ref: Option<&RefName>,
         lease: Option<&crate::lease::LeaseView<'_>>,
@@ -1303,7 +1381,7 @@ impl Push {
         if let Some((a, install)) = agent {
             let enforce = lease
                 .filter(|v| crate::tiers::agent_policy(v.core).leases == crate::agent::LeaseEnforce::AgentsExclusive);
-            self.agent_rules(s, a, install, session_ref, enforce, &mut refs)?;
+            self.agent_rules(s, rows, a, install, session_ref, enforce, &mut refs)?;
         }
         // A create whose name is a directory or a file of a ref that stays: one of this push's other passing updates,
         // or a fold ref this push does not delete.
@@ -1365,7 +1443,7 @@ impl Push {
                 self.provenance.iter().filter(|p| applied.iter().any(|u| u.name == p.refname)).cloned().collect();
             let own = match self.actor.actor {
                 Actor::App { app, .. } => crate::task::own_sessions(
-                    s.core(),
+                    rows,
                     app,
                     agent.and_then(|(a, _)| a.task.as_ref()),
                     crate::agent::named_sessions(&moved),
@@ -1407,8 +1485,11 @@ impl Push {
         }
         e.option(pack, encode_pack);
         encode_principal(&mut e, &self.actor);
-        if [REPO_FORMAT_TASKS, REPO_FORMAT_LEASES].contains(&self.format()) {
+        if [REPO_FORMAT_TASKS, REPO_FORMAT_LEASES, REPO_FORMAT_FORK_MODE].contains(&self.format()) {
             encode_task_claim(&mut e, &self.actor);
+        }
+        if let Some(o) = self.base_owner {
+            e.u64(o.0.0 as u64);
         }
         e.count(self.options.len());
         for o in &self.options {
@@ -1445,6 +1526,7 @@ impl Push {
             REPO_FORMAT_LEASES,
             REPO_FORMAT_SSH,
             REPO_FORMAT_TEST,
+            REPO_FORMAT_FORK_MODE,
         ];
         if !reads.contains(&format) {
             return Err(WireError::Format(format));
@@ -1463,15 +1545,21 @@ impl Push {
             updates.push(RefUpdate { name, expect, new });
         }
         let pack = d.option(decode_pack)?;
-        let stateless = [REPO_FORMAT_STATELESS, REPO_FORMAT_AGENT, REPO_FORMAT_TASKS, REPO_FORMAT_LEASES];
+        let stateless =
+            [REPO_FORMAT_STATELESS, REPO_FORMAT_AGENT, REPO_FORMAT_TASKS, REPO_FORMAT_LEASES, REPO_FORMAT_FORK_MODE];
         let mut actor = if format == REPO_FORMAT_SSH {
             decode_ssh_principal(&mut d)?
         } else {
             decode_principal(&mut d, stateless.contains(&format))?
         };
-        if format == REPO_FORMAT_TASKS || format == REPO_FORMAT_LEASES {
+        if format == REPO_FORMAT_TASKS || format == REPO_FORMAT_LEASES || format == REPO_FORMAT_FORK_MODE {
             decode_task_claim(&mut d, &mut actor)?;
         }
+        let base_owner = if format == REPO_FORMAT_FORK_MODE {
+            Some(AccountId(graftyard_types::DbId(d.u64()? as i64)))
+        } else {
+            None
+        };
         let n = d.u32()? as usize;
         let mut options = Vec::with_capacity(n.min(1 << 10));
         for _ in 0..n {
@@ -1492,7 +1580,7 @@ impl Push {
         if !d.0.is_empty() {
             return Err(WireError::Malformed("trailing bytes"));
         }
-        let leases = format == REPO_FORMAT_LEASES;
+        let leases = format == REPO_FORMAT_LEASES || format == REPO_FORMAT_FORK_MODE;
         let test_format = format == REPO_FORMAT_TEST;
         let push = Push {
             updates,
@@ -1507,6 +1595,7 @@ impl Push {
             changed,
             leases,
             test_format,
+            base_owner,
         };
         // One form per command, so its digest is one: a format that does not match the command is malformed.
         if push.format() != format {
@@ -1886,6 +1975,7 @@ fn per_ref_agent(format: Format) -> bool {
     format == REPO_FORMAT_AGENT
         || format == REPO_FORMAT_TASKS
         || format == REPO_FORMAT_LEASES
+        || format == REPO_FORMAT_FORK_MODE
         || format == REPO_FORMAT_SSH
 }
 
@@ -2094,6 +2184,8 @@ impl Command for Push {
             matches!(self.actor.credential, Credential::Stateless(_)) || matches!(self.actor.actor, Actor::App { .. });
         if matches!(self.actor.credential, Credential::Ssh(_)) {
             REPO_FORMAT_SSH
+        } else if self.base_owner.is_some() {
+            REPO_FORMAT_FORK_MODE
         } else if self.leases && self.validated() {
             REPO_FORMAT_LEASES
         } else if crate::task::claim(&self.actor).is_some() {
@@ -2113,15 +2205,26 @@ impl Command for Push {
     /// Core, and Metadata too when the push carries provenance, whose `Provenance` event is a Metadata row, or is
     /// 32.14 with `changed` paths, whose `PathSet` is.
     fn tiers(&self) -> TierSet {
-        let path_set = self.format() == REPO_FORMAT_LEASES && !self.changed.is_empty();
+        let path_set = self.lease_mark() && !self.changed.is_empty();
         if self.provenance.is_empty() && !path_set { TierSet::CORE } else { TierSet::CORE.union(TierSet::METADATA) }
     }
     /// The actor's `Account` and token rows, and the owner's and enterprise's `Authz`, named by the fold's
     /// `RepoSettings`.
+    /// A fork push in format 32.39 also reads the base's chain (the fork's `fork_of`) and the base owner's `Authz`
+    /// (`fork-mode`).
     fn deps(&self, fold: &RepoFold) -> SmallVec<[ChainId; 3]> {
         let mut d = credential_chains(&self.actor.credential_shard(), None);
         d.extend(authz_chains(fold.authz_owner(), fold.authz_enterprise()));
         with_install(&mut d, &self.actor);
+        if let (Some(owner), Some((base, _))) =
+            (self.base_owner, crate::tiers::fork(&*fold.core).and_then(|f| f.fork_of))
+        {
+            for c in [ChainId::Repo(base), ChainId::Authz(owner)] {
+                if !d.contains(&c) {
+                    d.push(c);
+                }
+            }
+        }
         d
     }
     fn decide(
@@ -2141,10 +2244,18 @@ impl Command for Push {
         // The class from the install's rows this entry read, never the edge's: an unflagged App is not an `Agent` in
         // the first decision after the unflag commits (LF-2).
         let install = install_authz(deps);
-        let owner = authz_folds(deps).into_iter().find(|a| a.owner().is_some() && a.owner() == s.authz_owner());
+        // The rows the task, policy and lease checks read: the repository's own, or for a fork push in 32.39 the
+        // base's, with the base's id and its owner's `Authz` (`fork-mode`).
+        let (rows, owner, repo): (&dyn Read, _, _) = match self.base(s, deps)? {
+            Some((b, owner)) => (b, Some(owner), Some(b.repo)),
+            None => {
+                let owner = authz_folds(deps).into_iter().find(|a| a.owner().is_some() && a.owner() == s.authz_owner());
+                (s.core(), owner, s.fold().repo)
+            }
+        };
         // The lease rows the `AgentsExclusive` check and `PathSet.planned` read, at the entry's time.
-        let view = match (owner, s.fold().repo) {
-            (Some(owner), Some(repo)) => Some(crate::lease::LeaseView { core: s.core(), owner, repo, at: s.at() }),
+        let view = match (owner, repo) {
+            (Some(owner), Some(repo)) => Some(crate::lease::LeaseView { core: rows, owner, repo, at: s.at() }),
             _ => None,
         };
         match crate::agent::actor_kind(&self.actor, install) {
@@ -2152,8 +2263,8 @@ impl Command for Push {
                 // A token's `task` claim binds it to that task while the task reads live here (AM1-WP3): its prefix
                 // and its requester. A claim on a task that reads cancelled, timed out, or paused binds nothing.
                 if let (Some(t), Some(owner)) = (crate::task::claim(&self.actor), owner)
-                    && let Some(repo) = s.fold().repo
-                    && let Some(row) = crate::task::live_run_task(s.core(), owner, install, repo, s.at(), a.app, t)
+                    && let Some(repo) = repo
+                    && let Some(row) = crate::task::live_run_task(rows, owner, install, repo, s.at(), a.app, t)
                 {
                     a.task = Some(t.clone());
                     a.requester = row.requester;
@@ -2161,11 +2272,11 @@ impl Command for Push {
                 let session_ref = a.task.as_ref().filter(|_| crate::task::is_workspace(install, a.app)).and_then(|t| {
                     RefName::parse(format!("{}{}", crate::agent::SESSION_REFS, t.text()).as_bytes()).ok()
                 });
-                self.decide_refs(s, Some((&a, install)), session_ref.as_ref(), view.as_ref())
+                self.decide_refs(s, rows, Some((&a, install)), session_ref.as_ref(), view.as_ref())
             }
             // Humans, bots, `Graftyard MCP`, and user tokens are never refused by a lease, but their 32.14 pushes
             // still write `PathSet`.
-            _ => self.decide_refs(s, None, None, view.as_ref()),
+            _ => self.decide_refs(s, rows, None, None, view.as_ref()),
         }
     }
     /// Each ref as the first decide answered it: `Ok` if a stored `Refs` applied it, else the reason a stored

@@ -24,6 +24,12 @@ type detailOut struct {
 
 func validateDetail(t *testing.T, url string, tips []string, updates []update, pack []byte) (int, detailOut, string) {
 	t.Helper()
+	return validateDetailQ(t, url, "", tips, updates, pack)
+}
+
+// validateDetailQ is validateDetail with extra query parameters (basehead=).
+func validateDetailQ(t *testing.T, url, extra string, tips []string, updates []update, pack []byte) (int, detailOut, string) {
+	t.Helper()
 	head := ""
 	if len(tips) > 0 {
 		head = strings.Join(tips, "\n") + "\n"
@@ -33,7 +39,7 @@ func validateDetail(t *testing.T, url string, tips []string, updates []update, p
 		fmt.Fprintf(&d, "%s %s %s\n", u.New, u.Old, u.Ref)
 	}
 	body := append([]byte(head+d.String()), pack...)
-	q := fmt.Sprintf("/validate?net=7&tipsn=%d&detailn=%d", len(head), d.Len())
+	q := fmt.Sprintf("/validate?net=7&tipsn=%d&detailn=%d%s", len(head), d.Len(), extra)
 	r, err := http.Post(url+q, "", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +135,33 @@ func TestValidateDetail(t *testing.T) {
 	if code != 200 || len(o.Detail) != 1 || len(o.Detail[0].Notes) != 1 || o.Detail[0].Notes[0].Path != other ||
 		!o.Detail[0].Notes[0].Blob {
 		t.Fatalf("notes: %d %s", code, body)
+	}
+
+	// basehead= (fork-mode): the merge base is taken with that ref's tip, not HEAD. A commit on claude/x's tip has
+	// base as its merge base with HEAD (main), so all three of claude/x's paths count; with basehead naming claude/x,
+	// its merge base is claude/x's tip and only its own path counts.
+	run(t, wt, "", "checkout", "-q", "claude/x")
+	top := commitMsg(t, wt, map[string]string{"pkg/c.go": "c\n"}, "top")
+	topPack := packOfWt(t, wt, top, tip)
+	code, o, body = validateDetail(t, s.URL, []string{top}, []update{{top, z, "refs/heads/graftyard/t/w"}}, topPack)
+	if code != 200 || o.Detail[0].MergeBase != base || len(o.Detail[0].Paths) != 3 {
+		t.Fatalf("against HEAD: %d %s", code, body)
+	}
+	code, o, body = validateDetailQ(t, s.URL, "&basehead=refs/heads/claude/x", []string{top},
+		[]update{{top, z, "refs/heads/graftyard/t/w"}}, topPack)
+	if code != 200 || o.Detail[0].MergeBase != tip || strings.Join(o.Detail[0].Paths, ",") != "pkg/c.go" {
+		t.Fatalf("against basehead: %d %s", code, body)
+	}
+	// A base ref the disk does not hold leaves no merge base; a malformed one is 400.
+	code, o, body = validateDetailQ(t, s.URL, "&basehead=refs/heads/nope", []string{top},
+		[]update{{top, z, "refs/heads/graftyard/t/w"}}, topPack)
+	if code != 200 || o.Detail[0].MergeBase != "" {
+		t.Fatalf("missing basehead: %d %s", code, body)
+	}
+	for _, b := range []string{"HEAD", "main", "refs/tags/v1", "refs/namespaces/x/refs/heads/a"} {
+		if code, _, _ := validateDetailQ(t, s.URL, "&basehead="+b, nil, []update{{base, z, "refs/heads/q"}}, nil); code != 400 {
+			t.Fatalf("basehead=%s answered %d", b, code)
+		}
 	}
 
 	// A bad update line is refused before anything is indexed: a bad oid, or a name outside refs/.

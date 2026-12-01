@@ -31,6 +31,8 @@ pub enum Route<'p> {
     Overlaps { owner: &'p str, repo: &'p str },
     /// `/repos/{owner}/{repo}/provenance` (AM2-WP2b, `crate::overlaps`).
     Provenance { owner: &'p str, repo: &'p str },
+    /// `/repos/{owner}/{repo}/workspace` (AM3-WP3, `fork-mode`): the host creates the base's workspace fork.
+    Workspace { owner: &'p str, repo: &'p str },
 }
 
 pub fn route(rest: &str) -> Option<Route<'_>> {
@@ -42,6 +44,7 @@ pub fn route(rest: &str) -> Option<Route<'_>> {
         ["repos", owner, repo, "agents", "policy"] => Some(Route::Policy { owner, repo }),
         ["repos", owner, repo, "overlaps"] => Some(Route::Overlaps { owner, repo }),
         ["repos", owner, repo, "provenance"] => Some(Route::Provenance { owner, repo }),
+        ["repos", owner, repo, "workspace"] => Some(Route::Workspace { owner, repo }),
         _ => crate::tasks::route(rest).map(Route::Tasks).or_else(|| crate::leases::route(rest).map(Route::Leases)),
     }
 }
@@ -202,6 +205,7 @@ mod tests {
         let t = crate::tasks::Route::Tasks { owner: "o", repo: "r" };
         assert_eq!(route("/repos/o/r/tasks"), Some(Route::Tasks(t)));
         assert_eq!(route("/repos/o/r/agents"), None);
+        assert_eq!(route("/repos/o/r/workspace"), Some(Route::Workspace { owner: "o", repo: "r" }));
     }
 
     #[test]

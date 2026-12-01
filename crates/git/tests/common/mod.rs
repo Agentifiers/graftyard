@@ -140,6 +140,9 @@ pub struct Ident {
     pub names: NamesFold,
     pub tokens: TokensFold,
     pub owner: AuthzFold,
+    /// Other repositories' base rows a fork's leader reads (`IdentityDep::Repo`, `fork-mode`): the test sets them
+    /// from a parked group's fold before the fork's push.
+    pub bases: Vec<graftyard_identity::BaseRows>,
 }
 
 impl Ident {
@@ -179,7 +182,7 @@ impl Ident {
             let row = InstallationRow { app: a, repos: c.repos.clone(), permissions: everything() };
             owner.apply(&AuthzEvent::Installation { id: c.installation, row: Some(row), not_before: Timestamp(0) });
         }
-        Ident { names, tokens, owner }
+        Ident { names, tokens, owner, bases: Vec::new() }
     }
 
     pub fn dep(&self, c: ChainId, install: &AuthzFold) -> IdentityDep {
@@ -193,6 +196,16 @@ impl Ident {
             ChainId::Authz(o) if o == install_account() => IdentityDep::Authz(install.clone()),
             ChainId::Authz(o) if o == AccountId(DbId(OWNER)) => IdentityDep::Authz(self.owner.clone()),
             ChainId::Authz(o) => IdentityDep::Authz(AuthzFold::new(o)),
+            // A repository chain answers the rows the test set for it, else the first rows it set, which may be
+            // another repository's (a misrouted read), else an empty set, which names no owner.
+            ChainId::Repo(r) => IdentityDep::Repo(
+                self.bases
+                    .iter()
+                    .find(|b| b.repo == r)
+                    .or(self.bases.first())
+                    .cloned()
+                    .unwrap_or(graftyard_identity::BaseRows { repo: r, rows: Default::default() }),
+            ),
             other => panic!("unexpected dep {other}"),
         }
     }
@@ -335,6 +348,7 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::issue_ops::call::REPO_FORMAT_LABEL_UPDATE,
         graftyard_git::issue_ops::call::REPO_FORMAT_MILESTONES,
         graftyard_git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
+        graftyard_git::repo::REPO_FORMAT_FORK_MODE,
     ]
 }
 
@@ -665,6 +679,7 @@ pub fn push(who: Principal, updates: Vec<RefUpdate>, paths: &[&str]) -> graftyar
         changed,
         leases: false,
         test_format: false,
+        base_owner: None,
     }
 }
 

@@ -85,6 +85,7 @@ fn push(updates: Vec<RefUpdate>, atomicity: Atomicity, actor: Principal) -> Push
         changed: Vec::new(),
         leases: false,
         test_format: false,
+        base_owner: None,
     }
 }
 
