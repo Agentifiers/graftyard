@@ -284,6 +284,61 @@ where
     None
 }
 
+/// How long `connect()` waits, once the front's banner is written to the client, for a client byte past its version
+/// line (F177). OpenSSH sends its version line at once and its key exchange only after it reads the server's; B0-24a d4's
+/// four banner timeouts (#870, #871, #2050, #2051) sent their 22-byte version line and nothing more, while their front
+/// had written its banner and key exchange (821 bytes) to the edge within 153 ms, so the banner never reached the client
+/// [measured, `tests/m6/raw/b024a/d4/ssh-hops.json.gz`]. 10 s is [guess]: the row's slowest session that worked took
+/// 8.7 s end to end.
+pub const HANDSHAKE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How the client's start of a session went, from `client_past_version`.
+#[derive(Debug, PartialEq)]
+pub enum ClientStart {
+    /// A byte past the version line came: every byte read so far, to forward to the front before the pipes.
+    Through(Vec<u8>),
+    /// `HANDSHAKE_WAIT` passed first, with this many bytes read.
+    Stalled(usize),
+    /// The client closed first, with this many bytes read.
+    Closed(usize),
+}
+
+/// Reads the client with `read` (`None`: it closed) until a byte follows the first `\n`, which ends the SSH version
+/// line, racing `HANDSHAKE_WAIT` on `sleep`'s clock.
+async fn client_past_version<E, Fut, D>(
+    mut read: impl FnMut() -> Fut,
+    sleep: impl Fn(std::time::Duration) -> D,
+) -> std::result::Result<ClientStart, E>
+where
+    Fut: std::future::Future<Output = std::result::Result<Option<Vec<u8>>, E>>,
+    D: std::future::Future<Output = ()>,
+{
+    use futures_util::future::{Either, select};
+    let mut deadline = std::pin::pin!(sleep(HANDSHAKE_WAIT));
+    let mut seen = Vec::new();
+    loop {
+        match select(std::pin::pin!(read()), deadline.as_mut()).await {
+            Either::Left((Ok(Some(chunk)), _)) => seen.extend_from_slice(&chunk),
+            Either::Left((Ok(None), _)) => return Ok(ClientStart::Closed(seen.len())),
+            Either::Left((Err(e), _)) => return Err(e),
+            Either::Right(_) => return Ok(ClientStart::Stalled(seen.len())),
+        }
+        if seen.iter().position(|&b| b == b'\n').is_some_and(|i| i + 1 < seen.len()) {
+            return Ok(ClientStart::Through(seen));
+        }
+    }
+}
+
+/// The client's next chunk from `reader`, or `None` when it closed.
+async fn read_chunk(reader: &JsValue) -> Result<Option<Vec<u8>>> {
+    let r = wait(call(reader, "read", &[])?).await?;
+    let value = Reflect::get(&r, &"value".into())?;
+    if Reflect::get(&r, &"done".into())?.is_truthy() || value.is_undefined() {
+        return Ok(None);
+    }
+    Ok(Some(value.unchecked_into::<Uint8Array>().to_vec()))
+}
+
 /// The order the sites' fronts are tried in: the active sites, from one picked by the time so sessions spread over
 /// the fronts [guess], then the rest in turn.
 pub fn order(sites: &[graftyard_types::Site], now_ms: u64) -> Vec<&graftyard_types::Site> {
@@ -323,7 +378,7 @@ async fn connect(socket: worker_sys::Socket, env: Env, _ctx: Context) -> Result<
         worker::Delay::from,
     )
     .await;
-    let Some((_, front, banner)) = front else {
+    let Some((i, front, banner)) = front else {
         console_error!("ssh: no site's front answered");
         let _ = call(&client, "close", &[]);
         return Ok(());
@@ -331,6 +386,29 @@ async fn connect(socket: worker_sys::Socket, env: Env, _ctx: Context) -> Result<
     let writer = call(&Reflect::get(&client, &"writable".into())?, "getWriter", &[])?;
     wait(call(&writer, "write", &[banner.into()])?).await?;
     call(&writer, "releaseLock", &[])?;
+    // F177: a client that sends nothing past its version line never got the banner; close both ends at
+    // HANDSHAKE_WAIT, with a line that says so, rather than hold the front until the client gives up.
+    let reader = call(&Reflect::get(&client, &"readable".into())?, "getReader", &[])?;
+    let start = client_past_version(|| read_chunk(&reader), worker::Delay::from).await;
+    let _ = call(&reader, "releaseLock", &[]);
+    let first = match start {
+        Ok(ClientStart::Through(bytes)) => bytes,
+        end => {
+            if let Ok(ClientStart::Stalled(n)) = end {
+                console_error!(
+                    "ssh: site {}: the client sent nothing past its version line in {} s ({n} bytes); closed",
+                    order[i].id.0,
+                    HANDSHAKE_WAIT.as_secs()
+                );
+            }
+            let _ = call(&front, "close", &[]);
+            let _ = call(&client, "close", &[]);
+            return Ok(());
+        }
+    };
+    let to_front = call(&Reflect::get(&front, &"writable".into())?, "getWriter", &[])?;
+    wait(call(&to_front, "write", &[Uint8Array::from(first.as_slice()).into()])?).await?;
+    call(&to_front, "releaseLock", &[])?;
     let pipe = |from: &JsValue, to: &JsValue| -> Result<JsFuture> {
         let p = call(&Reflect::get(from, &"readable".into())?, "pipeTo", &[Reflect::get(to, &"writable".into())?])?;
         Ok(JsFuture::from(js_sys::Promise::from(p)))
@@ -503,6 +581,76 @@ mod tests {
         use FrontMiss::*;
         assert_eq!(search(&[Banner(9_000), Banner(100)]), (Some(0), 9_000, vec![], vec![]));
         assert_eq!(search(&[Silent, Silent, Banner(6_900)]), (Some(2), 26_900, vec![(0, Late), (1, Late)], vec![0, 1]));
+    }
+
+    /// Runs `client_past_version` on a clock over a client that sends each chunk at its absolute ms (`None`: it
+    /// closes) and then nothing. Returns the outcome and the ms it came at.
+    fn client(script: &[(u64, Option<&[u8]>)]) -> (super::ClientStart, u64) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        use futures_util::FutureExt;
+
+        struct At(Rc<Cell<u64>>, u64);
+        impl std::future::Future for At {
+            type Output = ();
+            fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+                if self.0.get() >= self.1 {
+                    return std::task::Poll::Ready(());
+                }
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        }
+        let clock = Rc::new(Cell::new(0u64));
+        let next = Cell::new(0usize);
+        let read = || {
+            let step = script.get(next.get()).map(|&(at, chunk)| (At(clock.clone(), at), chunk.map(<[u8]>::to_vec)));
+            next.set(next.get() + 1);
+            async move {
+                let Some((at, chunk)) = step else { return std::future::pending().await };
+                at.await;
+                Ok::<_, ()>(chunk)
+            }
+        };
+        let sleep = |d: Duration| At(clock.clone(), clock.get() + d.as_millis() as u64);
+        let mut f = Box::pin(super::client_past_version(read, sleep));
+        for _ in 0..60_000 {
+            if let Some(r) = f.as_mut().now_or_never() {
+                return (r.unwrap(), clock.get());
+            }
+            clock.set(clock.get() + 1);
+        }
+        panic!("the wait never ended");
+    }
+
+    /// F177: B0-24a d4's #870/#871/#2050/#2051 sent OpenSSH's version line and nothing more, because the front's banner
+    /// never reached them. The edge now closes such a session at 10 s, and lets through every client that sends
+    /// anything past its version line, with every byte it sent, the version line included.
+    #[test]
+    fn a_client_that_sends_only_its_version_line_is_closed_at_ten_seconds() {
+        use super::ClientStart::*;
+        const V: &[u8] = b"SSH-2.0-OpenSSH_10.6\r\n";
+        const KEX: &[u8] = b"\x00\x00\x05\xdc\x0a\x14kexinit";
+        // d4's shape: the version line, then silence.
+        assert_eq!(client(&[(140, Some(V))]), (Stalled(22), 10_000));
+        // A healthy client's key exchange follows its version line: through, with the version line kept.
+        assert_eq!(client(&[(140, Some(V)), (190, Some(KEX))]), (Through([V, KEX].concat()), 190));
+        // Both in one chunk.
+        assert_eq!(client(&[(140, Some(&[V, KEX].concat()))]), (Through([V, KEX].concat()), 140));
+        // A slow but healthy client is not cut.
+        assert_eq!(client(&[(0, Some(V)), (9_999, Some(KEX))]), (Through([V, KEX].concat()), 9_999));
+        // The bound is the session's, not each read's: a version line split over two reads, then silence, ends at
+        // 10 s, not 10 s after the second read.
+        assert_eq!(client(&[(0, Some(&V[..12])), (6_000, Some(&V[12..]))]), (Stalled(22), 10_000));
+        // A split version line is not taken for a byte past it.
+        assert_eq!(
+            client(&[(0, Some(&V[..12])), (100, Some(&V[12..])), (200, Some(KEX))]),
+            (Through([V, KEX].concat()), 200)
+        );
+        // A client that closes is closed at once, not at the bound.
+        assert_eq!(client(&[(140, Some(V)), (3_000, None)]), (Closed(22), 3_000));
     }
 
     /// A front's call reaches the key lookup and git's three routes, and nothing else the edge serves.
