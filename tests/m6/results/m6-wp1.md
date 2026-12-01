@@ -107,9 +107,14 @@ Found on graft-m6a with no load running, after the precreate on 05ea366d (above)
 - **Spend meters.** The day's stop is read on `PREFIX=graft-m6a tests/fanout/acctcost.py` ($14.67 at 14:14Z), not `tests/fanout/m2bcost.py` ($12.74 at 14:10Z): acctcost also prices Durable Object rows read, at a rate near the bill's own for duration, which m2bcost does not. Neither counts Workers Logs.
 - **Fix.** `quiet-failures`: a failed or ended call no longer counts as activity. `tests/quietbed/run.sh` fails on 7e673712 and passes with the fix. It ships on m6a's next site day, before m6aL.
 
-## BF-50 (planned)
+## BF-50: PASS in BM-6's span (2026-11-30 to 12-01)
 
-On graft-m6a, from merged main, after the glue, with the Workflows script deployed beside the sites (`workers/workflows/deploy.mjs`) and named in the executor file: site A lost with every account API token revoked, drained 24 h with zero acks, `ReplaceMember` by the executor, then recovery and `RestorePlacement`. The recovery window is lowered under test-faults only (the deviation above). The row is not run yet.
+The plan was to run on graft-m6a, from merged main, after the glue, with the Workflows script deployed beside the sites (`workers/workflows/deploy.mjs`) and named in the executor file. Site A would be lost with every account API token revoked and drained 24 h with zero acks; the executor would sign `ReplaceMember`, and after recovery `RestorePlacement` would run. The recovery window is lowered under test-faults only (the deviation above). The rows below (m6aL, m6aL2) ran parts of it.
+
+BF-50 passed in BM-6's span; the verdict is in "BM-6 journey 5 span on graft-m6a" below.
+- The executor-signed `ReplaceMember{0 → 3}`, with no account API token, read B's and C's registries (64 of 64 shards each) and moved 3,169 of 3,169 held groups (line 2, 0 short). The only exceptions were the known excluded `repo:0` and tokens:953.
+- `RestorePlacement` committed only after graft-ops undrained A. restore1 was refused 422 by `restore-gate`'s lost-and-not-replaced arm. The drained arm was not probed hosted; native tests and plant115 cover it.
+- Site loss here was a customer-signed `SiteLost`, not `ZERO_ACKS`, by the drill's ruling.
 
 ## m6aL: loss by SiteLost (2026-11-25), FAIL on line 2
 
@@ -282,7 +287,7 @@ The drill's day 1 (2026-11-27, main 70aa964b, `tests/m6/raw/m6a/bm6/day1-notes.m
 | Signers | PASS | 155 to 163: `SiteLost` and `RestorePlacement` customer, `SiteMode` drain key, the replace path (157 to 159) and the restore's step and done (162, 163) executor |
 | Every acknowledged write present | PASS | 36 of 36 acked register chains read back from the home leaders; all 15 acked push tips are ancestors of main 6a994948 in a fresh clone through the edge at 08:59Z, `fsck --strict` clean |
 | No script version created | PASS | Every graft-m6a-* script's version list byte-identical to `versions-before.jsonl` at `after`, at `home`, after the last kill (09:00Z) and after `LifeboatRemove` (09:05Z) |
-| Spare reads every enabled format | PASS [inference] | graft-ops signed and ran the `ReplaceMember`, and `gate::loss` pages instead of signing when the spare's release cannot read every enabled format (17.5 included); the spare's format list was not read separately |
+| Spare reads every enabled format | PASS [measured] | The `Release` view replayed against the anchor (relview's `unread_enabled`, read 12-01): at index 156, just before the `ReplaceMember`, and at 164, the enabled formats are [17.5], every site including the spare (3) is on `SiteRelease` fd2dc2f9, and no enabled format is missing from that upload's `reads` on any site. The spare's script is that release (`tags-2.log`: graft-m6a-spare-wnam 9a4b81cb, tag 2-fd2dc2f99b2f) |
 | Lifeboat `gh pr list`, edge blocked | PASS | `tests/m6/results/bm6-lifeboat.md`, line 1 |
 
 The excluded chains: tokens:2006 and tokens:57 returned home (normal on [0, 1, 2] with a new #7#f0 on A; the restore removed the spare's #6#f0). tokens:953 and repo:6201 kept their pre-loss gen-1 config and never moved. repo:0, which never formed (commit 0, no config), ended unmoved at 720 asks in both moves. Because it sorts first, it held the restore coordinator's poll cursor at index 8 for about an hour (07:12 to 08:20Z), as it held m6aL2's restore. Its asks cost nothing visible: the row went from $11.92 to $11.96 over that hour.

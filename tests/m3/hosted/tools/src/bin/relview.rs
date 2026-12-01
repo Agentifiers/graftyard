@@ -66,6 +66,10 @@ fn main() {
         "rolled": f.rolled.iter().map(|(s, r)| (format!("{s:?}"), json!(r.0.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>()))).collect::<serde_json::Map<_, _>>(),
         "uploads": f.uploads.keys().map(|r| r.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>(),
         "enabled": f.enabled.len(),
+        // BM-6: each site's last `SiteRelease`, and the enabled formats its upload's `reads` lacks (`ops`' spare check).
+        "unread_enabled": f.site_release.iter().map(|(s, r)| (s.to_string(), json!(f.enabled.iter()
+            .filter(|e| !f.uploads.get(&r.0).is_some_and(|u| u.reads.contains(e))).map(|e| e.to_string()).collect::<Vec<_>>()))).collect::<serde_json::Map<_, _>>(),
+        "enabled_formats": f.enabled.iter().map(|e| e.to_string()).collect::<Vec<_>>(),
         // BM-6: each registered lifeboat host and its decoder key's prefix (`LifeboatAdd`, `LifeboatRemove`).
         "lifeboats": f.lifeboats.iter().map(|(h, k)| (h.to_string(), json!(k.hex()[..6].to_string()))).collect::<serde_json::Map<_, _>>(),
         // BM-5: the keys in force, and the latest signed genesis or `Keys` entry's bytes for `release entry --keys`.
