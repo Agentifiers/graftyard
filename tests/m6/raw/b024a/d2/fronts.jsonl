@@ -1,0 +1,10 @@
+{"t":1796085687050,"site":0,"status":200,"running":true,"draining":false,"banner":"SSH-2.0-graftyard_2","image":"4a032077dcb3","open":1}
+{"t":1796085687050,"site":1,"status":200,"running":true,"draining":false,"banner":"SSH-2.0-graftyard_2","image":"4a032077dcb3","open":0}
+{"t":1796085687050,"site":2,"status":200,"running":false,"draining":false,"banner":null,"image":"18fe69fca833","open":0}
+{"t":1796085725087,"site":2,"status":200,"running":true,"draining":false,"banner":null,"image":"4a032077dcb3","open":0}
+{"t":1796085731086,"site":2,"status":200,"running":true,"draining":false,"banner":"SSH-2.0-graftyard_2","image":"4a032077dcb3","open":0}
+{"t":1796086287494,"site":0,"status":200,"running":false,"draining":false,"banner":null,"image":"4a032077dcb3","open":0}
+{"t":1796086305505,"site":0,"status":200,"running":true,"draining":false,"banner":"SSH-2.0-graftyard_2","image":"4a032077dcb3","open":1}
+{"t":1796086887956,"site":1,"status":200,"running":false,"draining":false,"banner":null,"image":"4a032077dcb3","open":0}
+{"t":1796086893959,"site":1,"status":200,"running":true,"draining":false,"banner":"SSH-2.0-graftyard_2","image":"4a032077dcb3","open":1}
+{"t":1796086910431,"costStop":2.08,"at":"2026-12-01T01:01:44Z","killed":2}

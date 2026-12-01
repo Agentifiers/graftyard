@@ -472,3 +472,68 @@ At 07:55Z, six idle `standard-4` gitshard containers were torn down through a sc
 4. **Each site's front** was destroyed with the tools edge's `/ssh_kill` at 00:07:43Z.
 5. **Checks:** no `graft-m3f` gitshard or sshfront container was running at 00:08:22Z, nor at 00:09:40Z.
 6. The row's repositories stay for d2's comparison and the lead's purge.
+
+## B0-24a d2, the stop row, and the m3f incident (2026-12-01, `graft-m3f`)
+
+**Verdict: VOID.** The lead stopped d2 when a loop in d2's site code was burning the install. Nothing is judged from it.
+
+### d2 so far
+
+| Reading | Value |
+| --- | --- |
+| Site day | from main `61df3690`, 00:15:10Z to 00:38:35Z (`day-d2.log`); site, edge and tools-edge exits 0; versions: site a `d3188a1f`, b `3f1477fe`, c `d7895313`; edge `445e1564`; tools edge `24d37d3e`; sshfront image tail `4a032077dcb3`; `SSH_KILL=1` on every site; crons `[]` |
+| Row | repo:3932167 (`m3-member/b024a-12010040`); load from 00:41:26Z with `--kill-mode stop` every 10 min; the lead stopped it at 01:04:05Z |
+| Sessions | 442, 0 failed (clone 147, fetch 148, push 147) |
+| Session time (p50 / p99 / max) | clone 3.87 / 6.69 / 15.1 s; fetch 2.90 / 5.45 / 6.92 s; push 3.89 / 5.06 / 5.50 s |
+| Stops | 2 (site 0 at 00:51:29Z, site 1 at 01:01:29Z), both with 0 sessions open; the next front answered in 18.0 s and 7.1 s (`d2/kills.jsonl`) |
+| Front gone to replaced (`d2/fronts.jsonl`) | site 0: `running:false` at 00:51:27.5Z, running again at 00:51:45.5Z; site 1: 01:01:28.0Z, then 01:01:34.0Z |
+| Pushes | 147 acknowledged, 147 in the group log. The driver's report lists #443 as lost only because its checker stopped first: #443 was acknowledged at 01:03:58Z and is entry 160 of repo:3932167's log (01:04:01Z), read from site 2's member at 01:28Z |
+| ssh-hops lines (F175's counter) | 454 (a 153, b 164, c 137); 436 end with `upEnd` "This WritableStream has been closed.", 10 with `closed`, and 8 with "Can't read from request stream because client disconnected."; `downEnd` is always `closed`; ms p50 3.6 s, p99 5.9 s, max 7.5 s |
+| Spend | the row's own reading was $2.09 at 01:01:52Z; graft-m3f spent $3.33 by 01:13Z, and nothing from 01:15Z |
+
+Raw files, scrubbed, are in `tests/m6/raw/b024a/d2/` and `day-d2.log`.
+
+### The $2 watcher
+
+It fired. At 01:01:50.4Z it read the row's $2.08 from `cost.jsonl` (01:01:44Z), sent SIGTERM to the load's two processes and wrote `{costStop: 2.08}` to `fronts.jsonl`. The orb service supervisor ran the load under a restart policy: `amp-svc-b024a-stop` "Deactivated successfully" at 01:01:50Z, then "Scheduled restart job, restart counter is at 1" and started again at 01:01:52Z. The driver resumed from `state.json` ("load start/resume: n=402 kills=2", `d2/load.out`). The watcher stops only once, so it did not stop the load again. The lead stopped both services at 01:04:05Z.
+
+The lag made it worse: cost lags spend by minutes, so $2.08 at 01:01:44Z was already $2.78 at 01:06:56Z. The next row's watcher therefore (a) writes `stopped` into the driver's `state.json` before SIGTERM, so a restarted driver reads "already stopped" and exits, and (b) stops on the install's Durable Object requests per minute as well as on cost.
+
+### The incident: a resume loop on idle groups
+
+**Timeline (UTC)**
+- 00:16–00:35: d2's site rollout. Member rows written per 5-minute bucket per site go from 650 (00:30) to 12.7k (00:35), before any load.
+- 00:41:26: d2's load starts. Rows written per bucket per site: 27k at 00:40, 39k at 00:45, 49k at 00:50, 58k at 00:55, 62k at 01:00. Site a's Registry wrote 39–56k per bucket.
+- 01:04:05: load stopped; the burn did not change (Member DO requests about 61–66k a minute through 01:10). graft-m3f spent $2.78 by 01:06:56, about $6.7/h with no load.
+- 01:10:55: the lead rolled the three site scripts back to d1's versions (a `5ad390b0`, b `40ea198b`, c `02ff60db`, 100% each) through the deployments API, with no new code. DO requests per minute: 14.7k at 01:11, 265 at 01:12. Site a's alarm tail ended by 01:13 (381 alarms at 01:12, 0 after). The export feed planned 580, 400 and 168 entries, then reported "idle" from 01:13:00. From 01:15, rows written were 0 on every site's Member and 24–40 on site a's Registry, and spend was $0.00.
+
+**Cause: F173's boot resume** (`Host::restore` → `Member::resume`, `workers/site/src/host.rs`, in d2 and not in d1). AM2 reached the same reading independently from the raft log.
+
+1. **A woken leader resumes and writes.** At restore, a member whose `led_term` equals its term calls `m.resume`. That goes through `lead_or_resume` to `become_leader(true)`, which appends two `Noop` entries. On idle repo:3932163, AM2 read noop pairs 31–32 through 41–42 in term 2, every few minutes, with no client.
+2. **The write keeps it awake.** Applying the noops arms `Family::fold_alarm_ms(leading)`: 61 s for the Names, Tokens and audit families, 50 ms for a repository leader. Each alarm finds the member leading, so it ticks:
+	- `apply_site_modes` → `view::refresh_beside`: a `/view` on site a's Release member, plus `/site_modes`, `/site_fault` and `/gate` on all three sites' Registries;
+	- a `/raft` heartbeat to the b and c followers;
+	- `report_commit` → `/export_report`.
+
+	Between alarms the object is evicted. The next alarm restores it, and it resumes again. In d1 a restored member stays a follower, its alarm reaches `keep_led`, and `needs_leader` is false, so it arms nothing and sleeps.
+	- Object `ea123d70` (site a) got one `/status` at 00:48:41, then 36 alarms about 61 s apart until 01:10:23, and no other request.
+	- Object `b4888ead` logged its restore at 00:38:15 ("release: version tag … this member runs as the oldest release"), got `/status` at 00:38:19, then alarms about 61 s apart until 01:10:23.
+	- From 01:07 to 01:09, site a's Member alarms reached about 1,900 objects in 2 min, with wall time p50 4.3 s and max 11 s. Sites b and c had 0 alarms: followers do not resume. They received about 1,100 objects a minute of `/raft`, all from site 0.
+3. **The export feed recruits more groups.** Each resume's noops move the chain's commit. The leader reports it, and the next feed round plans the chain (up to 200 a round, a round every 10–12 s). The round's `graftyard_lookup::log_rows` asks one `/status` per chain, to the cached leader or else the first bootstrap member, which is site a's. That wakes the member, which resumes in turn.
+	- Every trace that carries site a's `/status` starts at a `graft-m3f-prsync-a` queue message: the feed's next-round message.
+	- One trace holds 200, 200 or 174 `/status`, the round's "planned=200 read=200". Every round logged `probed=2/2`, so the sweep added nothing.
+	- `/status` into site a per minute: 6 at 00:20, 201 at 00:30, 395 at 00:50, 779 at 01:05.
+
+	d1's feed has the same read path (it asked all three bootstrap members). It reads only chains whose commit moved, though, and in d1 an idle chain's commit never moves.
+
+	`/raft` and `/view` add cost per looping group but recruit none. `/raft` wakes followers that do not resume, and `/view` goes only to site a's Release members.
+
+**Fix (operator-approved):** remove the restore-time resume and keep F173's ReadIndex resume and F174's rule 12 (AM2, `f173-no-boot-resume`). Noop-only commits not triggering `report_commit` goes to LM-1's report-guard work. No site day on graft-m3f until that fix is on main, and the loop must be gone for 15 min before any row runs.
+
+### Teardown
+
+- The load and watcher services were stopped at 01:04:05Z.
+- The network's three git shards (`git#0..2#net:3932167`) were torn down at 01:04:44–45Z, 200 each, through a scratch Worker named outside `graft-m3f-`, deleted at 01:04:47Z (`d2/teardown.jsonl`).
+- Each site's front was destroyed with `/ssh_kill`. No gitshard or sshfront container was running at 01:05:20Z.
+- The row's key was dropped at 01:30Z (204).
+- The repositories stay, by the lead's order.
