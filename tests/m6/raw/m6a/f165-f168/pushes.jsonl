@@ -1,0 +1,27 @@
+{"at":"2026-12-01T11:02:12Z","n":1,"bytes":4000,"ok":true,"ms":4778,"tip":"725f901f4b5245c46baa264b1ca63c6bdd562dd4","err":""}
+{"at":"2026-12-01T11:02:35Z","n":2,"bytes":4000,"ok":true,"ms":3043,"tip":"3539556e1bb8a284bcd36ad495074f1a6d6804b2","err":""}
+{"at":"2026-12-01T11:03:01Z","n":3,"bytes":3145728,"ok":true,"ms":5235,"tip":"e50b671523822e0f540a75d5dfe2ca4ad9e9db0f","err":""}
+{"at":"2026-12-01T11:03:24Z","n":4,"bytes":4000,"ok":true,"ms":2957,"tip":"cf388787b20878ed8e0e5ae12e1347715052194e","err":""}
+{"at":"2026-12-01T11:03:47Z","n":5,"bytes":4000,"ok":true,"ms":3656,"tip":"b5e390d9732670310d4fa8909e05b27f97feab98","err":""}
+{"at":"2026-12-01T11:04:26Z","n":6,"bytes":3145728,"ok":false,"ms":18848,"tip":"a1ff49fe0fdbd31773302bbdcc2ad4fcde87c1f6","err":"remote: the repository's access rows did not answer; retry (the owner's Authz chain did not answer: authz:7663093: the leader answered no member's read index: overloaded (unanswered))\nfatal: unable to"}
+{"at":"2026-12-01T11:05:09Z","n":7,"bytes":4000,"ok":true,"ms":22621,"tip":"7158d6abd71a09f0915fbeb16636ad50648a8b28","err":""}
+{"at":"2026-12-01T11:05:35Z","n":8,"bytes":4000,"ok":true,"ms":5786,"tip":"67179709e054852aa15f0840667aa91bdb24a874","err":""}
+{"at":"2026-12-01T11:06:02Z","n":9,"bytes":3145728,"ok":true,"ms":7068,"tip":"d94721ceabb3e7c4a5ca18f5c0a22d2dfdd3e99f","err":""}
+{"at":"2026-12-01T11:06:26Z","n":10,"bytes":4000,"ok":true,"ms":4144,"tip":"553e6dcd8b5b99f75da2be4870be41ae7e354817","err":""}
+{"at":"2026-12-01T11:06:51Z","n":11,"bytes":4000,"ok":true,"ms":4500,"tip":"568d65a8419cbfe1fc9efc69a391b19a0d67a5f1","err":""}
+{"at":"2026-12-01T11:07:17Z","n":12,"bytes":3145728,"ok":true,"ms":6583,"tip":"fd41899773e1c24ee1fd47984afb98d48891fe5a","err":""}
+{"at":"2026-12-01T11:07:41Z","n":13,"bytes":4000,"ok":true,"ms":3714,"tip":"0495f70d5f5417774c0a449c8a2a56d487619b60","err":""}
+{"at":"2026-12-01T11:08:08Z","n":14,"bytes":4000,"ok":true,"ms":6442,"tip":"a5e00e9029ee8cd6773f27ed188e964063985ca1","err":""}
+{"at":"2026-12-01T11:08:34Z","n":15,"bytes":3145728,"ok":true,"ms":6249,"tip":"bce12c1325ba204c7cd886fc8da5ea5de3afe0a2","err":""}
+{"at":"2026-12-01T11:08:58Z","n":16,"bytes":4000,"ok":true,"ms":3708,"tip":"2e63599ca06abe7092eefd798ee6b8e64f8b794d","err":""}
+{"at":"2026-12-01T11:09:22Z","n":17,"bytes":4000,"ok":true,"ms":3954,"tip":"8a36640632b50440b5342cad62b5a4a402ee4175","err":""}
+{"at":"2026-12-01T11:09:48Z","n":18,"bytes":3145728,"ok":true,"ms":6015,"tip":"185feb7c25805654ea75c76c8658032fe7fb1e2c","err":""}
+{"at":"2026-12-01T11:10:14Z","n":19,"bytes":4000,"ok":true,"ms":5989,"tip":"a05a1306fa94043f1eba64d4d1ff78e72bf39e29","err":""}
+{"at":"2026-12-01T11:10:38Z","n":20,"bytes":4000,"ok":true,"ms":3811,"tip":"4b5e6e0e4126041f6ee647dc673fbeb0f9de0858","err":""}
+{"at":"2026-12-01T11:11:04Z","n":21,"bytes":3145728,"ok":true,"ms":6195,"tip":"04e6bb97ae04a223d93b9682f8e309c16b3b0cee","err":""}
+{"at":"2026-12-01T11:11:28Z","n":22,"bytes":4000,"ok":true,"ms":3931,"tip":"5d3c35567a4a1866af99319737235ef202bb8a68","err":""}
+{"at":"2026-12-01T11:11:52Z","n":23,"bytes":4000,"ok":true,"ms":3941,"tip":"0db21c0e678e0e268da800c8c78ef35d65c6d721","err":""}
+{"at":"2026-12-01T11:12:18Z","n":24,"bytes":3145728,"ok":true,"ms":6233,"tip":"9bf3cc47ea70892bbb5313f84ca5d071ece57499","err":""}
+{"at":"2026-12-01T11:12:44Z","n":25,"bytes":4000,"ok":true,"ms":6072,"tip":"c91620010cfe6bab1ba1f989906eb2b7b2834c79","err":""}
+{"at":"2026-12-01T11:13:08Z","n":26,"bytes":4000,"ok":true,"ms":3800,"tip":"01d7c28934adac550303f7b057787524864845a4","err":""}
+{"at":"2026-12-01T11:13:34Z","n":27,"bytes":3145728,"ok":true,"ms":5810,"tip":"c68b857ad49a65247321e52fe1c2dc864eb2e3e9","err":""}

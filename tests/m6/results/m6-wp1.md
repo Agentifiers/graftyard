@@ -318,3 +318,77 @@ The excluded chains: tokens:2006 and tokens:57 returned home (normal on [0, 1, 2
 acctcost, prefix graft-m6a:
 - The row, from 11-30 06:08:35Z to 12-01 09:01Z: $11.98, against the operator's $13 stop for this span. The restore's move window (12-01 07:10 to 07:20Z) cost $2.43, of which containers were $1.24. The hold between the drill days cost about $0.14 an hour.
 - Day 12-01: $3.43. The install since creation: $62.94.
+
+## F165+F168 cell on graft-m6a (2026-12-01): F168 PASS; F165 1 of 27 pushes failed, on a new cause
+
+A replace-only cell from main bbe4a240, which carries `miss-no-evidence` (53f11b61) and F168's lapse mark (035c2ce3). It was approved by the orchestrator on 12-01, with BASE=8000 and no new chains. Raws: `tests/m6/raw/m6a/f165-f168/`. The tools are new in `tests/m6/hosted/`: `m6a-loopgate.py`, `f165-pushes.sh`, `f165-edge.py`, `f168-read.sh` and `f168-gs.py`.
+
+| Step | When | Result |
+| --- | --- | --- |
+| Pre-day versions | 10:25Z | `pre-day-deployments.jsonl`: every script's version at 100%, for the rollback |
+| Site day | 10:27 to 10:48:55Z | Image `graft-m6a-gitshard@sha256:280e4e4d`. Sites a 8843c1c8, b 28498493, c 800bd260, spare 7f11ed3f by 10:45:23Z. Edge 1fa00a71 at 10:48:19Z, with the live `FORMATS_ENABLED` unchanged. Workflows 55a5395c at 10:48:55Z, with no move current. The day script's first Workflows step panicked in relview's usage check because the script's own `F` overwrote `bf50.sh`'s; it was rerun by hand (`day.log`) |
+| Loop gate | 10:46 to 11:01Z | Holds (`loopgate-day.json`) |
+| Pushes | 11:01:53 to 11:13:53Z | 27 real `git push`es to bm6's main, one every 20 s plus the push's time |
+| Precheck | 11:02:30Z | authz:7663093's leader is `#3#f0` on site 0, term 6 (`authz-leader-pre.txt`) |
+| Fault | 11:03:55Z | Site 0's member and container classes fail for 60 min |
+| `SiteLost` | 11:14:04Z | Release 165, customer. Then `SiteMode` Drain{0} at 166 (drain key) and `ReplaceMember{0 → 3}` at 167 (executor), id 01M8RN1RE5A96G00R000000000 |
+| Move | 11:16:37 to 11:19:09Z | 3,196 group instances. 3,195 complete by 11:19:09Z (t0), with 0 errored. tokens:953 is still running, as in every earlier move. The coordinator's polls reported repo:0 unmoved ("never formed") and reached 3,145 of 3,145 at 11:33:45Z |
+| Shard kill | 11:40:49Z | `bm6-shardkill.sh` after t0+15: net 131072's git#1 on b answered 200; its git#0 on faulted A answered 503 |
+
+### Loop gate
+
+The orchestrator OKed these thresholds on 12-01. The gate reads Durable Object requests per minute, summed over the m6a site and spare scripts, from the GraphQL analytics API. It never applies during the move.
+- Ceiling: 4,000/min.
+- Site a's `Member` alarms: at most 20/min.
+- Runs: every run of minutes over 2,000/min drops under 1,000/min within 20 min.
+
+The ruled 300/100 rule never closes on m6a, which never drops under 100. Replayed on the baseline 11-30 18:00Z to 12-01 06:30Z (`loopgate-replay.json`, `loopgate-proposed.json`, `loopgate-baseline-dist.json`):
+- requests: minimum 183, p50 247, p99 2,144, maximum 2,629;
+- site a `Member` alarms: 0;
+- the thresholds above trip 0 times, over 11 runs, the longest 14 min.
+
+| Window | Result |
+| --- | --- |
+| After the site day, 10:46 to 11:01Z | Holds. Maximum 1,133 requests/min, 0 alarms, 0 runs |
+| The fault window, 11:02 to 11:15Z (not gated) | 1,128 to 1,936 requests/min. Site a's `Member` alarms 137, 152, 145 and 87/min from 11:02 to 11:05Z, then 0: faulted members' alarms, gone once the groups elected off A |
+| The move, 11:16 to 11:37Z (not gated) | 70,825, 423,219 and 258,443 requests/min at 11:16 to 11:18Z. Then 1,741 to 3,498/min while the coordinator polled and the warms ran, and 420/min from 11:38Z (`loopgate-move-window.json`) |
+
+The site a `Member` alarms in the fault window are not a loop [measured, Workers Logs, `site-a-alarms.txt`]. All 528 alarm invocations from 11:02:03 to 11:05:57Z fell on 5 objects, 97 to 114 each, every one at a median gap of 1.8 to 2.0 s and a longest gap of 3.9 to 6.7 s, and 521 ended `ok`. One object names `repo:131072#3#f0`, bm6's repository member on A. Each started with the cell's first push (11:02:03 to 11:02:20Z) and stopped by 11:05:57Z, about 2 min after the fault. They ran at the same rate before the fault (48 to 62 each) as after it (42 to 61), so the fault did not cause them, and they ended by themselves. The shape is that of the repository's leader on A re-arming its alarm while the pushes kept the network's groups busy, and dropping it once the groups elected off A. BM-6's span on 11-30 shows the same: 25 to 164/min from 06:30 to 06:37Z under its pushes, then 0 from 06:39Z. A loop would not end by itself, and these ended within 4 min with the per-object rate flat. The baseline replay read 0 because it had no pushes in it.
+
+### F165: 1 of 27 pushes failed before an ack, on a new cause, now fixed at $0
+
+| Line | Verdict | Evidence |
+| --- | --- | --- |
+| 0 pushes fail before an ack | **FAIL**, 1 of 27 | 26 acked. Push 6 (11:04:26Z, fault +31 s) failed 503 at receive-pack `info-refs`: "authz:7663093: the leader answered no member's read index: overloaded (unanswered)". Push 7 acked at 11:05:09Z after 22.6 s. Push times p50 5.2 s, p90 7.1 s (`pushes.jsonl`) |
+| 0 edge `"spread":"shed"` lines naming authz:7663093 | PASS | 0 `shed` lines on any chain from 11:01 to 11:20Z. 4 `unanswered` lines: authz:7663093 twice (11:04:26 and 11:04:29Z), repo:131072 once and authz:1 once (`edge-lines.jsonl`, `f165-edge.py`). The 11-30 cause, a 503 from A that made the verdict `Shed`, is gone with `miss-no-evidence` |
+| Every acked tip an ancestor of main | PASS | All 26 acked tips are ancestors of main c68b857a in a fresh bare clone through the edge (`tips-check.txt`) |
+
+**Push 6's cause** [measured times, cause from the code]. Push 6's line shows both live followers, f1 and f2, answered `leaderUnanswered` naming site 0 at term 6, after 1,164 and 1,127 ms, so the verdict was F173's `Unanswered`. `spread_pass` asks members one after another, so that pass took about 2.3 s. A write may wait `LEADER_RESTART` (3 s) and ask again only if the wait ends inside `RESTART_RETRY_FOR` from the pass's start. That was `LEADER_RESTART` plus one `FOLLOWER_CALL`, 5 s, and 2.3 + 3 s passed it, so the write failed at once. The window could not fit any pass in which two followers wait out `FOLLOWER_WAIT`, which is exactly the shape of a lost leader. The fix (`f165-restart-budget`, the orchestrator's GO of 12-01) makes `RESTART_RETRY_FOR` a whole pass, `PASS_MAX` (`SPREAD_TRIES` × `FOLLOWER_CALL`, 6 s), plus `LEADER_RESTART`: 9 s. A write's read that takes the restart wait now ends within 15 s (a pass, the wait, a pass), under `LOOKUP_FOR` (20 s). A bounded push is still capped by what is left of its bound, and a read-class read keeps a zero window. The hosted proof rides the next m6a fault window.
+
+### F168: PASS
+
+| Line | Verdict | Evidence |
+| --- | --- | --- |
+| 0 running by t0+15 for networks with no client request and no applied entries | PASS | The spare's 75 warms started 11:16:41 to 11:16:50Z and stopped by themselves at 11:27:12 to 11:28:41Z. Site b's 3 warms (net 6202 to 6204, started 11:17:15 to 11:17:19Z) stopped at 11:28:49 to 11:28:53Z. 0 were running from 11:28:53Z (t0+9.7 min), and 0 at the reads at 11:33:40Z and 11:37:50Z (t0+18.7) (`containers-all-during2.json`, `containers-during2.json`, `containers-plus15.json`) |
+| No hand kill before t0+15 | PASS | The first kill was at 11:40:49Z |
+
+- Exclusions: net 131072's shards, which the cell's own pushes read. Site a's git#0 started at 11:02:07Z, site b's git#1 at 11:05:02Z.
+- The GitShard logs (`gs-*.jsonl`, the spare's as `.xz`, `f168-gs.py`, 11:16 to 11:36Z) back the counts:
+  - The spare: 2,688 `warm=start` catch-ups and 249 alarms over 75 objects, the last event at 11:18:41Z, and no client request.
+  - Site b: 108 starts, its last at 11:18:23Z.
+- **Deviation: reads missed at exact t0+5, +10 and +12.** t0 (11:19:09Z) was known only once the coordinator's polls passed every group, so I made the reads at t0+2.6 and t0+14.5 (the second at 11:33:40Z), then at t0+18.7. Each instance's own `started_at`, and the `updated_at` of its stop, give the count at every minute. The orchestrator accepted this evidence on 12-01.
+- **Kill after t0+15** (`bm6-shardkill.sh`, `kill-after15.jsonl`): b's git#1#net:131072 answered 200. A's git#0#net:131072 answered 503 under the fault and is killed once the fault lapses at 12:04Z.
+
+### The post-move gate, the end state and spend
+
+- **Post-move loop gate, 11:35 to 12:05Z, 30 min from t0+15: holds** (`loopgate-postmove.json`).
+  - Maximum 2,288 requests/min, 2 site a alarms in one minute.
+  - One run over 2,000, at 11:35 to 11:37Z, the tail of the warms: under 1,000 within 3 min.
+  - From 11:38Z, 281 to 1,007/min.
+- **End state.**
+  - The coordinator completed at 12:04:57Z with `{groups: 3196, unmoved: [repo:0]}`.
+  - tokens:953's group completed at 12:04:29Z after 519 asks, with `removed: tokens:953#1#f0`.
+  - graft-ops committed `IntentStep` and `IntentDone`, at Release 168 and 169, executor-signed.
+  - The groups end on the spare, with A drained; the fault lapsed at 12:03:55Z. No restore, by ruling.
+  - 0 shard containers: a's git#0#net:131072 was killed at 12:04:38Z, 200 after the fault (`kill-after-fault.jsonl`).
+- **Spend** (acctcost, prefix graft-m6a). The cell, 10:25:21 to 12:06Z: $3.10. Of that, containers $1.91, DO rows $0.83, DO duration $0.44 and DO requests $0.16. Day 12-01: $6.55. The install since 11-01: $66.06, against the orchestrator's $69.50 stop.

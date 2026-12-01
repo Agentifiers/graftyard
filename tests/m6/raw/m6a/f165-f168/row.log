@@ -1,0 +1,6 @@
+{"at":"2026-12-01T11:03:55Z","phase":"fault","fault":{"plan":{"site":0,"from":1796123040844,"until":1796126640844},"put":[{"site":0,"status":200},{"site":1,"status":200},{"site":2,"status":200},{"site":3,"status":200}]}}
+{"at":"2026-12-01T11:14:04Z","phase":"sitelost","sitelost":"sitelost: {\"digest\":\"a9b42e9a4fad71e3aa7c984b78607a88dd09005677643324b9dcc20cbd62487d\",\"index\":1356,\"status\":201} \n"}
+{"at":"2026-12-01T11:14:55Z","phase":"watch","view":{"count":166,"current":null,"drained":[]}}
+{"at":"2026-12-01T11:15:57Z","phase":"watch","view":{"count":168,"current":{"intent":"ReplaceMember { lost: SiteId(0), spare: SiteId(3) }","next":0,"since":1796123715581,"state":"Running { step: 0 }"},"drained":[0]}}
+{"at":"2026-12-01T11:41:42Z","phase":"watch","view":{"count":168,"current":{"intent":"ReplaceMember { lost: SiteId(0), spare: SiteId(3) }","next":0,"since":1796123715581,"state":"Running { step: 0 }"},"drained":[0]}}
+{"at":"2026-12-01T12:06:18Z","phase":"watch","view":{"count":170,"current":null,"drained":[0]}}
