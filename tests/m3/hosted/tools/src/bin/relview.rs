@@ -66,6 +66,8 @@ fn main() {
         "rolled": f.rolled.iter().map(|(s, r)| (format!("{s:?}"), json!(r.0.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>()))).collect::<serde_json::Map<_, _>>(),
         "uploads": f.uploads.keys().map(|r| r.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>(),
         "enabled": f.enabled.len(),
+        // BM-6: each registered lifeboat host and its decoder key's prefix (`LifeboatAdd`, `LifeboatRemove`).
+        "lifeboats": f.lifeboats.iter().map(|(h, k)| (h.to_string(), json!(k.hex()[..6].to_string()))).collect::<serde_json::Map<_, _>>(),
         // BM-5: the keys in force, and the latest signed genesis or `Keys` entry's bytes for `release entry --keys`.
         "keys": f.keys.as_ref().map(|k| json!({
             "generation": k.generation,

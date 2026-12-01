@@ -1,0 +1,12 @@
+{"chain":"repo:131072","site":1,"do_name":"repo:131072#1#f1","role":"follower","term":4,"commit":232,"log_rows":0,"at":"2026-11-30T08:06:50Z"}
+{"chain":"repo:131072","site":2,"do_name":"repo:131072#1#f2","role":"follower","term":4,"commit":232,"log_rows":0,"at":"2026-11-30T08:06:50Z"}
+{"chain":"repo:131072","site":3,"do_name":"repo:131072#2#f0","role":"follower","term":4,"commit":232,"log_rows":0,"at":"2026-11-30T08:06:50Z"}
+{"chain":"release","site":2,"do_name":"release#1#f2","role":"follower","term":14,"commit":1338,"log_rows":0,"at":"2026-11-30T08:06:51Z"}
+{"chain":"release","site":1,"do_name":"release#2#f1","role":"follower","term":14,"commit":1338,"log_rows":1,"at":"2026-11-30T08:06:52Z"}
+{"chain":"release","site":3,"do_name":"release#7#f0","role":"follower","term":14,"commit":1338,"log_rows":0,"at":"2026-11-30T08:06:52Z"}
+{"chain":"ids","site":1,"do_name":"ids#1#f1","role":"follower","term":12,"commit":29,"log_rows":1,"at":"2026-11-30T08:06:53Z"}
+{"chain":"ids","site":2,"do_name":"ids#1#f2","role":"follower","term":12,"commit":29,"log_rows":0,"at":"2026-11-30T08:06:54Z"}
+{"chain":"ids","site":3,"do_name":"ids#6#f0","role":"follower","term":12,"commit":29,"log_rows":0,"at":"2026-11-30T08:06:54Z"}
+{"chain":"names:618","site":2,"do_name":"names:618#1#f2","role":"follower","term":4,"commit":999,"log_rows":0,"at":"2026-11-30T08:06:55Z"}
+{"chain":"names:618","site":1,"do_name":"names:618#2#f1","role":"follower","term":4,"commit":999,"log_rows":0,"at":"2026-11-30T08:06:56Z"}
+{"chain":"names:618","site":3,"do_name":"names:618#3#f0","role":"follower","term":4,"commit":999,"log_rows":0,"at":"2026-11-30T08:06:56Z"}

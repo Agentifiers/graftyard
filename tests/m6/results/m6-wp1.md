@@ -254,3 +254,62 @@ After `restore-gate-from` merged (main aaaff100), `graft-m6a-ops` was redeployed
 - **Teardown.** The probe started one shard on site a. `bf50-teardown.sh`, with its guard intact (no config names the spare), stopped it at 08:51Z. Every gitshard application reads 0 active.
 - **Versions.** Every site script, the edge and the Workflows script are unchanged from `before`. `graft-m6a-ops` gained baee86af and 82bc3adb, the two ruled redeploys.
 - **Spend** (acctcost): the continuation $7.77 from 04:34:19Z (containers $7.06); the m6a day $17.82; the install's total since creation $49.18. graft-ops' cron stays on, as rows start with it.
+
+## BM-6 journey 5 span on graft-m6a (2026-11-30 to 12-01): every judged line passes; R67 and F165 stay open
+
+The drill's day 1 (2026-11-27, main 70aa964b, `tests/m6/raw/m6a/bm6/day1-notes.md`) ran a site day with the export bucket, two release rolls (R1 done 01:36:41Z, R2 done 02:38:24Z, every site on fd2dc2f9), `FormatsEnable 17.5` (index 1314), the deploy token's revocation (200 before, 401 after), the seed of `r66-bm6-1879/bm6` (repo:131072) and `LifeboatAdd` for `lifeboat.bm6.test` (index 1316). The span ran from origin/main 6eec7be2 (branch `bm6-span`, BASE=8000, schedule-driven) on the deployed 70aa964b scripts. Under the F173 rule (orchestrator, 12-01 01:10Z), no site day, site deploy or graft-ops redeploy happened during the span. Raws: `tests/m6/raw/m6a/bm6-span/` (`day2-notes.md` holds every step's time, cost and DO rate). The lifeboat's lines are in `tests/m6/results/bm6-lifeboat.md`.
+
+| Step | When | Result |
+| --- | --- | --- |
+| `create`, `load` | 11-30 06:08 to 06:10Z | 24 groups on A, 8 on B, 4 controls on [1, 2, 3]; 389 writes acked, 24 `notLeader` |
+| `before` | 06:26 to 06:33Z | 3,196 chains, 12,743 members; 4 with an unjoined member (tokens:953, repo:6201, tokens:2006, tokens:57), excluded beside the 18 idle tokens and repo:0 |
+| Pushes | 06:34 to 06:46Z | 28 real `git push`es to bm6: 15 acked (last 6a994948), 13 failed before any ack (F165) |
+| Fault | 06:36:41Z | Site 0's member and container classes fail for 24 h |
+| `SiteLost`, restore1 | 06:46:46Z | `SiteLost` 201 (customer, Release 155); `RestorePlacement` while lost refused 422 |
+| `ReplaceMember{0 → 3}` | 06:47 to 08:04Z | Executor-signed (157 to 159) with every account API token revoked; IntentDone 08:04:19Z; unmoved repo:0 and tokens:953 (`ASKS_MAX`, no quorum without site 0) |
+| `after` | 09:06 to 09:13Z | versions_same, line 2 (3,169 of 3,169 held moved, 0 short, 4 of 4 controls untouched), signers, line 3, campaign (3,196 complete, 3,195 elected): all PASS |
+| Lifeboat gate | 08:04 to 10:04Z | 5 of 5 rounds with the edge blocked (Lifeboat thread) |
+| Lift | 12-01 06:36:50Z | `/fault` off, 200 on sites 0 to 3; graft-ops undrained A at 07:06 to 07:07Z (Release 160, drain key) |
+| restore2 | 07:07:22Z | `RestorePlacement{0}` 201 (customer, Release 161); 3,196 groups, coordinator complete 08:30:55Z, unmoved [repo:0] only; IntentDone at Release 163 |
+| `home` | 08:33 to 08:58Z | All PASS (below) |
+| `LifeboatRemove` | 09:03:04Z | 201 (customer, Release 164); the view's `lifeboats` went from `{"lifeboat.bm6.test": "9a07d2"}` to `{}` |
+
+### Verdict lines at `home` (judged 08:58:22Z)
+
+| Line | Verdict | Evidence |
+| --- | --- | --- |
+| Groups return home | PASS | 3,169 of 3,169 groups held on A back on [0, 1, 2] as `normal`, none on the spare, 0 short; 23 excluded |
+| Signers | PASS | 155 to 163: `SiteLost` and `RestorePlacement` customer, `SiteMode` drain key, the replace path (157 to 159) and the restore's step and done (162, 163) executor |
+| Every acknowledged write present | PASS | 36 of 36 acked register chains read back from the home leaders; all 15 acked push tips are ancestors of main 6a994948 in a fresh clone through the edge at 08:59Z, `fsck --strict` clean |
+| No script version created | PASS | Every graft-m6a-* script's version list byte-identical to `versions-before.jsonl` at `after`, at `home`, after the last kill (09:00Z) and after `LifeboatRemove` (09:05Z) |
+| Spare reads every enabled format | PASS [inference] | graft-ops signed and ran the `ReplaceMember`, and `gate::loss` pages instead of signing when the spare's release cannot read every enabled format (17.5 included); the spare's format list was not read separately |
+| Lifeboat `gh pr list`, edge blocked | PASS | `tests/m6/results/bm6-lifeboat.md`, line 1 |
+
+The excluded chains: tokens:2006 and tokens:57 returned home (normal on [0, 1, 2] with a new #7#f0 on A; the restore removed the spare's #6#f0). tokens:953 and repo:6201 kept their pre-loss gen-1 config and never moved. repo:0, which never formed (commit 0, no config), ended unmoved at 720 asks in both moves. Because it sorts first, it held the restore coordinator's poll cursor at index 8 for about an hour (07:12 to 08:20Z), as it held m6aL2's restore. Its asks cost nothing visible: the row went from $11.92 to $11.96 over that hour.
+
+### Open, not passed
+
+- **R67's warm lapse (266, `warm-lapse`) failed again, on the restore** (OPEN-QUESTIONS F168). The sites run 70aa964b, which carries 266. The `ReplaceMember`'s 75 warms on the spare ran 23+ minutes past their moves. The restore's 75 warms on site a were still 75 at 07:13:51Z, after their groups completed between 07:10 and 07:12Z. Neither set lapsed: a manual kill stopped each one through each shard's own `/teardown` (kill 1 on 11-30 at 07:13Z, 75 of 75; kill 3 on 12-01 at 07:18Z, 75 of 75). F168's fix (main 035c2ce3) did not ship to m6a during the span, by ruling. The open cell: the spare's and the restored site's running shard count 15 minutes after a BM-6-shaped move, with 0 shards no client reads, on a release that carries it.
+- **F165, pushes failing during the loss.** 13 of 28 real pushes failed before any ack while A was faulted. Each failed on the owner's `Authz` name read, "every member asked shed the read", with no member shedding: a faulted member's 503 made the spread verdict `Shed`. The fix (`miss-no-evidence`, main 53f11b61) is not on graft-m6a's sites, so the span ran without it. No acknowledged push was lost. The open cell: real pushes through a faulted site's lookup with the fix deployed, 0 failing before an ack.
+
+### Harness interventions
+
+- **Kills, all through `tests/m6/hosted/bm6-shardkill.sh`.** It uses a scratch Worker `bm6-shardkill-scratch`, outside the install's prefix, bound to each site's `GitShard` by script name and deleted at once, so no graft-m6a version is created.
+  - kill 1: 11-30, Worker up 07:13:43Z to 07:14:38Z, the spare's 75.
+  - kill 2: 10:05:39Z to 10:06:12Z, 3 after the lifeboat gate. git#0#net:131072 on faulted A answered 503 and stayed up on its 24 h client warm.
+  - kill `lift`: 12-01 06:36:54Z to 06:37:05Z, that git#0.
+  - kill 3: 07:18:13Z to 07:19:02Z, the restore's 75 on A.
+  - kill 4: 08:59:21Z to 08:59:31Z, the verification clone's git#0.
+  - Every code was 200 except kill 2's git#0. `bf50-teardown.sh` was not used, because it deploys a graft-m6a-prefixed script.
+- **The `after` groups.jsonl repair.** 16 parallel readers appending to one file interleaved two lines. The 2 broken lines were dropped and the 4 groups they cut off were read again. `bf50-row.sh` now writes one file per reader and merges them, and `home` ran on that.
+- **DO-rate reads after each step** (`tests/m6/hosted/bm6-dorpm.py`, site scripts' Durable Object requests per minute).
+  - The hold read 537 to 943, and 326 at the lift.
+  - The restore's moves peaked at 324,066 (07:10Z), then 2,034 to 2,160 while its warms ran.
+  - After that it was flat at 1,072 to 1,692 through home. None of these is F173's loop shape.
+- **`relview`** now prints the fold's `lifeboats`, which the `LifeboatRemove` read needed.
+
+### Spend
+
+acctcost, prefix graft-m6a:
+- The row, from 11-30 06:08:35Z to 12-01 09:01Z: $11.98, against the operator's $13 stop for this span. The restore's move window (12-01 07:10 to 07:20Z) cost $2.43, of which containers were $1.24. The hold between the drill days cost about $0.14 an hour.
+- Day 12-01: $3.43. The install since creation: $62.94.
