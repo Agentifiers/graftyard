@@ -3,7 +3,8 @@
 FOLLOWER_WAIT answered `overloaded` whether the leader never answered its batch or the follower was behind the index
 the leader gave, so a leader restart shed reads. `Member::remote_read_state` tells the two apart, and the site answers
 the first `leaderUnanswered` (`unanswered_reply`, `not_leader_reply`). A follower does not forget a leader it heard
-within CALL_DEADLINE (F174, F67 rule 12). The lookup half is plant307's. Run from the
+within CALL_DEADLINE (F174, F67 rule 12), and a read sent to the leader waits for the resend out at CAMPAIGN_DEADLINE
+(`no-boot-resume`). The lookup half is plant307's. Run from the
 repository root:
 
     python3 tests/m0carried/plant306.py          # every mutant
@@ -21,6 +22,7 @@ S = 'crates/raft/tests/common/sim.rs'
 L = 'crates/lookup/src/lib.rs'
 LEAD = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'leadership', 'a_read_index_read_says_whether']
 LIVE = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'liveness', 'a_leader_restart_under_follower_reads']
+SIM_LIVE = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--release', '--test', 'sim', 'live_network_elects_within']
 ON_RI = '    pub(super) fn on_read_index(&mut self, from: SiteId, batch: u64) {\n'
 RESUME = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'leadership', 'a_restarted_leader_resumes']
 MOD = 'crates/raft/src/member/mod.rs'
@@ -57,6 +59,12 @@ MUTANTS = [
     ("a follower forgets a leader whose append it just heard, for reads its own stall or the restart held (F174)", I,
      '        let heard = now < after(self.appended_at, CALL_DEADLINE);\n',
      '        let heard = false;\n', LIVE),
+    ("reads sent to the leader fail at CAMPAIGN_DEADLINE even while a resend is out (no resend wait, F173 2.7 s)", I,
+     '            now >= after(at, if resent { CAMPAIGN_DEADLINE + CALL_DEADLINE } else { CAMPAIGN_DEADLINE })\n',
+     '            now >= after(at, if resent { CAMPAIGN_DEADLINE } else { CAMPAIGN_DEADLINE })\n', LIVE),
+    ("reads wait on a leader still appending, a half-hung one (live seed 7181 leaderless 32.2 s)", I,
+     '        let silent = now >= after(self.appended_at, CAMPAIGN_DEADLINE);\n',
+     '        let silent = true;\n', SIM_LIVE),
 ]
 
 if __name__ == '__main__':

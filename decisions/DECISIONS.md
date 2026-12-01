@@ -12635,7 +12635,8 @@ a row where `unanswered` passes come from a live, overloaded leader rather than 
 
 **Status.** Built at $0 on branch `f173-no-boot-resume`, from main `1e3d0713`, after the operator's ruling of 2026-12-01
 01:30Z. It removes F173's third commit (`013d652a`, the boot resume) and keeps its second (the resume on a follower's
-ReadIndex) and rule 12 (`f174-rule12`). Site and raft code, so it ships on a site day.
+ReadIndex) and rule 12 (`f174-rule12`). Site and raft code, so it ships on a site day. Merged as `baea233b`. The
+follower's resend wait that takes back the 2.7 s reads-only race is on branch `f173-resend-wait`, from main `3e960e32`.
 
 **Decision.** `Host::restore` no longer calls `Member::resume`, and `Member::resume` is gone. A restored member whose
 stored `led_term` is its term stays a follower until a write, a read, or a follower's `ReadIndex` reaches it; each of
@@ -12659,15 +12660,40 @@ wake that resumes appends the `Noop`s, whose apply re-arms the alarm, so every s
 Keeping the boot resume and not arming the fold alarm on a `Noop`'s apply: it moves the fix into every family's alarm
 path, and the commit still moves, so the feed still wakes the chain.
 
-**Cost.** In AM2's simulator, a 2.7 s leader restart of a group read only through followers is a race again: seeds 0 to
-63 raised the term on 26 (30 terms) and shed 309 reads on 20, against 0 and 0 with the boot resume [measured, sim,
-`f173-no-boot-resume`]. Reads and writes together, and a 1.8 s reads-only restart, still shed none and raise no term.
+**Resend wait, not a resume (2026-12-01, the lead's ruling, branch `f173-resend-wait`).** Dropping the boot resume made
+a 2.7 s leader restart of a group read only through followers a race again in AM2's simulator: seeds 0 to 63 raised the
+term on 26 (30 terms) and shed 309 reads on 20 [measured, sim]. The race was the follower's, not the leader's: on all 26
+seeds the restarted leader was back at 2.70 to 2.74 s and a follower forgot it at 2.88 to 3.04 s. A follower resends its
+newest read-index batch once a CALL_DEADLINE, so the first resend the restarted leader could hear left as the batch's
+reads reached CAMPAIGN_DEADLINE, and they failed before its answer came back [measured, sim trace]. `check_remote` now
+fails a read sent to the leader only CALL_DEADLINE past CAMPAIGN_DEADLINE while the newest batch was resent within
+CALL_DEADLINE and no append arrived for CAMPAIGN_DEADLINE. It changes only the follower: a restore still appends and
+sends nothing. Reads-only, seeds 0 to 63: a 2.7 s restart raises no term and sheds none, as do a 1.8 s one and mixed
+traffic; a 3.5 s restart raised the term on 8 seeds (9 terms) and shed 152 reads on 18, against 64 seeds, 74 terms and
+777 sheds without the wait; a 5 s outage still elects on every seed [measured, sim]. Its cost: a read waiting on a
+silent leader is refused up to 1 s later, at up to 4 s after it arrived. The append condition is the wait's other half:
+without it a half-hung leader, whose appends arrive and whose answers are lost, held its followers' reads a second
+longer each round, and live seed 7181 stayed leaderless with requests waiting for 32.2 s against 6.3 s, past the sweep's
+30 s bound; over live seeds 7,000 to 9,399 the worst stretch was 27.3 s without it and 21.9 s with it, the same as
+main's 21.9 s [measured, sim]. F67's half-hung read-only group elects as on main (seeds 0 to 11, 21, 31 and 92: median
+11.9 s, max 15.4 s) [measured, sim].
+
+**Rejected with it: a restored leader that announces itself.** A member whose stored `led_term` is its term would send
+each voter one empty AppendEntries at its tail at restore, which the follower takes in memory only (its leader,
+`forgot`, `appended_at`), with no reply, promise, write or commit, and it would still resume only on a request.
+Prototyped in the sim: reads-only 2.7 s at 0 and 0, 3.5 s raised the term on 12 seeds (21 terms) and shed none, and with
+the resend wait 3.5 s was 0 and 0 (2000-seed sweep and porcupine Ok on all three histories) [measured, sim]. It lost: it
+needs a wire change, a new message or a reserved round, and the prototype's round-0 marker broke `scenarios.rs`,
+`an_old_term_entry_is_not_committed_by_counting_replicas`, whose hand-built append uses round 0; and it sends 2 messages
+per restore, so an idle install's DO requests are not flat. The 3.5 s case alone did not pay for that.
 
 **Evidence.** `crates/raft/tests/liveness.rs`, `an_idle_leader_restored_with_no_request_appends_nothing`: an idle
 group's leader restarted six times with no client appends no entry, raises no term, and does not lead; it fails with
-`013d652a`'s resume put back in the sim. `a_leader_restart_under_follower_reads_sheds_none_and_keeps_its_term` bounds
-the 2.7 s reads-only race at its measured 7 terms and 73 sheds on seeds 0 to 11. `tests/m0carried/plant306.py` mutant 6
-puts a resume back into `Member::restore`.
+`013d652a`'s resume put back in the sim. `tests/m0carried/plant306.py` mutant 6 puts a resume back into
+`Member::restore`. The resend wait: `a_leader_restart_under_follower_reads_sheds_none_and_keeps_its_term` holds the
+2.7 s reads-only restart at 0 term rises and 0 sheds on seeds 0 to 11, `a_reads_only_group_elects_off_a_leader_down_5_s`
+holds a 5 s outage to a new term on every seed; plant306 mutant 9 drops the wait, and mutant 10 drops its append
+condition, which `sim.rs`'s `live_network_elects_within_the_bound` catches on seed 7181.
 
 **Flip.** A resume at restore that appends nothing, so an idle group's restore arms no alarm (for example, a leader that
 resumes its lease from the stored `led_term` and sends an empty AppendEntries), measured with an idle install's DO rows
