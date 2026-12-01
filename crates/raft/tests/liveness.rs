@@ -295,31 +295,36 @@ fn leader_restart(seed: u64, retry: bool, reads_only: bool, down_ms: u64) -> (u6
 /// reads on 57 of 64 seeds.
 ///
 /// A group read only through followers: a restarted leader resumes `led_term` on a follower's ReadIndex (F173), as on
-/// a write, and a follower does not forget a leader whose append arrived within CALL_DEADLINE (F174, F67 rule 12). A
-/// 1.8 s restart sheds none and raises no term. A 2.7 s restart is a race this test bounds rather than holds: a
-/// follower resends its newest batch once a CALL_DEADLINE (1 s) and forgets the leader at CAMPAIGN_DEADLINE (3 s) after
-/// its reads arrived, so a read that arrived as the leader went down can reach that deadline before the batch reaches
-/// the restarted leader. Seeds 0 to 63 raised the term on 26 (30 terms) and shed 309 reads on 20; seeds 0 to 11 raised
-/// 7 and shed 73 [measured]. The boot resume that took this to 0 was dropped: it appended on every restore, so an idle
-/// group's leader object woke itself for ever (`decisions/DECISIONS.md`, "`no-boot-resume`").
+/// a write; a follower does not forget a leader whose append arrived within CALL_DEADLINE (F174, F67 rule 12); and a
+/// read sent to the leader fails CALL_DEADLINE past CAMPAIGN_DEADLINE, so the resend that leaves as it reaches
+/// CAMPAIGN_DEADLINE is answered first (`check_remote`). A 1.8 s and a 2.7 s restart shed none and raise no term. With
+/// no boot resume and reads failed at CAMPAIGN_DEADLINE, seeds 0 to 63 at 2.7 s raised the term on 26 (30 terms) and
+/// shed 309 reads on 20; with the resend wait, 0 and 0 [measured] (`decisions/DECISIONS.md`, "`no-boot-resume`").
 #[test]
 fn a_leader_restart_under_follower_reads_sheds_none_and_keeps_its_term() {
     let mut unanswered = 0;
-    let (mut shed_2700, mut rose_2700) = (0, 0);
     for seed in 0..SEEDS {
         let (shed, rose, u) = leader_restart(seed, true, false, 2_700);
         assert_eq!((shed, rose), (0, 0), "seed {seed}: {shed} reads shed, term rose {rose}");
         unanswered += u;
-        let (shed, rose, _) = leader_restart(seed, true, true, 1_800);
-        assert_eq!((shed, rose), (0, 0), "seed {seed}, reads only: {shed} reads shed, term rose {rose}");
-        let (shed, rose, _) = leader_restart(seed, true, true, 2_700);
-        (shed_2700, rose_2700) = (shed_2700 + shed, rose_2700 + rose);
+        for down in [1_800, 2_700] {
+            let (shed, rose, _) = leader_restart(seed, true, true, down);
+            assert_eq!((shed, rose), (0, 0), "seed {seed}, reads only, {down} ms: {shed} reads shed, term rose {rose}");
+        }
     }
-    // Seeds 0 to 11's measured race without a boot resume: 7 terms and 73 sheds.
-    assert!(rose_2700 <= 7 && shed_2700 <= 73, "reads only, 2.7 s: {rose_2700} terms, {shed_2700} sheds past 7 and 73");
     assert!(unanswered > 0, "no read waited on the restarting leader, so this test checks nothing");
     let shed: u64 = (0..SEEDS).map(|seed| leader_restart(seed, false, false, 2_700).0).sum();
     assert!(shed > 0, "without the retry the restart shed no read, so this test checks nothing");
+}
+
+/// The other side of the resend wait: a leader object down for 5 s, longer than a read's CAMPAIGN_DEADLINE plus
+/// CALL_DEADLINE, is an outage, and a group read only through followers elects off it on every seed.
+#[test]
+fn a_reads_only_group_elects_off_a_leader_down_5_s() {
+    for seed in 0..SEEDS {
+        let (_, rose, _) = leader_restart(seed, true, true, 5_000);
+        assert!(rose > 0, "seed {seed}: no new term while the leader was down 5 s");
+    }
 }
 
 #[test]

@@ -318,7 +318,8 @@ impl<C: Command> Member<C> {
         self.send_batch();
     }
 
-    /// Grants every answered read whose index this member has applied, and fails those past CAMPAIGN_DEADLINE.
+    /// Grants every answered read whose index this member has applied, and fails those past CAMPAIGN_DEADLINE (a read
+    /// sent to the leader while its batch is resent: CALL_DEADLINE later).
     pub(super) fn check_remote(&mut self) {
         if self.remote.waiting.is_empty() && self.remote.queued.is_empty() && self.remote.inflight.is_empty() {
             return;
@@ -350,8 +351,22 @@ impl<C: Command> Member<C> {
         let mut failed = Vec::new();
         r.queued.retain(|(id, at)| !late(*at) || (failed.push(*id), false).1);
         let unanswered = failed.len();
+        // A read sent to the leader waits one CALL_DEADLINE more, for the answer to the resend out at
+        // CAMPAIGN_DEADLINE, while the newest batch, whose answer grants every earlier one, was resent within
+        // CALL_DEADLINE (`tick_remote`) and the leader has sent no append for CAMPAIGN_DEADLINE. A leader object
+        // restarted between two resends (B0-24a #11081, 2.7 s) first hears the one that leaves as its reads reach
+        // CAMPAIGN_DEADLINE; failed then, they failed before its answer came back, and this member forgot a leader
+        // that was back and elected [measured, sim: reads-only 2.7 s restarts raised the term on 26 of 64 seeds]. A
+        // restored leader appends nothing until such a request resumes it (`decisions/DECISIONS.md`,
+        // "`no-boot-resume`"). A leader still appending is no restart: a half-hung one's appends arrive and its answers
+        // are lost, and waiting on it kept live seed 7181 leaderless for 32.2 s against 6.3 s [measured, sim].
+        let silent = now >= after(self.appended_at, CAMPAIGN_DEADLINE);
+        let resent = silent && r.inflight.iter().max_by_key(|b| b.0).is_some_and(|b| now < after(b.1, CALL_DEADLINE));
+        let sent_late = |at: Timestamp| {
+            now >= after(at, if resent { CAMPAIGN_DEADLINE + CALL_DEADLINE } else { CAMPAIGN_DEADLINE })
+        };
         for (_, _, reads) in &mut r.inflight {
-            reads.retain(|(id, at)| !late(*at) || (failed.push(*id), false).1);
+            reads.retain(|(id, at)| !sent_late(*at) || (failed.push(*id), false).1);
         }
         // A batch whose every read failed is dropped, so the next one goes out. Kept, it was resent forever to a
         // half-hung leader that never answered, the reads queued behind it failed as never sent, which is no failed
