@@ -2,7 +2,7 @@
 
 This file records M6-WP2's hosted rows on `graft-m3f` (`tests/am1/results/install-m3f.md`, the 2026-11-20 04:20Z site day), on branch `ssh-spectrum-worker` (main `f413f2ac` plus native SSH). The design is `design/DESIGN.md`, Shape, "SSH front", and `decisions/DECISIONS.md`, "SSH goes through a Spectrum Worker application to the SSH front (2026-11-19)". Raw logs are in `tests/m6/raw/b024d/`; the drivers are `tests/m6/hosted/ssh-e2e.sh` and `tests/m6/hosted/bf52-ssh-suspend.sh`.
 
-Status: **B0-24d passes** (all four parts). **BF-51 passes** its client half; the per-replica fingerprint check was not run separately. **BF-52's suspension half passes** hosted; its revocation half with 1,000 queued commands is a unit test only. **B0-24a on the Spectrum ingress is not run.**
+Status: **B0-24d passes** (all four parts). **BF-51 passes** its client half; the per-replica fingerprint check was not run separately. **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below).
 
 ## B0-24d, part 1: the Durable Object and container hops (2026-11-20 01:41Z)
 
@@ -146,7 +146,7 @@ The operator approved it on 2026-11-20: "Yes you can take out the oracle vm and 
 - The test repository `m3-member/ssh-m3fcut` (repo:3932162) was retired (`retirenets.mjs`: 4 names, all not joined) and purged (28 objects, then 0 on the second pass).
 - The three `SshFront` containers are left as they are. `ssh.graftyard.dev` is a live hostname now, and with the idle fix each stops 1 h after its last session.
 
-## B0-24a on the Spectrum ingress: plan (2026-11-26, not run)
+## B0-24a on the Spectrum ingress: plan (2026-11-26)
 
 The plan for `build/BUILD-PLAN.md`, M6-WP2's last row: three SSH fronts, one killed every 10 minutes for a day, with sessions through Spectrum and the edge's `connect()`, and with writes. **Pass:** at least 99.9% of sessions succeed and no acknowledged push is lost. **Fail:** under 99%, or a lost acknowledged push. It also runs BF-52's revocation half. Nothing here has run. Nothing is deployed until the lead's GO.
 
@@ -297,3 +297,243 @@ What the code is, for review:
   - BF-52's no-ref-moved check uses `ls-remote` over HTTPS for the same reason.
 - **BF-52's pushes** come from `tests/m3/hosted/tools` bin `bf52queue`, which uses graft-sshd's fingerprint (SHA-256 of the key blob, checked against `ssh-keygen -lf`) and `Push::to_wire`. A queue control of 10 pushes with no hold and no revocation must be acknowledged first, so the 1,000 401s are the key's.
 - **Plant:** `tests/m0carried/plant283.py`, 11 mutants, all caught.
+
+## B0-24a on the Spectrum ingress: results (2026-11-30, `graft-m3f`)
+
+**Verdict: NOT MET.** Stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766).
+
+The lead's ruling (2026-12-01) gives no 90% credit. `FRAME.md`'s 90% rule is for long-tail targets, not a success rate. The gate reads on every session not in the kill class (`FRAME.md`, "Operator decision, 2026-11-30, B0-24a counts sessions cut by a kill separately", main `06d7c21d`). F170, shed, stall and other sessions all count against it.
+
+| Reading | Value |
+| --- | --- |
+| Window | load 2026-11-30 06:47:34Z to 23:55:05Z, 17.13 h; stopped by the row's $10 stop at $10.06 |
+| Sessions | 20,375; 20,310 succeeded |
+| As written | 99.681% (the judge's verdict: between the lines) |
+| **Gate: kills apart** | **99.858%** (36 kill-class sessions apart) |
+| Kills and F170 apart | 99.946% |
+| Pushes | 6,766 acknowledged, all 6,766 in the group log; 1 failed push found in the log anyway |
+| Kills | 102, one every 10 min, round robin; 0 kill errors; every kill read the front running with banner `SSH-2.0-graftyard_2` |
+| Restart after a kill | p50 6.1 s, p95 19.6 s, max 43.4 s |
+| Session time by operation (p50 / p99 / max) | clone 3.70 / 6.65 / 12.2 s; fetch 2.90 / 4.70 / 8.95 s; push 3.77 / 6.33 / 16.8 s |
+| Mean session time d | 3.54 s |
+| Kill floor d / 1,800 s | 0.197%, so at most 99.80% as written from kills alone |
+
+Raw files, scrubbed, are in `tests/m6/raw/b024a/`:
+- `day/summary.json`, `kills.jsonl`, `cost.jsonl`, `state.json` and `intervention.jsonl`;
+- `day/sessions.jsonl.gz`;
+- `day/classify-final.jsonl`, the classifier's whole-row run, and `day/classify.js.txt`, the classifier itself;
+- `day/sshd-lines.json.gz`, graft-sshd's pack, close and keepalive lines from the three sshfront apps;
+- `smoke/` and `bf52/`.
+
+### Order of the day
+
+- **Site day d1** from main `a8631a1e`, done at 06:25:21Z (`day-d1.log`). It ran test-faults with `--ssh`, so `SSH_KILL=1` on every site, and built new gitshard and sshfront images.
+- **Smoke:** 284 sessions and 3 kills. 2 failures, both in flight at a kill; 95 pushes acknowledged, all in the log.
+- **BF-52's revocation half:** pass. The control SSH push and the 10-push queue control were acknowledged. After the key delete at 06:46:03.684Z, all 1,000 queued pushes answered 401 and no ref moved. SSH clone and push with the key were then refused.
+- **The load:** 06:47:34Z to the $10 stop.
+
+### Classes
+
+The scratch classifier (`classify.js.txt`) classes each failure by its trace, not its time (the lead, 2026-11-30 12:1xZ).
+
+| Class | Rule | Sessions |
+| --- | --- | --- |
+| kill | on the killed front (the front its trace reached), a kill-shaped error, ended within 1 s of the kill; each kill takes at most its `open` such sessions, closest first | 36 |
+| f170 | waited more than 10 s on one front with no banner | 18: #4587 #4736 #5576 #5578 #6529 #6530 #6796 #6797 #7343 #7430 #14459 #14635 #14636 #15407 #15901 #16088 #16357 #17656 |
+| shed | the edge answered "every member asked shed the read" | 5: #11081 (16:06:24); #15912 #15927 #15928 #15957 (20:09:51 to 20:12:21) |
+| stall (F175) | the front's graft-sshd connection closed after more than 10 s, the client waited more than 8 s, and its own pack line exited 0 after more than 8 s, or it had no pack line | 5: #7266 #11072 #11275 #11276 #17187 |
+| other | anything else | 1: #11428 |
+
+**Attribution of the 29 failures outside the kill class** (the lead's ruling):
+
+| Count | Class | Status |
+| --- | --- | --- |
+| 18 | F170 | Fixed on main since `e5761d56`; d1's image predates it |
+| 5 | shed | F173 and rule 12, now on main, plus F174's leader move |
+| 5 | F175 stalls | Open; d2 carries the per-hop counter |
+| 1 | other | #11428 |
+
+**Counterfactual, a computed figure and not a verdict:** with the F170 and shed failures removed, 6 failures remain outside the kill class. That is (20,375 − 36 − 6) / (20,375 − 36) = 99.971% of the sessions the gate reads. A rerun from current main is the path to MET.
+
+**Evidence on the kill class:**
+- The kill floor is d = 3.54 s, so d / 1,800 s gives 99.80%.
+- The 102 kills' `open` counts sum to 41, against 36 kill-class sessions.
+- Kills 2, 28 and 37 had sessions open but no failed session in the kill class. Kill 28's two were #5576 and #5578, already waiting on a silent front (F170).
+- Kills 33, 45 and 48 had a measured clock offset more than 250 ms from the median of their neighbours' (1,583, 2,470 and 1,047 ms against 1,158, 1,444 and 1,432 ms), so they were timed with that median (the lead, 2026-11-30 15:0xZ).
+
+**Classifier changes during the row.** Both are accepted by the lead and are in `classify.js.txt`:
+- **Clock offset per session.** Each session is put on Cloudflare's clock with the smoothed offset of its nearest kill, not one row-wide median. The orb's clock drifted from 0.3 s at 06:57Z to 1.7 s at 16:47Z, and later to 2.7 s, and the median had matched #198 and #11895 to neighbours' traces.
+  - #11895 is kill 60's own cut session: trace `df6a6514`, site c, ended 0.13 s from the kill. It is not a separate trace route.
+  - #198 is kill 1's, on site a.
+- **Harness timeout counts as a remote close.** A harness session timeout (90 s, the driver kills git's process group) counts as the stall rule's remote close. #17187 is a clone stalled for its whole 90 s, which the lead ruled a stall. Without this change it stayed "other".
+
+### The 16:05 to 16:24Z window
+
+There was no deploy in the window. graft-m2b's Member namespaces wrote 295,183 rows in the 16:05 five-minute bucket, and its Durable Object requests were 7,344 at 16:00 and 5,617 at 16:05, against about 1,190 per bucket otherwise. That burst overlaps the window: #11072 and #11081 fall inside it; the 16:16 and 16:23 failures do not. This is an inference, not a cause.
+
+**F171 [measured]:** the export feed's sweep woke idle members.
+- **What it did:** each round of the sweep (`workers/site/export_feed.rs` `round`, then `graftyard_lookup::log_rows`, then `learn_voters`) asked `/status` of every bootstrap member on all three sites.
+- **Scale in 16:04 to 16:21Z:**
+  - one call on each of about 3,220 Member objects per site, about 180 to 590 ms of CPU each (each one an idle-member wake);
+  - about 182 s of `/status` CPU on site a, 192 s on b and 85 s on c, nearly all of b's and c's Member CPU.
+- **Recurrence:** sweeps came every 35 to 50 minutes, 29 of them by 16:50Z, covering 34% of the row's time.
+- **Association with failures:**
+  - 11 of the first 16 failures outside the kill class fell inside a sweep, against 5.5 expected (binomial P = 0.005). That includes 7 of 10 F170s and all four in 16:05 to 16:21.
+  - Four later F170-shaped failures (18:56 to 19:44Z) fell outside every sweep, so 11 of 20.
+  - Session latency inside and outside sweeps is the same: p50 3.49 vs 3.53 s, p95 5.39 vs 5.44 s.
+  - So this is association, not cause.
+- **Status:** LM-1's fix is on main (`93fb1eb3`).
+
+**F172 and #11081:**
+- **What happened:** #11081 is "shed: the leader restarted (cause unknown), and both followers' reads waited out FOLLOWER_WAIT".
+  - Repo 3932166's leader object on site a booted again at 16:06:31.389Z with no logged error.
+  - Meanwhile the followers' `/read` calls on site b (`5e6e57e3`) and site c (`d73d7f74`), in trace `93b08e2f`, each ran exactly 1,000 ms (FOLLOWER_WAIT) and answered `overloaded`, so `spread_verdict` shed the read.
+  - That is our shed, not the platform's "Durable Object is overloaded": no Member invocation ended in an exception or an overloaded outcome in 16:06:20 to 33Z.
+  - The archive scan ran only after the boot.
+- **The followers were not slow:**
+  - Their `/stats` show read grants p50 84 ms on b and 173 ms on c, p99 under 300 ms, and followerLate 0.
+  - The 2 to 3 s `/read` and `/raft` walls in Workers Logs are the ticker: wall time counts the member's work for `ACTIVE_FOR_MS`, 3 s, after the reply. CPU per `/read` is 11 ms or less.
+  - Member latency here is read from `/stats`, never from Workers Logs walls.
+- **The other finding:** the leader's alarm rescanned the stored log (2..=3806, 2.2 MB, growing about 40 KB every 10 min) on every alarm. AM2's fix is on main (`08dc91aa`).
+
+### The 20:09 to 20:12Z sheds
+
+#15912, #15927, #15928 and #15957 are the same shape as #11081, on repo 3932166, around a leadership move:
+- Replies to site a's git shard named site b as the leader in term 3.
+- Site b's member (`5e6e57e3`) logged `TransferStarted { to: SiteId(0), why: Home }` at 20:11:27.
+- From 20:10:59 to 20:11:17, the site a shard's local reads on site a's member got no answer within 2 s, and the last answered `busy` with `forgot {site: 1, term: 3}`.
+
+The lead attributes these sheds to F173 and rule 12 (on main) and F174's leader move. In the same minutes graft-sshd logged three pack lines of 8.8 to 16 s on site a and one of 9.3 s on site c, on sessions that succeeded.
+
+### F175: SSH stalls
+
+The SSH stall class is F175 (`decisions/OPEN-QUESTIONS.md`). Stalls count against the gate.
+
+**Sessions:**
+- #7266, a clone at 12:53:16Z on site b;
+- #11072, a push at 16:05:53Z on site b;
+- #11275 and #11276, a fetch and a push at 16:16:09Z, both on site c's container;
+- #17187, a clone at 21:14:24Z on site c.
+
+**Cause [inference]:** a Cloudflare socket hop between the client and graft-sshd stopped carrying the client's bytes, then closed.
+
+**Evidence,** per session, from SshOutbound, SshFront, edge and graft-sshd lines:
+- The key lookup reached graft-sshd within about 1 s of the session's start. For every session but #11276, the ref advertisement did too (`GET info/refs`, 200, 0.5 to 1.1 s), and for #17187 also its first `POST git-upload-pack`.
+- Then no further request reached graft-sshd for 10 to 88 s. #11276's command never reached it, so it has no pack line.
+- Then within about 100 ms:
+  - graft-sshd's pack read EOF and exited 0 (the 11.0 to 14.6 s pack lines, and #17187's "exit 0 in 1m28.563s", 30 ms after the harness killed git);
+  - its connection closed;
+  - SshFront's and the edge's `connect()` ended `ok` (about 600 of about 6,400 per site do; the rest end `canceled`);
+  - the client saw "closed by remote host".
+- #11275 and #11276 stopped and closed together. While #17187 stalled, the same container served 7 other sessions normally.
+
+**Keepalives kept arriving while git data did not.** graft-sshd closes a connection after 4 missed keepalives at 15 s, that is 60 s. It never closed #17187's 90 s connection, so its keepalive requests were answered while the client's git bytes did not reach it. That points at one direction or one channel of a hop, not a dead socket.
+
+**Ruled out:**
+- a member or git-shard stall behind any of them (AM2 checked every member and shard object of repo 3932166, 06:47 to 21:15Z: F174's leader stalls overlap only #11081);
+- a console line from SshFront, SshOutbound or the edge;
+- a kill;
+- every timeout on the path:
+  - graft-sshd's 30 s login grace and its 15 s × 4 keepalive;
+  - SshFront's `BANNER_WAIT_MS`, 45 s on d1's site code;
+  - the client's 15 s `ServerAliveInterval`.
+
+The logs do not say which hop stopped: the edge's `connect()` socket, its RPC socket to SshFront, or SshFront's container TCP port. F175's per-hop byte counter (`ssh-hops`, plant309, on main since `1b6d4bb9`) ships on d2's site day, and d2 classes each stall by it.
+
+**graft-sshd over the whole row**, from all three apps' Workers Logs (no query truncated):
+- 9 pack lines over 8 s and 11 connections over 10 s, none without a pack line.
+- By hour and site (pack over 8 s / close over 10 s):
+
+| Hour (UTC) | a | b | c |
+| --- | --- | --- | --- |
+| 12 | 0/0 | 1/1 | 0/0 |
+| 15 | 0/0 | 0/0 | 0/1 |
+| 16 | 0/0 | 1/2 | 1/2 |
+| 17 | 0/0 | 0/0 | 1/1 |
+| 20 | 3/2 | 0/0 | 1/1 |
+| 21 | 0/0 | 0/0 | 1/1 |
+| other hours | 0/0 | 0/0 | 0/0 |
+
+- d1's image predates both EOF lines (`upload-pack: EOF before a request` and `receive-pack: EOF before commands`), so this row has no count of either.
+
+**#11428 stays other.** Its client was cut at 1.7 s, while graft-sshd held its side 76 s with no pack line until "closing a connection after 4 missed keepalives". An SshFront close does not reach the container's connection. This is minor, and nothing is built for it.
+
+**Site b's front at 21:38Z** showed no running instance. That was kill 89, not an outage: destroyed at 21:37:34.8Z, restarted in 1.2 s, and graft-sshd serving again at 21:37:37.8Z.
+
+### The harness intervention, and F168
+
+At 07:55Z, six idle `standard-4` gitshard containers were torn down through a scratch Worker: three on network 3932164 (the smoke's) and three on 3932165 (BF-52's). No `graft-m3f-*` version changed (`day/intervention.jsonl`). This is F168's second hosted case of shards staying up 6 h after a site day (`decisions/OPEN-QUESTIONS.md`, F168; AM2's fix, plant299).
+
+### Teardown (2026-12-01)
+
+1. **The load service** stopped at 23:55Z, and no orb service of this thread runs.
+2. **The row's keys:** the day's and the smoke's dropped (`DELETE /user/keys`, 204 each); BF-52's was deleted by its own run.
+3. **The network's three git shards** (`git#0..2#net:3932166`) were torn down at 00:07:25 to 27Z through a scratch Worker named outside `graft-m3f-`, as at 07:55Z. Each answered 200, and the Worker was deleted at 00:07:28Z. The site versions before and after were the same: a `5ad390b0`, b `40ea198b`, c `02ff60db`.
+4. **Each site's front** was destroyed with the tools edge's `/ssh_kill` at 00:07:43Z.
+5. **Checks:** no `graft-m3f` gitshard or sshfront container was running at 00:08:22Z, nor at 00:09:40Z.
+6. The row's repositories stay for d2's comparison and the lead's purge.
+
+## B0-24a d2, the stop row, and the m3f incident (2026-12-01, `graft-m3f`)
+
+**Verdict: VOID.** The lead stopped d2 when a loop in d2's site code was burning the install. Nothing is judged from it.
+
+### d2 so far
+
+| Reading | Value |
+| --- | --- |
+| Site day | from main `61df3690`, 00:15:10Z to 00:38:35Z (`day-d2.log`); site, edge and tools-edge exits 0; versions: site a `d3188a1f`, b `3f1477fe`, c `d7895313`; edge `445e1564`; tools edge `24d37d3e`; sshfront image tail `4a032077dcb3`; `SSH_KILL=1` on every site; crons `[]` |
+| Row | repo:3932167 (`m3-member/b024a-12010040`); load from 00:41:26Z with `--kill-mode stop` every 10 min; the lead stopped it at 01:04:05Z |
+| Sessions | 442, 0 failed (clone 147, fetch 148, push 147) |
+| Session time (p50 / p99 / max) | clone 3.87 / 6.69 / 15.1 s; fetch 2.90 / 5.45 / 6.92 s; push 3.89 / 5.06 / 5.50 s |
+| Stops | 2 (site 0 at 00:51:29Z, site 1 at 01:01:29Z), both with 0 sessions open; the next front answered in 18.0 s and 7.1 s (`d2/kills.jsonl`) |
+| Front gone to replaced (`d2/fronts.jsonl`) | site 0: `running:false` at 00:51:27.5Z, running again at 00:51:45.5Z; site 1: 01:01:28.0Z, then 01:01:34.0Z |
+| Pushes | 147 acknowledged, 147 in the group log. The driver's report lists #443 as lost only because its checker stopped first: #443 was acknowledged at 01:03:58Z and is entry 160 of repo:3932167's log (01:04:01Z), read from site 2's member at 01:28Z |
+| ssh-hops lines (F175's counter) | 454 (a 153, b 164, c 137); 436 end with `upEnd` "This WritableStream has been closed.", 10 with `closed`, and 8 with "Can't read from request stream because client disconnected."; `downEnd` is always `closed`; ms p50 3.6 s, p99 5.9 s, max 7.5 s |
+| Spend | the row's own reading was $2.09 at 01:01:52Z; graft-m3f spent $3.33 by 01:13Z, and nothing from 01:15Z |
+
+Raw files, scrubbed, are in `tests/m6/raw/b024a/d2/` and `day-d2.log`.
+
+### The $2 watcher
+
+It fired. At 01:01:50.4Z it read the row's $2.08 from `cost.jsonl` (01:01:44Z), sent SIGTERM to the load's two processes and wrote `{costStop: 2.08}` to `fronts.jsonl`. The orb service supervisor ran the load under a restart policy: `amp-svc-b024a-stop` "Deactivated successfully" at 01:01:50Z, then "Scheduled restart job, restart counter is at 1" and started again at 01:01:52Z. The driver resumed from `state.json` ("load start/resume: n=402 kills=2", `d2/load.out`). The watcher stops only once, so it did not stop the load again. The lead stopped both services at 01:04:05Z.
+
+The lag made it worse: cost lags spend by minutes, so $2.08 at 01:01:44Z was already $2.78 at 01:06:56Z. The next row's watcher therefore (a) writes `stopped` into the driver's `state.json` before SIGTERM, so a restarted driver reads "already stopped" and exits, and (b) stops on the install's Durable Object requests per minute as well as on cost.
+
+### The incident: a resume loop on idle groups
+
+**Timeline (UTC)**
+- 00:16–00:35: d2's site rollout. Member rows written per 5-minute bucket per site go from 650 (00:30) to 12.7k (00:35), before any load.
+- 00:41:26: d2's load starts. Rows written per bucket per site: 27k at 00:40, 39k at 00:45, 49k at 00:50, 58k at 00:55, 62k at 01:00. Site a's Registry wrote 39–56k per bucket.
+- 01:04:05: load stopped; the burn did not change (Member DO requests about 61–66k a minute through 01:10). graft-m3f spent $2.78 by 01:06:56, about $6.7/h with no load.
+- 01:10:55: the lead rolled the three site scripts back to d1's versions (a `5ad390b0`, b `40ea198b`, c `02ff60db`, 100% each) through the deployments API, with no new code. DO requests per minute: 14.7k at 01:11, 265 at 01:12. Site a's alarm tail ended by 01:13 (381 alarms at 01:12, 0 after). The export feed planned 580, 400 and 168 entries, then reported "idle" from 01:13:00. From 01:15, rows written were 0 on every site's Member and 24–40 on site a's Registry, and spend was $0.00.
+
+**Cause: F173's boot resume** (`Host::restore` → `Member::resume`, `workers/site/src/host.rs`, in d2 and not in d1). AM2 reached the same reading independently from the raft log.
+
+1. **A woken leader resumes and writes.** At restore, a member whose `led_term` equals its term calls `m.resume`. That goes through `lead_or_resume` to `become_leader(true)`, which appends two `Noop` entries. On idle repo:3932163, AM2 read noop pairs 31–32 through 41–42 in term 2, every few minutes, with no client.
+2. **The write keeps it awake.** Applying the noops arms `Family::fold_alarm_ms(leading)`: 61 s for the Names, Tokens and audit families, 50 ms for a repository leader. Each alarm finds the member leading, so it ticks:
+	- `apply_site_modes` → `view::refresh_beside`: a `/view` on site a's Release member, plus `/site_modes`, `/site_fault` and `/gate` on all three sites' Registries;
+	- a `/raft` heartbeat to the b and c followers;
+	- `report_commit` → `/export_report`.
+
+	Between alarms the object is evicted. The next alarm restores it, and it resumes again. In d1 a restored member stays a follower, its alarm reaches `keep_led`, and `needs_leader` is false, so it arms nothing and sleeps.
+	- Object `ea123d70` (site a) got one `/status` at 00:48:41, then 36 alarms about 61 s apart until 01:10:23, and no other request.
+	- Object `b4888ead` logged its restore at 00:38:15 ("release: version tag … this member runs as the oldest release"), got `/status` at 00:38:19, then alarms about 61 s apart until 01:10:23.
+	- From 01:07 to 01:09, site a's Member alarms reached about 1,900 objects in 2 min, with wall time p50 4.3 s and max 11 s. Sites b and c had 0 alarms: followers do not resume. They received about 1,100 objects a minute of `/raft`, all from site 0.
+3. **The export feed recruits more groups.** Each resume's noops move the chain's commit. The leader reports it, and the next feed round plans the chain (up to 200 a round, a round every 10–12 s). The round's `graftyard_lookup::log_rows` asks one `/status` per chain, to the cached leader or else the first bootstrap member, which is site a's. That wakes the member, which resumes in turn.
+	- Every trace that carries site a's `/status` starts at a `graft-m3f-prsync-a` queue message: the feed's next-round message.
+	- One trace holds 200, 200 or 174 `/status`, the round's "planned=200 read=200". Every round logged `probed=2/2`, so the sweep added nothing.
+	- `/status` into site a per minute: 6 at 00:20, 201 at 00:30, 395 at 00:50, 779 at 01:05.
+
+	d1's feed has the same read path (it asked all three bootstrap members). It reads only chains whose commit moved, though, and in d1 an idle chain's commit never moves.
+
+	`/raft` and `/view` add cost per looping group but recruit none. `/raft` wakes followers that do not resume, and `/view` goes only to site a's Release members.
+
+**Fix (operator-approved):** remove the restore-time resume and keep F173's ReadIndex resume and F174's rule 12 (AM2, `f173-no-boot-resume`). Noop-only commits not triggering `report_commit` goes to LM-1's report-guard work. No site day on graft-m3f until that fix is on main, and the loop must be gone for 15 min before any row runs.
+
+### Teardown
+
+- The load and watcher services were stopped at 01:04:05Z.
+- The network's three git shards (`git#0..2#net:3932167`) were torn down at 01:04:44–45Z, 200 each, through a scratch Worker named outside `graft-m3f-`, deleted at 01:04:47Z (`d2/teardown.jsonl`).
+- Each site's front was destroyed with `/ssh_kill`. No gitshard or sshfront container was running at 01:05:20Z.
+- The row's key was dropped at 01:30Z (204).
+- The repositories stay, by the lead's order.

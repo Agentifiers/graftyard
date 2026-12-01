@@ -12632,6 +12632,48 @@ once naming `LEADER_RESTART`, and a forgotten leader is reported once. `workers/
 **Flip.** A hosted leader restart whose writes still fail after the second pass (the restart is longer than 3 s), or
 a row where `unanswered` passes come from a live, overloaded leader rather than a restart, so the wait adds load.
 
+### `no-boot-resume`: a restored leader does not resume its term until a request or a follower's ReadIndex asks, 2026-12-01
+
+**Status.** Built at $0 on branch `f173-no-boot-resume`, from main `1e3d0713`, after the operator's ruling of 2026-12-01
+01:30Z. It removes F173's third commit (`013d652a`, the boot resume) and keeps its second (the resume on a follower's
+ReadIndex) and rule 12 (`f174-rule12`). Site and raft code, so it ships on a site day.
+
+**Decision.** `Host::restore` no longer calls `Member::resume`, and `Member::resume` is gone. A restored member whose
+stored `led_term` is its term stays a follower until a write, a read, or a follower's `ReadIndex` reaches it; each of
+those resumes the term through `lead_or_resume` as before. A restore alone appends nothing.
+
+**Why.** d2's planned-stop row on graft-m3f (2026-12-01, 00:41 to 01:10Z) was the first hosted run with the boot resume,
+and the site scripts burned about $7 an hour in Durable Object rows and duration against B0-24a's $0.48 [measured, DO
+metrics]. The loop: an idle leader object is evicted; an alarm or a `/status` wakes it; `restore` resumes `led_term`,
+and `become_leader` appends two `Noop`s; their apply arms the family's fold alarm (`Host::step`, `fold_alarm_ms`: 61 s
+for `Names` and `Tokens`, `LEADER_ALARM_MS` for a repository); that alarm wakes the evicted object, and it repeats. Idle
+repo:3932163 shows it: after its last write (entry 30, 11-30 01:02Z) its log holds only `Noop` pairs (31-32 at
+00:46:34Z, then 00:49:59, 00:52:27, 00:57:54, 01:08:58, 01:09:36), term 2 throughout, and no client input in `/stats`.
+Site a's object dadfc555 took one `/status` at 00:39 and then an alarm every 61.1 s with no request. The loop also grew:
+each moved commit sent `/export_report`, the next feed round planned the chain, and its `log_rows` `/status` woke that
+chain's site-a member, which joined the loop (the Edge thread's Workers Logs read: 200 `/status` per round, from 6 a
+minute at 00:20 to 779 at 01:05). Rolled back to d1's site scripts at 01:10:55Z, it stopped by 01:13. Under d1 a
+restored member stayed a follower, its alarm's leader steps returned at once, and nothing re-armed.
+
+**What it beat.** Resuming only on a restore that has a request pending, or never on an alarm or `/status` wake: any
+wake that resumes appends the `Noop`s, whose apply re-arms the alarm, so every such filter keeps the loop for some wake.
+Keeping the boot resume and not arming the fold alarm on a `Noop`'s apply: it moves the fix into every family's alarm
+path, and the commit still moves, so the feed still wakes the chain.
+
+**Cost.** In AM2's simulator, a 2.7 s leader restart of a group read only through followers is a race again: seeds 0 to
+63 raised the term on 26 (30 terms) and shed 309 reads on 20, against 0 and 0 with the boot resume [measured, sim,
+`f173-no-boot-resume`]. Reads and writes together, and a 1.8 s reads-only restart, still shed none and raise no term.
+
+**Evidence.** `crates/raft/tests/liveness.rs`, `an_idle_leader_restored_with_no_request_appends_nothing`: an idle
+group's leader restarted six times with no client appends no entry, raises no term, and does not lead; it fails with
+`013d652a`'s resume put back in the sim. `a_leader_restart_under_follower_reads_sheds_none_and_keeps_its_term` bounds
+the 2.7 s reads-only race at its measured 7 terms and 73 sheds on seeds 0 to 11. `tests/m0carried/plant306.py` mutant 6
+puts a resume back into `Member::restore`.
+
+**Flip.** A resume at restore that appends nothing, so an idle group's restore arms no alarm (for example, a leader that
+resumes its lease from the stored `led_term` and sends an empty AppendEntries), measured with an idle install's DO rows
+flat across a site day.
+
 ### `report-guard`: a member keeps its alarm armed until the feed acks its commit, and the sweep is an audit after each site day plus a daily backstop, 2026-12-01
 
 **Decision.** The lead's GO on the F171 follow-up design, built on branch `report-guard`; a site change, so it ships

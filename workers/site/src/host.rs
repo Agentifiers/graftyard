@@ -332,6 +332,18 @@ pub(crate) fn slow_alarm_line(do_name: &str, do_id: &str, steps: &str) -> String
     format!("member {do_name} {do_id} {steps}")
 }
 
+/// F174: a storage write a member awaited for this long or more is logged (`slow_write_line`) [the lead's bound]. On
+/// graft-m3f's repo:3932166 the leader's sends were held for 2.8 to 15.5 s while it kept taking requests, which is the
+/// output gate behind an unconfirmed write; these lines name which write, since the trace ring that holds each
+/// `sync()` (`Trace::Sync`) had rotated before the windows were read.
+pub const SLOW_WRITE_MS: u64 = 1_000;
+
+/// F174's line for a storage write of SLOW_WRITE_MS or more, or `None` under it: `what` is `sync` (the flush's
+/// confirm, with its statements and bytes and whether this member led) or `set_alarm` (`arm_in`'s unconfirmed arm).
+pub(crate) fn slow_write_line(do_name: &str, do_id: &str, what: &str, ms: u64, detail: &str) -> Option<String> {
+    (ms >= SLOW_WRITE_MS).then(|| format!("member {do_name} {do_id} {what} slow: {ms}ms; {detail}"))
+}
+
 pub(crate) fn step_down_line(w: &graftyard_raft::StepDownWindow) -> String {
     let slow = w.confirms.iter().filter(|c| c.1 > graftyard_raft::STEP_DOWN.confirm_p99_ms).count();
     let pairs = |v: &[(graftyard_types::Timestamp, u32)]| -> Vec<[u64; 2]> {
@@ -2522,12 +2534,6 @@ impl<F: Family> Host<F> {
             dep_reads: HashMap::new(),
         });
         self.stats.borrow_mut().restores += 1;
-        // F173: a restarted leader resumes `led_term` now rather than on its first request, so a group read only
-        // through its followers hears it before they forget it (`raft::Member::resume`: never a new term). A member
-        // that may not lead, or did not lead its stored term, stays as it was.
-        if F::may_lead(self) && self.core.borrow().as_ref().is_some_and(|c| c.m.state().led_term == Some(c.m.term())) {
-            let _ = self.input_quiet(|m, t| m.resume(t));
-        }
         F::restored(self);
         if F::needs_leader(self) {
             self.arm_in(KEEP_LED_EVERY);
@@ -3062,6 +3068,17 @@ impl<F: Family> Host<F> {
                     return;
                 }
                 let synced_at = now_ms();
+                let (name, leading) = h
+                    .core
+                    .try_borrow()
+                    .ok()
+                    .and_then(|c| c.as_ref().map(|c| (c.join.me.do_name.to_string(), c.m.role() == Role::Leader)))
+                    .unwrap_or_default();
+                let detail = format!("{n_stmts} statements, {n_bytes} B, leader {leading}");
+                let wall = synced_at.saturating_sub(began);
+                if let Some(line) = slow_write_line(&name, &h.state.id().to_string(), "sync", wall, &detail) {
+                    console_log!("{line}");
+                }
                 #[cfg(feature = "test-faults")]
                 {
                     let (wakes, entered, lag) = at_begin;
@@ -4185,11 +4202,19 @@ impl<F: Family> Host<F> {
             // Unconfirmed, so arming never holds a reply behind the output gate; a lost alarm is re-armed by the next
             // served request.
             let opts = SetAlarmOptions { allow_unconfirmed: Some(true), ..Default::default() };
+            let t0 = now_ms();
             if let Err(e) = h.state.storage().set_alarm_with_options(ms, opts).await {
                 let mut s = h.stats.borrow_mut();
                 if s.alarms.len() < 50 {
                     s.alarms.push(format!("{} set alarm: {e}", now_ms()));
                 }
+            }
+            let name = h.core.try_borrow().ok().and_then(|c| c.as_ref().map(|c| c.join.me.do_name.to_string()));
+            let detail = format!("armed {ms}ms ahead");
+            let waited = now_ms().saturating_sub(t0);
+            let id = h.state.id().to_string();
+            if let Some(line) = slow_write_line(&name.unwrap_or_default(), &id, "set_alarm", waited, &detail) {
+                console_log!("{line}");
             }
         });
     }
@@ -5008,6 +5033,21 @@ mod tests {
             super::slow_alarm_line("authz:1#1#f0", "56454535", "alarm slow over 500ms: family 3784ms; alarm 3784ms"),
             "member authz:1#1#f0 56454535 alarm slow over 500ms: family 3784ms; alarm 3784ms"
         );
+        // F174: a storage write of SLOW_WRITE_MS or more names its group, the write, its ms and what it carried; one
+        // a millisecond under logs nothing.
+        assert_eq!(
+            super::slow_write_line(
+                "repo:3932166#1#f0",
+                "35b40092",
+                "sync",
+                14_173,
+                "211 statements, 163535 B, leader true"
+            )
+            .as_deref(),
+            Some("member repo:3932166#1#f0 35b40092 sync slow: 14173ms; 211 statements, 163535 B, leader true")
+        );
+        assert_eq!(super::slow_write_line("repo:1#1#f0", "35b40092", "set_alarm", 999, "armed 2000ms ahead"), None);
+        assert!(super::slow_write_line("repo:1#1#f0", "35b40092", "set_alarm", 1_000, "armed 2000ms ahead").is_some());
     }
 
     /// A trip's window logs its bounds and every sample, and `slow` counts only confirms whose storage took over

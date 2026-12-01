@@ -1,0 +1,250 @@
+// B0-24a failure classes for the lead (scratch, not in the repo):
+//   node ~/.cache/b024a-classify.js <dir>            classes by time (cheap, no queries)
+//   node ~/.cache/b024a-classify.js <dir> --traces   classes by trace (the lead's rule, 2026-11-30 12:1xZ; $0 Workers
+//                                                    Logs queries, needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN)
+// The lead's rule, by trace: each failed session is matched to its edge `connect()` event (start within MATCH_MS of
+// the session's start on Cloudflare's clock, i.e. plus the kills' orbClockOffsetMs), and that trace's SshFront events
+// name the front(s) it reached.
+//   kill:  the session was on the killed front (the front its trace reached), its error is kill-shaped ("closed by
+//          remote host" or "closed during the SSH handshake"), and it ended within 1 s of the kill (KILL_WINDOW_MS);
+//          each kill takes at most its `open` such sessions, the ones closest to it, and the rest are other.
+//   f170:  the trace waited more than FRONT_WAIT_MS (10 s) on one front with no banner (a client "banner exchange" timeout),
+//          whatever killed it afterwards.
+//   shed:  (the lead, 2026-11-30 16:5xZ) the edge answered "every member asked shed the read" (#11081's shape).
+//   stall: (same ruling) on the session's front, graft-sshd's connection that opened with it (open time within
+//          STALL_MATCH_MS of the session's start on Cloudflare's clock) closed after more than 10 s, and either its pack
+//          line exited 0 after more than 8 s (then a remote close) or it has no pack line. Shed and stall count against
+//          the gate, as other does.
+//   other: anything else, and `untraced` when no edge event matched.
+// The by-time class is kept beside it, and every session whose class moved is listed. Never prints account values.
+const fs = require("fs");
+const dir = process.argv[2];
+const traces = process.argv.includes("--traces");
+const rd = (f) => (fs.existsSync(`${dir}/${f}`) ? fs.readFileSync(`${dir}/${f}`, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse) : []);
+const S = rd("sessions.jsonl");
+// Each kill is timed with the median of its own and its two neighbours' measured offsets (the lead, 2026-11-30 15:0xZ):
+// one reading far off a smooth drift is a bad measurement, not the clock. `rawOff` keeps the measured one.
+const K0 = rd("kills.jsonl");
+const med3 = (xs) => xs.filter((x) => x != null).sort((a, b) => a - b)[(xs.filter((x) => x != null).length - 1) >> 1];
+const K = K0.map((k, i) => {
+  const off = med3([K0[i - 1]?.orbClockOffsetMs, k.orbClockOffsetMs, K0[i + 1]?.orbClockOffsetMs]) ?? 0;
+  return { ...k, rawOff: k.orbClockOffsetMs ?? 0, off, t: k.at - off };
+});
+const SMOOTHED_MS = 250;
+// The kill class (the lead, 2026-11-30 14:0xZ) is capped by what the object saw cut: each kill's `open`, the
+// sessions SshFront had in flight when it was destroyed. KILL_WINDOW_MS replaces the 0.15 s line and the per-kill
+// clock-error term.
+const KILL_WINDOW_MS = 1_000;
+const KILL_SHAPED = new Set(["closed by remote host (after the SSH handshake)", "connection closed during the SSH handshake"]);
+const KILL_SLACK_MS = 500, FRONT_WAIT_MS = 10_000, MATCH_MS = 400;
+const SITE = ["a", "b", "c"];
+// graft-sshd's container app per site (the corrected map, 2026-11-30 14:1xZ).
+const APP = { a: "4d57b338-9003-4d8e-9dd9-1e0183cc9714", b: "aef632de-c443-4fb6-a82b-7d507e144663", c: "60ad1c81-b260-47f3-9e95-629fe6dca953" };
+const STALL_MATCH_MS = 1_500, STALL_CLOSE_S = 10, STALL_PACK_S = 8;
+const secsOf = (d) => {
+  const m = /^(?:(\d+)m)?([\d.]+)(ms|µs|s)$/.exec(d);
+  if (!m) return NaN;
+  const v = +m[2] / (m[3] === "ms" ? 1e3 : m[3] === "µs" ? 1e6 : 1);
+  return (m[1] ? +m[1] * 60 : 0) + v;
+};
+// graft-sshd's view of session `s` on `site`: its connection (opened within STALL_MATCH_MS of the session's start on
+// Cloudflare's clock), how long it lasted, and its pack line (the one whose line falls at most 300 ms before the close,
+// on the same container instance), or null when no connection matched.
+async function sshdOf(s, site) {
+  const OFFSET = offAt(s.start);
+  const cfStart = s.start + OFFSET;
+  const ev = await query(cfStart - 5_000, cfStart + s.ms + 180_000, [eq("$metadata.service", APP[site]), eq("$metadata.type", "cf-container")], 2000);
+  const lines = ev.map((e) => ({ t: e.timestamp, m: e.$metadata.message || "", inst: e.$metadata.trigger })).sort((x, y) => x.t - y.t);
+  const closes = lines.flatMap((l) => {
+    const m = /connection closed after (\S+)$/.exec(l.m);
+    return m ? [{ ...l, d: secsOf(m[1]), open: l.t - secsOf(m[1]) * 1e3 }] : [];
+  });
+  const c = closes.filter((c) => Math.abs(c.open - cfStart) <= STALL_MATCH_MS).sort((x, y) => Math.abs(x.open - cfStart) - Math.abs(y.open - cfStart))[0];
+  if (!c) return null;
+  // The connection's own pack line: same instance, logged at most 300 ms before the close, the session's kind (a push
+  // runs receive-pack), and lasting all but the handshake (at most 4 s less than the connection). #11276's push closed
+  // 100 ms after #11275's fetch, and only the fetch's upload-pack line exists.
+  const kind = s.op === "push" ? "receive" : "upload";
+  const pack = lines.map((l) => ({ l, m: /git-(upload|receive)-pack \S+ key \S+: (\d+) in (\S+)$/.exec(l.m) }))
+    .filter(({ l, m }) => m && l.inst === c.inst && c.t - l.t >= 0 && c.t - l.t <= 300 && m[1] === kind && c.d - secsOf(m[3]) <= 4)
+    .map(({ l, m }) => ({ kind: m[1], code: +m[2], d: secsOf(m[3]) }))[0];
+  return { closeS: +c.d.toFixed(1), pack: pack ?? null };
+}
+const iso = (t) => new Date(t).toISOString().slice(11, 23);
+const offsets = K.map((k) => k.off).sort((a, b) => a - b);
+// A session is put on Cloudflare's clock with the smoothed offset of the kill nearest it, not one row-wide median:
+// the orb's clock drifts (about 0.3 s at 06:57Z, 1.7 s by 16:47Z), and the row-wide median moved #198's match off its
+// own trace (05949c05, front a) onto a neighbour's once enough later kills were in.
+const offAt = (t) => (K.length ? K.reduce((b, k) => (Math.abs(k.at - t) < Math.abs(b.at - t) ? k : b)).off : 0);
+const errOf = (e = "") =>
+  /closed by remote host/.test(e) ? "closed by remote host (after the SSH handshake)"
+    : /Connection closed by/.test(e) ? "connection closed during the SSH handshake"
+      : /banner exchange/.test(e) ? "banner exchange timeout"
+        : /timed out|ConnectTimeout/i.test(e) ? "connect timeout"
+          : /Permission denied/.test(e) ? "auth" : e.slice(0, 80);
+
+async function query(from, to, filters, limit = 1000) {
+  const acct = process.env.CLOUDFLARE_ACCOUNT_ID, tok = process.env.CLOUDFLARE_API_TOKEN;
+  const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${acct}/workers/observability/telemetry/query`, {
+    method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+    body: JSON.stringify({ queryId: "q", timeframe: { from, to }, view: "events", limit, parameters: { filters } }),
+  });
+  if (!r.ok) throw new Error(`telemetry ${r.status}`);
+  return (await r.json())?.result?.events?.events ?? [];
+}
+const eq = (key, value) => ({ key, operation: "eq", type: "string", value });
+
+// The edge connect() matching session `s`, and the SshFront sites its trace reached. A canceled connect()'s wall time
+// overstates it (B0-24a: #4736's edge event "started" 25 s before its client), so a failed session is matched by end
+// and order, not start: every session near it is first paired with an edge event by start and end (an ended
+// connect()'s wall is exact, within about 150 ms), and the failed sessions left take the events left whose end falls
+// in their span, in the order their traces first reached a front. The front is taken as reached at the session's
+// start: the edge dials its first front at once, and every failed trace here reached one front.
+const TOL_MS = 700;
+async function trace(s) {
+  const OFFSET = offAt(s.start);
+  const cfStart = s.start + OFFSET, cfEnd = s.start + s.ms + OFFSET;
+  const events = (await query(cfStart - 90_000, cfEnd + 90_000, [eq("$metadata.service", "graft-m3f-edge"), eq("$metadata.message", "connect")]))
+    .map((e) => ({ tr: e.$metadata.traceId, end: e.timestamp, st: e.timestamp - (e.$workers?.wallTimeMs ?? 0) }));
+  const near = S.filter((x) => x.start + OFFSET > cfStart - 80_000 && x.start + OFFSET < cfEnd + 60_000).sort((x, y) => x.start - y.start);
+  const used = new Set();
+  const pair = new Map();
+  for (const x of near) {
+    const xs = x.start + OFFSET, xe = x.start + x.ms + OFFSET;
+    let best = -1, sc = Infinity;
+    events.forEach((e, i) => {
+      if (used.has(i) || Math.abs(e.st - xs) > TOL_MS || Math.abs(e.end - xe) > TOL_MS) return;
+      const d = Math.abs(e.st - xs) + Math.abs(e.end - xe);
+      if (d < sc) { sc = d; best = i; }
+    });
+    if (best >= 0) { used.add(best); pair.set(x.n, best); }
+  }
+  let i = pair.get(s.n);
+  if (i === undefined) {
+    const left = near.filter((x) => !x.ok && !pair.has(x.n) && x.start + x.ms + OFFSET >= cfStart && x.start + OFFSET <= cfEnd);
+    const cand = [];
+    for (const [j, e] of events.entries()) {
+      if (used.has(j) || e.end < cfStart - 500 || e.end > cfEnd + 1_500) continue;
+      const f = (await query(e.end - 120_000, e.end + 180_000, [eq("$metadata.traceId", e.tr)])).filter((x) => x.$workers?.entrypoint === "SshFront");
+      cand.push({ j, first: Math.min(...f.map((x) => x.timestamp - (x.$workers?.wallTimeMs ?? 0)), Infinity) });
+    }
+    cand.sort((x, y) => x.first - y.first);
+    const k = left.findIndex((x) => x.n === s.n);
+    if (k < 0 || k >= cand.length) return null;
+    i = cand[k].j;
+  }
+  const e = events[i];
+  let got = (await query(e.end - 120_000, e.end + 180_000, [eq("$metadata.traceId", e.tr)])).filter((x) => x.$workers?.entrypoint === "SshFront");
+  // A trace read that returns no SshFront event is missing data, not a session that reached no front: read it again,
+  // and call it untraced if it is still empty.
+  if (!got.length) got = (await query(e.end - 120_000, e.end + 180_000, [eq("$metadata.traceId", e.tr)])).filter((x) => x.$workers?.entrypoint === "SshFront");
+  if (!got.length) return null;
+  const fronts = got
+    .sort((x, y) => x.timestamp - y.timestamp)
+    .map((x) => ({ site: (x.$metadata.service || "").slice(-1), at: s.start }));
+  return { edgeEnd: e.end - OFFSET, fronts };
+}
+
+(async () => {
+  const rows = [];
+  const classes = { inFlightAtKill: 0, afterKill: 0, background: 0 };
+  const byTrace = { kill: 0, f170: 0, shed: 0, stall: 0, other: 0, untraced: 0 };
+  for (const s of S.filter((s) => !s.ok)) {
+    const end = s.start + s.ms;
+    const near = K.filter((k) => s.start - KILL_SLACK_MS <= k.t && k.t <= end + KILL_SLACK_MS).pop();
+    const prev = K.filter((k) => k.t <= end + KILL_SLACK_MS).pop();
+    const cls = near ? "inFlightAtKill" : prev && s.start - prev.t <= 120_000 ? "afterKill" : "background";
+    classes[cls]++;
+    const err = errOf(s.err ?? "");
+    const row = {
+      n: s.n, op: s.op, start: iso(s.start), ms: s.ms, cls,
+      kill: prev ? { kill: prev.kill, site: prev.site, at: iso(prev.t), open: prev.open } : null,
+      endMinusKill_s: prev ? +((end - prev.t) / 1000).toFixed(2) : null,
+      err, midRefs: /expected flush after ref listing/.test(s.err ?? ""), retried: false,
+      acked: s.op === "push" ? !!s.acked : undefined,
+    };
+    if (traces) {
+      const t = await trace(s);
+      let tc = "untraced", why = "no edge connect() matched";
+      if (t) {
+        const last = t.fronts[t.fronts.length - 1];
+        const noBanner = err === "banner exchange timeout";
+        const waited = last ? end - last.at : null;
+        // A kill-shaped end on the killed front within 1 s of the kill is a candidate; the cap is applied below.
+        const k = KILL_SHAPED.has(err) && last
+          ? K.filter((k) => Math.abs(end - k.t) <= KILL_WINDOW_MS && SITE[k.site] === last.site)
+            .sort((x, y) => Math.abs(end - x.t) - Math.abs(end - y.t))[0]
+          : undefined;
+        if (k) {
+          tc = "kill"; row.killCand = { kill: k.kill, d: Math.abs(end - k.t) };
+          why = `ended ${((end - k.t) / 1000).toFixed(2)} s from kill ${k.kill} on site ${last.site}, its front (open ${k.open})`;
+        } else if (noBanner && last && waited > FRONT_WAIT_MS) {
+          tc = "f170"; why = `waited ${(waited / 1000).toFixed(1)} s on site ${last.site} with no banner`;
+        } else if (/shed the read/.test(s.err ?? "")) {
+          tc = "shed"; why = `fronts ${t.fronts.map((f) => f.site).join(",")}, every member asked shed the read`;
+        } else {
+          tc = "other"; why = `fronts ${t.fronts.map((f) => f.site).join(",") || "none"}, ${err}`;
+          const v = last ? await sshdOf(s, last.site) : null;
+          if (v) {
+            row.sshd = v;
+            const slowPack = v.pack && v.pack.code === 0 && v.pack.d > STALL_PACK_S && /closed by remote host|session timeout/.test(err); // #17187: the harness cut a stalled clone at 90 s (the lead, F175)
+            // The client waited too: #11428's client was cut at 1.7 s while graft-sshd held its side 76 s to the
+            // keepalive limit with no pack line, which the lead keeps in other until settled.
+            if (v.closeS > STALL_CLOSE_S && s.ms > STALL_PACK_S * 1e3 && (slowPack || !v.pack)) {
+              tc = "stall";
+              // The cause [inference] (2026-11-30 22:0xZ, from SshOutbound, SshFront, edge and graft-sshd lines for
+              // #7266, #11072, #11275 and #11276; no member or shard stall behind them, AM2): after the key lookup
+              // (and the ref advertisement, when one went out), no request reached graft-sshd; then every hop closed
+              // within about 100 ms, graft-sshd on EOF from the front's TCP side, the client with "closed by remote
+              // host", and the edge's and SshFront's connect() ending ok, which most sessions' do not. No code on the
+              // path has a timeout near 11-16 s, so a Cloudflare socket hop between the client and graft-sshd stopped
+              // carrying client bytes and later closed.
+              why = `site ${last.site}'s graft-sshd closed it after ${v.closeS} s, ` + (v.pack ? `${v.pack.kind}-pack exit 0 in ${v.pack.d} s` : "no pack line")
+                + "; no request reached graft-sshd, then every hop closed together [inference: a socket hop stopped carrying client bytes]";
+            }
+          }
+        }
+        row.fronts = t.fronts.map((f) => f.site);
+      }
+      byTrace[tc]++;
+      row.traceCls = tc;
+      row.why = why;
+    }
+    rows.push(row);
+  }
+  if (traces) {
+    // Each kill takes at most its `open` candidates, closest first; the rest are other.
+    for (const k of K) {
+      const c = rows.filter((r) => r.killCand?.kill === k.kill).sort((x, y) => x.killCand.d - y.killCand.d);
+      c.slice(Math.max(0, k.open ?? 0)).forEach((r) => {
+        byTrace.kill--; byTrace.other++; r.traceCls = "other";
+        r.why += `; past kill ${k.kill}'s open ${k.open ?? 0}, left as other`;
+      });
+    }
+    rows.forEach((r) => delete r.killCand);
+  }
+  const st = fs.existsSync(`${dir}/state.json`) ? JSON.parse(fs.readFileSync(`${dir}/state.json`, "utf8")) : {};
+  const cost = rd("cost.jsonl").pop();
+  const ok = S.filter((s) => s.ok).length;
+  const pct = (n) => (S.length ? +(n / S.length * 100).toFixed(3) : null);
+  const out = {
+    sessions: S.length, failed: S.length - ok, rate: pct(ok), kills: K.length,
+    killsWithFailure: new Set(rows.filter((r) => r.cls === "inFlightAtKill").map((r) => r.kill.kill)).size,
+    classes, hours: st.started ? +((Date.now() - st.started) / 3.6e6).toFixed(2) : null, stopped: st.stopped ?? null,
+    cost: cost ? { at: cost.at, row: cost.row } : null,
+  };
+  if (traces) {
+    out.byTrace = byTrace;
+    out.rateKillsApart = pct(ok + byTrace.kill);
+    out.rateKillsAndF170Apart = pct(ok + byTrace.kill + byTrace.f170);
+    const want = { inFlightAtKill: "kill", afterKill: "other", background: "other" };
+    out.smoothed = K.filter((k) => Math.abs(k.rawOff - k.off) > SMOOTHED_MS).map((k) => `kill ${k.kill}: raw ${k.rawOff} ms, median ${k.off} ms`);
+    out.moved = rows.filter((r) => want[r.cls] !== r.traceCls).map((r) => `#${r.n} ${r.cls} -> ${r.traceCls}`);
+  }
+  const lines = [JSON.stringify(out), ...rows.map((r) => JSON.stringify(r))];
+  if (traces) {
+    fs.mkdirSync(`${dir}/classify`, { recursive: true });
+    fs.writeFileSync(`${dir}/classify/${new Date().toISOString().slice(0, 16).replace(/:/g, "")}Z.jsonl`, lines.join("\n") + "\n");
+  }
+  for (const l of lines) console.log(l);
+})().catch((e) => { console.error(String(e.message).slice(0, 200)); process.exit(1); });

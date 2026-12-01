@@ -360,8 +360,11 @@ impl<C: Command> Member<C> {
         // The leader left a read-index batch unanswered for CAMPAIGN_DEADLINE (F67): the design's "read-index call to
         // the leader fails". This member forgets that leader, so its reads answer `NotLeader` naming none, which the
         // edge reports with `suspect`, and a voter whose promise has lapsed campaigns now. Without it a group read
-        // only through followers and learners never elects: their reads shed with no report.
-        let failed_call = failed.len() > unanswered;
+        // only through followers and learners never elects: their reads shed with no report. A leader whose append
+        // arrived within CALL_DEADLINE is not forgotten (F174): the late reads waited on this member's own stall, or on
+        // the leader's restart before it resumed its term, and forgetting a live leader elected a new term for them.
+        let heard = now < after(self.appended_at, CALL_DEADLINE);
+        let failed_call = failed.len() > unanswered && !heard;
         let nl = if failed_call {
             self.forgot = self.leader.or(self.forgot);
             self.leader = None;

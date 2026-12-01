@@ -1,0 +1,8 @@
+2026-11-30T06:44:24.328Z bf52: {"step":"setup","key":49355401486662,"repo":"m3-member/b024a-bf52-mx2wjqgp","chain":"repo:3932165"}
+2026-11-30T06:44:32.248Z bf52: {"step":"control push over ssh","clone":0,"push":0}
+2026-11-30T06:45:59.699Z bf52: {"step":"queue control","fingerprint":"2ce3732c6146f24f1cfc744ce36a59243f386a8382b2d6c5d4d9ffc58c19426d","leader":{"site":0,"do_name":"repo:3932165#1#f0"},"acked":10,"of":10}
+2026-11-30T06:46:03.684Z bf52: {"step":"key delete","status":204,"at":"2026-11-30T06:46:03.684Z"}
+2026-11-30T06:46:10.469Z bf52: {"step":"queue","results":1000,"ok":0,"refused401":1000,"other":0,"refsMoved":0}
+2026-11-30T06:46:14.298Z bf52: {"step":"after delete","cloneDenied":true,"pushDenied":true}
+2026-11-30T06:46:14.299Z bf52: {"step":"verdict","pass":true,"repo":"m3-member/b024a-bf52-mx2wjqgp","repoId":3932165}
+bf52 exit 0

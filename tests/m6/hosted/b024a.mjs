@@ -174,6 +174,17 @@ async function load() {
   keep();
   log(`b024a load ${st.stopped ? "already stopped" : "start/resume"}: n=${st.n} kills=${st.kills} until ${new Date(st.endAt).toISOString()}`);
   const live = () => !st.stopped && Date.now() < st.endAt;
+  // A watcher's SIGTERM is a stop: stored before exit, so a supervisor's restart reads "already stopped" and ends
+  // (d2: the orb service restarted a stopped driver, which resumed from state.json and ran on past its $2 stop).
+  process.on("SIGTERM", () => {
+    // A watcher writes its reason into state.json before the signal: keep it.
+    try { st.stopped ??= readJson("state.json").stopped; } catch { /* none */ }
+    st.stopped ??= { at: Date.now(), why: "SIGTERM" };
+    keep();
+    log(`STOP: ${st.stopped.why}`);
+    process.exit(0);
+  });
+  if (st.stopped) return log(`b024a load end: n=${st.n} kills=${st.kills}, stopped: ${st.stopped.why}`);
 
   const works = [];
   for (let w = 0; w < WORKERS; w++) {

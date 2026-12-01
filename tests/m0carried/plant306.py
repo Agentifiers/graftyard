@@ -2,7 +2,8 @@
 """F173, the site and raft half (`decisions/OPEN-QUESTIONS.md`, F173): a follower's read-index read that waited out
 FOLLOWER_WAIT answered `overloaded` whether the leader never answered its batch or the follower was behind the index
 the leader gave, so a leader restart shed reads. `Member::remote_read_state` tells the two apart, and the site answers
-the first `leaderUnanswered` (`unanswered_reply`, `not_leader_reply`). The lookup half is plant307's. Run from the
+the first `leaderUnanswered` (`unanswered_reply`, `not_leader_reply`). A follower does not forget a leader it heard
+within CALL_DEADLINE (F174, F67 rule 12). The lookup half is plant307's. Run from the
 repository root:
 
     python3 tests/m0carried/plant306.py          # every mutant
@@ -22,8 +23,8 @@ LEAD = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'leadership', '
 LIVE = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'liveness', 'a_leader_restart_under_follower_reads']
 ON_RI = '    pub(super) fn on_read_index(&mut self, from: SiteId, batch: u64) {\n'
 RESUME = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'leadership', 'a_restarted_leader_resumes']
-LDR = 'crates/raft/src/member/leader.rs'
-BOOT = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'leadership', 'a_restarted_leader_resumes_its_term_at']
+MOD = 'crates/raft/src/member/mod.rs'
+IDLE = ['cargo', 'test', '-q', '-p', 'graftyard-raft', '--test', 'liveness', 'an_idle_leader_restored_with_no_request']
 SITE = ['cargo', 'test', '-q', '-p', 'graftyard-site', '--lib', 'member::tests::a_']
 FORGOT = ('            let mut v = graftyard_lookup::leader_unanswered_reply(OVERLOAD_RETRY_MS, Some(f.0.into()), '
           'nl.term.0, ')
@@ -47,12 +48,15 @@ MUTANTS = [
      ON_RI + '        if self.role != Role::Leader {\n'
      '            self.send(from, Message::ReadIndexRes { batch, index: None });\n            return;\n        }\n'
      '        let id = ReadId(self.next_read);\n', RESUME),
-    ("a restarted leader does not resume at restore", LDR,
-     '        let r = self.role != Role::Leader && self.lead_or_resume().is_ok();\n',
-     '        let r = false;\n', BOOT),
+    ("the boot resume is back: a restore resumes `led_term` and appends with no request (the d2 incident)", MOD,
+     '        let r = m.finish(());\n        Ok((m, r))\n',
+     '        let _ = m.start_read();\n        let r = m.finish(());\n        Ok((m, r))\n', IDLE),
     ("the sim's edge sheds a `leaderUnanswered` read as before (the retry the row tests)", S,
      '        let Some(o) = self.ops[c].as_mut().filter(|o| !o.unanswered) else { return false };\n',
      '        let Some(o) = self.ops[c].as_mut().filter(|_| false) else { return false };\n', LIVE),
+    ("a follower forgets a leader whose append it just heard, for reads its own stall or the restart held (F174)", I,
+     '        let heard = now < after(self.appended_at, CALL_DEADLINE);\n',
+     '        let heard = false;\n', LIVE),
 ]
 
 if __name__ == '__main__':

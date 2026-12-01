@@ -1,0 +1,14 @@
+{"step":"scratch deploy","at":"2026-11-30T07:55:10Z"}
+{"step":"teardown","shard":"git#0#net:3932164","code":"200","at":"2026-11-30T07:55:20Z"}
+{"step":"teardown","shard":"git#1#net:3932164","code":"200","at":"2026-11-30T07:55:21Z"}
+{"step":"teardown","shard":"git#2#net:3932164","code":"200","at":"2026-11-30T07:55:22Z"}
+{"step":"teardown","shard":"git#0#net:3932165","code":"200","at":"2026-11-30T07:55:22Z"}
+{"step":"teardown","shard":"git#1#net:3932165","code":"200","at":"2026-11-30T07:55:23Z"}
+{"step":"teardown","shard":"git#2#net:3932165","code":"200","at":"2026-11-30T07:55:23Z"}
+{"step":"scratch delete","at":"2026-11-30T07:55:25Z"}
+{"step":"teardown scratch deploy","at":"2026-12-01T00:07:19Z"}
+{"step":"teardown","shard":"git#0#net:3932166","code":"200","at":"2026-12-01T00:07:25Z"}
+{"step":"teardown","shard":"git#1#net:3932166","code":"200","at":"2026-12-01T00:07:26Z"}
+{"step":"teardown","shard":"git#2#net:3932166","code":"200","at":"2026-12-01T00:07:27Z"}
+{"step":"teardown scratch delete","at":"2026-12-01T00:07:28Z"}
+{"step":"fronts killed","sites":[0,1,2],"at":"2026-12-01T00:07:43Z"}

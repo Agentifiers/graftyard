@@ -1,0 +1,67 @@
+{
+ "verdict": "fail",
+ "sessions": 442,
+ "ok": 442,
+ "successRate": 1,
+ "leftOutForPauses": 0,
+ "pausedMs": 0,
+ "byOp": {
+  "clone": {
+   "sessions": 147,
+   "ok": 147,
+   "p50": 3866,
+   "p99": 6688,
+   "max": 15114
+  },
+  "fetch": {
+   "sessions": 148,
+   "ok": 148,
+   "p50": 2903,
+   "p99": 5452,
+   "max": 6917
+  },
+  "push": {
+   "sessions": 147,
+   "ok": 147,
+   "p50": 3893,
+   "p99": 5056,
+   "max": 5499
+  }
+ },
+ "failures": {
+  "inFlight": 0,
+  "afterKill": 0,
+  "background": 0,
+  "backgroundRate": 0
+ },
+ "kills": 2,
+ "openAtKills": 0,
+ "restartMs": {
+  "p50": 7122,
+  "max": 18001
+ },
+ "meanSessionMs": 3531.2420814479638,
+ "spanMs": 1339222,
+ "ceilingFromKills": 0.9982421425367624,
+ "pushes": {
+  "acked": 147,
+  "ackedInLog": 146,
+  "lost": [
+   {
+    "n": 443,
+    "ref": "refs/heads/b024a/443",
+    "sha": "e8acec4ac179a85a1239952b77995f3b9bed73db"
+   }
+  ],
+  "failedFoundInLog": 0
+ },
+ "stopped": null,
+ "killErrors": 0,
+ "truncatedEntries": 0,
+ "lastCost": {
+  "at": "2026-12-01T01:01:52Z",
+  "row": 2.09,
+  "install": 2.14,
+  "account": 2.37
+ }
+}
