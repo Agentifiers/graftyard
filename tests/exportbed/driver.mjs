@@ -77,8 +77,14 @@ export default class extends site {
       for (const s of [0, 1, 2]) {
         const r = await env[`MEMBER_${s}`].getByName(`${chain}#1#f${s}`).fetch("https://member/status");
         const v = await r.json();
+        // The same fields from `/stats` and `/stats?summary=1`, which a load driver polls in place of `/status`; a
+        // retired member answers them "member not joined".
+        const st = async (q) => {
+          const r = await env[`MEMBER_${s}`].getByName(`${chain}#1#f${s}`).fetch(`https://member/stats${q}`);
+          return r.ok ? (await r.json()).export ?? null : null;
+        };
         out.push({ site: s, role: v.role ?? null, commit: v.commit ?? null, acked: v.exportAcked ?? null, exportable: v.exportable ?? null,
-                   reports: v.exportReports ?? null, armedAt: v.armedAt ?? null });
+                   reports: v.exportReports ?? null, armedAt: v.armedAt ?? null, stats: await st(""), summary: await st("?summary=1") });
       }
       return Response.json(out);
     }

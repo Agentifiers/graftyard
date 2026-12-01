@@ -2693,6 +2693,18 @@ impl<F: Family> Routes<F> {
         v
     }
 
+    /// `report-guard`'s fields as `/status` names them, for a driver that polls `/stats`. Set after the `json!` that
+    /// builds `/stats`, which hits the macro recursion limit with more fields. `reports` comes from the caller's
+    /// borrow of `Stats`.
+    fn export_json(&self, reports: u32) -> Value {
+        json!({
+            "exportAcked": self.host.export_acked().map(|i| i.0),
+            "exportable": self.host.core.borrow().as_ref().map(|c| host::exportable(&c.m).0),
+            "exportReports": reports,
+            "armedAt": self.host.alarm_at.get(),
+        })
+    }
+
     fn stats(&self, reset: bool, summary: bool, #[allow(unused)] high: bool, peers: bool) -> Result<Response> {
         let mut s = self.host.stats.borrow_mut();
         // `?summary=1`: percentiles in place of the sample arrays, and no trace, calls, or peers. A loaded leader's raw
@@ -2761,6 +2773,7 @@ impl<F: Family> Routes<F> {
                 v["peers"] = json!(s.peers);
             }
             v["busyPages"] = json!(s.busy_pages);
+            v["export"] = self.export_json(s.export_reports);
             v["readsBy"] = json!(s.reads_by);
             v["removedReads"] = json!(s.removed_reads);
             #[cfg(feature = "test-faults")]
@@ -2831,6 +2844,7 @@ impl<F: Family> Routes<F> {
             "hops": s.hops,
         });
         v["shedBy"] = shed_by_json(&s.shed_by);
+        v["export"] = self.export_json(s.export_reports);
         v["removedReads"] = json!(s.removed_reads);
         // B0-35's instruments: the network's test-merge budget as its shard last reported it, and this leader's
         // head-push merges asked and shed since the last reset (`crate::prsync`).
