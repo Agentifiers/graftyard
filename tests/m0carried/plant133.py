@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`move-unmoved`: planted bugs in how a Workflows group ends when no leader answers it, and how the coordinator
+"""`move-unmoved` and `never-formed`: planted bugs in how a Workflows group ends when no leader answers it, and how the coordinator
 reports it (`workers/workflows/move.mjs`; `decisions/DECISIONS.md`, "`move-unmoved`"; OPEN-QUESTIONS R62). Each runs
 `node --test workers/workflows/tests/move.test.mjs`. Plants one mutant at a time and restores the file byte for byte.
 Each line prints CAUGHT or MISSED. Run from the repository root:
@@ -23,7 +23,7 @@ MUTANTS = [
      "    if (r.step) led = true;\n",
      ""),
     ("an unmoved group pages nothing", WF,
-     "    console.error(`PAGE graft-workflows: ${p.chain} unmoved: ${unmoved}`);\n",
+     "    console.error(`PAGE graft-workflows: ${chain} unmoved: ${unmoved}`);\n",
      ""),
     ("the coordinator drops its unmoved list", WF,
      "    unmoved.push(...r.unmoved);\n",
@@ -35,6 +35,19 @@ MUTANTS = [
      "        if (s.status === \"errored\" || s.status === \"terminated\") {\n",
      "        if (s.status === \"errored\") { left.push({ chain: chains[i].chain, why: \"errored\" }); continue; }\n"
      "        if (s.status === \"terminated\") {\n"),
+    # `never-formed` (2026-12-01): a group no member of which ever formed ends after NEVER_FORMED_ASKS.
+    ("never-formed ends a group before NEVER_FORMED_ASKS", WF,
+     "  if (asks < NEVER_FORMED_ASKS || members.length === 0 || seen.formed) return null;\n",
+     "  if (members.length === 0 || seen.formed) return null;\n"),
+    ("never-formed ends a group that formed during the move", WF,
+     "    if (f === \"formed\") seen.formed = true;\n",
+     ""),
+    ("never-formed counts a silent member as empty", WF,
+     "  if (nl && nl.config == null && nl.leader == null && r.meta?.configIndex === 0) return \"empty\";\n",
+     "  if (r.error) return \"empty\";\n"),
+    ("never-formed needs only one member empty", WF,
+     "  if (!members.every((m) => seen.empty.has(m.do_name))) return null;\n",
+     "  if (!members.some((m) => seen.empty.has(m.do_name))) return null;\n"),
 ]
 
 

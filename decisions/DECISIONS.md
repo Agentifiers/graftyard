@@ -12756,3 +12756,61 @@ $237, $1,016 and $9,332 a month, $1 to $7 less.
 **Flip.** A hosted row where a chain's commit stays ahead of the feed past `REPORT_BACKOFF_MAX_MS` with no failed
 report logged (a lost report the guard does not see), or a post-site-day audit that finds a chain behind the feed
 that no report named.
+
+### `never-formed`: a move ends a group no member of which ever formed after `NEVER_FORMED_ASKS`, 2026-12-01
+
+**Status.** Built (BM-6's span, the lead's ruling of 2026-12-01); Workflows script only (`workers/workflows/move.mjs`),
+no site script and no Release format change. It ships on graft-m6a with the F165/F168 cell's site day, through
+`workers/workflows/deploy.mjs` while no move runs, and in the product through `SiteDay { Workflows }`.
+
+**Decision.** A `MoveGroup` instance classifies each `/move` answer (`formedOf`):
+- `formed`: it carries a committed config, a step, `meta.configIndex` past 0, or a term past 1.
+- `empty`: a joined member's `notLeader` naming no config and no leader at term 1 or less, with `meta.configIndex` 0.
+- Nothing else counts either way: no answer, a thrown call, a 4xx or 5xx, or a member not joined (409). Silence is
+  no evidence, the rule `miss-no-evidence` applies to reads.
+
+Once NEVER_FORMED_ASKS (24, two minutes at ASK_EVERY) asks have run, if every member the chain's rows or configs name
+on a site the move asks has answered `empty` and none `formed`, the group ends `unmoved` as `move-unmoved`'s groups do:
+one `PAGE graft-workflows: <chain> unmoved: never formed: no member holds a committed config (generations <g, …>)`
+line from a step, `{chain, asks, unmoved}` returned, no expiry instance. A group with any member that stays silent
+still runs to ASKS_MAX.
+
+**Why.** `repo:0` on graft-m6a, the install's placement tries: three members of different generations on sites 0, 2
+and 3, none ever formed. It sorts first among the chains, so in BM-6's span its group held the restore coordinator's
+poll cursor for its whole hour (07:12 to 08:20Z on 12-01), and m6aL2's restore the same way. All 720 of its asks
+answered `notLeader` with `config: null`, `leader: null`, term 1 and `meta.configIndex` 0, and all 360 campaigns
+`bootstrapping` [measured, `tests/m6/raw/m6a/bm6-span/coordinator-restore2.json` and the group instance's steps].
+
+**The quorum argument.** A group forms when its bootstrap entry commits. The proposing member sets its commit to 1 only
+when a quorum of the bootstrap config's voters stores the entry (`raft::member::election`, `on_proposed`), and it then
+campaigns for term 2. Every acknowledged write commits on a quorum of the config in force too. In a three-voter
+placement any quorum is two voters, so at most one of them is on the site a move leaves, and at least one quorum member
+is on a site the move asks. That member has applied index 1 or more once the group formed, so its `/move` answer
+carries a config or a config index past 0, or a term past 1 from its campaigns: `formed`. So when every member the
+move can ask answers `empty`, no quorum ever stored the bootstrap entry, and the group acknowledged nothing. A member
+that answers nothing could be that quorum member, so silence never counts toward `empty`. The members asked are the
+ones the surviving sites' registry rows name, which hold one row per chain a site. A joined voter writes its row before
+it stores anything. A later try's row replaces an earlier member's only when that member is retired and never stores
+again (`join`'s rule in `workers/site/src/member.rs`), so a quorum member of a formed group still has its row.
+
+**What it beat.**
+- **Keep the hour.** `move-unmoved` rejected skipping groups early because an election can take a while after a
+  loss. That holds for a group with a config, and still does: a group that has formed always has an asked member
+  that says so, and only a group with none ends here.
+- **Delete repo:0's registry rows on m6a.** No route exists for it, and a real install's never-formed placement tries
+  would still cost every move an hour.
+- **Count silence as empty.** A faulted or overloaded member is exactly the one that may hold the only committed copy.
+
+**Evidence.** `workers/workflows/tests/move.test.mjs`:
+- "a group no member of which ever formed ends never formed after NEVER_FORMED_ASKS and pages its generations":
+  repo:0's real answers end it at 24 asks with one page.
+- "a group that forms during the move keeps asking and moves": every member answers `empty`, then one campaigns at
+  term 2 with no config past NEVER_FORMED_ASKS, then names a config and leads to Done.
+- "a member that never answers is no evidence: the group is not called never formed": a thrown call and a 503 run
+  to ASKS_MAX.
+
+`tests/m0carried/plant133.py` mutants 6 to 9: the wait dropped, the `formed` latch dropped, any error counted
+`empty`, and one `empty` member enough. All are caught, 10 of 10 with `move-unmoved`'s six.
+
+**Flip.** Any group that ends `never formed` and later shows a committed config: an answer, a registry read or a
+restore that finds a config index past 0 on one of its members.
