@@ -431,6 +431,14 @@ Under that direction the orchestrator settled how graft-m6a's BF-50 rows read "L
 - **B0-24a's 99.9% line is read on the sessions not cut by a kill.** A `destroy()` kill ends every session in flight on the killed front, which puts a floor of about one failure per kill under the rate as written (`tests/m6/results/m6-wp2.md`, "What the gate can reach with clean kills"). A session is in the kill class when it was on the killed front, failed with a kill-shaped error, and ended within 1 s of the kill. The kill is timed with the median of its own and its two neighbours' clock offsets, and no kill counts more sessions than its front reported open. Every other failure counts, F170's included. Results show the reading as written beside it.
 - **Lost pushes still fail the row**, whichever class cut them.
 
+### Operator decision, 2026-12-01, F173's boot resume removed after the graft-m3f loop
+
+> "Show me the cause before any site day" and "make sure $7/hr spend is stopped", then "Approved: remove the boot resume, site day on m3f once it passes"
+
+- **The incident.** B0-24a's d2 site day on `graft-m3f` (from main `61df3690`, 2026-12-01 00:15 to 00:35Z) started a loop of Durable Object work with no client: about 1,900 site-a `Member` objects alarmed every 61 s, DO requests rose from about 25 a minute to 61,000 to 66,000 a minute, and the install spent about $3 at up to $7/h. The lead rolled the three site scripts back to d1's versions through the deployments API at 01:10:55Z, and the requests fell to baseline within 2 minutes (`tests/m6/results/m6-wp2.md`, "B0-24a d2, the stop row, and the m3f incident").
+- **The cause.** F173's boot resume (`013d652a`): a restored leader resumed its stored term, appended noops, armed its fold alarm, and was woken by that alarm after eviction to resume again. Each noop commit put its chain in the export feed's next round, whose `/status` woke more idle groups (`decisions/DECISIONS.md`, "`no-boot-resume`").
+- **The decision.** The boot resume is removed. F173's resume on a follower's ReadIndex and rule 12 stay. A reads-only group loses the 2.7 s restart protection the boot resume gave (26 of 64 sim seeds raise the term again). The next site day on `graft-m3f` runs from the fixed main, and no row runs on it until 15 minutes pass the loop gate.
+
 ## Four Cloudflare questions still carry the run's defaults
 
 The run asked these on 2026-10-26 and adopted a default for each. The operator's numbered answers match the agent-layer list in content, so these four stay unanswered [inference]. Each default is the run's choice, not the operator's. `decisions/DECISIONS.md` and `design/DESIGN.md`, "Open questions and risks", track them.
