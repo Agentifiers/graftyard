@@ -747,3 +747,15 @@ The lead's GO, with a $2 stop. It used no new product, no Spectrum plan change, 
   - **11 ports could not be bound in either pass, because the orb's own sockets held them,** so they were not tested: 34007, 36074, 36746, 39840, 45338, 45392, 48510, and 58321 to 58324. The kernel never hands out a held port, so a session cannot pick one while it is held.
   - Every other port answered both destinations in both passes.
 - **Harness change.** `DEAD_PORTS` in `tests/m6/hosted/b024a.mjs` and the list in `ssh-ports.sh` now hold the whole dead set, `49152,49955,51001-51020`, in the kernel's syntax. The load and the SSH scripts reserve all of it or stop. `b024a.test.mjs` fails when the band is held without the two single ports, or when the two lists differ.
+
+## The second F177 confirmation (2026-12-01, the whole dead set reserved)
+
+- **Shape.** As the first confirmation, for 1 h with a $0.50 stop: 16:03:14Z to 17:02:46Z, with `49152,49955,51001-51020` reserved and the source port logged on both paths. The guard stopped it at the first failure, at 17:02:44Z, 28 s before its end.
+- **Spectrum path: 5,447 sessions, 0 failed.** With the first confirmation, the Spectrum path is 11,440 sessions with 0 failures.
+- **Control path: 6,061 sessions, 1 failed.** All 11,508 sessions logged their port, and none used a reserved port.
+- **The failure:** worker 1 at 17:02:31.161Z, source port 45995. TCP connected, then the TLS handshake to the scratch workers.dev echo timed out at 10 s.
+  - 45995 is not a dead port. It answered `github.com:22` and `cloudflare.com:443` in both survey passes and again by hand at 17:06Z, and it completed 5 of 5 TLS handshakes to the same echo Worker, at about 40 ms each.
+  - The 12 sessions on both paths within 3 s of it worked.
+- **Control-path note, not a product finding [inference].** The workers.dev control path has a TLS handshake timeout class of its own, about 1 in 6,000 sessions, that does not depend on the source port: this one, and the echo probe's 15 in 18,742, which logged no ports. B0-24a's SSH path does not use the control path.
+- **The lead's ruling:** the confirmation counts as clean for d5.
+- **Cost:** graft-m3f `prefix_usd` $0.07 from 16:03Z. The scratch echo Worker was deleted (its URL answers 404).
