@@ -54,8 +54,8 @@ d=$(u "/drive?chain=repo:900001"); echo "drive: $d"
 grep -q '"role":"leader"' <<<"$d" && grep -q '"put":200' <<<"$d" || { echo "FAIL: no leader or the put failed"; ok=0; }
 # A second group whose leader never reports: it commits, then its leader (site 0, which `/drive` campaigns) is retired
 # and the two followers reset, at once, before the leader's alarm (DRAIN_CHECK_MS, 2 s) could report, and nothing
-# calls it again, so it never elects. Resetting the leader too no longer holds: since F173 a reset leader resumes its
-# stored term at restore, and its own alarm restores it. `repo:900099` is in `MemberRegistry` shard 0, the sweep's
+# calls it again, so it never elects. Retiring the leader, not resetting it, holds whether or not a restored leader
+# resumes its term (F173's boot resume did; `no-boot-resume` removed it). `repo:900099` is in `MemberRegistry` shard 0, the sweep's
 # first slot (site 0's), so the first round probes it (`export::sweep_slots`).
 d2=$(u "/drive?chain=repo:900099"); a2=$(u "/abort?chain=repo:900099&retire=0"); echo "drive idle: $d2 abort: $a2"
 grep -q '"put":200' <<<"$d2" || { echo "FAIL: the idle group's put failed"; ok=0; }
@@ -138,10 +138,12 @@ got4=$(u "/batches" | python3 -c 'import json,sys; print(sum(1 for b in json.loa
 [ "$got4" -ge 1 ] && echo "ok    live: repo:900004 carried" || { echo "FAIL: the live chain was not carried"; ok=0; }
 # `report-guard` (`decisions/DECISIONS.md`). (1) The report answer names `held` beside `newer`. (2) A lost report is
 # carried with no probe: repo:900104 commits and its report is acked; with reports refused and rounds held (`hold=2`) it
-# commits again, its leader's report fails, and every member resets before reports are taken again. The leader resumes
-# its term at restore (F173), its stored alarm reports again after its backoff, and the next round carries the chain to
-# its commit. `repo:900104` is in `MemberRegistry` shard 62, which no sweep slot reaches in this bed's few minutes, so
-# no probe can carry it; before the guard the reset leader's one post-reset report was refused and nothing re-armed.
+# commits again, its leader's report fails, and every member resets before reports are taken again. Every member
+# restores a follower and nothing calls the chain, so no leader is elected (`no-boot-resume`); the member that owes the
+# report keeps its stored row and alarm, knows no leader, and reports its own commit after its backoff, and the next
+# round carries the chain to that commit. The checks judge the member that reported or owes, whatever its role.
+# `repo:900104` is in `MemberRegistry` shard 62, which no sweep slot reaches in this bed's few minutes, so no probe can
+# carry it; before the guard the reset member's one post-reset report was refused and nothing re-armed.
 r=$(u "/report?chain=repo:900001&commit=1"); echo "report answer: $r"
 python3 -c 'import json,sys; a=json.loads(sys.argv[1]); sys.exit(0 if a.get("newer") is False and a.get("held", 0) >= 3 else 1)' "$r" \
   && echo "ok    the answer names held, the higher index the object holds" \
@@ -151,30 +153,46 @@ r4=$(u "/roles?chain=repo:900104"); echo "lost-report first: $d4 roles: $r4"
 u "/hold?hold=2" >/dev/null
 d5=$(u "/drive?chain=repo:900104"); sleep 12
 r5=$(u "/roles?chain=repo:900104"); echo "lost-report second: $d5 roles: $r5"
-a5=$(u "/abort?chain=repo:900104"); sleep 8
-r6=$(u "/roles?chain=repo:900104"); echo "lost-report after reset: $a5 roles: $r6"
+# Reports stay refused across the reset until the owed member's first try after it (armed at restore,
+# `arm_owed_report`, REPORT_EVERY_MS later) has failed too: from then on only the guard's re-arm after a failed try can
+# deliver the report. Its report count restarts at the reset, so a count of 1 or more is that try.
+a5=$(u "/abort?chain=repo:900104")
+for _ in $(seq 12); do
+  sleep 5
+  r6=$(u "/roles?chain=repo:900104")
+  python3 -c 'import json,sys; sys.exit(0 if any(r["acked"] is not None and (r["reports"] or 0) >= 1 for r in json.loads(sys.argv[1])) else 1)' "$r6" && break
+done
+sleep 1; r6=$(u "/roles?chain=repo:900104"); echo "lost-report after reset: $a5 roles: $r6"
 python3 - "$r4" "$r5" "$r6" <<'PY' || ok=0
 import json, sys
 r4, r5, r6 = (json.loads(a) for a in sys.argv[1:])
-lead = lambda rs: next((r for r in rs if r["role"] == "leader"), None)
+# The member that reported: only a reporter stores an `export_acked` row, and the row survives a reset. Exactly one.
+def owner(rs, when):
+    o = [r for r in rs if r["acked"] is not None]
+    if len(o) != 1:
+        print(f"FAIL: {len(o)} members of repo:900104 hold an ack {when}, want the one that reported")
+    return o[0] if len(o) == 1 else None
 ok = True
-l4, l5, l6 = lead(r4), lead(r5), lead(r6)
+l4, l5, l6 = owner(r4, "after the first report"), owner(r5, "after the refused one"), owner(r6, "after the reset")
 if not (l4 and l4["acked"] == l4["exportable"]):
-    print("FAIL: the first report was not acked at the leader's commit"); ok = False
+    print("FAIL: the first report was not acked at its member's exportable commit"); ok = False
 # The second report (due FEED_EVERY_MS after the first) was sent and refused: two tries, the ack unmoved, armed.
-if not (l5 and l5["exportable"] > l4["exportable"] and l5["acked"] == l4["acked"] and l5["reports"] >= 2 and l5["armedAt"]):
-    print("FAIL: the refused report left no armed, owed leader"); ok = False
-# The resumed leader commits its term's first entry, so its commit only rises; its row is still the old ack.
-if not (l6 and l6["acked"] == l4["acked"] and l6["exportable"] >= l5["exportable"] and l6["armedAt"]):
-    print("FAIL: after the reset no leader resumed owing the report, armed"); ok = False
-print("ok    a refused report leaves the leader owed and armed across a reset" if ok else "", end="")
+elif not (l5 and l5["site"] == l4["site"] and l5["exportable"] > l4["exportable"] and l5["acked"] == l4["acked"]
+          and l5["reports"] >= 2 and l5["armedAt"]):
+    print("FAIL: the refused report left no armed, owed member"); ok = False
+# Restored as a follower with no leader elected, it tried again and was refused again: its row is still the old ack,
+# and its alarm is armed for the next try.
+elif not (l6 and l6["site"] == l4["site"] and l6["acked"] == l4["acked"] and l6["exportable"] >= l5["exportable"]
+          and (l6["reports"] or 0) >= 1 and l6["armedAt"]):
+    print("FAIL: after the reset the member owing the report did not try, or is not armed after its refused try"); ok = False
+print(f"ok    a refused report leaves its member owed and armed across a reset (site {l6['site']}, now {l6['role']})" if ok else "", end="")
 sys.exit(0 if ok else 1)
 PY
 echo
-# Reports are taken again. Nothing calls repo:900104: only its stored alarm, backing off from REPORT_EVERY_MS, can
-# report the refused commit. Wait for its ack (each try is up to REPORT_BACKOFF_MAX_MS apart; the bed's few tries are
+# Reports are taken again. Nothing calls repo:900104: only its alarm, re-armed after the refused try and backing off
+# from REPORT_EVERY_MS, can report the refused commit. Wait for its ack (each try is up to REPORT_BACKOFF_MAX_MS apart; the bed's few tries are
 # 10, 20 and 40 s), then kick a round, which plans the chain from that report alone.
-lost=$(python3 -c 'import json,sys; print(next(r["exportable"] for r in json.loads(sys.argv[1]) if r["role"] == "leader"))' "$r5")
+lost=$(python3 -c 'import json,sys; print(max(r["exportable"] for r in json.loads(sys.argv[1]) if r["acked"] is not None))' "$r5")
 u "/hold?hold=0" >/dev/null; acked=0
 for _ in $(seq 30); do
   sleep 5
@@ -191,8 +209,8 @@ for _ in $(seq 6); do
 done
 [ "$acked" -ge "$lost" ] && [ "$got4" -ge "$lost" ] && echo "ok    lost report: acked $acked, repo:900104 carried to $got4 >= $lost with no probe" \
   || { echo "FAIL: the refused report of $lost was not re-sent and carried (acked $acked, carried $got4)"; ok=0; }
-# (3) An idle, caught-up chain arms nothing: repo:900001 has not been called for minutes, its leader acked its commit,
-# and no member of it holds an armed alarm. (4) graft-m3f d2's loop: a new leader of that idle chain appends a noop,
+# (3) An idle, caught-up chain arms nothing: repo:900001 has not been called for minutes, the member that reported it
+# (whatever its role now) is acked at its exportable commit, and no member of it holds an armed alarm. (4) graft-m3f d2's loop: a new leader of that idle chain appends a noop,
 # which commits and moves nothing the feed exports, so the chain sends no report and arms nothing for it, and no round
 # plans it (`export::exportable`). The new leader's own Raft alarm stays armed while it is within DRAIN_IDLE_MS of the
 # campaign, so the check waits that out (60 s) before reading `armedAt`.
@@ -200,8 +218,8 @@ ro=$(u "/roles?chain=repo:900001"); echo "idle roles: $ro"
 python3 - "$ro" <<'PY' || ok=0
 import json, sys
 roles = json.loads(sys.argv[1])
-lead = [r for r in roles if r["role"] == "leader"]
-ok = len(lead) == 1 and lead[0]["acked"] == lead[0]["exportable"] and all(not r["armedAt"] for r in roles)
+acked = [r for r in roles if r["acked"] is not None]
+ok = bool(acked) and all(r["acked"] == r["exportable"] for r in acked) and all(not r["armedAt"] for r in roles)
 print("ok    idle chain: acked at its exportable commit, no alarm armed" if ok else "FAIL: the idle chain is not acked, or arms an alarm")
 sys.exit(0 if ok else 1)
 PY
@@ -214,12 +232,14 @@ python3 - "$ro" "$rn" "$before1" "$after1" <<'PY' || ok=0
 import json, sys
 ro, rn = json.loads(sys.argv[1]), json.loads(sys.argv[2])
 before, after = int(sys.argv[3]), int(sys.argv[4])
-old = next(r for r in ro if r["role"] == "leader")
-new = next((r for r in rn if r["role"] == "leader"), None)
+# The chain's furthest member before and after, whatever its role: with no leader before the campaign, the old commit
+# is the highest any member holds.
+top = lambda rs: max(rs, key=lambda r: (r["commit"] or 0, r["role"] == "leader"))
+old, new = top(ro), top(rn)
 sent = {r["site"]: r["reports"] or 0 for r in ro}
 ok = True
 # The control: the campaign raised the term at least once (whoever leads now), so the chain committed noops alone.
-if not (new and new["commit"] > old["commit"] and new["exportable"] == old["exportable"]):
+if not ((new["commit"] or 0) > (old["commit"] or 0) and new["exportable"] == old["exportable"]):
     print("FAIL: no new term committed noops alone, so the control does not hold"); ok = False
 elif any((r["reports"] or 0) > sent.get(r["site"], 0) for r in rn):
     print("FAIL: the noop term sent export reports"); ok = False
