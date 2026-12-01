@@ -2523,12 +2523,6 @@ impl<F: Family> Host<F> {
             dep_reads: HashMap::new(),
         });
         self.stats.borrow_mut().restores += 1;
-        // F173: a restarted leader resumes `led_term` now rather than on its first request, so a group read only
-        // through its followers hears it before they forget it (`raft::Member::resume`: never a new term). A member
-        // that may not lead, or did not lead its stored term, stays as it was.
-        if F::may_lead(self) && self.core.borrow().as_ref().is_some_and(|c| c.m.state().led_term == Some(c.m.term())) {
-            let _ = self.input_quiet(|m, t| m.resume(t));
-        }
         F::restored(self);
         if F::needs_leader(self) {
             self.arm_in(KEEP_LED_EVERY);

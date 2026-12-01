@@ -294,24 +294,29 @@ fn leader_restart(seed: u64, retry: bool, reads_only: bool, down_ms: u64) -> (u6
 /// On seeds 0 to 63 at 8 and 16 clients the retry shed none and raised no term; without it the same restarts shed 193
 /// reads on 57 of 64 seeds.
 ///
-/// A group read only through followers: a restarted leader resumes `led_term` at restore and on a follower's ReadIndex
-/// (F173), and a follower does not forget a leader whose append arrived within CALL_DEADLINE (F174, F67 rule 12).
-/// Restarted for 1.8 or 2.7 s, it sheds none and raises no term. With only the resumes, a 2.7 s restart raised the
-/// term on 3 of seeds 0 to 63 (1, 5 and 50) and shed on 21: reads that arrived as the leader went down reached
-/// CAMPAIGN_DEADLINE after the resumed leader's first append, and the follower forgot the leader it had just heard
-/// (seed 1: resumed at 41,629, forgotten at 42,068 and 42,131). Before either resume, 43 seeds raised it.
+/// A group read only through followers: a restarted leader resumes `led_term` on a follower's ReadIndex (F173), as on
+/// a write, and a follower does not forget a leader whose append arrived within CALL_DEADLINE (F174, F67 rule 12). A
+/// 1.8 s restart sheds none and raises no term. A 2.7 s restart is a race this test bounds rather than holds: a
+/// follower resends its newest batch once a CALL_DEADLINE (1 s) and forgets the leader at CAMPAIGN_DEADLINE (3 s) after
+/// its reads arrived, so a read that arrived as the leader went down can reach that deadline before the batch reaches
+/// the restarted leader. Seeds 0 to 63 raised the term on 26 (30 terms) and shed 309 reads on 20; seeds 0 to 11 raised
+/// 7 and shed 73 [measured]. The boot resume that took this to 0 was dropped: it appended on every restore, so an idle
+/// group's leader object woke itself for ever (`decisions/DECISIONS.md`, "`no-boot-resume`").
 #[test]
 fn a_leader_restart_under_follower_reads_sheds_none_and_keeps_its_term() {
     let mut unanswered = 0;
+    let (mut shed_2700, mut rose_2700) = (0, 0);
     for seed in 0..SEEDS {
         let (shed, rose, u) = leader_restart(seed, true, false, 2_700);
         assert_eq!((shed, rose), (0, 0), "seed {seed}: {shed} reads shed, term rose {rose}");
         unanswered += u;
-        for down_ms in [1_800, 2_700] {
-            let (shed, rose, _) = leader_restart(seed, true, true, down_ms);
-            assert_eq!((shed, rose), (0, 0), "seed {seed}, reads only, {down_ms} ms: {shed} shed, term rose {rose}");
-        }
+        let (shed, rose, _) = leader_restart(seed, true, true, 1_800);
+        assert_eq!((shed, rose), (0, 0), "seed {seed}, reads only: {shed} reads shed, term rose {rose}");
+        let (shed, rose, _) = leader_restart(seed, true, true, 2_700);
+        (shed_2700, rose_2700) = (shed_2700 + shed, rose_2700 + rose);
     }
+    // Seeds 0 to 11's measured race without a boot resume: 7 terms and 73 sheds.
+    assert!(rose_2700 <= 7 && shed_2700 <= 73, "reads only, 2.7 s: {rose_2700} terms, {shed_2700} sheds past 7 and 73");
     assert!(unanswered > 0, "no read waited on the restarting leader, so this test checks nothing");
     let shed: u64 = (0..SEEDS).map(|seed| leader_restart(seed, false, false, 2_700).0).sum();
     assert!(shed > 0, "without the retry the restart shed no read, so this test checks nothing");
@@ -517,4 +522,33 @@ fn a_looplag_leader_with_slow_followers_hands_off_and_holds() {
     }
     eprintln!("loop lag, slow followers: {handoffs} named hand-offs, longest unserved {worst} ms");
     assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// The d2 incident on graft-m3f (2026-12-01, `decisions/DECISIONS.md`, "`no-boot-resume`"): with F173's boot resume, a
+/// leader object restored by an alarm or a `/status` resumed its `led_term` and appended two `Noop`s, whose apply
+/// armed the family's fold alarm (`Host::step`, `fold_alarm_ms`), whose wake restored the evicted object again: about
+/// 1,100 idle groups per site looped at about $7 an hour. A restore with no request appends nothing, so the host arms
+/// nothing: here an idle group's leader restarts again and again with no client, and no member's log grows, no term
+/// rises, and the restarted member does not lead until a request or a follower's ReadIndex resumes it.
+#[test]
+fn an_idle_leader_restored_with_no_request_appends_nothing() {
+    for seed in 0..SEEDS {
+        let mut sim = Sim::new(seed, Faults::NONE, 8, 3);
+        sim.run(1_500);
+        sim.settle(5_000);
+        let l = leader_now(&sim).expect("leader after warm-up");
+        let last = |sim: &Sim| SITES.map(|s| sim.member(s).map(|m| m.last_index()));
+        let term = |sim: &Sim| SITES.iter().filter_map(|s| sim.member(*s)).map(|m| m.term()).max();
+        let (before, term0) = (last(&sim), term(&sim));
+        for _ in 0..6 {
+            sim.crash_now(l, 50);
+            let until = Timestamp(sim.now.0 + 500);
+            while sim.now < until {
+                sim.step(false);
+            }
+        }
+        assert_eq!(last(&sim), before, "seed {seed}: an idle group's restores appended entries");
+        assert_eq!(term(&sim), term0, "seed {seed}: a restore raised the term");
+        assert_ne!(sim.member(l).map(|m| m.role()), Some(Role::Leader), "seed {seed}: the restore resumed its lead");
+    }
 }
