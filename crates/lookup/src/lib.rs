@@ -1146,11 +1146,13 @@ pub const UNANSWERED_AGAIN: &str = "unanswered-again";
 /// object restart, B0-24a #11081's leader booting again 2.7 s after its last read. `Edge::unanswered_retry`'s
 /// LEADER_RESTART_MS in `crates/raft/tests/common/sim.rs`.
 pub const LEADER_RESTART: Duration = Duration::from_millis(3_000);
-/// F173: how long a write's read may wait out an `Unanswered` pass and ask again: LEADER_RESTART and one member's
-/// FOLLOWER_CALL. Past SHED_RETRY_FOR (2 s), which a shed read keeps: 3 s plus a pass exceeds it, and the wait is for
-/// a restart, not for load, so it adds one pass, not a storm.
+/// F173: how long a write's read may wait out an `Unanswered` pass and ask again, from that pass's start: a whole pass,
+/// PASS_MAX, then LEADER_RESTART. Past SHED_RETRY_FOR (2 s), which a shed read keeps: the wait is for a restart, not
+/// for load, so it adds one pass, not a storm. F165 (graft-m6a, 12-01): with one FOLLOWER_CALL in place of PASS_MAX, a
+/// pass whose two followers each waited out FOLLOWER_WAIT (1,164 and 1,127 ms) left no room for the wait, and the push
+/// failed 503 at once while its leader was being voted off.
 pub const RESTART_RETRY_FOR: Duration =
-    Duration::from_millis(LEADER_RESTART.as_millis() as u64 + FOLLOWER_CALL.as_millis() as u64);
+    Duration::from_millis(PASS_MAX.as_millis() as u64 + LEADER_RESTART.as_millis() as u64);
 
 fn unanswered_why(chain: ChainId, again: bool) -> String {
     let name = if again { UNANSWERED_AGAIN } else { UNANSWERED };
@@ -1446,7 +1448,8 @@ const PASS_MAX: Duration = Duration::from_millis(SPREAD_TRIES as u64 * FOLLOWER_
 /// made, so it serves the dump, which the leader never does (`decisions/DECISIONS.md`, "`tier-off-leader`", F128).
 ///
 /// F173: a pass every member that answered said `leaderUnanswered` (`Spread::Unanswered`) waits LEADER_RESTART and
-/// asks the members once more when that wait still ends inside `restart_for` from this pass's start; if that pass is
+/// asks the members once more when that wait still ends inside `restart_for` from this pass's start (a write's
+/// RESTART_RETRY_FOR always fits one whole pass and the wait; a bounded push's may not); if that pass is
 /// `Unanswered` again it reports the leader those answers name once (`report`, damped by SUSPECT_GAP) and fails
 /// UNANSWERED_AGAIN, a shed. Without the wait (a read-class request) it fails UNANSWERED at once, named
 /// LEADER_RESTART, so neither `retry_shed` nor the client asks before the leader is back.
@@ -4521,7 +4524,7 @@ mod tests {
 
         // Whole passes over a group whose leader, site 1, is held: the followers 0 and 2 are asked. `back`: the pass
         // after which the leader answers again. `restart_for`: the read's restart wait (zero for a read-class one).
-        let run_with = |id: i64, back: u32, restart_for: Duration, forgot: bool| {
+        let run_with = |id: i64, back: u32, restart_for: Duration, forgot: bool, took: &[u64]| {
             let chain = ChainId::Authz(graftyard_types::AccountId(graftyard_types::DbId(id)));
             let m = |s: u8| graftyard_types::Member::new(chain, SiteId(s), graftyard_types::MemberKind::Full, s, 1);
             let cfg = json!({ "index": 1, "config": { "normal": {
@@ -4541,7 +4544,8 @@ mod tests {
                 },
                 pick: 0,
                 post: &async |t: &Target, _: &[u8]| {
-                    clock.set(clock.get() + 1_000);
+                    let n = asked.borrow().len();
+                    clock.set(clock.get() + took[n % took.len()]);
                     asked.borrow_mut().push(t.site.0);
                     if passes.get() >= back {
                         return Some((200, json!({ "value": 7, "meta": { "term": 4, "leader": 1 } })));
@@ -4562,7 +4566,7 @@ mod tests {
             let lines = SPREAD_LINES.with(|l| std::mem::take(&mut *l.borrow_mut()));
             (out, asked.into_inner(), waits.into_inner(), reports.into_inner(), lines)
         };
-        let run = |id: i64, back: u32, restart_for: Duration| run_with(id, back, restart_for, false);
+        let run = |id: i64, back: u32, restart_for: Duration| run_with(id, back, restart_for, false, &[1_000]);
         // A write: pass 1 unanswered, it waits LEADER_RESTART or more, and pass 2 is served.
         let (out, asked, waits, reports, lines) = run(173_001, 1, RESTART_RETRY_FOR);
         let (v, _, t) = out.expect("not shed").expect("no error").expect("a value");
@@ -4589,12 +4593,22 @@ mod tests {
         assert_eq!((ms, asked.len(), waits.len(), reports.len()), (LEADER_RESTART.as_millis() as u64, 2, 0, 0));
         // A follower that forgot its leader (F67 rule 12) names it: reported at once, as `b032-shed` did, even when the
         // read-class request then fails without a wait.
-        let (out, _, waits, reports, _) = run_with(173_005, 1, Duration::ZERO, true);
+        let (out, _, waits, reports, _) = run_with(173_005, 1, Duration::ZERO, true, &[1_000]);
         assert!(out.is_err() && waits.is_empty());
         assert_eq!(reports, [(1, 4)], "the forgotten leader, reported once");
         // A restart wait that would not end inside the read's bound is not taken.
         let (out, _, waits, _, _) = run(173_004, 1, Duration::from_millis(2_500));
         assert!(out.is_err() && waits.is_empty(), "{waits:?}");
+        // F165 (graft-m6a, 12-01, push 6): both followers waited out FOLLOWER_WAIT, answering after 1,164 and 1,127 ms,
+        // so the first pass took 2,291 ms. A write's RESTART_RETRY_FOR still fits the wait, and pass 2 is served; with
+        // one FOLLOWER_CALL in place of a whole pass (5 s) the wait did not fit and the push failed 503 at once.
+        let (out, asked, waits, reports, _) = run_with(165_006, 1, RESTART_RETRY_FOR, false, &[1_164, 1_127]);
+        let (v, _, t) = out.expect("not shed").expect("no error").expect("a value");
+        assert_eq!((v["value"].as_u64(), t.site), (Some(7), s0), "served on the second pass");
+        assert_eq!((asked, waits, reports), (vec![0, 2, 0], vec![LEADER_RESTART.as_millis() as u64], vec![]));
+        // And a pass as long as a pass can be, every member at FOLLOWER_CALL, still has room for the wait.
+        let (out, _, waits, _, _) = run_with(165_007, 1, RESTART_RETRY_FOR, false, &[FOLLOWER_CALL.as_millis() as u64]);
+        assert!(out.is_ok() && waits.len() == 1, "{waits:?}");
     }
 
     /// `b032-shed` A: a member that forgot its leader sheds the read and names it. Every such answer is `Shed`, never a

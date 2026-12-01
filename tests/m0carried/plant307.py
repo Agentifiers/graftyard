@@ -46,6 +46,9 @@ MUTANTS = [
      '        "1"\n    } else if e.contains(graftyard_lookup::OVERLOADED) {', EDGET),
     ("a write keeps SHED_RETRY_FOR, under LEADER_RESTART plus a pass", EDGE, WRITE,
      '        (true, None) => graftyard_lookup::SHED_RETRY_FOR,', EDGET),
+    ("F165: the restart window is one member call, not a whole pass (5 s), so a slow first pass skips the wait", LK,
+     '    Duration::from_millis(PASS_MAX.as_millis() as u64 + LEADER_RESTART.as_millis() as u64);',
+     '    Duration::from_millis(FOLLOWER_CALL.as_millis() as u64 + LEADER_RESTART.as_millis() as u64);', LOOK),
 ]
 
 if __name__ == '__main__':

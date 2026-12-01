@@ -12603,8 +12603,8 @@ which `spread_verdict` counts as no evidence, as it counts a miss (`miss-no-evid
 the pass goes `Leader` or `TierOff` as before; beside one that sheds, it is `Shed`. When every member heard answered
 it (misses allowed), the verdict is `Spread::Unanswered(leader, term)`, the leader those answers name at the highest
 term. A write waits `LEADER_RESTART` (3 s [guess]: B0-24a #11081's leader booted again 2.7 s after its last read) and
-asks the members once more, if that wait ends inside `RESTART_RETRY_FOR` (`LEADER_RESTART` plus one `FOLLOWER_CALL`,
-5 s) from the pass's start, and within a bounded push's budget; a second `Unanswered` pass sends one `suspect` report
+asks the members once more, if that wait ends inside `RESTART_RETRY_FOR` (a whole pass, `PASS_MAX`, plus
+`LEADER_RESTART`, 9 s) from the pass's start, and within a bounded push's budget; a second `Unanswered` pass sends one `suspect` report
 about that leader to the other voters, damped by `SUSPECT_GAP`, and fails as a shed (`unanswered-again`, `Retry-After:
 1`). A read-class request fails at once (`unanswered`, `Retry-After: 3`). A member that forgot its leader under F67
 rule 12 carries the key too, and its `forgot` leader is still reported at once, as `b032-shed` has it. `try_line`
@@ -12628,6 +12628,15 @@ the second, one unanswered twice reports exactly once and is shed with no third 
 once naming `LEADER_RESTART`, and a forgotten leader is reported once. `workers/edge/src/api.rs`,
 `a_failed_read_is_503_with_retry_after` (3 and 1), and `workers/edge/src/lib.rs`,
 `a_write_asks_a_shed_read_again_for_seconds_not_lookup_for` (the restart window). `tests/m0carried/plant307.py`, 7 of 7.
+
+**Amended 2026-12-01 (F165, graft-m6a).** As first shipped, `RESTART_RETRY_FOR` was `LEADER_RESTART` plus one
+`FOLLOWER_CALL` (5 s). With site 0 faulted, push 6's owner `Authz` read asked both live followers, which each waited
+out `FOLLOWER_WAIT` and answered `leaderUnanswered` after 1,164 and 1,127 ms; 2.3 s plus the 3 s wait passed 5 s, so the
+wait was skipped and the push failed 503 at once [measured, `tests/m6/raw/m6a/f165-f168/edge-lines.jsonl`]. The window
+is now a whole pass plus the wait, 9 s, so a write's read with a restart wait ends within 15 s (a pass, 3 s, a pass),
+under `LOOKUP_FOR`. Taking the window from the verdict instead was the alternative: the same bound, but one more
+timestamp in `spread_pass`. The case is in the test below (1,164 and 1,127 ms, served on the second pass; it fails on
+the 5 s window) and in plant307.
 
 **Flip.** A hosted leader restart whose writes still fail after the second pass (the restart is longer than 3 s), or
 a row where `unanswered` passes come from a live, overloaded leader rather than a restart, so the wait adds load.

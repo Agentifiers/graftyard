@@ -1769,7 +1769,7 @@ pub(crate) async fn spread_read(
 
 /// F173: how long `spread_read` may wait out a leader restart (`graftyard_lookup::Spread::Unanswered`) and ask again:
 /// not at all for a read-class request, which answers 503 `Retry-After: 3` at once; RESTART_RETRY_FOR for a write
-/// (LEADER_RESTART and one member call, past SHED_RETRY_FOR); and no longer than what is left of a bounded push.
+/// (a whole first pass and LEADER_RESTART, past SHED_RETRY_FOR); and no longer than what is left of a bounded push.
 fn restart_retry_for(write: bool, left: Option<std::time::Duration>) -> std::time::Duration {
     match (write, left) {
         (false, _) => std::time::Duration::ZERO,
@@ -5415,10 +5415,11 @@ mod tests {
         assert!(w <= Duration::from_secs(2), "{w:?}");
         assert_eq!(super::shed_retry_for(true, Some(Duration::from_secs(60))), w);
         assert_eq!(super::shed_retry_for(true, Some(Duration::from_millis(900))), Duration::from_millis(900));
-        // F173: a leader restart is waited out by a write only, LEADER_RESTART and one more pass, inside a bound.
+        // F173: a leader restart is waited out by a write only, after a first pass of up to three member calls (F165),
+        // LEADER_RESTART and one more pass, inside a bound.
         assert_eq!(super::restart_retry_for(false, None), Duration::ZERO);
         let r = super::restart_retry_for(true, None);
-        assert!(r >= graftyard_lookup::LEADER_RESTART + graftyard_lookup::FOLLOWER_CALL && r > w, "{r:?}");
+        assert!(r >= graftyard_lookup::LEADER_RESTART + graftyard_lookup::FOLLOWER_CALL * 3 && r > w, "{r:?}");
         assert!(r * 2 <= graftyard_lookup::LOOKUP_FOR, "{r:?}");
         assert_eq!(super::restart_retry_for(true, Some(Duration::from_millis(900))), Duration::from_millis(900));
         assert_eq!(super::shed_retry_for(false, None), Duration::ZERO);
