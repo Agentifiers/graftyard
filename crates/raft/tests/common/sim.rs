@@ -933,10 +933,6 @@ impl Sim {
         self.slots[s.0 as usize] = Slot::Up(Box::new(m));
         let res = self.deliver_out(s, out);
         self.handle(s, res);
-        // F173: the host resumes a restarted leader's `led_term` at restore (`Host::restore`).
-        if let Some((_, res)) = self.call(s, |m, now| m.resume(now)) {
-            self.handle(s, res);
-        }
     }
 
     fn linked(&self, a: SiteId, b: SiteId) -> bool {
