@@ -175,9 +175,10 @@ FEED_OBJECTS = DAYS * 24 * 240     # feed rounds and ChangeBatch objects at most
                                    # FEED_EVERY_MS (10 s) after the last claim, and hosted queue delivery adds about
                                    # 5 s [measured, m3fr37, tests/m5/results/m5-wp5-hosted.md]
 FEED_CHAINS_MAX = 200              # `export::BATCH_CHAINS_MAX`: chains one round reads at most (`export-host`)
-FEED_SWEEP_ROUNDS = 64 * 3         # rounds one sweep of every site's `MemberRegistry` shards takes, one shard a round
-                                   # (`export::SWEEP_SHARDS`): each round probes `Release`, `Ids`, and the chains of one
-                                   # shard of one site, so every group once a sweep (`export-host`, the sweep)
+FEED_SWEEPS = DAYS + DAYS / 7 * 3  # full sweeps of every group a month (`report-guard`): the daily backstop, one
+                                   # `MemberRegistry` slot every `export::SWEEP_EVERY_ROUNDS` rounds, and one audit
+                                   # after each site day, at one site day per site a week [guess]; before the guard,
+                                   # one sweep every 192 rounds, about 63 a day
 FEED_ROUND_PROBES = 2              # `export::ROUND_PROBES`: `Release` and `Ids`, every round
 FEED_WAKE_S = 0.048                # member duration per swept chain woken, a floor: 182, 192, and 85 s of member CPU
                                    # on sites a, b, and c over one sweep of 3 x 3,220 bootstrap-member wakes on
@@ -434,9 +435,9 @@ def model(tier, variant="design", split=None):
 		# `export-host`: each round's claim on site A's `export` registry object, and per moved chain one leader report
 		# and one `/log_rows` source read, at most one each per entry and FEED_CHAINS_MAX a round.
 		do_reqs += FEED_OBJECTS + 2 * min(w["entries"], FEED_OBJECTS * FEED_CHAINS_MAX)
-		# The sweep: per round one registry shard read, `Release` and `Ids`, and per chain it names one member's `/status`
+		# The sweep: per round one claim, `Release` and `Ids`, and per swept chain (FEED_SWEEPS a month) one member's `/status`
 		# and its commit probe (`/log_rows`, an empty range), which wake that member (F171).
-		swept = FEED_OBJECTS * w["groups"] / FEED_SWEEP_ROUNDS
+		swept = FEED_SWEEPS * w["groups"]
 		feed_probes = FEED_OBJECTS * (1 + FEED_ROUND_PROBES)
 		do_reqs += feed_probes + swept * FEED_PROBE_REQS
 	gbs = DO_GB * (w["reads"] * WALL_S["read"] + w["entries"] * WALL_S["commit"]

@@ -60,6 +60,11 @@ pub(crate) const SWEEP_SCHEMA: &str =
     "CREATE TABLE IF NOT EXISTS export_sweep (k INTEGER PRIMARY KEY CHECK (k = 0), n INTEGER NOT NULL)";
 pub(crate) const SWEEP_N: &str = "SELECT n FROM export_sweep WHERE k = 0";
 pub(crate) const SWEEP_PUT: &str = "INSERT OR REPLACE INTO export_sweep (k, n) VALUES (0, ?)";
+// `report-guard`: the sweep's position (`export::SweepPos` as JSON), its own table for the same reason.
+pub(crate) const SWEEP_POS_SCHEMA: &str =
+    "CREATE TABLE IF NOT EXISTS export_sweep_pos (k INTEGER PRIMARY KEY CHECK (k = 0), v TEXT NOT NULL)";
+pub(crate) const SWEEP_POS_GET: &str = "SELECT v FROM export_sweep_pos WHERE k = 0";
+pub(crate) const SWEEP_POS_PUT: &str = "INSERT OR REPLACE INTO export_sweep_pos (k, v) VALUES (0, ?)";
 // Test installs only: the feed hold (`/export_hold`). While a row is held, no round is due, so nothing new reaches the
 // feed and a row can archive a repository the feed never carried (BF-53's R59 read, `decisions/DECISIONS.md`,
 // "`lifeboat-turns`"). Its own table, so a product build's `export_round` claim reads no new column.
@@ -85,31 +90,32 @@ fn feed_site(site: &SiteEnv) -> SiteId {
     site.sites.0.iter().map(|s| s.id).min().unwrap_or(SiteId(0))
 }
 
-/// A leader's report: its chain's commit index and the record its members are found under.
-pub async fn report(env: &Env, chain: ChainId, commit: Index, record: &PlacementRecord) -> Result<()> {
+/// A member's report: its chain's commit index and the record its members are found under. Returns the object's 200
+/// body (`export::ReportAnswer`), which the member reads its ack from (`export::acked_by`).
+pub async fn report(env: &Env, chain: ChainId, commit: Index, record: &PlacementRecord) -> Result<Vec<u8>> {
     let site = SiteEnv::read(env)?;
     let stub = site.registry(env, feed_site(&site), OBJECT)?;
     let body = json!({ "chain": chain.to_string(), "commit": commit.0, "record": record }).to_string();
     let mut init = RequestInit::new();
     init.with_method(Method::Put).with_body(Some(body.into()));
-    let res = stub.fetch_with_request(Request::new_with_init("https://registry/export_report", &init)?).await?;
+    let mut res = stub.fetch_with_request(Request::new_with_init("https://registry/export_report", &init)?).await?;
     if res.status_code() != 200 {
         return Err(Error::RustError(format!("registry answered {}", res.status_code())));
     }
-    Ok(())
+    res.bytes().await
 }
 
 /// The cron's kick or the queue's message: a round when one is due, then the next message. A site without the export
 /// bucket does nothing.
 pub async fn kick(env: &Env) {
     let Ok(bucket) = env.bucket("EXPORT") else { return };
-    let (reports, sweep) = match claim(env).await {
+    let (reports, slot) = match claim(env).await {
         Ok(Some(r)) => r,
         Ok(None) => return,
         Err(e) => return console_error!("export feed: the round claim failed: {e}"),
     };
     let claimed = crate::now_ms();
-    match Box::pin(round(env, &bucket, reports, sweep)).await {
+    match Box::pin(round(env, &bucket, reports, slot)).await {
         Ok(line) => console_log!("export feed {line}"),
         Err(e) => console_error!("export feed round failed: {e}"),
     }
@@ -124,14 +130,31 @@ pub async fn kick(env: &Env) {
 /// A round's reports, each a chain's commit index and the record its members are found under.
 type Reports = Vec<(ChainId, Index, PlacementRecord)>;
 
-/// The round claim: the reports and the sweep's round number when a round is due, `None` when another started within
-/// FEED_EVERY_MS.
-async fn claim(env: &Env) -> Result<Option<(Reports, u64)>> {
+/// The sites' releases as the `Release` view this isolate holds names them (its `SiteRelease` rows), an opaque
+/// fingerprint the claim compares with the last round's: a change ended a site day (`export::sweep_next`). `None`
+/// while the isolate holds no view, which starts no audit.
+fn site_days() -> Option<String> {
+    graftyard_lookup::view::with(|r| {
+        (r.count() > 0).then(|| {
+            r.fold.site_release.iter().map(|(s, rel)| format!("{s}:{}", graftyard_lookup::hex(&rel.0[..8]))).collect()
+        })
+    })
+    .map(|v: Vec<String>| v.join(","))
+}
+
+/// The round claim: the reports and the sweep slot this round probes, if any (`export::sweep_next`), when a round is
+/// due; `None` when another started within FEED_EVERY_MS.
+async fn claim(env: &Env) -> Result<Option<(Reports, Option<u64>)>> {
     let site = SiteEnv::read(env)?;
     let stub = site.registry(env, feed_site(&site), OBJECT)?;
     let mut init = RequestInit::new();
     init.with_method(Method::Post);
-    let mut res = stub.fetch_with_request(Request::new_with_init("https://registry/export_round", &init)?).await?;
+    let live = site.sites.0.iter().filter(|s| !s.spare).count();
+    let mut url = format!("https://registry/export_round?sites={live}");
+    if let Some(d) = site_days() {
+        url.push_str(&format!("&days={d}"));
+    }
+    let mut res = stub.fetch_with_request(Request::new_with_init(&url, &init)?).await?;
     let v: Value = res.json().await?;
     if v["due"] != json!(true) {
         return Ok(None);
@@ -145,7 +168,7 @@ async fn claim(env: &Env) -> Result<Option<(Reports, u64)>> {
             Some((chain, Index(r["commit"].as_u64()?), record))
         })
         .collect();
-    Ok(Some((reports, v["sweep"].as_u64().unwrap_or(0))))
+    Ok(Some((reports, v["slot"].as_u64())))
 }
 
 /// The chains round `sweep` probes, each with the record it is read under: `Release` and `Ids` from the genesis
@@ -166,7 +189,7 @@ pub async fn drop_report(env: &Env, chain: ChainId) -> Result<()> {
     Ok(())
 }
 
-async fn probe_targets(env: &Env, site: &SiteEnv, sweep: u64) -> Vec<(ChainId, PlacementRecord)> {
+async fn probe_targets(env: &Env, site: &SiteEnv, slot: Option<u64>) -> Vec<(ChainId, PlacementRecord)> {
     let mut out = Vec::new();
     for c in export::ROUND_PROBES {
         match crate::release::system_record(env, c).await {
@@ -175,7 +198,7 @@ async fn probe_targets(env: &Env, site: &SiteEnv, sweep: u64) -> Vec<(ChainId, P
         }
     }
     let live: Vec<SiteId> = site.sites.0.iter().filter(|s| !s.spare).map(|s| s.id).collect();
-    for (i, shard) in export::sweep_slots(sweep, export::SWEEP_SHARDS, live.len()) {
+    for (i, shard) in slot.map(|s| export::sweep_slots(s, export::SWEEP_SHARDS, live.len())).unwrap_or_default() {
         let at = live[i];
         let read = async {
             let stub = site.registry(env, at, &MemberRegistry { site: at, shard }.do_name())?;
@@ -198,7 +221,7 @@ async fn get(bucket: &Bucket, key: &str) -> Result<Option<Vec<u8>>> {
 }
 
 /// One round, as `export::plan`, `fill`, and `check_object` decide it. Returns its log line.
-async fn round(env: &Env, bucket: &Bucket, reports: Reports, sweep: u64) -> Result<String> {
+async fn round(env: &Env, bucket: &Bucket, reports: Reports, slot: Option<u64>) -> Result<String> {
     let site = SiteEnv::read(env)?;
     let b = Bindings { env, sites: &site.sites };
     let err = |e: String| Error::RustError(e);
@@ -223,7 +246,7 @@ async fn round(env: &Env, bucket: &Bucket, reports: Reports, sweep: u64) -> Resu
     let mut records: BTreeMap<ChainId, &PlacementRecord> = reports.iter().map(|(c, _, r)| (*c, r)).collect();
     // The probes: an empty range (`to` = the cursor) from a non-leader, for its commit. A chain with a report is probed
     // too: a leader that reported once and reset before its next report leaves the report behind its log for good.
-    let targets = probe_targets(env, &site, sweep).await;
+    let targets = probe_targets(env, &site, slot).await;
     let b = &b;
     let mut probes = Vec::new();
     for part in targets.chunks(READS_AT_ONCE) {
@@ -237,7 +260,7 @@ async fn round(env: &Env, bucket: &Bucket, reports: Reports, sweep: u64) -> Resu
             if let LogRows::Page(_, bytes) = got
                 && let Ok(p) = export::decode_log_page(&bytes)
             {
-                probes.push((c, p.commit));
+                probes.push((c, p.exported.unwrap_or(p.commit)));
             }
         }
     }
@@ -315,7 +338,7 @@ mod tests {
     use super::{
         HOLD_GET, HOLD_PUT, HOLD_SCHEMA, PURGE_WAIT_DROP, PURGE_WAIT_GET, PURGE_WAIT_SCHEMA, PURGE_WAIT_START,
         REPORT_DROP, REPORT_HELD, REPORT_PUT, REPORTS_ALL, REPORTS_SCHEMA, ROUND_LAST, ROUND_PUT, ROUND_SCHEMA,
-        SWEEP_N, SWEEP_PUT, SWEEP_SCHEMA,
+        SWEEP_N, SWEEP_POS_GET, SWEEP_POS_PUT, SWEEP_POS_SCHEMA, SWEEP_PUT, SWEEP_SCHEMA,
     };
 
     /// Every statement the registry object runs for the feed prepares and round-trips in SQLite. No other native
@@ -362,5 +385,10 @@ mod tests {
         db.execute(SWEEP_PUT, [2_i64]).unwrap();
         let n: i64 = db.query_row(SWEEP_N, [], |r| r.get(0)).unwrap();
         assert_eq!(n, 2);
+        db.execute(SWEEP_POS_SCHEMA, []).unwrap();
+        db.execute(SWEEP_POS_PUT, ["{\"pos\":1,\"left\":0,\"days\":null}"]).unwrap();
+        db.execute(SWEEP_POS_PUT, ["{\"pos\":2,\"left\":0,\"days\":null}"]).unwrap();
+        let v: String = db.query_row(SWEEP_POS_GET, [], |r| r.get(0)).unwrap();
+        assert!(v.contains("\"pos\":2"));
     }
 }

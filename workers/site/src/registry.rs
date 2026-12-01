@@ -376,7 +376,9 @@ impl DurableObject for Registry {
             (Method::Post, "/export_hold") => {
                 if let Ok(v) = query(&url, "hold") {
                     sql.exec(crate::export_feed::HOLD_SCHEMA, None)?;
-                    sql.exec(crate::export_feed::HOLD_PUT, vec![i64::from(v == "1").into()])?;
+                    // `?hold=2` also refuses reports (503), exportbed's lost report (`report-guard`).
+                    let held: i64 = v.parse().unwrap_or(0);
+                    sql.exec(crate::export_feed::HOLD_PUT, vec![held.into()])?;
                 }
                 Response::from_json(&serde_json::json!({ "held": export_held(&sql)? }))
             }
@@ -422,23 +424,29 @@ impl DurableObject for Registry {
                 struct Held {
                     idx: i64,
                 }
+                // Test installs only: a feed held with `?hold=2` refuses every report, as an unreachable object would.
+                #[cfg(feature = "test-faults")]
+                if export_hold(&sql)? == 2 {
+                    return Response::error("export reports refused (test hold)", 503);
+                }
                 sql.exec(crate::export_feed::REPORTS_SCHEMA, None)?;
                 let v: serde_json::Value = req.json().await?;
                 let chain = v["chain"].as_str().unwrap_or_default().to_owned();
                 let commit = graftyard_types::Index(v["commit"].as_u64().unwrap_or(0));
                 let held: Vec<Held> =
                     sql.exec(crate::export_feed::REPORT_HELD, vec![chain.clone().into()])?.to_array()?;
-                let newer = graftyard_git::export::report_newer(
+                // `report-guard`: the answer names the index now held (`held`), which the member stores as its ack.
+                let answer = graftyard_git::export::report_answer(
                     held.first().map(|h| graftyard_types::Index(h.idx as u64)),
                     commit,
                 );
-                if newer {
+                if answer.newer {
                     sql.exec(
                         crate::export_feed::REPORT_PUT,
                         vec![chain.into(), (commit.0 as i64).into(), v["record"].to_string().into()],
                     )?;
                 }
-                Response::from_json(&serde_json::json!({ "newer": newer }))
+                Response::from_json(&answer)
             }
             // Test installs only: the reports this object holds, for exportbed's retired-chain check.
             #[cfg(feature = "test-faults")]
@@ -510,6 +518,20 @@ impl DurableObject for Registry {
                 let sweep: Vec<Sweep> = sql.exec(crate::export_feed::SWEEP_N, None)?.to_array()?;
                 let sweep = sweep.first().map_or(0, |s| s.n);
                 sql.exec(crate::export_feed::SWEEP_PUT, vec![(sweep + 1).into()])?;
+                // `report-guard`: which sweep slot this round probes, if any: a full audit after a site day (the
+                // claim's `days`, the view's `SiteRelease` rows), else one slot a SWEEP_EVERY_ROUNDS (`sweep_next`).
+                #[derive(Deserialize)]
+                struct Pos {
+                    v: String,
+                }
+                sql.exec(crate::export_feed::SWEEP_POS_SCHEMA, None)?;
+                let pos: Vec<Pos> = sql.exec(crate::export_feed::SWEEP_POS_GET, None)?.to_array()?;
+                let pos = pos.first().and_then(|p| serde_json::from_str::<graftyard_git::export::SweepPos>(&p.v).ok());
+                let days = query(&url, "days").ok();
+                let slots = u64::from(graftyard_types::REGISTRY_SHARDS)
+                    * query(&url, "sites").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let (slot, pos) = graftyard_git::export::sweep_next(pos.as_ref(), sweep as u64, days.as_deref(), slots);
+                sql.exec(crate::export_feed::SWEEP_POS_PUT, vec![serde_json::to_string(&pos)?.into()])?;
                 let reports: Vec<Report> = sql.exec(crate::export_feed::REPORTS_ALL, None)?.to_array()?;
                 let reports: Vec<serde_json::Value> = reports
                     .into_iter()
@@ -518,7 +540,9 @@ impl DurableObject for Registry {
                         serde_json::json!({ "chain": r.chain, "commit": r.idx, "record": record })
                     })
                     .collect();
-                Response::from_json(&serde_json::json!({ "due": true, "reports": reports, "sweep": sweep }))
+                Response::from_json(
+                    &serde_json::json!({ "due": true, "reports": reports, "sweep": sweep, "slot": slot, "audit": pos.left }),
+                )
             }
             (Method::Get, "/sweep") | (Method::Put, "/sweep") => {
                 #[derive(Deserialize)]
@@ -638,13 +662,19 @@ fn sweep_homes(sql: &SqlStorage) -> Result<()> {
 /// Test installs only: whether the change feed is held (`/export_hold`).
 #[cfg(feature = "test-faults")]
 fn export_held(sql: &SqlStorage) -> Result<bool> {
+    Ok(export_hold(sql)? != 0)
+}
+
+/// Test installs only: the feed hold's value, 0 (none), 1 (rounds held), or 2 (rounds held and reports refused).
+#[cfg(feature = "test-faults")]
+fn export_hold(sql: &SqlStorage) -> Result<i64> {
     #[derive(Deserialize)]
     struct Held {
         held: i64,
     }
     sql.exec(crate::export_feed::HOLD_SCHEMA, None)?;
     let rows: Vec<Held> = sql.exec(crate::export_feed::HOLD_GET, None)?.to_array()?;
-    Ok(rows.first().is_some_and(|h| h.held == 1))
+    Ok(rows.first().map_or(0, |h| h.held))
 }
 
 pub(crate) fn query(url: &Url, key: &str) -> Result<String> {

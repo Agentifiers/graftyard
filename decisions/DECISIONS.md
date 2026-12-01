@@ -8272,7 +8272,8 @@ about 958 ms on the median run, and about 869 with LM-1's cut [inference, `tests
   index with an empty `/log_rows` range (`from` = cursor + 1, `to` = cursor), for `Release` and `Ids` from the genesis
   (`export::ROUND_PROBES`) and for the chains of one `MemberRegistry` shard of one site (`SWEEP_SHARDS` = 1), each on
   the site its row names first (`swept`), under the row's record. `export_sweep` in the `export` object counts the
-  rounds (`sweep_slots`), so the 64 × 3 shards take 192 rounds, 32 minutes [guess]. A probe is taken with the reports,
+  rounds (`sweep_slots`), so the 64 × 3 shards take 192 rounds, 32 minutes [guess]; since `report-guard` that pace
+  runs only as an audit after each site day, and otherwise one slot every 30 rounds. A probe is taken with the reports,
   the higher winning (`with_probes`); a reported chain is probed too, since a leader reset before its next report
   leaves its last report behind the log.
 - **Caps.** `BATCH_CHAINS_MAX` is 200, not 2,000 [guess]: each chain is one source read, six at a time, about 3.5 s of
@@ -12698,3 +12699,60 @@ condition, which `sim.rs`'s `live_network_elects_within_the_bound` catches on se
 **Flip.** A resume at restore that appends nothing, so an idle group's restore arms no alarm (for example, a leader that
 resumes its lease from the stored `led_term` and sends an empty AppendEntries), measured with an idle install's DO rows
 flat across a site day.
+
+### `report-guard`: a member keeps its alarm armed until the feed acks its commit, and the sweep is an audit after each site day plus a daily backstop, 2026-12-01
+
+**Decision.** The lead's GO on the F171 follow-up design, built on branch `report-guard`; a site change, so it ships
+on a site day (`crates/git/src/export.rs`, `workers/site/src/host.rs`, `export_feed.rs`, `registry.rs`):
+- **The ack.** `PUT /export_report` answers `{"newer", "held"}`, `held` the index the `export` object now holds for
+  the chain (`report_answer`), additive: an older reader reads `newer` alone. The member stores
+  `min(held, commit)` as `export_acked` in `me` (`acked_by`), raised only; an older object's answer, without `held`,
+  acks the commit it took, since it too keeps the highest.
+- **The alarm.** While a member's commit is past its row it owes a report, and `report_commit` (each alarm, every
+  role) keeps the alarm armed `report_backoff(tries)` out: 10 s (`REPORT_EVERY_MS`) doubled per unacked try, at most
+  `REPORT_BACKOFF_MAX_MS` (5 min [guess], OPEN-QUESTIONS F176). `restore` arms one alarm when owed. Alarms are
+  stored, so a report a reset or a failed call lost is sent again with no sweep.
+- **Who reports** (`report_step`). A leader, paced by `report_due` as before; a follower that knows no leader, while
+  owed, reports its own commit, since the object keeps the highest per chain; a follower that knows a leader leaves it
+  to that leader and arms nothing. An idle, caught-up chain (`commit <= export_acked`) arms nothing on any member.
+- **Noops are not exportable.** The commit the guard, the report, and a probe's plan use is the member's commit less
+  its trailing `Noop` entries (`exportable`; a probe's page names it as `exported`, additive, and an older member's
+  page is planned to `commit` as before), so a commit of noops alone reports nothing, arms nothing, and plans no round.
+  On graft-m3f d2 (2026-12-01) F173's boot resume made restarted idle leaders append noops, each noop commit sent a
+  report, and each round asked more idle chains' `/status`, waking them into the same loop, about $7 an hour with no
+  load [measured, the Edge thread and AM2]; the boot resume is being removed, and this rule keeps the guard from
+  recreating the loop from any other source of noops (an election, a transfer).
+- **No row is unknown, never 0.** A member joined before the guard has no row and arms nothing, so the site day that
+  ships it arms no alarm across the install; a leader with no row reports as before, and its first ack writes the row.
+  A sweep probe (an empty range at the feed's cursor) also writes it on the member that answered (`probe_acks`).
+- **The sweep** (`sweep_next`, `export_sweep_pos` in the `export` object). Each round still probes `Release` and
+  `Ids`. The `MemberRegistry` slots are probed one a round for a full audit (192 rounds) after each site day,
+  which the claim sees as a changed `SiteRelease` set in the feed site's `Release` view, and on the first claim after
+  the guard ships (the backfill); otherwise one slot every `SWEEP_EVERY_ROUNDS` (30), a full pass about a day.
+
+**Why.** F171: the sweep existed only to catch lost reports, and it woke one member of every chain about 63 times a
+day, 3,220 a site a sweep on graft-m3f [measured]. A report can be lost three ways: the leader resets before its next
+alarm (`fed` was in memory), the call fails (it was only logged), and a group nothing calls has no leader to report
+(m3fx49b). The stored row and alarm cover the first two within about 10 s; the follower rule covers the third. What
+none of them covers, a release that stops members reporting, is an audit's job, and a site day is when one ships.
+
+**What it beat.** Treating a missing row as 0: every member of an upgraded install would report and stay armed on its
+next wake. A new member route for the post-upgrade backfill: the probe already reaches the member and tells it the
+cursor. Keeping the 32-minute sweep beside the guard: it is the wake cost F171 is about. Skipping caught-up chains in
+the backstop: only the member knows its row, so reading it is the wake.
+
+**Evidence.** `crates/git/src/export.rs`: `the_report_guard_reports_until_acked_and_arms_nothing_on_an_idle_chain`
+(an idle chain arms nothing on any role at any try count; a lost report re-arms and reports after the backoff; a
+follower with no leader reports and one with a leader does not; no row arms nothing; the ack rules),
+`an_idle_chain_that_appends_leader_noops_arms_nothing_and_reports_nothing`,
+`an_old_reader_of_the_report_answer_ignores_held`, `the_sweep_audits_after_a_site_day_and_backstops_daily`;
+`tests/m0carried/plant308.py`; `tests/exportbed/run.sh`: the answer names `held`, a report refused (`hold=2`) and
+then a reset of every member leave the resumed leader owed and armed, and once reports are taken it carries the chain
+to its commit with no probe, an idle chain's members hold no armed alarm, and a new leader's noop on that idle chain
+sends no report, arms nothing, and plans no round. Cost: `scripts/cost.py`'s
+`FEED_SWEEPS`, one sweep a day plus one per site day (one a site a week [guess]), against about 63 a day before:
+$237, $1,016 and $9,332 a month, $1 to $7 less.
+
+**Flip.** A hosted row where a chain's commit stays ahead of the feed past `REPORT_BACKOFF_MAX_MS` with no failed
+report logged (a lost report the guard does not see), or a post-site-day audit that finds a chain behind the feed
+that no report named.

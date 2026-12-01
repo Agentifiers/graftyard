@@ -266,6 +266,10 @@ pub fn report_due(last: Option<(Index, u64)>, commit: Index, now_ms: u64) -> boo
 pub struct LogPage {
     pub first: Index,
     pub commit: Index,
+    /// The member's commit less its trailing noops (`exportable`): what the feed plans a probe to. Additive: a page
+    /// from an older member has none, and the feed then plans to `commit` as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported: Option<Index>,
     #[serde(skip)]
     pub rows: Vec<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,7 +301,7 @@ pub fn log_page(
         bytes += row.len();
         rows.push(row);
     }
-    LogPage { first: first.unwrap_or(Index(end.0 + 1)), commit, rows, archive: None }
+    LogPage { first: first.unwrap_or(Index(end.0 + 1)), commit, exported: None, rows, archive: None }
 }
 
 /// A `LogPage` as bytes: one JSON frame of its header, then one frame per row.
@@ -779,6 +783,164 @@ pub fn report_newer(held: Option<Index>, reported: Index) -> bool {
     held.is_none_or(|h| reported > h)
 }
 
+/// The `export` object's answer to a report (`PUT /export_report`): `newer` as before, and `held`, the index it now
+/// holds for the chain, which is the higher of the one it held and the one reported. `held` is additive: an older
+/// reader of the answer reads `newer` alone, and an older object's answer, without `held`, still acks the reported
+/// commit (`acked_by`), since that object too keeps the highest per chain (`report_newer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportAnswer {
+    pub newer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Index>,
+}
+
+/// The answer to a report of `reported` on an object that held `held`.
+pub fn report_answer(held: Option<Index>, reported: Index) -> ReportAnswer {
+    let newer = report_newer(held, reported);
+    ReportAnswer { newer, held: Some(if newer { reported } else { held.unwrap_or(reported) }) }
+}
+
+/// The durable report guard (`decisions/DECISIONS.md`, "`report-guard`"): the index a member stores as acked for its
+/// chain once the `export` object answered a report of `commit` with `answer`, a 200's body: `held`, never past the
+/// member's own commit (the feed knows this commit or later), or the commit itself from an older object's answer, which
+/// names no `held` but kept the highest all the same. A body that is not an answer stores nothing.
+pub fn acked_by(answer: &[u8], commit: Index) -> Option<Index> {
+    let a: ReportAnswer = serde_json::from_slice(answer).ok()?;
+    Some(a.held.map_or(commit, |h| h.min(commit)))
+}
+
+/// The durable report guard's first wait: a member owed a report re-arms its alarm this soon after a failed one.
+pub const REPORT_EVERY_MS: u64 = FEED_EVERY_MS;
+/// The longest wait between a member's report tries while the `export` object does not ack them [guess]: lower reports
+/// sooner after an `export` outage, at more alarm duration per behind chain while it lasts
+/// (`decisions/OPEN-QUESTIONS.md`, F176).
+pub const REPORT_BACKOFF_MAX_MS: u64 = 5 * 60_000;
+
+/// The index the feed must carry a chain to: `commit` less its trailing noops. A noop is the first entry of every term
+/// and carries no event, so a commit that adds only noops gives the feed nothing to export, and is never reported,
+/// planned, or armed for: on graft-m3f d2, idle leaders that resumed at boot appended noops, each noop commit sent a
+/// report, and each report's round asked more idle chains' `/status`, waking them into the same loop (about $7 an hour
+/// with no load). `noop_at(i)` is `Some(true)` for a noop at `i`, `Some(false)` for any other entry, and `None` when
+/// the member no longer holds `i` in memory, which counts as exportable.
+pub fn exportable(commit: Index, noop_at: impl Fn(Index) -> Option<bool>) -> Index {
+    let mut i = commit;
+    while i.0 > 0 && noop_at(i) == Some(true) {
+        i = Index(i.0 - 1);
+    }
+    i
+}
+
+/// Whether a member whose stored `export_acked` row is `acked` owes the feed a report of `commit`: only past it.
+pub fn owes(acked: Index, commit: Index) -> bool {
+    commit > acked
+}
+
+/// The wait before a member's next report try after `tries` reports in a row got no ack: `REPORT_EVERY_MS` doubled per
+/// try, at most `REPORT_BACKOFF_MAX_MS`.
+pub fn report_backoff(tries: u32) -> u64 {
+    REPORT_EVERY_MS.saturating_mul(1u64 << tries.min(16)).min(REPORT_BACKOFF_MAX_MS)
+}
+
+/// What a member's guard does on one alarm (`report_step`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportStep {
+    /// Send a report of the member's commit now.
+    pub report: bool,
+    /// Keep the member's alarm armed this many ms out, so the report outlives a reset (alarms are stored).
+    pub arm_ms: Option<u64>,
+}
+
+/// The durable report guard's step on a member's alarm (`decisions/DECISIONS.md`, "`report-guard`"). `commit` is the
+/// member's `exportable` commit, never its raw one, so noops alone never report or arm.
+///
+/// - `acked` is the member's stored `export_acked` row: the highest index the `export` object acked for this chain to
+///   this member, or the feed's cursor a sweep probe told it. A member owes a report while its commit is past it.
+/// - An idle, caught-up chain (`commit <= acked`) arms nothing and reports nothing, on any member, so an idle install
+///   wakes no member for the feed (F171).
+/// - A member with no row (one joined before the guard, or one an older `export` object answered without `held`) is
+///   unknown, never 0: it arms nothing, so an upgrade, or a site rolled before site A's, arms no alarm on every member.
+///   A leader with no row still reports as before the guard, and stays armed only once a report failed; its first
+///   ack, or a sweep probe (`probe_acks`), writes the row.
+/// - A leader reports, paced by `report_due` and, after a try that got no ack, not before `retry_at`.
+/// - A follower that knows no leader reports its own commit the same way (a group nothing calls has no leader,
+///   m3fx49b); one that knows a leader leaves it to that leader, which holds the same commit, and arms nothing. The
+///   `export` object keeps the highest index per chain, so a follower's report is as safe as a leader's.
+/// - While owed, the alarm stays armed `report_backoff(tries)` out.
+#[allow(clippy::too_many_arguments)]
+pub fn report_step(
+    leading: bool,
+    knows_leader: bool,
+    acked: Option<Index>,
+    commit: Index,
+    fed: Option<(Index, u64)>,
+    tries: u32,
+    retry_at: u64,
+    now_ms: u64,
+) -> ReportStep {
+    let owed = acked.map(|a| owes(a, commit));
+    if owed == Some(false) || (!leading && (owed.is_none() || knows_leader)) {
+        return ReportStep { report: false, arm_ms: None };
+    }
+    let report = now_ms >= retry_at && report_due(fed, commit, now_ms);
+    let armed = owed == Some(true) || tries > 0;
+    ReportStep { report, arm_ms: armed.then(|| report_backoff(tries)) }
+}
+
+/// The `export_acked` row a sweep probe leaves on the member that answered it: a probe is an empty range, `from` the
+/// feed's cursor + 1 and `to` the cursor, and the feed holds every entry through the cursor, so the member's row rises
+/// to `min(to, commit)`; any other read leaves the row as it was. This is how members joined before the guard get a
+/// row (the post-upgrade audit), with no request beyond the probe.
+pub fn probe_acks(from: u64, to: u64, commit: Index, acked: Option<Index>) -> Option<Index> {
+    if from != to.saturating_add(1) {
+        return acked;
+    }
+    let seen = Index(to.min(commit.0));
+    Some(acked.map_or(seen, |a| a.max(seen)))
+}
+
+/// Rounds between two sweep slots outside an audit: one full sweep of 3 sites' 64 shards (192 slots) about a day, at
+/// one round every ~15 s (5,760 a day) [guess, the lead's ruling on `report-guard`].
+pub const SWEEP_EVERY_ROUNDS: u64 = 30;
+
+/// The sweep's position, kept in the `export` object beside the round counter: the next slot to probe, the slots left
+/// in the current audit (at one a round), and the sites' releases the last round's `Release` view named (`days`, an
+/// opaque fingerprint of its `SiteRelease` rows).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweepPos {
+    pub pos: u64,
+    pub left: u64,
+    pub days: Option<String>,
+}
+
+/// Round `n`'s sweep step (`decisions/DECISIONS.md`, "`report-guard`"): the slot it probes, if any, and the position
+/// after it. A site's `SiteRelease` that changed since the last round ended a site day, which resets every member of
+/// that site, so a full audit starts: every slot, one a round. `days` is `None` when this round's view holds nothing,
+/// which changes nothing. Outside an audit a round probes one slot every `SWEEP_EVERY_ROUNDS`, the daily backstop. The
+/// first claim with no position (the first after the guard ships) starts a full audit, which backfills the rows of
+/// members joined before the guard (`probe_acks`).
+pub fn sweep_next(prev: Option<&SweepPos>, n: u64, days: Option<&str>, slots: u64) -> (Option<u64>, SweepPos) {
+    let mut s = prev.cloned().unwrap_or(SweepPos { pos: 0, left: slots, days: None });
+    if let (Some(was), Some(now)) = (s.days.as_deref(), days)
+        && was != now
+    {
+        s.left = slots;
+    }
+    if let Some(now) = days {
+        s.days = Some(now.to_owned());
+    }
+    let probe = if s.left > 0 {
+        s.left -= 1;
+        true
+    } else {
+        n.is_multiple_of(SWEEP_EVERY_ROUNDS)
+    };
+    let slot = probe.then_some(s.pos);
+    if probe {
+        s.pos += 1;
+    }
+    (slot, s)
+}
+
 /// The chains every round probes beside the reports (`decisions/DECISIONS.md`, `export-host`, the sweep): the system
 /// chains with one group each, whose records the genesis holds. A site day resets every member, and a group nothing
 /// calls elects no leader, so no report would ever name them (m3fx49b).
@@ -1116,6 +1278,157 @@ mod tests {
             entries: vec![(repo(3), Index(21), vec![])],
         };
         assert!(check_object(&past, &cur).is_err());
+    }
+
+    /// `report-guard` over a member's alarms, as `Host::report_commit` and `restore` run them: what it reports and
+    /// whether its alarm stays armed, across an idle chain, a lost report, a reset, a follower with and without a
+    /// leader, an older `export` object, and an upgrade.
+    #[test]
+    fn the_report_guard_reports_until_acked_and_arms_nothing_on_an_idle_chain() {
+        let t0 = 1_700_000_000_000u64;
+        // F171: an idle, caught-up chain arms no alarm and sends nothing, on a leader or a follower, led or not, at
+        // any try count: an idle install wakes no member for the feed.
+        for (leading, knows) in [(true, false), (false, true), (false, false)] {
+            for acked in [5, 9] {
+                let s = report_step(leading, knows, Some(Index(acked)), Index(5), None, 3, 0, t0);
+                assert_eq!(s, ReportStep { report: false, arm_ms: None }, "idle leading={leading} knows={knows}");
+            }
+        }
+        // A leader whose commit is past its ack reports and stays armed REPORT_EVERY_MS out.
+        let s = report_step(true, false, Some(Index(5)), Index(7), None, 0, 0, t0);
+        assert_eq!(s, ReportStep { report: true, arm_ms: Some(REPORT_EVERY_MS) });
+        // Its report was lost (the call failed, or the isolate reset): the next alarm within a round sends nothing but
+        // stays armed, and the one after the pacing reports again; after a reset `fed` is gone and it reports at once.
+        let fed = Some((Index(7), t0));
+        let s = report_step(true, false, Some(Index(5)), Index(7), fed, 1, t0 + 20_000, t0 + 5_000);
+        assert_eq!(s, ReportStep { report: false, arm_ms: Some(20_000) });
+        let s = report_step(true, false, Some(Index(5)), Index(7), None, 1, t0 + 20_000, t0 + 20_000);
+        assert_eq!(s, ReportStep { report: true, arm_ms: Some(20_000) });
+        // The backoff doubles from REPORT_EVERY_MS and stops at REPORT_BACKOFF_MAX_MS.
+        assert_eq!(
+            [0, 1, 2, 4, 5, 30].map(report_backoff),
+            [10_000, 20_000, 40_000, 160_000, REPORT_BACKOFF_MAX_MS, REPORT_BACKOFF_MAX_MS]
+        );
+        // A follower that knows no leader reports its own commit while owed (m3fx49b's group with no leader); one that
+        // knows a leader leaves it to that leader and arms nothing.
+        assert_eq!(
+            report_step(false, false, Some(Index(5)), Index(7), None, 0, 0, t0),
+            ReportStep { report: true, arm_ms: Some(REPORT_EVERY_MS) }
+        );
+        assert_eq!(
+            report_step(false, true, Some(Index(5)), Index(7), None, 0, 0, t0),
+            ReportStep { report: false, arm_ms: None }
+        );
+        // No row (joined before the guard, or acked only by an older object): a follower does nothing and nothing is
+        // armed, so an upgrade arms no alarm on every member; a leader still reports as before, unarmed.
+        assert_eq!(
+            report_step(false, false, None, Index(7), None, 0, 0, t0),
+            ReportStep { report: false, arm_ms: None }
+        );
+        assert_eq!(report_step(true, false, None, Index(7), None, 0, 0, t0), ReportStep { report: true, arm_ms: None });
+        // ... but one whose report failed stays armed until the retry, row or not.
+        let s = report_step(true, false, None, Index(7), None, 2, t0 + 40_000, t0);
+        assert_eq!(s, ReportStep { report: false, arm_ms: Some(40_000) });
+        // The ack: `held`, never past the member's commit; an older object's answer acks the commit it took.
+        assert_eq!(acked_by(br#"{"newer":true,"held":7}"#, Index(7)), Some(Index(7)));
+        assert_eq!(acked_by(br#"{"newer":false,"held":12}"#, Index(7)), Some(Index(7)), "the feed knows more");
+        assert_eq!(acked_by(br#"{"newer":false,"held":4}"#, Index(7)), Some(Index(4)), "a lower hold acks only it");
+        assert_eq!(acked_by(br#"{"newer":true}"#, Index(7)), Some(Index(7)), "an older object kept the highest too");
+        assert_eq!(acked_by(br#"{"newer":false}"#, Index(7)), Some(Index(7)));
+        assert_eq!(acked_by(b"not json", Index(7)), None);
+        // The object's answer holds the higher of what it held and what was reported.
+        assert_eq!(report_answer(None, Index(3)), ReportAnswer { newer: true, held: Some(Index(3)) });
+        assert_eq!(report_answer(Some(Index(9)), Index(3)), ReportAnswer { newer: false, held: Some(Index(9)) });
+        assert_eq!(report_answer(Some(Index(2)), Index(3)), ReportAnswer { newer: true, held: Some(Index(3)) });
+        // A probe (an empty range at the cursor) leaves the cursor, capped at the commit, as the row, never lower; any
+        // other read leaves it alone.
+        assert_eq!(probe_acks(10, 9, Index(12), None), Some(Index(9)));
+        assert_eq!(probe_acks(10, 9, Index(6), None), Some(Index(6)));
+        assert_eq!(probe_acks(10, 9, Index(12), Some(Index(11))), Some(Index(11)));
+        assert_eq!(probe_acks(1, 9, Index(12), Some(Index(3))), Some(Index(3)));
+        assert_eq!(probe_acks(1, 9, Index(12), None), None);
+    }
+
+    /// graft-m3f d2's loop: an idle chain whose leader appends noops (a new term's first entry, as a boot resume did)
+    /// arms no alarm and sends no report, on any number of noops or terms, while an event after them is owed again.
+    #[test]
+    fn an_idle_chain_that_appends_leader_noops_arms_nothing_and_reports_nothing() {
+        let t0 = 1_700_000_000_000u64;
+        // Log 1..=5 events (acked at 5), then noops from three restarts: 6, 7, 8.
+        fn log(noops: &'static [u64], top: u64) -> impl Fn(Index) -> Option<bool> {
+            move |i: Index| (i.0 <= top).then(|| noops.contains(&i.0))
+        }
+        let noops = log(&[6, 7, 8], 8);
+        let commit = exportable(Index(8), &noops);
+        assert_eq!(commit, Index(5));
+        for (leading, knows) in [(true, false), (false, true), (false, false)] {
+            for tries in [0, 3] {
+                let s = report_step(leading, knows, Some(Index(5)), commit, None, tries, 0, t0);
+                assert_eq!(s, ReportStep { report: false, arm_ms: None }, "noops leading={leading} tries={tries}");
+            }
+        }
+        // A probe of that member plans nothing for the feed past its cursor: the plan reads the exportable commit.
+        assert_eq!(probe_acks(6, 5, commit, Some(Index(5))), Some(Index(5)));
+        // An event after the noops is owed and reported; a noop inside the range is carried with it.
+        let later = log(&[6, 7], 9);
+        assert_eq!(exportable(Index(9), &later), Index(9));
+        let s = report_step(true, false, Some(Index(5)), exportable(Index(9), &later), None, 0, 0, t0);
+        assert_eq!(s, ReportStep { report: true, arm_ms: Some(REPORT_EVERY_MS) });
+        // An entry no longer in memory counts as exportable; a log of noops only exports nothing.
+        assert_eq!(exportable(Index(12), |i: Index| (i.0 > 12).then_some(true)), Index(12));
+        assert_eq!(exportable(Index(3), |_| Some(true)), Index(0));
+    }
+
+    /// The answer's `held` is additive: a reader that knows only `newer` (every caller before the guard) reads the new
+    /// answer the same, and a member that reads `held` from an older object's answer finds none.
+    #[test]
+    fn an_old_reader_of_the_report_answer_ignores_held() {
+        #[derive(Deserialize)]
+        struct OldAnswer {
+            newer: bool,
+        }
+        let new = serde_json::to_vec(&report_answer(Some(Index(9)), Index(3))).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&new).unwrap(),
+            serde_json::json!({"newer": false, "held": 9})
+        );
+        assert!(!serde_json::from_slice::<OldAnswer>(&new).unwrap().newer);
+        let new = serde_json::to_vec(&report_answer(None, Index(3))).unwrap();
+        assert!(serde_json::from_slice::<OldAnswer>(&new).unwrap().newer);
+        let old: ReportAnswer = serde_json::from_slice(br#"{"newer": true}"#).unwrap();
+        assert_eq!(old, ReportAnswer { newer: true, held: None });
+    }
+
+    /// The sweep after `report-guard`: a full audit on the first claim and after each site day (a changed
+    /// `SiteRelease`), one slot a round; otherwise one slot every SWEEP_EVERY_ROUNDS, so a full pass about a day.
+    #[test]
+    fn the_sweep_audits_after_a_site_day_and_backstops_daily() {
+        let slots = 192;
+        let (mut pos, mut probed) = (None, Vec::new());
+        let run = |from: u64, to: u64, days: Option<&str>, pos: &mut Option<SweepPos>| {
+            let mut got = Vec::new();
+            for n in from..to {
+                let (slot, p) = sweep_next(pos.as_ref(), n, days, slots);
+                got.extend(slot);
+                *pos = Some(p);
+            }
+            got
+        };
+        // First claim after the guard ships: every slot, one a round, then the backstop's pace.
+        probed.extend(run(0, 192, Some("0:aa,1:aa,2:aa"), &mut pos));
+        assert_eq!(probed, (0..192).collect::<Vec<_>>(), "a full audit, each slot once");
+        let quiet = run(192, 192 + 5_760, Some("0:aa,1:aa,2:aa"), &mut pos);
+        assert_eq!(quiet.len() as u64, 5_760 / SWEEP_EVERY_ROUNDS, "the daily backstop");
+        assert!(quiet.len() >= 192, "a full pass within a day");
+        // A view with nothing in it changes nothing; a site day (site 1's release moved) starts a full audit.
+        assert_eq!(run(6_001, 6_030, None, &mut pos).len(), 0, "rounds 6,001 to 6,029 hold no backstop slot");
+        let audit = run(6_031, 6_031 + 192, Some("0:aa,1:bb,2:aa"), &mut pos);
+        assert_eq!(audit.len(), 192);
+        let mut slots_seen: Vec<u64> = audit.iter().map(|s| s % slots).collect();
+        slots_seen.sort();
+        slots_seen.dedup();
+        assert_eq!(slots_seen.len(), 192, "every slot in the audit");
+        assert_eq!(run(6_223, 6_223 + 30, Some("0:aa,1:bb,2:aa"), &mut pos).len(), 1, "then the backstop again");
     }
 
     #[test]
