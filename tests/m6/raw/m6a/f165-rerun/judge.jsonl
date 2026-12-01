@@ -1,0 +1,3 @@
+{"check": "home", "chains": 3173, "held": 3169, "moved": 3169, "short": 0, "short_first": [], "after_kinds": {"normal": 3169}, "untouched_controls": 0, "controls": 0, "controls_changed": [], "unread_before": [], "excluded": 23, "pass": true}
+{"check": "signers", "entries": [{"index": 171, "kind": "Intent", "by": ["customer"], "entry": "RestorePlacement { site: SiteId(0) } id 01M8S4YN5JW78KMTRHTCCEQXZ6"}, {"index": 172, "kind": "IntentStep", "by": ["executor"], "entry": "step 0"}, {"index": 173, "kind": "IntentDone", "by": ["executor"], "entry": "IntentDone id 01M8S4YN5JW78KMTRHTCCEQXZ6"}], "replace_intent": null, "path": [], "replace_done": false, "path_signers": [], "pass": false}
+{"check": "writes", "acked_chains": 36, "present": 36, "missing": [], "pass": true}

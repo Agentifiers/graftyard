@@ -1,0 +1,1 @@
+The judge's `before` inputs (configs-before.json, rows-before.json, unjoined-before.json, load.json, regs.json, versions-before.jsonl) were byte-identical copies of `tests/m6/raw/m6a/bm6-span/`'s and are not kept here. To rejudge: copy them back, decompress the .xz files, and run `python3 tests/m6/hosted/bf50judge.py <this folder> home` and `writes`.

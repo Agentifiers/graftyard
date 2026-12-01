@@ -1,0 +1,2 @@
+site a GitShard client requests (paths with 'pack'), 11-30 16:00Z to 12-01 16:12Z:
+0446ae91e190e9ad /upload-pack 7 first 12-01T08:59:14Z last 12-01T11:02:11Z

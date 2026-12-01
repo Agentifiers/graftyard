@@ -1,0 +1,6 @@
+graft-m6a-edge, 16:48:40 to 16:49:20Z (F178: the push loop's first clone):
+16:49:01.002 cf-worker-event 401 ok 16345 a63394c659ed015c GET /r66-bm6-1879/bm6.git/info/refs?service=git-upload-pack
+16:49:03.168 cf-worker-event 200 ok 2133 a633952d7e9b015c GET /r66-bm6-1879/bm6.git/info/refs?service=git-upload-pack
+16:49:05.542 cf-worker-event 200 ok 2354 a633953ae9db015c POST /r66-bm6-1879/bm6.git/git-upload-pack
+16:49:15.329 cf-worker-event 500 ok 9731 a6339549cb48015c POST /r66-bm6-1879/bm6.git/git-upload-pack
+16:49:15.329 cf-worker None None None a6339549cb48015c {"kind": "upload-pack", "why": "Error: get: We encountered an internal error. Please try again. (10001)", "fivexx": 500}

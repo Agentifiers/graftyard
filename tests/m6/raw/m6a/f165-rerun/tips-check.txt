@@ -1,0 +1,3 @@
+main b509a727b28416c2e6b7070c4312e0f47ac3b69d
+fsck exit 0
+     27 yes

@@ -392,3 +392,65 @@ The site a `Member` alarms in the fault window are not a loop [measured, Workers
   - The groups end on the spare, with A drained; the fault lapsed at 12:03:55Z. No restore, by ruling.
   - 0 shard containers: a's git#0#net:131072 was killed at 12:04:38Z, 200 after the fault (`kill-after-fault.jsonl`).
 - **Spend** (acctcost, prefix graft-m6a). The cell, 10:25:21 to 12:06Z: $3.10. Of that, containers $1.91, DO rows $0.83, DO duration $0.44 and DO requests $0.16. Day 12-01: $6.55. The install since 11-01: $66.06, against the orchestrator's $69.50 stop.
+
+## F165 rerun and restore home on graft-m6a (2026-12-01): F165 PASS, home PASS, F168 on A PASS
+
+One m6a cell, on the orchestrator's GO after the operator raised the install's cap to $75 (FRAME, main a596748a). It ran from main a596748a, which carries `f165-restart-budget` (a826cf3a). The order was written before the cell started (`tests/m6/raw/m6a/f165-rerun/order.md`): restore first, then the fault with the groups home. Raws: `tests/m6/raw/m6a/f165-rerun/`.
+
+| Step | When | Result |
+| --- | --- | --- |
+| Pre-day versions | 15:18Z | `pre-day-deployments.jsonl` |
+| Site day | 15:24 to 15:39:41Z | Image `graft-m6a-gitshard@sha256:b7d8fa06`, built from a596748a. Sites a e06382d5, b 05a90543, c 908df7a6 and spare cae760f3 by 15:36:51Z. Edge e8ce3571 at 15:39:41Z, with the live `FORMATS_ENABLED` unchanged; the fix is the edge's read path, so the edge had to roll. Workflows (55a5395c) and graft-ops (c8d652bd) unchanged: nothing under them changed since bbe4a240 |
+| Loop gate | 15:37 to 15:52Z | Holds: maximum 623 requests/min, 0 site a alarms, 0 runs (`loopgate-day.json`) |
+| `RestorePlacement{0}` | 15:53:11Z | Release 171, customer. A was already `Normal` (graft-ops undrained it at 170 after the morning's fault lapsed), so there was no lift or undrain step |
+| Move | 15:55:58 to 15:58:07Z | 3,196 group instances, all complete by 15:58:07Z (t0). The coordinator completed at 16:14Z with `{groups: 3196, unmoved: [repo:0]}`, and `IntentStep` and `IntentDone` landed at 172 and 173, executor |
+| `home` | 16:16 to 16:47Z | Judged below |
+| F165 window | 16:50:24 to 17:02:28Z | 27 pushes, the fault on site 0 from 16:52:23Z for 12 min, no `SiteLost` |
+| Lift | 17:04:51Z | `/fault` off, 200 on sites 0 to 3 |
+| Shard kill | 17:07:05Z | net 131072's 3 shards, which the pushes read (200 ×3); then 0 containers on every site |
+
+### Home: PASS
+
+| Line | Verdict | Evidence |
+| --- | --- | --- |
+| Groups home | PASS | 3,169 of 3,169 groups held on A before the 11-30 loss (bm6-span's `configs-before.json`) back on [0, 1, 2] as `normal`, none on the spare, each on its pre-loss home; 0 short; 23 excluded, as in bm6-span (judge `home`) |
+| Every acknowledged write present | PASS | bm6-span's 36 acked register chains read back from their home leaders (judge `writes`) |
+| Signers | PASS, read by hand | 171 `RestorePlacement` customer; 172 `IntentStep` and 173 `IntentDone` executor. The judge's `signers` line says false because it only follows a `ReplaceMember` path, and this cell has none |
+| Every config | — | 3,194 chains on [0, 1, 2]; repo:6201 still a one-voter config on site 1 (its known pre-row fault); repo:0 never formed |
+
+`versions_same` is false by design: this cell's site day added versions.
+
+### F168 on A: PASS
+
+The restore warmed 75 shards on site a (started 15:56:17 to 15:56:20Z). Reads at t0+5 (16:03:07Z): 75 running; t0+10: 2; t0+12: 2; t0+15 (16:13:07Z): 1 (`containers-plus5.json` to `containers-plus15.json`). 74 stopped by themselves between 16:07:20 and 16:12:10Z (`containers-a-all-plus15.json`).
+- The one at +15 is git#0#net:131072, bm6's repository, which clients read: this morning's pushes and verification clones (`upload-pack` 7 times from 08:59 to 11:02Z, `a-shards-clients.txt`). So it is out of F168's rule (no client request in `WARM_FOR`).
+- git#0#net:65536 (r66) was the last of the 74 to stop (16:12:10Z), 15 min 52 s after its start: its warm took a keep-warm (`warm=1`) at 16:01:40Z, which keeps a lapsed shard 10 min, as R67 means.
+- No hand kill before +15.
+
+### F165: PASS
+
+| Line | Verdict | Evidence |
+| --- | --- | --- |
+| 0 pushes fail before an ack | PASS | 27 of 27 acked; p50 6.2 s, p90 10.5 s, max 30.4 s (push 6, fault +18 s) (`pushes.jsonl`) |
+| 0 `"spread":"shed"` lines naming authz:7663093 | PASS | 0 `shed` lines on any chain and 0 5xx on the edge, 16:50 to 17:06Z (`edge-lines.jsonl`) |
+| Every acked tip an ancestor of main | PASS | All 27 are ancestors of main b509a727 in a fresh bare clone through the edge; `fsck --strict` clean (`tips-check.txt`) |
+
+**Every `unanswered` verdict and whether it took the restart wait** (`unanswered-trace.txt`; each spread line read with its request's own invocation, by rayId):
+- **authz:1, push 6's receive-pack POST** (ray a6339b357d50ccd3): the first pass at 16:53:10.463Z had both followers answer `leaderUnanswered` after 1,114 and 1,157 ms. That is this morning's failing shape. The second pass at 16:53:13.740Z read `waitedMs` 3000, so the read took the wait. The POST answered 200 and push 6 acked. Before the fix, this pass failed at once.
+- **authz:7663093, push 6's receive-pack info/refs** (ray a6339ab81962ccd3): one first pass at 16:53:02.837Z, followers at 1,160 and 1,136 ms. The request answered 401, git's normal no-credentials first round, so no wait was needed; git's credentialed retry at 16:53:07Z answered 200. The invocation's 17.9 s wall time is consistent with a wait and a second pass, but no second-pass line was logged on that ray, so this result does not claim it waited.
+
+**Setup.**
+- After the restore, authz:7663093 had no leader (all three followers at term 10), and the first push attempt elected f1 on site 1.
+- Leadership was moved to A with the member's own `/transfer {"to": 0}` (bench `/member`, 16:49Z). `#5#f0` on site 0 led at term 12 and still led when the fault went on (`authz-transfer.txt`, `authz-leader-pre.txt`). No config changed.
+- The first push-loop start (16:48:54Z) failed its initial clone with a 500 (F178, below); the loop was restarted at 16:50:24Z.
+- graft-ops did not drain A: Release stayed at 174 with `drained` [] through the window. The check before the fault is in `order.md`: with no `SiteLost`, only a 24 h `ZERO_ACKS` drain can sign a `ReplaceMember`; a burn drain moves no group.
+
+### F178, found here
+
+The push loop's first clone at 16:49Z answered 500 on its second POST `git-upload-pack` (16:49:15.329Z, rayId a6339549cb48015c, 9,731 ms), with `"why": "Error: get: We encountered an internal error. Please try again. (10001)"`: an R2 `get` that R2 failed. The edge propagates every R2 read error on the clone-cache path with `?`, to `serve`'s last arm, `text(rid, 500, ..)`. A shard failure would have been `shard_read_failed`'s 503 `Retry-After: 2`. Filed as `decisions/OPEN-QUESTIONS.md` F178, with the code read and a proposed fix: a failed cache read is a miss, a failed chain check is `chain_late`'s 503.
+
+### End gate, end state and spend
+
+- **Loop gate, 17:05 to 17:35Z, 30 min after the lift** (the cell's last state change, after home): holds. Maximum 841 requests/min, at most 4 site a alarms in a minute, 0 runs (`loopgate-end.json`).
+- **End state.** Groups home on [0, 1, 2], 0 short. 0 shard containers on every site (`containers-end.json`). Release 174, nothing current, `drained` [].
+- **Spend** (acctcost, prefix graft-m6a). The cell, 15:18 to 17:36Z: $3.17. Of that, containers $1.82, DO rows $0.88, DO duration $0.60, DO requests $0.16. The install since 11-01: $69.28, against the $74.50 working stop under the operator's $75 cap.

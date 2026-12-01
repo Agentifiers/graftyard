@@ -1,0 +1,38 @@
+2026-12-01T15:19:56Z
+a596748a
+live FORMATS_ENABLED: 32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,32.26,17.5
+image graft-m6a-gitshard@sha256:b7d8fa06d54e0825f791f92140f42e4932276918e4908f88fcbe663f4e239213
+Deployed graft-m6a-site-c triggers (1.94 sec)
+Current Version ID: 5a72ffd3-cfd9-4f5b-96bd-70aa3f168b6d
+Deployed graft-m6a-spare-wnam triggers (1.58 sec)
+Current Version ID: e1ac9b0c-20ca-4c2b-89ac-b53442293547
+Deployed graft-m6a-site-a triggers (1.33 sec)
+Current Version ID: e06382d5-c37f-4015-a3e9-ce0154cc6c3e
+Deployed graft-m6a-site-b triggers (1.19 sec)
+Current Version ID: 05a90543-b2d2-48b7-944a-ce3673e8ba40
+Deployed graft-m6a-site-c triggers (1.11 sec)
+Current Version ID: 908df7a6-f8c6-4b1c-bbcd-c7c0495dbfe9
+Deployed graft-m6a-spare-wnam triggers (1.64 sec)
+Current Version ID: cae760f3-7064-4af7-8db3-3b8aa8acde95
+site exit 0
+2026-12-01T15:36:50Z
+Deployed graft-m6a-edge triggers (0.46 sec)
+Current Version ID: e8ce3571-69a8-4cbb-9213-1c770d7bedd7
+edge exit 0
+2026-12-01T15:39:37Z
+now FORMATS_ENABLED: 32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,32.26,17.5
+{"script":"graft-m6a-site-a","created_on":"2026-12-01T15:36:24.537247Z","versions":["e06382d5 100"]}
+{"script":"graft-m6a-site-a","crons":["*/15 * * * *"]}
+{"script":"graft-m6a-site-b","created_on":"2026-12-01T15:36:33.326057Z","versions":["05a90543 100"]}
+{"script":"graft-m6a-site-b","crons":["*/15 * * * *"]}
+{"script":"graft-m6a-site-c","created_on":"2026-12-01T15:36:42.977248Z","versions":["908df7a6 100"]}
+{"script":"graft-m6a-site-c","crons":["*/15 * * * *"]}
+{"script":"graft-m6a-spare-wnam","created_on":"2026-12-01T15:36:51.55043Z","versions":["cae760f3 100"]}
+{"script":"graft-m6a-spare-wnam","crons":["*/15 * * * *"]}
+{"script":"graft-m6a-edge","created_on":"2026-12-01T15:39:41.955884Z","versions":["e8ce3571 100"]}
+{"script":"graft-m6a-edge","crons":[]}
+{"script":"graft-m6a-workflows","created_on":"2026-12-01T10:48:55.259198Z","versions":["55a5395c 100"]}
+{"script":"graft-m6a-workflows","crons":[]}
+{"script":"graft-m6a-ops","created_on":"2026-11-27T02:38:15.304206Z","versions":["c8d652bd 100","798e7d2a 0"]}
+{"script":"graft-m6a-ops","crons":["* * * * *"]}
+2026-12-01T15:39:41Z

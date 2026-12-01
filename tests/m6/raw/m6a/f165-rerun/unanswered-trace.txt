@@ -1,0 +1,4 @@
+Every `unanswered` spread line on graft-m6a-edge, 16:50 to 17:06Z, with its request's outcome (same rayId):
+16:53:02.837 authz:7663093 first members [('authz:7663093#1#f1', 1160, 1000), ('authz:7663093#1#f2', 1136, 1000)] | ray a6339ab81962ccd3 r66-bm6-1879/bm6.git/info/refs?service=git-receive-pack | request status [401] wall ms [17893] | passes on this ray: [('first', '16:53:02.837')]
+16:53:10.463 authz:1 first members [('authz:1#1#f2', 1114, 1000), ('authz:1#5#f1', 1157, 1000)] | ray a6339b357d50ccd3 r66-bm6-1879/bm6.git/git-receive-pack | request status [200] wall ms [10143] | passes on this ray: [('first', '16:53:10.463'), ('second', '16:53:13.740')]
+16:53:13.740 authz:1 second members [('authz:1#1#f2', 128, 3000), ('authz:1#5#f1', 149, 3000)] | ray a6339b357d50ccd3 r66-bm6-1879/bm6.git/git-receive-pack | request status [200] wall ms [10143] | passes on this ray: [('first', '16:53:10.463'), ('second', '16:53:13.740')]

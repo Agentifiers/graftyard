@@ -1,0 +1,8 @@
+{"at":"2026-12-01T15:53:11Z","phase":"restore2","restore":"restore2: {\"digest\":\"b6cc1c550af168f3566d2c72b5157cb4fb110d92b40beb649498dc097a21eee9\",\"index\":1373,\"status\":201} \n"}
+{"at":"2026-12-01T15:53:57Z","phase":"watch","view":{"count":172,"current":{"intent":"RestorePlacement { site: SiteId(0) }","next":0,"since":1796140397461,"state":"Running { step: 0 }"},"drained":[]}}
+{"at":"2026-12-01T16:16:06Z","phase":"watch","view":{"count":174,"current":null,"drained":[]}}
+{"at":"2026-12-01T16:33:31Z","phase":"home","rows":12783,"chains":3196,"unread":1}
+{"at":"2026-12-01T16:47:40Z","phase":"home","rows":12783,"chains":3196,"unread":1}
+{"at":"2026-12-01T16:47:43Z","phase":"home","versions_same":false}
+{"at":"2026-12-01T16:52:23Z","phase":"fault","fault":{"plan":{"site":0,"from":1796143949483,"until":1796144669483},"put":[{"site":0,"status":200},{"site":1,"status":200},{"site":2,"status":200},{"site":3,"status":200}]}}
+{"at":"2026-12-01T17:04:51Z","phase":"lift","lift":[{"site":0,"status":200},{"site":1,"status":200},{"site":2,"status":200},{"site":3,"status":200}]}

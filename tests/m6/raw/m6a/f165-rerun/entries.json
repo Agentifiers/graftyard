@@ -1,0 +1,1 @@
+[{"at":1796140397461,"entry":"RestorePlacement { site: SiteId(0) } id 01M8S4YN5JW78KMTRHTCCEQXZ6","index":171,"kind":"Intent","sigs":["b6b987"]},{"at":1796141654515,"entry":"step 0","index":172,"kind":"IntentStep","sigs":["6c2443"]},{"at":1796141656941,"entry":"IntentDone id 01M8S4YN5JW78KMTRHTCCEQXZ6","index":173,"kind":"IntentDone","sigs":["6c2443"]}]
