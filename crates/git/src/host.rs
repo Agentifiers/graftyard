@@ -329,7 +329,7 @@ impl crate::bucket::Multipart for R2 {
 /// object's length, so a 270 MB entry passes through the isolate without entering its memory. Read whole, every hit
 /// on B0-34's monorepo answered 500 (LM-1 round 26). `None` when there is no object.
 pub async fn cached_response(b: &R2, key: &str, headers: Headers) -> Result<Option<Response>, StoreError> {
-    let Some(o) = b.0.get(key).execute().await.map_err(err)? else { return Ok(None) };
+    let Some(o) = b.0.get(key).execute().await.map_err(|e| StoreError(format!("{key}: {e}")))? else { return Ok(None) };
     headers.set("content-length", &o.size().to_string()).map_err(worker_err)?;
     let body = o.body().ok_or_else(|| StoreError(format!("{key}: no body")))?.response_body().map_err(worker_err)?;
     Ok(Some(Response::from_body(body).map_err(worker_err)?.with_headers(headers)))
@@ -388,7 +388,9 @@ pub async fn manifest_check(
         let v: js_sys::Uint8Array = match within(CHAIN_STALL, next, worker::Delay::from).await {
             None => return Err(StoreError(format!("manifest: no read in {} s", CHAIN_STALL.as_secs()))),
             Some(None) => return Ok(ChainCheck::Declined),
-            Some(Some(c)) => c.map_err(|e| err(worker::Error::from(e)))?.unchecked_into(),
+            Some(Some(c)) => {
+                c.map_err(|e| StoreError(format!("manifest: {}", worker::Error::from(e))))?.unchecked_into()
+            }
         };
         // Only the chunk's bytes up to its first newline enter wasm, and never more than `MANIFEST_MAX` of them.
         let nl = v.index_of(b'\n', 0);
@@ -457,10 +459,11 @@ pub async fn open_chain_sets<'b>(
     use crate::compose::{ChainCheck, HeadObject, Header};
     let head_key = R2Key::Compose { network, file: "head".into() }.to_string();
     let head = async |b: &R2| -> Result<Option<(String, HeadObject)>, StoreError> {
-        let Some(o) = b.0.get(&head_key).execute().await.map_err(err)? else { return Ok(None) };
+        let named = |e: worker::Error| StoreError(format!("{head_key}: {e}"));
+        let Some(o) = b.0.get(&head_key).execute().await.map_err(named)? else { return Ok(None) };
         let version = o.version();
         let Some(body) = o.body() else { return Ok(None) };
-        let bytes = body.bytes().await.map_err(err)?;
+        let bytes = body.bytes().await.map_err(named)?;
         let Ok(h) = serde_json::from_slice::<HeadObject>(&bytes) else { return Ok(None) };
         Ok(h.chain.clone().checked().map(|chain| (version, HeadObject { chain, packs: h.packs })))
     };
@@ -501,11 +504,12 @@ async fn read_head_object(b: &R2, key: &str) -> Result<Option<crate::compose::He
 /// header's object count, from one 12-byte ranged read; `None` when it is missing or not a pack.
 pub async fn pack_object(bucket: &R2, key: &str) -> Result<Option<crate::compose::HeadPack>, StoreError> {
     let range = worker::Range::OffsetWithLength { offset: 0, length: 12 };
-    let Some(o) = bucket.0.get(key).range(range).execute().await.map_err(err)? else { return Ok(None) };
+    let named = |e: worker::Error| StoreError(format!("{key}: {e}"));
+    let Some(o) = bucket.0.get(key).range(range).execute().await.map_err(named)? else { return Ok(None) };
     if o.size() < 32 {
         return Ok(None);
     }
-    let head = o.body().ok_or_else(|| StoreError(format!("{key}: no body")))?.bytes().await.map_err(err)?;
+    let head = o.body().ok_or_else(|| StoreError(format!("{key}: no body")))?.bytes().await.map_err(named)?;
     Ok(crate::compose::pack_count(&head).map(|n| crate::compose::HeadPack(o.etag(), o.size(), n)))
 }
 

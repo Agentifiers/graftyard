@@ -3701,31 +3701,47 @@ fn chain_sets<'a>(c: &'a Ctx<'a>, repo: &Repo) -> colo::ChainSets<'a> {
 /// and neither is no entry. `chain_open` in `server-timing`: the manifest's chain checks, recorded whether the manifest
 /// served or was declined (`chain-open`). The manifest's tail stays in its entry's body, never held whole (`hit-gate`).
 async fn clone_hit(c: &Ctx<'_>, repo: &Repo, k: &CloneKey) -> Result<Option<Hit>> {
+    use graftyard_git::compose::{Lookup, clone_lookup};
     let cache = R2(c.env.bucket(&format!("BUCKET_{}", repo.record.home.0))?);
     let chain = chain_r2(c, repo)?;
     let chain: Vec<&R2> = chain.iter().collect();
     let h = git_headers(c.rid, &Service::UploadPack.result_type())?;
     h.set("x-graft-clone-cache", "hit")?;
-    if let Some(o) = cache.0.get(k.manifest_key().to_string()).execute().await.map_err(|e| e.to_string())?
-        && o.size() <= graftyard_git::compose::TAIL_ANSWER_MAX
-        && let Some(b) = o.body()
-        && let worker::ResponseBody::Stream(body) = b.response_body()?
-    {
-        let net = repo.network();
-        let sets = chain_sets(c, repo);
-        match api::timed(c, "chain_open", graftyard_git::host::manifest_check(&chain, net, body, o.size(), &sets))
+    let (net, sets) = (repo.network(), chain_sets(c, repo));
+    let manifest_key = k.manifest_key().to_string();
+    let manifest = async {
+        let o = cache.0.get(&manifest_key).execute().await.map_err(|e| format!("{manifest_key}: {e}"))?;
+        Ok(o.filter(|o| o.size() <= graftyard_git::compose::TAIL_ANSWER_MAX).and_then(|o| {
+            match o.body()?.response_body().ok()? {
+                worker::ResponseBody::Stream(body) => Some((body, o.size())),
+                _ => None,
+            }
+        }))
+    };
+    let check = |(body, size)| async move {
+        api::timed(c, "chain_open", graftyard_git::host::manifest_check(&chain, net, body, size, &sets))
             .await
-            .map_err(|e| e.0)?
-        {
-            ChainCheck::Checked(a) => return Ok(Some(Hit::Composed(a, h))),
-            ChainCheck::Late => return Ok(Some(Hit::Ready(chain_late(c.rid)?))),
-            ChainCheck::Declined => {}
-        }
-    }
-    Ok(graftyard_git::host::cached_response(&cache, &k.r2_key(0).to_string(), h)
-        .await
-        .map_err(|e| e.0)?
-        .map(Hit::Ready))
+            .map_err(|e| e.0)
+    };
+    let entry = || async {
+        graftyard_git::host::cached_response(&cache, &k.r2_key(0).to_string(), h.clone()).await.map_err(|e| e.0)
+    };
+    let failed = |read, why: String| worker::console_log!("{}", cache_read_line(repo.id.0.0, read, &why));
+    Ok(match clone_lookup(manifest, check, entry, failed).await {
+        Lookup::Composed(a) => Some(Hit::Composed(a, h)),
+        Lookup::Ready(r) => Some(Hit::Ready(r)),
+        Lookup::Late => Some(Hit::Ready(chain_late(c.rid)?)),
+        Lookup::Miss => None,
+    })
+}
+
+/// The log line of a clone-cache R2 read that failed (F178): `{"cacheRead": "manifest" | "entry" | "chain", "repo",
+/// "why"}`, where `why` names the key, so the next one says which `get` R2 failed. The request goes on as a miss to
+/// the shard, or as `chain_late`'s 503, never a 500.
+fn cache_read_line(repo: i64, read: graftyard_git::compose::CacheRead, why: &str) -> String {
+    const WHY_MAX: usize = 300;
+    let cut = why.char_indices().nth(WHY_MAX).map_or(why.len(), |(i, _)| i);
+    json!({ "cacheRead": read.name(), "repo": repo, "why": why[..cut].trim_end() }).to_string()
 }
 
 /// The front's clone key on `network`, and whether the front's lookup under it still stands: `false` when the front
@@ -3806,10 +3822,12 @@ async fn upload_pack(c: &Ctx<'_>, repo: &Repo, front: UploadFront) -> Result<Res
             && let worker::ResponseBody::Stream(b) = r.body().clone()
         {
             let sets = chain_sets(c, repo);
-            match api::timed(c, "chain_open", graftyard_git::host::manifest_answer(&chain, net, b, n, h, &sets))
-                .await
-                .map_err(|e| e.0)?
-            {
+            let checked =
+                api::timed(c, "chain_open", graftyard_git::host::manifest_answer(&chain, net, b, n, h, &sets));
+            let failed = |read, e: graftyard_git::StoreError| {
+                worker::console_log!("{}", cache_read_line(repo.id.0.0, read, &e.0));
+            };
+            match graftyard_git::compose::chain_or_late(checked.await, failed) {
                 ChainCheck::Checked(a) => return Ok(a),
                 ChainCheck::Late => return chain_late(c.rid),
                 ChainCheck::Declined => {}

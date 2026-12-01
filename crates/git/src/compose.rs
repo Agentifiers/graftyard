@@ -316,6 +316,84 @@ pub enum ChainCheck<T> {
     Late,
 }
 
+/// Which R2 read of a clone-cache lookup failed (F178), as the edge logs it: the key's manifest entry, its whole entry,
+/// or a manifest's chain check (the manifest's body, a chain bucket's `head`, or a chain pack's header).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheRead {
+    Manifest,
+    Entry,
+    Chain,
+}
+
+impl CacheRead {
+    pub fn name(self) -> &'static str {
+        match self {
+            CacheRead::Manifest => "manifest",
+            CacheRead::Entry => "entry",
+            CacheRead::Chain => "chain",
+        }
+    }
+}
+
+/// What the edge's clone-cache lookup found (`clone_lookup`). It has no error: a read that failed is a `Miss` or `Late`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lookup<C, R> {
+    /// A manifest whose chain packs were checked.
+    Composed(C),
+    /// A whole entry.
+    Ready(R),
+    /// The chain checks did not end in time, or one failed: 503 with `Retry-After: 1` (`chain_late`).
+    Late,
+    /// No entry, or a cache read failed: the shard answers.
+    Miss,
+}
+
+/// A chain check that failed is `Late`, so the client gets `chain_late`'s 503 with `Retry-After: 1`, never a 500
+/// (F178): an R2 read that fails once is worth one retry, as a check that took too long is. `failed` is told which.
+pub fn chain_or_late<T, E>(r: Result<ChainCheck<T>, E>, failed: impl FnOnce(CacheRead, E)) -> ChainCheck<T> {
+    r.unwrap_or_else(|e| {
+        failed(CacheRead::Chain, e);
+        ChainCheck::Late
+    })
+}
+
+/// The edge's clone-cache lookup (`clone_hit`): the key's manifest entry (`None`: none, or none the edge can use), its
+/// chain checked by `check`, and only when no manifest answered, the whole entry. The cache is only a cache, so a
+/// manifest or entry `get` that fails is a `Miss` and the shard answers; a chain check that fails is `Late`
+/// (`chain_or_late`). Either way `failed` is told which read, and no error reaches the client as a 500: on graft-m6a a
+/// clone's R2 `get` failed with 10001 and the clone answered 500, which git does not retry (F178).
+pub async fn clone_lookup<M, C, R, E, MF, CF, EF>(
+    manifest: MF,
+    check: impl FnOnce(M) -> CF,
+    entry: impl FnOnce() -> EF,
+    failed: impl Fn(CacheRead, E),
+) -> Lookup<C, R>
+where
+    MF: std::future::Future<Output = Result<Option<M>, E>>,
+    CF: std::future::Future<Output = Result<ChainCheck<C>, E>>,
+    EF: std::future::Future<Output = Result<Option<R>, E>>,
+{
+    match manifest.await {
+        Err(e) => {
+            failed(CacheRead::Manifest, e);
+            return Lookup::Miss;
+        }
+        Ok(Some(m)) => match chain_or_late(check(m).await, &failed) {
+            ChainCheck::Checked(c) => return Lookup::Composed(c),
+            ChainCheck::Late => return Lookup::Late,
+            ChainCheck::Declined => {}
+        },
+        Ok(None) => {}
+    }
+    match entry().await {
+        Ok(r) => r.map_or(Lookup::Miss, Lookup::Ready),
+        Err(e) => {
+            failed(CacheRead::Entry, e);
+            Lookup::Miss
+        }
+    }
+}
+
 /// The edge's `open_chain`: each of `buckets` in turn, its `opens` run as `open_in_order` runs them, and the first
 /// bucket whose checks all pass with their values; `Declined` only when every bucket declines, and all of it bounded
 /// once by `CHAIN_CHECK_WITHIN` on `sleep`'s clock. `buckets` are the network's warm buckets, home first

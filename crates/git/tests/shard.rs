@@ -1073,6 +1073,82 @@ fn a_composed_answer_streams_a_long_chain_holding_one_body_and_refuses_a_slow_ch
     assert_eq!(got, Err("r2 down".into()));
 }
 
+/// A clone-cache R2 read that fails never ends the request (F178): on graft-m6a a clone's R2 `get` failed with 10001,
+/// the error went up with `?` to the edge's last arm, and the clone answered 500, which git does not retry. Now a
+/// manifest or entry `get` that fails is a miss, so the shard answers; a chain check that fails, on a hit's manifest
+/// (`clone_hit`) or on a composed miss's (`upload_pack`), is `Late`, `chain_late`'s 503 with `Retry-After: 1`; and
+/// the edge is told which read failed, to log it. Here R2 is `MemBucket`, whose `fail_gets` fails every read.
+#[test]
+fn a_failed_clone_cache_read_is_a_miss_or_late_never_an_error() {
+    use graftyard_git::compose::{CacheRead, ChainCheck, Lookup, chain_or_late, clone_lookup};
+    use graftyard_git::mem::MemBucket;
+    use std::cell::RefCell;
+    let (mkey, ekey, pack) = ("clone/77/k/manifest", "clone/77/k/0", "compose/77/base-a.pack");
+    // The home bucket with a manifest and an entry, and a chain bucket with the manifest's pack.
+    let home = || {
+        let b = MemBucket::default();
+        b.plant(mkey, b"manifest", Timestamp(1), &[]);
+        b.plant(ekey, b"entry", Timestamp(1), &[]);
+        b
+    };
+    let warm = || {
+        let b = MemBucket::default();
+        b.plant(pack, b"PACK", Timestamp(1), &[]);
+        b
+    };
+    // `clone_hit` over `manifest` (where the manifest is read), `cache` (the entry) and `chain`; what each read that
+    // failed was named, and whether the entry was read.
+    let lookup = |manifest: &MemBucket, cache: &MemBucket, chain: &MemBucket| {
+        let (told, entry_read) = (RefCell::new(Vec::new()), RefCell::new(false));
+        let got = futures_executor::block_on(clone_lookup(
+            manifest.get(mkey),
+            |m: Vec<u8>| async move {
+                Ok(match chain.get(pack).await? {
+                    Some(_) => ChainCheck::Checked(m),
+                    None => ChainCheck::Declined,
+                })
+            },
+            || {
+                *entry_read.borrow_mut() = true;
+                cache.get(ekey)
+            },
+            |read, e: StoreError| told.borrow_mut().push((read, e.0)),
+        ));
+        (got, told.into_inner(), entry_read.into_inner())
+    };
+    let failed = |b: MemBucket| {
+        b.fail_gets(true);
+        b
+    };
+    let err = "injected read failure".to_owned();
+
+    // Controls: a manifest whose chain is there is composed; one whose chain is gone falls to the entry; no manifest
+    // and no entry is a miss. No read failed in any.
+    let (h, w) = (home(), warm());
+    assert_eq!(lookup(&h, &h, &w), (Lookup::Composed(b"manifest".to_vec()), vec![], false));
+    let (h, empty) = (home(), MemBucket::default());
+    assert_eq!(lookup(&h, &h, &empty), (Lookup::Ready(b"entry".to_vec()), vec![], true));
+    let none = MemBucket::default();
+    assert_eq!(lookup(&none, &none, &w), (Lookup::Miss, vec![], true));
+
+    // The manifest's `get` fails: a miss, so the shard answers, not `Late` and not the entry R2 just failed to read.
+    let h = failed(home());
+    assert_eq!(lookup(&h, &h, &w), (Lookup::Miss, vec![(CacheRead::Manifest, err.clone())], false));
+    // A chain check fails: `Late` (503, `Retry-After: 1`), not a fall to the entry as a declined chain does.
+    let (h, w) = (home(), failed(warm()));
+    assert_eq!(lookup(&h, &h, &w), (Lookup::Late, vec![(CacheRead::Chain, err.clone())], false));
+    // No manifest, and the entry's `get` fails: a miss.
+    let (none, h) = (MemBucket::default(), failed(home()));
+    assert_eq!(lookup(&none, &h, &warm()), (Lookup::Miss, vec![(CacheRead::Entry, err.clone())], true));
+
+    // A composed miss's chain check (`upload_pack`) that fails is `Late` too; a check that answers stands.
+    let told = RefCell::new(Vec::new());
+    let r: ChainCheck<()> = chain_or_late(Err(StoreError(err.clone())), |read, e| told.borrow_mut().push((read, e)));
+    assert_eq!((r, told.into_inner()), (ChainCheck::Late, vec![(CacheRead::Chain, StoreError(err))]));
+    let r = chain_or_late(Ok::<_, StoreError>(ChainCheck::Declined::<()>), |_, _| panic!("no read failed"));
+    assert_eq!(r, ChainCheck::Declined);
+}
+
 /// A manifest's chain packs are checked in the network's chain buckets, home first, and the answer comes from the
 /// first bucket that holds every one (`decisions/DECISIONS.md`, "`chain-warm`"). On B0-34 mt10 a fold's step deleted
 /// the old chain's files from the home bucket, the home shard's kill stopped it before bucket b, and site b's shards
