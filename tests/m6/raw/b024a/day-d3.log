@@ -1,0 +1,50 @@
+2026-12-01T02:35:03Z
+head 3e960e32c
+account today: $3.96
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+sha256:c8cd98173cacb1f9fb5d6fa960ff9557bc91bf7c735e0d2d05df091a5a28f8a3
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+sha256:0be5653a894b490bb2f1410c80bd6865c7b2b2ac221afedc28764a032077dcb3
+IMG=registry.cloudflare.com/<cf-account-id>/graft-m3f-gitshard@sha256:c8cd98173cacb1f9fb5d6fa960ff9557bc91bf7c735e0d2d05df091a5a28f8a3
+SIMG=registry.cloudflare.com/<cf-account-id>/graft-m3f-sshfront@sha256:0be5653a894b490bb2f1410c80bd6865c7b2b2ac221afedc28764a032077dcb3
+2026-12-01T02:35:15Z
+live FORMATS_ENABLED: 32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,32.26,20.4,17.4,17.5
+Deployed graft-m3f-site-c triggers (1.16 sec)
+Current Version ID: b0f608e2-9177-44a8-b15f-cc5f873897dd
+Deployed graft-m3f-site-a triggers (1.58 sec)
+Current Version ID: 1f11c6ca-c0f7-43a3-9bac-41a2ff0489e7
+Deployed graft-m3f-site-b triggers (1.26 sec)
+Current Version ID: f03401fa-6546-4be5-a134-3bbec0598bb9
+Deployed graft-m3f-site-c triggers (1.08 sec)
+Current Version ID: f204ad9d-72d6-4f69-a5dc-7bd93da60465
+site exit 0
+2026-12-01T02:53:24Z
+Deployed graft-m3f-edge triggers (0.53 sec)
+Current Version ID: f7e61176-f2d4-402c-997d-20caf2fb280b
+edge exit 0
+2026-12-01T02:56:27Z
+now FORMATS_ENABLED: 32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,32.26,20.4,17.4,17.5
+Deployed graft-m3f-tools-edge triggers (0.47 sec)
+Current Version ID: 528f4ac9-23aa-4445-af7a-780bf3665d7a
+tools edge exit 0
+2026-12-01T02:56:31Z
+graft-m3f-site-a ["2026-12-01T02:53:04.634251Z",["1f11c6ca 100"]] crons []
+graft-m3f-site-b ["2026-12-01T02:53:14.368475Z",["f03401fa 100"]] crons []
+graft-m3f-site-c ["2026-12-01T02:53:23.752134Z",["f204ad9d 100"]] crons []
+graft-m3f-edge ["2026-12-01T02:56:28.966246Z",["f7e61176 100"]] crons []
+graft-m3f-tools-edge ["2026-12-01T02:56:33.472368Z",["528f4ac9 100"]] crons []
+graft-m3f-site-a SSH_KILL=1
+graft-m3f-site-b SSH_KILL=1
+graft-m3f-site-c SSH_KILL=1
+meta/ssh {"active":"A","A":["SHA256:TMEOnXhyIwFeNgR39+c4dKwYPTRbXGjPtP2AM3twOoU","SHA256:XEJXBQhWR7JnZrQ0K8JvhuazZ7BMsMec7l5DuWaTGic","SHA256:qgOnPPlr4FnCbHdtT/gSRHICS06iqIZHIalt6zvxvHI"]}
+ssh_status 0 {"status":200,"running":true,"banner":"SSH-2.0-graftyard_2","open":0,"image":"18fe69fca833"}
+ssh_status 1 {"status":200,"running":false,"banner":null,"open":0,"image":"18fe69fca833"}
+ssh_status 2 {"status":200,"running":true,"banner":"SSH-2.0-graftyard_2","open":0,"image":"18fe69fca833"}
+2026-12-01T02:56:49Z
+DONE

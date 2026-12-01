@@ -537,3 +537,96 @@ The lag made it worse: cost lags spend by minutes, so $2.08 at 01:01:44Z was alr
 - Each site's front was destroyed with `/ssh_kill`. No gitshard or sshfront container was running at 01:05:20Z.
 - The row's key was dropped at 01:30Z (204).
 - The repositories stay, by the lead's order.
+
+## B0-24a d3, the stop row rerun after the boot-resume fix (2026-12-01, `graft-m3f`)
+
+**Stop row: PASS.** 1,255 sessions, 0 failed; 6 planned stops, 0 sessions failed at any of them; 418 pushes acknowledged, 418 in the group log. **Destroy control:** 256 sessions, 1 failed, in flight at the second SIGKILL. That is the kill floor the plan expected.
+
+### Site day, the loop gate, and the roll-forward
+
+- **Site day d3** from main `3e960e32` (the boot-resume fix, AM2's `e79fd2f9`, and the driver stop fix `6d5a1374`), `--test-faults --ssh` as for d2 (`day-d3.log`). Site, edge and tools-edge exits were all 0.
+  - Sites: a `1f11c6ca`, b `f03401fa`, c `f204ad9d`, rolled 02:53:04–02:53:23Z. Edge `f7e61176`, tools edge `528f4ac9`.
+  - The images are d2's: gitshard `c8cd9817…`, sshfront tail `4a032077dcb3`. `SSH_KILL=1` on every site; crons `[]`.
+- **The first gate failed on one reading, so the sites were rolled back to d1's versions at 03:10:31Z** (a `5ad390b0`, b `40ea198b`, c `02ff60db`), by the lead's standing order (`d3/gate-first.json`, 02:54–03:09Z).
+  - Alarms under 20/min held (0 in every minute). No minute was over 2,000 (max 921). ea123d70 and b4888ead had no alarm after their first wake.
+  - "Not rising" failed: the median of the first 5 minutes was 54, of the last 5 minutes 813.
+- **Why "not rising" failed: the export feed's sweep, not a loop.** From 03:02 the feed's rounds probed about 50 chains each, up from 2. Each probed chain costs a `/status`, a `/log_rows` and a `/site_fault` on site a, with no alarm, no `/raft` and no `/view`.
+  - These sweep phases come about every 47 min and last about 15 min: 01:26–01:42Z (max 1,899/min), 02:15–02:29Z (1,568, on d1's versions, ending on its own), and 03:02–03:16Z (967, on the fix).
+  - Each one's probed counts round by round are the same sequence (66/66, 45/48, 49/50 …).
+  - **Correction to the d2 section above:** what it calls the feed's catch-up at 01:26–01:42Z was this sweep phase. It planned chains only because the loop had moved their commits.
+- **The lead's amended gate:** readings 1, 2 and 4 are kept and judged every minute. "Not rising" is replaced by "every run of minutes over 300/min ends, back under 100/min, within 20 min", because a loop never ends and the sweep does. A window that catches a sweep phase extends until the phase ends.
+  - The script (`m3f-loopgate.py`, scratch) was checked on two past windows before use. The loop window, 00:33–01:10Z, fails all four readings: one run still open after 37 min, max 68,503/min. d1's sweep, 02:10–02:35Z, holds: one run, 02:15–02:30, max 1,568.
+- **Roll-forward** to the fix's versions at 03:12:29–30Z through the deployments API, annotated "roll forward to the no-boot-resume site day d3".
+- **Amended gate, 03:13–03:28Z: holds** (`d3/gate-amended.json`).
+  - Site a's Member alarms were 0 in every minute.
+  - The busiest minute was 898.
+  - One run over 300/min, 03:13–03:16Z (max 898). It was the tail of the 03:02 sweep phase, 14 min in all.
+  - ea123d70 and b4888ead had no events.
+
+### The row
+
+The row is repo:3932168 (`m3-member/b024a-12010329`):
+- Setup at 03:29:31Z, then load from 03:29:31.989Z for 1.05 h with `--kill-mode stop` every 10 min, until 04:35:19Z.
+- Then the destroy control on the same repository, 04:35:19Z to 04:50:43Z, with 2 kills.
+
+The watcher ran as its own service. It would stop on $2 of row cost, or on Durable Object requests (a 5-min median over 5,000 or any minute over 10,000). It never fired.
+
+| Reading | Stop row | Destroy control |
+| --- | --- | --- |
+| Sessions | 1,255, 0 failed | 256, 1 failed (in flight at kill 2) |
+| Session time p50 / p99 / max | clone 3.76 / 5.94 / 6.15 s; fetch 2.98 / 5.26 / 6.30 s; push 3.90 / 5.70 / 14.4 s | clone 3.95 / 8.58 s; fetch 3.10 / 6.93 s; push 4.00 / 7.94 s |
+| Pushes | 418 acknowledged, 418 in the log | 85 acknowledged, 85 in the log |
+| Kills | 6 planned stops; sessions open at the kill: 0, 0, 0, 0, 1, 1 | 2 destroys; open 0 and 1 |
+| Banner timeouts (F170 on clients) | 0 | 0 |
+| DO requests per minute (watcher) | highest 5-min median 2,133, highest minute 2,355 | — |
+| Row cost | $0.52 at 04:29:55Z | $0.66 at 04:45:32Z (from the row's start) |
+
+graft-m3f's spend from 03:29:31Z to the end of teardown was $0.80 (`acctcost.py`).
+
+The control's failure is #235, a fetch that started at 04:47:18.187Z. It ended with "Connection closed by … port 22" 0.02 s after the SIGKILL of site 1's front (04:47:19.488Z on the orb's clock).
+
+**Each stop, from graft-sshd's own container log lines** (`d3/stops-from-container-logs.json`; the kill's time is the tools edge's `at`):
+
+| Stop | Site | Open | Drain started | Container gone | Replacement graft-sshd up | Front banner again (driver) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | a | 0 | 0.0 s | 0.0 s, exit 0 | 3.2 s | 3.8 s |
+| 2 | b | 0 | 0.0 s | 0.0 s, exit 0 | 0.6 s | 1.0 s |
+| 3 | c | 0 | 0.0 s | 0.0 s, exit 0 | 3.5 s | 4.2 s |
+| 4 | a | 0 | 0.0 s | 0.0 s, exit 0 | 3.7 s | 4.5 s |
+| 5 | b | 1 | 0.0 s | 0.0 s, exit 0 | 3.8 s | 4.3 s |
+| 6 | c | 1 | 0.1 s | 2.1 s, exit 0 | 3.1 s | 3.9 s |
+
+Each stop logged "draining: listener closed, waiting up to 1m0s", then "drained: every connection ended" and "Container exited (code: 0)". So every stopped container was gone within 65 s, the slowest in 2.1 s.
+
+The watcher's 2-s `/ssh_status` samples (`d3/fronts.jsonl`) caught no `running:false` for stops 2 and 6. Those two containers were down for 0.6 s and about 1 s, between samples. The readings for them come from the container logs above. The Containers instances API keeps only each application's current instance, so it has no reading of an earlier one.
+
+**ssh-hops (F175's per-hop counter).** d3's site build logs it on every SSH session. A filter on `source.kind` in the Workers Logs query matches nothing, so the counts here come from reading every `cf-worker` line of the three sites in 2-min chunks, none capped (`d3/ssh-hops.json.gz`).
+
+| Reading | Stop row | Destroy control |
+| --- | --- | --- |
+| Lines | 1,265 (a 447, b 401, c 417) | 266 |
+| upEnd "This WritableStream has been closed." | 1,228; all four byte counts balanced on 1,228 of 1,228 | 255; balanced on 254 of 255 (the 255th is below) |
+| upEnd `closed` | 27 | 8 |
+| upEnd "Can't read from request stream because client disconnected." | 10 | 3 |
+| ms p50 / p99 / max | 3.7 / 6.0 / 45.5 s | 3.8 / 7.1 / 8.7 s |
+
+- "WritableStream has been closed" is the normal end: the edge's side closed after the client closed its own, with every byte the client sent reaching the container and every byte the container sent reaching the client. The 1,228 balanced lines confirm it.
+- The control's one unbalanced line is site b at 04:47:22.671Z, 1.1 s, `edgeIn` 3,454 against `portOut` 3,226 bytes. That is #235's session, cut by the SIGKILL.
+- The 45.5-s line (site b, 04:18:57 to 04:19:43Z) ends "client disconnected". Its bytes stopped moving 4.2 s in, and no session failed. It is a client whose connection was not closed for about 41 s after git finished. Session #983 (a push started at 04:18:53Z, 4.8 s, acknowledged) is the nearest in time; the line itself names no session.
+
+**graft-sshd's EOF lines** (from the three sshfront applications' container logs, 2,474 lines in the stop row and 518 in the control, no query capped):
+- `upload-pack: EOF before a request`: 0 in the stop row, 0 in the control.
+- `receive-pack: EOF before commands`: 0 in the stop row, 0 in the control.
+
+### Outside SSH connects
+
+From 01:16 to 01:33Z, and again at 05:04:27Z, graft-m3f-edge logged connects on ssh.graftyard.dev that were not this row and not the lead's watchdog, which never opens TCP there. None completed an SSH session. Each one starts the front it reaches, which then runs for `IDLE_MS` (1 h), at about $0.14/h per front at worst. No action was taken; a front found up with no row planned is destroyed.
+
+### Teardown
+
+- **Services.** Row and watcher were stopped at 05:00Z.
+- **Shards.** `git#0..2#net:3932168` got `POST /teardown` at 05:03:19Z through the scratch Worker `b024a-d3-teardown-scratch`, named outside `graft-m3f-`. All three answered 200 `{"torn_down":true}`. The Worker was deleted at 05:03:21Z (`d3/teardown.jsonl`).
+- **Fronts.** `/ssh_kill` on all three at 05:03:33–35Z. An outside connect restarted site b's front at 05:04:25Z, and it was destroyed at 05:05:33Z.
+- **Key.** Dropped, answered 204.
+- **Check.** At 05:06:02Z no graft-m3f container was running: every sshfront and gitshard instance was `failed` or `stopped`.
+- **Kept.** The site versions stay on the fix: a `1f11c6ca`, b `f03401fa`, c `f204ad9d`. The repositories stay.

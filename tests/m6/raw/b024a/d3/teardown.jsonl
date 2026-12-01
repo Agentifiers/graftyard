@@ -1,0 +1,4 @@
+{"step":"teardown","shard":"git#0#net:3932168","code":"200","at":"2026-12-01T05:03:19Z"}
+{"step":"teardown","shard":"git#1#net:3932168","code":"200","at":"2026-12-01T05:03:19Z"}
+{"step":"teardown","shard":"git#2#net:3932168","code":"200","at":"2026-12-01T05:03:19Z"}
+{"step":"scratch delete","at":"2026-12-01T05:03:21Z"}
