@@ -439,6 +439,13 @@ Under that direction the orchestrator settled how graft-m6a's BF-50 rows read "L
 - **The cause.** F173's boot resume (`013d652a`): a restored leader resumed its stored term, appended noops, armed its fold alarm, and was woken by that alarm after eviction to resume again. Each noop commit put its chain in the export feed's next round, whose `/status` woke more idle groups (`decisions/DECISIONS.md`, "`no-boot-resume`").
 - **The decision.** The boot resume is removed. F173's resume on a follower's ReadIndex and rule 12 stay. A reads-only group loses the 2.7 s restart protection the boot resume gave (26 of 64 sim seeds raise the term again). The next site day on `graft-m3f` runs from the fixed main, and no row runs on it until 15 minutes pass the loop gate.
 
+### Operator decision, 2026-12-01, B0-24a's gate stays as written, and graft-m6a's total rises to $75
+
+> "Yes go ahead in both"
+
+- **B0-24a's gate stays as written: a session one client retry would have saved still counts as failed.** The background banner timeouts of d1 and d4 trace to a dead band of client source ports, 51001 to 51020, upstream of the client host, not to Graftyard or Spectrum (F177 in `decisions/OPEN-QUESTIONS.md`; `tests/m6/results/m6-wp2.md`, "The F177 echo probe"). The harness reserves that band and logs each session's source port, and B0-24a reruns from main with it once the ports-reserved confirmation probe ends clean. d1 and d4 stay NOT MET as recorded.
+- **graft-m6a may spend at most $75 in total since it was created**, up from $70, so the restore can bring its groups home and F165's restart-window fix (`a826cf3a`) is proved in a fault window. At the raise the install had spent $66.06, and its groups were on the spare with site A drained after the F165 and F168 cell (`tests/m6/results/m6-wp1.md`). Its $20 a UTC day and each row's stops stay.
+
 ## Four Cloudflare questions still carry the run's defaults
 
 The run asked these on 2026-10-26 and adopted a default for each. The operator's numbered answers match the agent-layer list in content, so these four stay unanswered [inference]. Each default is the run's choice, not the operator's. `decisions/DECISIONS.md` and `design/DESIGN.md`, "Open questions and risks", track them.
