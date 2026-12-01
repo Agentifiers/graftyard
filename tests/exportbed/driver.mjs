@@ -77,7 +77,8 @@ export default class extends site {
       for (const s of [0, 1, 2]) {
         const r = await env[`MEMBER_${s}`].getByName(`${chain}#1#f${s}`).fetch("https://member/status");
         const v = await r.json();
-        out.push({ site: s, role: v.role ?? null, commit: v.commit ?? null });
+        out.push({ site: s, role: v.role ?? null, commit: v.commit ?? null, acked: v.exportAcked ?? null, exportable: v.exportable ?? null,
+                   reports: v.exportReports ?? null, armedAt: v.armedAt ?? null });
       }
       return Response.json(out);
     }
@@ -96,6 +97,25 @@ export default class extends site {
     // The feed hold (test-faults `/export_hold` on the feed site's registry object `export`): `?hold=1|0`.
     if (url.pathname === "/hold") {
       const r = await env.REGISTRY_0.getByName("export").fetch(`https://registry/export_hold${url.search}`, { method: "POST" });
+      return new Response(await r.text(), { status: r.status });
+    }
+    // `/campaign` on one member of a chain (`?site=`): a follower that wins starts a new term with a noop, as a restarted
+    // leader that resumed did on graft-m3f d2.
+    if (url.pathname === "/campaign") {
+      const chain = url.searchParams.get("chain"), s = url.searchParams.get("site");
+      const m = env[`MEMBER_${s}`].getByName(`${chain}#1#f${s}`);
+      let role = null;
+      for (let i = 0; i < 30 && role !== "leader"; i++) {
+        await m.fetch("https://member/campaign", { method: "POST", body: "{}" });
+        role = (await (await m.fetch("https://member/status")).json()).role ?? null;
+        if (role !== "leader") await sleep(200);
+      }
+      return Response.json({ role });
+    }
+    // One report to the `export` object as a member sends it (`PUT /export_report`), and its answer.
+    if (url.pathname === "/report") {
+      const body = JSON.stringify({ chain: url.searchParams.get("chain"), commit: Number(url.searchParams.get("commit")), record: {} });
+      const r = await env.REGISTRY_0.getByName("export").fetch("https://registry/export_report", { method: "PUT", body });
       return new Response(await r.text(), { status: r.status });
     }
     // The `export` object's reports, `[{chain, idx}]` (test-faults `GET /export_report`).

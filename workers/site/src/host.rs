@@ -482,6 +482,8 @@ pub struct Stats {
     pub alarm_runs: u32,
     pub alarm_last: u64,
     pub alarm_arms: u32,
+    /// Change-feed reports this member sent (`report-guard`).
+    pub export_reports: u32,
     /// `PrSync` batches this member's leader alarm sent to its site's queue, the re-send path.
     pub prsync_sent: u32,
     /// `PrSync` first attempts this member's leader alarm ran in band.
@@ -1455,7 +1457,7 @@ pub struct Host<F: Family> {
     install_record: RefCell<Option<graftyard_types::PlacementRecord>>,
     ticking: Cell<bool>,
     active_until: Cell<u64>,
-    alarm_at: Cell<u64>,
+    pub(crate) alarm_at: Cell<u64>,
     served_at: Cell<u64>,
     /// When this member last took a call an edge made for a client (`graftyard_lookup::CLIENT_CALL`); 0 in a fresh
     /// isolate. The daily near check runs only within DRAIN_IDLE_MS of it, so a cron, audit, sweep, or peer call never
@@ -1466,6 +1468,8 @@ pub struct Host<F: Family> {
     unheard: Cell<(u64, u64)>,
     /// The commit index this leader last reported to the change feed, and when (`export::report_due`).
     fed: Cell<Option<(Index, u64)>>,
+    /// `report-guard`: reports in a row the `export` object did not answer, and not before when the next may go.
+    report_tries: Cell<(u32, u64)>,
     /// Whole-tier reads in flight on this member (`crate::member::HEAVY_READS`).
     pub heavy_reads: Rc<Cell<u32>>,
     /// Reads of any kind in flight on this member, until their answer is sent (`crate::member::READS_MAX`).
@@ -1761,6 +1765,12 @@ pub fn member_config<F: Family>(site: &SiteEnv, join: &Join, release: ReleaseTag
 }
 
 // ---- storage ----
+
+/// `report-guard`: the member's commit less its trailing noops (`graftyard_git::export::exportable`), from the entries
+/// it holds in memory; an entry it no longer holds counts as exportable.
+pub fn exportable<C: raft::Command>(m: &raft::Member<C>) -> Index {
+    graftyard_git::export::exportable(m.state().commit, |i| m.entry_at(i).map(|e| matches!(e.body, EntryBody::Noop)))
+}
 
 pub fn int(v: &SqlStorageValue) -> Result<i64> {
     match v {
@@ -2265,6 +2275,7 @@ impl<F: Family> Host<F> {
             client_at: Cell::new(0),
             unheard: Cell::new((0, 0)),
             fed: Cell::new(None),
+            report_tries: Cell::new((0, 0)),
             heavy_reads: Rc::new(Cell::new(0)),
             reads_in_flight: Rc::new(Cell::new(0)),
             clock: RefCell::new(crate::clock::Clock::default()),
@@ -2521,6 +2532,7 @@ impl<F: Family> Host<F> {
         if F::needs_leader(self) {
             self.arm_in(KEEP_LED_EVERY);
         }
+        self.arm_owed_report();
         Ok(())
     }
 
@@ -4209,9 +4221,8 @@ impl<F: Family> Host<F> {
         if !leading {
             self.keep_led();
         }
-        if leading {
-            self.report_commit();
-        }
+        // `report-guard`: a leader reports; a follower reports only while it owes one and knows no leader.
+        self.report_commit();
         steps.note("tick");
         // The alarm this invocation armed is set again, awaited, before it returns. One armed only from the task
         // `arm_in` spawns can be lost as the invocation ends [inference]: in BF-57 run 10 (graft-m4a) a leader's alarm
@@ -4231,29 +4242,91 @@ impl<F: Family> Host<F> {
         steps
     }
 
-    /// `export-host`: on an install with the change feed (`GRAFTYARD_EXPORT=1`), a leader reports its commit index and
-    /// record to site A's `export` registry object (`crate::export_feed`), at most once a round and only once it moved
-    /// (`export::report_due`). Sent beside the alarm: a lost report is sent again with the next commit.
+    /// `export-host` and `report-guard`: on an install with the change feed (`GRAFTYARD_EXPORT=1`), a member reports its
+    /// commit index and record to site A's `export` registry object (`crate::export_feed`) as
+    /// `graftyard_git::export::report_step` decides: a leader, or a follower that knows no leader while it owes one, at
+    /// most once a round and only once it moved. An ack that names `held` is stored as `export_acked` in `me`; while the
+    /// member's commit is past that row its alarm stays armed (`report_backoff`), and alarms are stored, so a report a
+    /// reset or a failed call lost is sent again with no sweep. An idle, caught-up chain arms nothing.
     fn report_commit(self: &Rc<Self>) {
         if !self.env.var("GRAFTYARD_EXPORT").is_ok_and(|v| v.to_string() == "1") {
             return;
         }
-        let Some((chain, commit, record)) =
-            self.core.borrow().as_ref().map(|c| (c.join.chain, c.m.state().commit, c.join.record.clone()))
-        else {
+        let Some((chain, commit, record, leading, knows_leader)) = self.core.borrow().as_ref().map(|c| {
+            let me = c.m.me();
+            let leading = c.m.role() == Role::Leader;
+            (c.join.chain, exportable(&c.m), c.join.record.clone(), leading, c.m.leader().is_some_and(|l| l != me))
+        }) else {
             return;
         };
         let now = now_ms();
-        if !graftyard_git::export::report_due(self.fed.get(), commit, now) {
+        let (tries, retry_at) = self.report_tries.get();
+        let step = graftyard_git::export::report_step(
+            leading,
+            knows_leader,
+            self.export_acked(),
+            commit,
+            self.fed.get(),
+            tries,
+            retry_at,
+            now,
+        );
+        if let Some(ms) = step.arm_ms {
+            self.arm_in(ms as i64);
+        }
+        if !step.report {
             return;
         }
-        self.fed.set(Some((commit, now)));
-        let env = self.env.clone();
+        let before = self.fed.replace(Some((commit, now)));
+        self.stats.borrow_mut().export_reports += 1;
+        let h = self.clone();
         spawn_local(async move {
-            if let Err(e) = crate::export_feed::report(&env, chain, commit, &record).await {
-                console_error!("export report {chain} {}: {e}", commit.0);
+            match crate::export_feed::report(&h.env, chain, commit, &record).await {
+                Ok(answer) => {
+                    h.report_tries.set((0, 0));
+                    if let Some(acked) = graftyard_git::export::acked_by(&answer, commit) {
+                        h.store_export_acked(acked);
+                    }
+                }
+                // Unsent as far as the pacing goes: the same commit is due again once the backoff passes.
+                Err(e) => {
+                    h.fed.set(before);
+                    let tries = tries.saturating_add(1);
+                    h.report_tries.set((tries, now_ms() + graftyard_git::export::report_backoff(tries - 1)));
+                    console_error!("export report {chain} {}: {e}", commit.0);
+                }
             }
         });
+    }
+
+    /// The member's stored `export_acked` row (`report-guard`): the highest index the `export` object acked for this
+    /// chain to this member, or the feed's cursor a sweep probe showed it. `None` before the first.
+    pub fn export_acked(&self) -> Option<Index> {
+        let r = rows(&self.state.storage().sql(), "SELECT v FROM me WHERE k = 'export_acked'", vec![]).ok()?;
+        r.first().and_then(|r| text(&r[0]).ok()).and_then(|v| v.parse().ok()).map(Index)
+    }
+
+    /// Raises the stored `export_acked` row to `acked`; a lower index never lowers it.
+    pub fn store_export_acked(&self, acked: Index) {
+        if self.export_acked().is_some_and(|a| a >= acked) {
+            return;
+        }
+        let q = "INSERT OR REPLACE INTO me (k, v) VALUES ('export_acked', ?)";
+        if let Err(e) = self.state.storage().sql().exec(q, vec![acked.0.to_string().into()]) {
+            console_error!("export_acked {}: {e}", acked.0);
+        }
+    }
+
+    /// `report-guard` at restore: a member whose commit is past its stored `export_acked` row arms one alarm, whose
+    /// `report_commit` reports or leaves it to a known leader; an idle, caught-up member and one with no row arm nothing.
+    fn arm_owed_report(self: &Rc<Self>) {
+        if !self.env.var("GRAFTYARD_EXPORT").is_ok_and(|v| v.to_string() == "1") {
+            return;
+        }
+        let Some(commit) = self.core.borrow().as_ref().map(|c| exportable(&c.m)) else { return };
+        if self.export_acked().is_some_and(|a| graftyard_git::export::owes(a, commit)) {
+            self.arm_in(graftyard_git::export::REPORT_EVERY_MS as i64);
+        }
     }
 
     /// F109's line for a member alarm of ALARM_SLOW_MS or more, named as `alarm_line` names its group.
@@ -4390,7 +4463,7 @@ impl<F: Family> Host<F> {
     /// range that holds `from` when it is below the stored log. `None` from a leader that has another member to ask.
     pub fn log_rows(&self, from: u64, to: u64) -> Result<Option<Vec<u8>>> {
         use graftyard_git::export;
-        let (commit, leading, voters, learners) = {
+        let (commit, exported, leading, voters, learners) = {
             let core = self.core.borrow();
             let Some(c) = core.as_ref() else { return Ok(None) };
             let (v, l) = match c.m.committed_config().map(|(_, cfg)| cfg) {
@@ -4402,10 +4475,15 @@ impl<F: Family> Host<F> {
                 }
                 None => (1, 0),
             };
-            (c.m.state().commit, c.m.role() == Role::Leader, v, l)
+            (c.m.state().commit, exportable(&c.m), c.m.role() == Role::Leader, v, l)
         };
         if !export::serves_log(leading, voters, learners) {
             return Ok(None);
+        }
+        // `report-guard`: a sweep probe (an empty range at the feed's cursor) shows this member the feed holds its log
+        // through the cursor, which backfills a row for a member joined before the guard (`export::probe_acks`).
+        if let Some(a) = export::probe_acks(from, to, exported, self.export_acked()) {
+            self.store_export_acked(a);
         }
         let sql = self.state.storage().sql();
         let from = from.max(1);
@@ -4413,6 +4491,7 @@ impl<F: Family> Host<F> {
             .map_while(|r| r.ok())
             .map_while(|r| Some((Index(int(&r[0]).ok()? as u64), blob(&r[1]).ok()?.to_vec())));
         let mut page = export::log_page(stored, Index(from), Index(to), commit, export::LOG_PAGE_BYTES);
+        page.exported = Some(exported);
         if page.first.0 > from {
             let q = "SELECT from_idx, to_idx, key FROM archive_keys WHERE from_idx <= ? AND to_idx >= ? LIMIT 1";
             if let Some(r) = rows(&sql, q, vec![i(from), i(from)])?.first() {

@@ -77,8 +77,10 @@ if any(r["role"] == "leader" for r in roles):
 top = max(r["commit"] or 0 for r in roles)
 got = [(e[1], e[2]) for b in batches for e in b["entries"] if e[0] == "repo:900099"]
 print(f"repo:900099 commit {top}, carried {got}")
+# Carried through its exportable commit (`report-guard`): the followers' commit less a trailing noop (the term's first
+# entry, committed before the put reached them), so at least entry 1 and at most the commit.
 n = got[0][1] if len(got) == 1 and got[0][0] == 1 else 0
-if not 2 <= n <= top:
+if not 1 <= n <= top:
     print("FAIL: the leaderless chain is not in the feed exactly once, 1..commit"); ok = False
 sys.exit(0 if ok else 1)
 PY
@@ -134,6 +136,101 @@ grep -q "repo:900003 retired with entries .* never exported" "$B/dev.log" && ech
   || { echo "FAIL: no unexported-entries line for repo:900003"; ok=0; }
 got4=$(u "/batches" | python3 -c 'import json,sys; print(sum(1 for b in json.load(sys.stdin) for e in b["entries"] if e[0] == "repo:900004"))')
 [ "$got4" -ge 1 ] && echo "ok    live: repo:900004 carried" || { echo "FAIL: the live chain was not carried"; ok=0; }
+# `report-guard` (`decisions/DECISIONS.md`). (1) The report answer names `held` beside `newer`. (2) A lost report is
+# carried with no probe: repo:900104 commits and its report is acked; with reports refused and rounds held (`hold=2`) it
+# commits again, its leader's report fails, and every member resets before reports are taken again. The leader resumes
+# its term at restore (F173), its stored alarm reports again after its backoff, and the next round carries the chain to
+# its commit. `repo:900104` is in `MemberRegistry` shard 62, which no sweep slot reaches in this bed's few minutes, so
+# no probe can carry it; before the guard the reset leader's one post-reset report was refused and nothing re-armed.
+r=$(u "/report?chain=repo:900001&commit=1"); echo "report answer: $r"
+python3 -c 'import json,sys; a=json.loads(sys.argv[1]); sys.exit(0 if a.get("newer") is False and a.get("held", 0) >= 3 else 1)' "$r" \
+  && echo "ok    the answer names held, the higher index the object holds" \
+  || { echo "FAIL: the report answer does not name held at or above 3"; ok=0; }
+d4=$(u "/drive?chain=repo:900104"); sleep 5
+r4=$(u "/roles?chain=repo:900104"); echo "lost-report first: $d4 roles: $r4"
+u "/hold?hold=2" >/dev/null
+d5=$(u "/drive?chain=repo:900104"); sleep 12
+r5=$(u "/roles?chain=repo:900104"); echo "lost-report second: $d5 roles: $r5"
+a5=$(u "/abort?chain=repo:900104"); sleep 8
+r6=$(u "/roles?chain=repo:900104"); echo "lost-report after reset: $a5 roles: $r6"
+python3 - "$r4" "$r5" "$r6" <<'PY' || ok=0
+import json, sys
+r4, r5, r6 = (json.loads(a) for a in sys.argv[1:])
+lead = lambda rs: next((r for r in rs if r["role"] == "leader"), None)
+ok = True
+l4, l5, l6 = lead(r4), lead(r5), lead(r6)
+if not (l4 and l4["acked"] == l4["exportable"]):
+    print("FAIL: the first report was not acked at the leader's commit"); ok = False
+# The second report (due FEED_EVERY_MS after the first) was sent and refused: two tries, the ack unmoved, armed.
+if not (l5 and l5["exportable"] > l4["exportable"] and l5["acked"] == l4["acked"] and l5["reports"] >= 2 and l5["armedAt"]):
+    print("FAIL: the refused report left no armed, owed leader"); ok = False
+# The resumed leader commits its term's first entry, so its commit only rises; its row is still the old ack.
+if not (l6 and l6["acked"] == l4["acked"] and l6["exportable"] >= l5["exportable"] and l6["armedAt"]):
+    print("FAIL: after the reset no leader resumed owing the report, armed"); ok = False
+print("ok    a refused report leaves the leader owed and armed across a reset" if ok else "", end="")
+sys.exit(0 if ok else 1)
+PY
+echo
+# Reports are taken again. Nothing calls repo:900104: only its stored alarm, backing off from REPORT_EVERY_MS, can
+# report the refused commit. Wait for its ack (each try is up to REPORT_BACKOFF_MAX_MS apart; the bed's few tries are
+# 10, 20 and 40 s), then kick a round, which plans the chain from that report alone.
+lost=$(python3 -c 'import json,sys; print(next(r["exportable"] for r in json.loads(sys.argv[1]) if r["role"] == "leader"))' "$r5")
+u "/hold?hold=0" >/dev/null; acked=0
+for _ in $(seq 30); do
+  sleep 5
+  r7=$(u "/roles?chain=repo:900104")
+  acked=$(python3 -c 'import json,sys; print(max(r["acked"] or 0 for r in json.loads(sys.argv[1])))' "$r7")
+  [ "$acked" -ge "$lost" ] && break
+done
+echo "lost-report after release: $r7"
+u "/__scheduled?cron=*/15+*+*+*+*" >/dev/null; got4=0
+for _ in $(seq 6); do
+  sleep 5
+  got4=$(u "/batches" | python3 -c 'import json,sys; print(max([c[1] for b in json.load(sys.stdin) for c in b["chains"] if c[0] == "repo:900104"] or [0]))')
+  [ "$got4" -ge "$lost" ] && break
+done
+[ "$acked" -ge "$lost" ] && [ "$got4" -ge "$lost" ] && echo "ok    lost report: acked $acked, repo:900104 carried to $got4 >= $lost with no probe" \
+  || { echo "FAIL: the refused report of $lost was not re-sent and carried (acked $acked, carried $got4)"; ok=0; }
+# (3) An idle, caught-up chain arms nothing: repo:900001 has not been called for minutes, its leader acked its commit,
+# and no member of it holds an armed alarm. (4) graft-m3f d2's loop: a new leader of that idle chain appends a noop,
+# which commits and moves nothing the feed exports, so the chain sends no report and arms nothing for it, and no round
+# plans it (`export::exportable`). The new leader's own Raft alarm stays armed while it is within DRAIN_IDLE_MS of the
+# campaign, so the check waits that out (60 s) before reading `armedAt`.
+ro=$(u "/roles?chain=repo:900001"); echo "idle roles: $ro"
+python3 - "$ro" <<'PY' || ok=0
+import json, sys
+roles = json.loads(sys.argv[1])
+lead = [r for r in roles if r["role"] == "leader"]
+ok = len(lead) == 1 and lead[0]["acked"] == lead[0]["exportable"] and all(not r["armedAt"] for r in roles)
+print("ok    idle chain: acked at its exportable commit, no alarm armed" if ok else "FAIL: the idle chain is not acked, or arms an alarm")
+sys.exit(0 if ok else 1)
+PY
+before1=$(u "/batches" | python3 -c 'import json,sys; print(sum(1 for b in json.load(sys.stdin) for c in b["chains"] if c[0] == "repo:900001"))')
+c1=$(u "/campaign?chain=repo:900001&site=1"); echo "campaign site 1: $c1"
+sleep 12; u "/__scheduled?cron=*/15+*+*+*+*" >/dev/null; sleep 60
+rn=$(u "/roles?chain=repo:900001"); echo "idle roles after a noop term: $rn"
+after1=$(u "/batches" | python3 -c 'import json,sys; print(sum(1 for b in json.load(sys.stdin) for c in b["chains"] if c[0] == "repo:900001"))')
+python3 - "$ro" "$rn" "$before1" "$after1" <<'PY' || ok=0
+import json, sys
+ro, rn = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+before, after = int(sys.argv[3]), int(sys.argv[4])
+old = next(r for r in ro if r["role"] == "leader")
+new = next((r for r in rn if r["role"] == "leader"), None)
+sent = {r["site"]: r["reports"] or 0 for r in ro}
+ok = True
+# The control: the campaign raised the term at least once (whoever leads now), so the chain committed noops alone.
+if not (new and new["commit"] > old["commit"] and new["exportable"] == old["exportable"]):
+    print("FAIL: no new term committed noops alone, so the control does not hold"); ok = False
+elif any((r["reports"] or 0) > sent.get(r["site"], 0) for r in rn):
+    print("FAIL: the noop term sent export reports"); ok = False
+elif any(r["armedAt"] for r in rn):
+    print("FAIL: a member of the idle chain is armed after a noop term"); ok = False
+elif after != before:
+    print("FAIL: a round planned the noop-only chain"); ok = False
+print("ok    noop term: no report, no alarm, no round" if ok else "", end="")
+sys.exit(0 if ok else 1)
+PY
+echo
 grep -E "export (feed|report)|does not decode" "$B/dev.log" | sed 's/^/log: /' | head -8
 if grep -qE "export report .*Error|round claim failed|export feed round failed|does not decode|report was not dropped" "$B/dev.log"; then
   echo "FAIL: the feed logged an error"; ok=0

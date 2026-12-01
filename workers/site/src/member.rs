@@ -2573,6 +2573,10 @@ impl<F: Family> Routes<F> {
             "boot1": c.m.digest_of(raft::Index(1)).map(|d| d.hex()),
             "family": format!("{:?}", Kind::of(&c.join)),
             "restores": self.host.stats.borrow().restores,
+            "exportAcked": self.host.export_acked().map(|i| i.0),
+            "exportable": host::exportable(&c.m).0,
+            "exportReports": self.host.stats.borrow().export_reports,
+            "armedAt": self.host.alarm_at.get(),
             // A repository member's activity feed: held, peak held, refusals, and its ring, for `place_learners`.
             "feed": match c.join.chain {
                 graftyard_types::ChainId::Repo(_) => crate::feed::status_of(&c.join.me.do_name, c.m.boot()),
