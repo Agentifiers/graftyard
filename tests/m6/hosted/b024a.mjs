@@ -18,8 +18,8 @@
 // Environment as tests/am1/lf13/env-m3f.sh, with TOOLS_TOKEN_FILE, and ~/.env for the cost stops (acctcost.py, read
 // from this driver, never from a request path). Tokens ride in headers and a credential helper only (`lib.mjs`).
 //
-// Before it loads, the driver holds source ports 51001-51020 back from the kernel (F177: the client orb's network
-// answers nothing on them), and every session records the source ports its SSH connections used (`ports`).
+// Before it loads, the driver holds the dead source ports (`DEAD_PORTS`) back from the kernel (F177: the client orb's
+// network answers nothing on them), and every session records the source ports its SSH connections used (`ports`).
 // A session succeeds when git exits 0; a push also needs the remote's porcelain report to name its ref as updated,
 // and is then acknowledged. Every acknowledged (ref, commit) must appear in a committed entry of the repository
 // leader's log (test-faults `/log`, tailed every minute). A deleter removes verified branches over HTTPS, 50 every 5
@@ -57,16 +57,21 @@ const save = (f, v) => writeFileSync(P(f), JSON.stringify(v));
 
 // ---- git over SSH ----
 
-// F177: the client orb's network answers nothing on these source ports (the hand-bound port test, 2026-12-01). The
-// load refuses to start unless the kernel holds them back, and every session logs the source ports it used.
-export const DEAD_PORTS = [51001, 51020];
+// F177: the client orb's network answers nothing on these source ports (the port survey of 2026-12-01: dead to both
+// github.com:22 and cloudflare.com:443 in two passes), in the kernel's own syntax. `ssh-ports.sh` holds the same list.
+// The load refuses to start unless the kernel holds every one back, and every session logs the source ports it used.
+export const DEAD_PORTS = "49152,49955,51001-51020";
 const DIAL = join(ROOT, "tests/m6/hosted/b024a-dial.mjs");
 
-// Whether /proc/sys/net/ipv4/ip_local_reserved_ports (`text`: comma-separated ports and ranges) holds every port in
-// `[lo, hi]`.
-export function reserves(text, [lo, hi]) {
-  const spans = text.trim().split(",").filter(Boolean).map((p) => p.split("-").map(Number)).map(([a, b = a]) => [a, b]);
-  for (let port = lo; port <= hi; port++) if (!spans.some(([a, b]) => a <= port && port <= b)) return false;
+// The [lo, hi] spans of a port list in the kernel's syntax: comma-separated ports and ranges.
+const spans = (text) => text.trim().split(",").filter(Boolean).map((p) => p.split("-").map(Number)).map(([a, b = a]) => [a, b]);
+
+// Whether /proc/sys/net/ipv4/ip_local_reserved_ports (`text`) holds every port of `want`, both in the kernel's syntax.
+export function reserves(text, want) {
+  const held = spans(text);
+  for (const [lo, hi] of spans(want)) {
+    for (let port = lo; port <= hi; port++) if (!held.some(([a, b]) => a <= port && port <= b)) return false;
+  }
   return true;
 }
 
@@ -75,12 +80,12 @@ function reserveDeadPorts() {
   const f = "/proc/sys/net/ipv4/ip_local_reserved_ports";
   let now = readFileSync(f, "utf8");
   if (!reserves(now, DEAD_PORTS)) {
-    const want = [now.trim(), DEAD_PORTS.join("-")].filter(Boolean).join(",");
+    const want = [now.trim(), DEAD_PORTS].filter(Boolean).join(",");
     execFileSync("sudo", ["-n", "sysctl", "-q", "-w", `net.ipv4.ip_local_reserved_ports=${want}`]);
     now = readFileSync(f, "utf8");
   }
-  if (!reserves(now, DEAD_PORTS)) throw new Error(`source ports ${DEAD_PORTS.join("-")} are not reserved: ${now.trim()}`);
-  log(`b024a: source ports ${DEAD_PORTS.join("-")} reserved (${now.trim()})`);
+  if (!reserves(now, DEAD_PORTS)) throw new Error(`source ports ${DEAD_PORTS} are not reserved: ${now.trim()}`);
+  log(`b024a: source ports ${DEAD_PORTS} reserved (${now.trim()})`);
 }
 
 function sshCommand(s) {

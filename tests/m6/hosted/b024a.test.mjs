@@ -24,21 +24,28 @@ test("the driver loads and has every subcommand", async () => {
   for (const [k, f] of Object.entries(COMMANDS)) assert.equal(typeof f, "function", k);
 });
 
-// F177: the load holds back source ports 51001-51020, which the client orb's network never answers. The check reads
-// the kernel's own syntax (comma-separated ports and ranges) and passes only when every port of the band is held.
-test("the dead source-port band counts as reserved only when every port of it is", async () => {
+// F177: the load holds back every dead source port of the port survey (2026-12-01): the band 51001-51020 and the
+// single ports outside it. The check reads the kernel's own syntax (comma-separated ports and ranges) on both sides
+// and passes only when every dead port is held, and the SSH scripts' list (`ssh-ports.sh`) is the same one.
+test("the dead source ports count as reserved only when every one of them is", async () => {
+  const { readFileSync } = await import("node:fs");
   const { reserves, DEAD_PORTS } = await import("./b024a.mjs");
-  assert.deepEqual(DEAD_PORTS, [51001, 51020]);
-  assert.equal(reserves("51001-51020\n", DEAD_PORTS), true);
-  assert.equal(reserves("8080,51000-51030,60000\n", DEAD_PORTS), true);
-  assert.equal(reserves("51001-51010,51011-51020\n", DEAD_PORTS), true);
+  assert.equal(DEAD_PORTS, "49152,49955,51001-51020");
+  assert.match(readFileSync(new URL("./ssh-ports.sh", import.meta.url), "utf8"), /^ssh_ports_band=49152,49955,51001\-51020$/m);
+  assert.equal(reserves("49152,49955,51001-51020\n", DEAD_PORTS), true);
+  assert.equal(reserves("8080,49000-50000,51000-51030,60000\n", DEAD_PORTS), true);
   assert.equal(reserves("\n", DEAD_PORTS), false);
-  // One port short at either end of the band.
-  assert.equal(reserves("51002-51020\n", DEAD_PORTS), false);
-  assert.equal(reserves("51001-51019\n", DEAD_PORTS), false);
-  // A gap in the middle, and single ports that are not the band.
-  assert.equal(reserves("51001-51009,51011-51020\n", DEAD_PORTS), false);
-  assert.equal(reserves("51001,51020\n", DEAD_PORTS), false);
+  // The band alone, as before the survey: the single dead ports are not held.
+  assert.equal(reserves("51001-51020\n", DEAD_PORTS), false);
+  // One port short at either end of the band, and a gap in its middle.
+  assert.equal(reserves("49000-50000,51002-51020\n", DEAD_PORTS), false);
+  assert.equal(reserves("49000-50000,51001-51019\n", DEAD_PORTS), false);
+  assert.equal(reserves("49000-50000,51001-51009,51011-51020\n", DEAD_PORTS), false);
+  // Each single dead port outside the band, missing alone.
+  assert.equal(reserves("49152,51001-51020\n", DEAD_PORTS), false);
+  assert.equal(reserves("49955,51001-51020\n", DEAD_PORTS), false);
+  // A port next to a single dead one is not it.
+  assert.equal(reserves("49151,49153,49954,49956,51001-51020\n", DEAD_PORTS), false);
 });
 
 // The dialer is OpenSSH's ProxyCommand: it records the connection's source port and passes the bytes through both

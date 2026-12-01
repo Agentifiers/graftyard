@@ -730,3 +730,20 @@ The lead's GO, with a $2 stop. It used no new product, no Spectrum plan change, 
   - Probe services stopped; scratch Worker deleted (its URL answers 404).
   - Fronts destroyed. Outside connects and then the port test itself restarted them, so they were destroyed again.
   - 0 sshfronts running at 13:12:07Z.
+
+## The F177 confirmation probe and the port survey (2026-12-01)
+
+- **The confirmation probe** ran on the lead's GO from 13:15:15Z to 14:20:08Z, in the echo probe's shape, with 51001-51020 reserved and the source port logged on both paths. Its guard stopped it at the first failure.
+  - Spectrum path: 5,993 sessions, 0 failed. Control path: 6,784 sessions, 1 failed. No session used a port from 51001 to 51020.
+  - The failure was worker 1 at 14:19:56.832Z, source port **49955**, whose TCP connect timed out at 10 s.
+  - Bound by hand straight after, 49955 timed out against the echo Worker, `github.com:22` and `cloudflare.com:443`. Ports 49953, 49954, 49956 and 49957 worked.
+  - Cost: graft-m3f `prefix_usd` $0.12, 13:15Z to 15:17Z.
+- **The survey [measured].** On the lead's GO, at $0, every source port of the orb's ephemeral range, 32768 to 60999, was bound by hand and tested against `github.com:22` (an SSH banner byte) and `cloudflare.com:443` (a TLS handshake), with a 3 s timeout and 24 ports at a time. It ran twice, 31 minutes apart: pass 1 from 15:20:55Z to 15:24:28Z, and pass 2 from 15:55:02Z to 15:58:36Z, which resolved `github.com` to a different address. A port counts as dead only when it fails both destinations in both passes.
+  - **22 ports are dead, and the two passes agree exactly:** 49152, 49955, and the band 51001-51020.
+  - **No port failed only one destination,** in either pass.
+  - **Two shapes:**
+    - 49152 and the band open TCP and then get no reply byte, which is d4's and the echo probe's shape.
+    - 49955 never completes its TCP connect.
+  - **11 ports could not be bound in either pass, because the orb's own sockets held them,** so they were not tested: 34007, 36074, 36746, 39840, 45338, 45392, 48510, and 58321 to 58324. The kernel never hands out a held port, so a session cannot pick one while it is held.
+  - Every other port answered both destinations in both passes.
+- **Harness change.** `DEAD_PORTS` in `tests/m6/hosted/b024a.mjs` and the list in `ssh-ports.sh` now hold the whole dead set, `49152,49955,51001-51020`, in the kernel's syntax. The load and the SSH scripts reserve all of it or stop. `b024a.test.mjs` fails when the band is held without the two single ports, or when the two lists differ.
