@@ -1,0 +1,2 @@
+{"sessions":256,"failed":1,"rate":99.609,"kills":2,"killsWithFailure":1,"classes":{"inFlightAtKill":1,"afterKill":0,"background":0},"hours":0.62,"stopped":null,"cost":{"at":"2026-12-01T04:45:32Z","row":0.66}}
+{"n":235,"op":"fetch","start":"04:47:18.187","ms":1324,"cls":"inFlightAtKill","kill":{"kill":2,"site":1,"at":"04:47:19.488","open":1},"endMinusKill_s":0.02,"err":"connection closed during the SSH handshake","midRefs":false,"retried":false}
