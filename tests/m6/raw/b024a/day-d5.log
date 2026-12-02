@@ -1,0 +1,55 @@
+2026-12-01T17:08:51Z
+head a03c926a9
+account today: $17.11
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+sha256:7212e29ac38d02a24d07f87ec873f08c6239b67e30f5a55d9c4ad7bab096e9bb
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+sha256:0be5653a894b490bb2f1410c80bd6865c7b2b2ac221afedc28764a032077dcb3
+IMG=registry.cloudflare.com/<cf-account-id>/graft-m3f-gitshard@sha256:7212e29ac38d02a24d07f87ec873f08c6239b67e30f5a55d9c4ad7bab096e9bb
+SIMG=registry.cloudflare.com/<cf-account-id>/graft-m3f-sshfront@sha256:0be5653a894b490bb2f1410c80bd6865c7b2b2ac221afedc28764a032077dcb3
+2026-12-01T17:09:23Z
+live FORMATS_ENABLED: 32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,32.26,20.4,17.4,17.5
+Deployed graft-m3f-site-c triggers (1.75 sec)
+Current Version ID: 36c05acc-10c6-4b8b-a3e8-6ae82ae6db17
+Deployed graft-m3f-site-a triggers (2.89 sec)
+Current Version ID: 9c5b6898-71cf-495f-be6e-55d98fa95168
+Deployed graft-m3f-site-b triggers (1.56 sec)
+Current Version ID: d47f2500-2a59-441d-ac21-e89ed20f81d7
+Deployed graft-m3f-site-c triggers (1.31 sec)
+Current Version ID: a7a64e09-bfd2-42b8-af2d-3994c54c7ea8
+site exit 0
+2026-12-01T17:27:21Z
+Error: Command failed: npx --prefix ~/.cache/wt-b024a-d5/tests/m0 wrangler deploy -c graft-m3f-edge.jsonc
+    at genericNodeError (node:internal/errors:999:15)
+    at wrappedFn (node:internal/errors:544:14)
+    at checkExecSyncError (node:child_process:990:11)
+edge exit 1
+2026-12-01T17:30:18Z
+now FORMATS_ENABLED: 32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,32.26,20.4,17.4,17.5
+Deployed graft-m3f-tools-edge triggers (0.59 sec)
+Current Version ID: 1f309117-82c2-4829-b277-26f8b2f5b6a7
+tools edge exit 0
+2026-12-01T17:30:24Z
+graft-m3f-site-a ["2026-12-01T17:26:59.656511Z",["9c5b6898 100"]] crons []
+graft-m3f-site-b ["2026-12-01T17:27:12.348687Z",["d47f2500 100"]] crons []
+graft-m3f-site-c ["2026-12-01T17:27:22.02071Z",["a7a64e09 100"]] crons []
+graft-m3f-edge ["2026-12-01T05:56:46.347844Z",["2afd1dc7 100"]] crons []
+graft-m3f-tools-edge ["2026-12-01T17:30:27.775398Z",["1f309117 100"]] crons []
+graft-m3f-site-a SSH_KILL=1
+graft-m3f-site-b SSH_KILL=1
+graft-m3f-site-c SSH_KILL=1
+meta/ssh {"active":"A","A":["SHA256:TMEOnXhyIwFeNgR39+c4dKwYPTRbXGjPtP2AM3twOoU","SHA256:XEJXBQhWR7JnZrQ0K8JvhuazZ7BMsMec7l5DuWaTGic","SHA256:qgOnPPlr4FnCbHdtT/gSRHICS06iqIZHIalt6zvxvHI"]}
+ssh_status 0 {"status":200,"running":true,"banner":"SSH-2.0-graftyard_2","open":0,"image":"4a032077dcb3"}
+ssh_status 1 {"status":200,"running":true,"banner":"SSH-2.0-graftyard_2","open":0,"image":"4a032077dcb3"}
+ssh_status 2 {"status":200,"running":true,"banner":"SSH-2.0-graftyard_2","open":0,"image":"4a032077dcb3"}
+2026-12-01T17:30:46Z
+DONE
+# appended by hand 2026-12-01T17:40Z: the edge's `wrangler deploy` uploaded version 3640e71b (POST /versions 200 at
+# 17:30:21Z) and its POST /deployments answered 500, code 10013 (wrangler's own log). The same version was deployed at
+# 100% through the deployments API at 17:39:36Z. graft-m3f-edge ["2026-12-01T17:39:36.036034Z",["3640e71b 100"]] crons []

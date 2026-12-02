@@ -85,6 +85,78 @@ test("the SSH dialer logs its source port and passes bytes both ways", async () 
   assert.deepEqual(heard.ports.split("\n").filter(Boolean).map(Number), [peerPort]);
 });
 
+// B0-24a d5's server close: graft-sshd (or a killed front) closes its side cleanly, and OpenSSH must see that close at
+// once, as it does on a direct connection. Through the old dialer, which piped into `process.stdout` (never closed by
+// Node), ssh waited on its own timers instead: 45 to 62 s in d5, `Connection to UNKNOWN port 65535 timed out` here at
+// ConnectTimeout. Real OpenSSH, through the real dialer, against a server that sends its banner and then a FIN.
+test("OpenSSH through the dialer sees a server's clean close at once", async () => {
+  const { createServer } = await import("node:net");
+  const { spawn } = await import("node:child_process");
+  const srv = createServer({ allowHalfOpen: true }, (c) => {
+    c.on("error", () => {});
+    c.write("SSH-2.0-graftyard_2\r\n");
+    setTimeout(() => c.end(), 300);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const dial = new URL("./b024a-dial.mjs", import.meta.url).pathname;
+  const t0 = Date.now();
+  const r = await new Promise((done) => {
+    const p = spawn("ssh", ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+      "-o", "ConnectTimeout=8", "-o", `ProxyCommand=${process.execPath} ${dial} %h %p`, "-p", String(srv.address().port), "git@127.0.0.1", "true"]);
+    let err = "";
+    p.stderr.on("data", (d) => { err += d; });
+    p.on("close", (code) => done({ code, err, ms: Date.now() - t0 }));
+    setTimeout(() => p.kill("SIGKILL"), 15_000); // the old dialer's ssh never ends on its own
+  });
+  srv.close();
+  assert.match(r.err, /Connection closed by/);
+  assert.ok(r.ms < 4000, `ssh took ${r.ms} ms to see the close: ${r.err.trim()}`);
+});
+
+// A watcher stops the load by writing `portstop.json`: the driver reads it between sessions, stops, and exits, whatever
+// the signal did. And `driverPids` finds the driver by its own `load <dir>` resolved against its working directory, as
+// d5's driver ran (`load tests/m6/raw/b024a/d5`, relative), where d5's watcher matched an absolute path and found none.
+// A real driver process: the stand-in install points every host at a closed local port, so its sessions fail fast and
+// it never leaves this machine. With no account in its environment its cost reads fail too, which stops only after
+// three 10-minute reads, and `LOG_SITE` spares the checker's last pass the leader search (20 s of retries here).
+test("a driver started with a relative directory is found by it and exits on portstop.json", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawn } = await import("node:child_process");
+  const home = mkdtempSync(`${tmpdir()}/b024a-stop-`);
+  for (const [f, v] of [["tools.token", "t0000000"], ["bed.token", "b0000000"], ["m3.json", "{}"], ["m3-tokens.txt", "member m0000000"], ["app.pem", ""]]) {
+    writeFileSync(`${home}/${f}`, v);
+  }
+  const stand = { TOOLS_TOKEN_FILE: `${home}/tools.token`, BED_TOKEN_FILE: `${home}/bed.token`, M3_STATE: home };
+  Object.assign(process.env, stand);
+  const { driverPids } = await import("./b024a.mjs");
+  mkdirSync(`${home}/rows/d`, { recursive: true });
+  writeFileSync(`${home}/rows/d/setup.json`, JSON.stringify({ tag: "t", key: `${home}/none`, known: `${home}/none`, repo: "o/r", chain: "repo:1" }));
+  const closed = "http://127.0.0.1:9";
+  const p = spawn(process.execPath, [new URL("./b024a.mjs", import.meta.url).pathname, "load", "rows/d", "--hours", "1"], {
+    cwd: home, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLOUDFLARE|CF)_/.test(k))), LOG_SITE: "0", ...stand,
+      GRAFT_EDGE: closed, GRAFT_TOOLS_EDGE: closed, HOST: "127.0.0.1" },
+  });
+  let out = "";
+  p.stdout.on("data", (d) => { out += d; });
+  p.stderr.on("data", (d) => { out += d; });
+  const exited = new Promise((done) => p.on("exit", (code) => done(code)));
+  try {
+    // It reserves the dead ports first (sudo, as the load does); wait until it is loading, then find it.
+    for (let i = 0; i < 100 && !/load start\/resume/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.match(out, /load start\/resume/);
+    assert.deepEqual(driverPids(`${home}/rows/d`), [p.pid]);
+    assert.deepEqual(driverPids(`${home}/rows`), []);
+    writeFileSync(`${home}/rows/d/portstop.json`, JSON.stringify({ why: "session #1 failed in the background" }));
+    const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r("still running"), 15_000))]);
+    assert.equal(code, 0, out.slice(-600));
+    assert.match(JSON.parse(readFileSync(`${home}/rows/d/state.json`, "utf8")).stopped.why, /^portstop\.json: session #1/);
+  } finally {
+    p.kill("SIGKILL");
+  }
+});
+
 test("the verdict is the gate's, on both sides of each line", () => {
   assert.equal(verdict(1, 0), "pass");
   assert.equal(verdict(0.999, 0), "pass");

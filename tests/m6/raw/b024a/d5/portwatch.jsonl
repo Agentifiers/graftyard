@@ -1,0 +1,2 @@
+{"at":"2026-12-01T18:09:00.622Z","n":195,"cls":"background","op":"clone","err":"Timeout, server ssh.graftyard.dev not responding. fatal: expected flush after ref listing","probes":[{"port":55790,"github":"ok"}]}
+{"at":"2026-12-01T18:09:00.637Z","stop":"session #195 failed in the background and its port(s) 55790 answer github.com:22: not F177","n":195,"killed":0}

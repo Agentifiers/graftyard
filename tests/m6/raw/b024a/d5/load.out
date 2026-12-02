@@ -1,0 +1,37 @@
+2026-12-01T17:57:42.301Z b024a: source ports 49152,49955,51001-51020 reserved (49152,49955,51001-51020)
+2026-12-01T17:57:42.308Z b024a load start/resume: n=0 kills=0 until 2026-12-02T17:57:42.308Z
+2026-12-01T18:07:55.041Z kill 1 site 0: open 1 restart 12424 ms
+2026-12-01T18:17:43.593Z kill 2 site 1: open 1 restart 1057 ms
+2026-12-01T18:27:52.124Z kill 3 site 2: open 0 restart 9262 ms
+2026-12-01T18:37:43.441Z kill 4 site 0: open 0 restart 953 ms
+2026-12-01T18:48:10.385Z kill 5 site 1: open 0 restart 27829 ms
+2026-12-01T18:57:49.993Z kill 6 site 2: open 1 restart 7404 ms
+2026-12-01T19:07:49.524Z kill 7 site 0: open 1 restart 6861 ms
+2026-12-01T19:17:49.586Z kill 8 site 1: open 0 restart 7036 ms
+2026-12-01T19:27:56.782Z kill 9 site 2: open 1 restart 14193 ms
+2026-12-01T19:37:48.570Z kill 10 site 0: open 1 restart 5990 ms
+2026-12-01T19:48:02.870Z kill 11 site 1: open 5 restart 20329 ms
+2026-12-01T19:57:48.610Z kill 12 site 2: open 0 restart 6032 ms
+2026-12-01T20:07:54.378Z kill 13 site 0: open 0 restart 11889 ms
+2026-12-01T20:17:48.577Z kill 14 site 1: open 6 restart 6069 ms
+2026-12-01T20:27:50.538Z kill 15 site 2: open 0 restart 7950 ms
+2026-12-01T20:37:50.547Z kill 16 site 0: open 0 restart 8072 ms
+2026-12-01T20:47:44.508Z kill 17 site 1: open 0 restart 1958 ms
+2026-12-01T20:57:44.767Z kill 18 site 2: open 0 restart 2190 ms
+2026-12-01T21:07:44.123Z kill 19 site 0: open 1 restart 1638 ms
+2026-12-01T21:17:58.017Z kill 20 site 1: open 1 restart 15475 ms
+2026-12-01T21:27:45.450Z kill 21 site 2: open 2 restart 2887 ms
+2026-12-01T21:37:47.597Z kill 22 site 0: open 1 restart 5143 ms
+2026-12-01T21:47:58.685Z kill 23 site 1: open 3 restart 16146 ms
+2026-12-01T21:57:54.827Z kill 24 site 2: open 3 restart 12285 ms
+2026-12-01T22:07:46.318Z kill 25 site 0: open 0 restart 3835 ms
+2026-12-01T22:17:54.060Z kill 26 site 1: open 3 restart 11359 ms
+2026-12-01T22:27:52.841Z kill 27 site 2: open 4 restart 10246 ms
+2026-12-01T22:37:44.114Z kill 28 site 0: open 1 restart 1635 ms
+2026-12-01T22:47:47.014Z kill 29 site 1: open 6 restart 4465 ms
+2026-12-01T22:57:48.484Z kill 30 site 2: open 3 restart 5912 ms
+2026-12-01T23:07:49.190Z kill 31 site 0: open 5 restart 6690 ms
+2026-12-01T23:17:49.536Z kill 32 site 1: open 0 restart 6992 ms
+2026-12-01T23:28:42.595Z kill 33 site 2: open 2 restart 59994 ms
+2026-12-01T23:35:32.362Z STOP: SIGTERM
+load exit 0

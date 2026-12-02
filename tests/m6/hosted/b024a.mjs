@@ -26,7 +26,7 @@
 // minutes, so the ref count, and with it the session time d, stays flat. Every 10 minutes the driver reads the cost:
 // the row from `--row-from` over $10, graft-m3f's UTC day over $40, or the account's over $200 stops the load.
 import { spawn, execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -62,6 +62,23 @@ const save = (f, v) => writeFileSync(P(f), JSON.stringify(v));
 // The load refuses to start unless the kernel holds every one back, and every session logs the source ports it used.
 export const DEAD_PORTS = "49152,49955,51001-51020";
 const DIAL = join(ROOT, "tests/m6/hosted/b024a-dial.mjs");
+
+// The pids of every driver running `load` on `dir`, matched by the driver's own arguments: its `load <dir>`, resolved
+// against that process's working directory, names the same directory as `dir` resolved here. d5's port watcher matched
+// `load <absolute dir>` in the command line, the driver ran with a relative one, and its stop signalled no process.
+export function driverPids(d) {
+  const want = realpathSync(d);
+  const pids = [];
+  for (const pid of readdirSync("/proc").filter((x) => /^\d+$/.test(x))) {
+    try {
+      const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      // node itself, never a wrapper (`timeout`, a shell) whose arguments hold the same command (d2: a signalled shell).
+      if (!/(^|\/)node$/.test(args[0]) || !/(^|\/)b024a\.mjs$/.test(args[1]) || args[2] !== "load" || !args[3]) continue;
+      if (realpathSync(resolve(readlinkSync(`/proc/${pid}/cwd`), args[3])) === want) pids.push(Number(pid));
+    } catch { /* gone, or not ours to read */ }
+  }
+  return pids;
+}
 
 // The [lo, hi] spans of a port list in the kernel's syntax: comma-separated ports and ranges.
 const spans = (text) => text.trim().split(",").filter(Boolean).map((p) => p.split("-").map(Number)).map(([a, b = a]) => [a, b]);
@@ -213,7 +230,20 @@ async function load() {
   if (st.nextKill < Date.now()) st.nextKill = Date.now() + everyMs;
   keep();
   log(`b024a load ${st.stopped ? "already stopped" : "start/resume"}: n=${st.n} kills=${st.kills} until ${new Date(st.endAt).toISOString()}`);
-  const live = () => !st.stopped && Date.now() < st.endAt;
+  // A watcher's stop file is a stop too, read here, so every worker sees it before its next session: d5's port watcher
+  // wrote `portstop.json` at 18:09:00Z, its signal reached no process, and the row ran on 5.4 h.
+  const live = () => {
+    if (!st.stopped && existsSync(P("portstop.json"))) {
+      st.stopped = { at: Date.now(), why: `portstop.json: ${readJson("portstop.json").why}` };
+      keep();
+      log(`STOP: ${st.stopped.why}`);
+    }
+    return !st.stopped && Date.now() < st.endAt;
+  };
+  // A sleep a stop cuts short, so the driver exits within about a second of one, the checker's last pass included.
+  const nap = async (ms) => {
+    for (const end = Date.now() + ms; live() && Date.now() < end;) await sleep(Math.min(1000, end - Date.now()));
+  };
   // A watcher's SIGTERM is a stop: stored before exit, so a supervisor's restart reads "already stopped" and ends
   // (d2: the orb service restarted a stopped driver, which resumed from state.json and ran on past its $2 stop).
   process.on("SIGTERM", () => {
@@ -229,20 +259,20 @@ async function load() {
   const works = [];
   for (let w = 0; w < WORKERS; w++) {
     const wd = P(`work-${w}`);
-    while (!existsSync(join(wd, ".git"))) {
+    while (live() && !existsSync(join(wd, ".git"))) {
       const r = await git(["clone", "-q", remote(s), wd], dir, s);
-      if (r.code !== 0) { log(`work clone ${w}: ${r.out.slice(-200)}`); rmSync(wd, { recursive: true, force: true }); await sleep(5000); }
+      if (r.code !== 0) { log(`work clone ${w}: ${r.out.slice(-200)}`); rmSync(wd, { recursive: true, force: true }); await nap(5000); }
     }
     works.push(wd);
   }
   const ops = ["clone", "fetch", "push"];
   const worker = async (w) => {
-    await sleep(w * (PERIOD_MS / WORKERS));
+    await nap(w * (PERIOD_MS / WORKERS));
     while (live()) {
       const t0 = Date.now();
       const n = ++st.n; keep();
       row(P("sessions.jsonl"), await session(s, n, w, ops[n % 3], works[w]));
-      await sleep(Math.max(0, PERIOD_MS - (Date.now() - t0)));
+      await nap(Math.max(0, PERIOD_MS - (Date.now() - t0)));
     }
   };
   const ticker = async () => {
@@ -296,17 +326,18 @@ async function load() {
         }
       } catch (e) { log(`log tail: ${String(e).slice(0, 200)}`); }
       if (!live()) { st.checkAfterEnd = true; keep(); break; }
-      await sleep(60_000);
+      await nap(60_000);
     }
   };
   // Verified branches go over HTTPS, 50 at a time; these pushes are not sessions.
   const deleter = async () => {
     const g = new Git(s.repo).as(tokens.member);
     // `runAsync`, not `run`: a synchronous git stops the event loop and lengthens every session in flight.
-    for (let i = 0; i < 5 && !(await g.runAsync(["clone", "-q", g.url, g.wt], g.dir)).ok; i++) await sleep(3000);
+    for (let i = 0; i < 5 && live() && !(await g.runAsync(["clone", "-q", g.url, g.wt], g.dir)).ok; i++) await nap(3000);
     const gone = new Set(jsonl("deleted.jsonl").map((x) => x.ref));
     while (live()) {
-      await sleep(5 * 60_000);
+      await nap(5 * 60_000);
+      if (!live()) break;
       const batch = jsonl("sessions.jsonl").filter((x) => x.acked && !gone.has(x.ref) && logged.has(`${x.ref} ${x.sha}`)).slice(0, 50);
       if (!batch.length) continue;
       const r = await g.runAsync(["push", "-q", "origin", ...batch.map((x) => `:${x.ref}`)]);

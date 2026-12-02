@@ -2,7 +2,7 @@
 
 This file records M6-WP2's hosted rows on `graft-m3f` (`tests/am1/results/install-m3f.md`, the 2026-11-20 04:20Z site day), on branch `ssh-spectrum-worker` (main `f413f2ac` plus native SSH). The design is `design/DESIGN.md`, Shape, "SSH front", and `decisions/DECISIONS.md`, "SSH goes through a Spectrum Worker application to the SSH front (2026-11-19)". Raw logs are in `tests/m6/raw/b024d/`; the drivers are `tests/m6/hosted/ssh-e2e.sh` and `tests/m6/hosted/bf52-ssh-suspend.sh`.
 
-Status: **B0-24d passes** (all four parts). **BF-51 passes** its client half; the per-replica fingerprint check was not run separately. **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below). **B0-24a d4 is NOT MET, stopped early** by the lead after 2.08 h: kills apart 99.84%, no lost push (819/819); its four banner timeouts are F177 ("B0-24a d4", below). By the lead's two-fails rule no further B0-24a row runs until the operator rules on the gate. Both rows' background classes are likely the client orb's dead source-port band, harness and not product [inference] ("The F177 echo probe", below); a rerun with the band reserved and ports logged scores it.
+Status: **B0-24d passes** (all four parts). **BF-51 passes**: its client half on 2026-11-20, and its per-replica half in B0-24a d5, where a strict client with one pinned key reached all three fronts with no host-key error ("BF-51 per replica", below). **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below). **B0-24a d4 is NOT MET, stopped early** by the lead after 2.08 h: kills apart 99.84%, no lost push (819/819); its four banner timeouts are F177 ("B0-24a d4", below). **B0-24a d5 is NOT MET** at 99.79% kills apart after 5.63 h, no lost push (2,204/2,204); 9 of its 14 failures are the harness's SSH dialer, and with it fixed the row reads 99.92% [inference] ("B0-24a d5", below). By the lead's two-fails rule no further B0-24a row runs until the operator rules on the gate. Both rows' background classes are likely the client orb's dead source-port band, harness and not product [inference] ("The F177 echo probe", below); a rerun with the band reserved and ports logged scores it.
 
 ## B0-24d, part 1: the Durable Object and container hops (2026-11-20 01:41Z)
 
@@ -747,3 +747,72 @@ The lead's GO, with a $2 stop. It used no new product, no Spectrum plan change, 
   - **11 ports could not be bound in either pass, because the orb's own sockets held them,** so they were not tested: 34007, 36074, 36746, 39840, 45338, 45392, 48510, and 58321 to 58324. The kernel never hands out a held port, so a session cannot pick one while it is held.
   - Every other port answered both destinations in both passes.
 - **Harness change.** `DEAD_PORTS` in `tests/m6/hosted/b024a.mjs` and the list in `ssh-ports.sh` now hold the whole dead set, `49152,49955,51001-51020`, in the kernel's syntax. The load and the SSH scripts reserve all of it or stop. `b024a.test.mjs` fails when the band is held without the two single ports, or when the two lists differ.
+
+## B0-24a d5, the 24 h row with the whole dead port set reserved (2026-12-01, `graft-m3f`)
+
+**Verdict: NOT MET.** The load ran 5.63 h, from 17:57:42.308Z to 23:35:32.362Z, when it was stopped by hand with SIGTERM. Kills apart it reads **99.79%** (6,615 of 6,629) against 99.9%. **No acknowledged push was lost: 2,204 of 2,204.** The row is recorded whole, not cut at its 18:09Z stop (the lead's ruling).
+
+**Most of the failures were the harness [verified].** 9 of the 14 are sessions in flight at a kill that hung 45 to 62 s instead of closing. The cause was the SSH dialer `b024a-dial.mjs`, which was new in d5. If those 9 had closed at their kills as d1–d4's did, the row reads 5 failures in 6,620 = **99.92%** [inference: it was not run with the fixed dialer]. Two of those five, #800 and #1671, are the same dialer's address-family fault, which the same fix removes. That would leave 3 in 6,618 = 99.95% [inference].
+
+### Site day and the edge deploy
+
+- **Site day d5** (`day-d5.log`), main `a03c926a` (the F177 survey's dead set, `49152,49955,51001-51020`), `--test-faults --ssh`, 17:08:51Z to 17:30:46Z.
+  - Sites: a `9c5b6898`, b `d47f2500`, c `a7a64e09`. Tools edge `1f309117`. Images: gitshard `7212e29a…`, sshfront tail `4a032077dcb3`. `SSH_KILL=1` on every site; crons `[]` on all five scripts; `meta/ssh` slot A; every `ssh_status` 200.
+  - **The edge's deploy failed halfway.** `wrangler deploy` uploaded version `3640e71b` (POST `/versions` 200 at 17:30:21Z), and its POST `/deployments` answered 500, code 10013. The same version was deployed at 100% through the deployments API at 17:39:36Z.
+- **The loop gate, 17:40–17:55Z, held.**
+
+### The row
+
+The row was repo:3932170 (`m3-member/b024a-12011756`), with a destroy kill every 10 min, round robin, and `--row-from` 17:08:51Z, so the stops counted the site day. The port watcher ran beside it (the lead's amended stop rule) with the DO-request watcher.
+
+| Reading | d5 |
+| --- | --- |
+| Sessions | 6,629, 14 failed |
+| Kills | 33, 0 kill errors; sessions open at the kills: 52 in all; restart p50 6,992 ms, max 59,994 ms |
+| Session time p50 / p99 | clone 3,885 / 5,578 ms (2,204 of 2,209 ok); fetch 3,050 / 4,191 ms (2,207 of 2,210); push 3,991 / 5,737 ms (2,204 of 2,210) |
+| **Gate: kills apart** | **99.79%** (6,615 / 6,629); the 9 in flight at a kill hung past the kill window, so none is counted apart |
+| Pushes | 2,204 acknowledged, 2,204 in the group log; 1 failed push found in it |
+| Source ports | 0 of 6,629 sessions used a port of the dead set [measured, `ports` on each session] |
+| DO requests per minute (watcher) | highest 5-min median 1,438; highest minute 2,064 |
+| Row cost | $3.02, graft-m3f `prefix_usd` from 17:08:51Z (`acctcost.py`); the driver's last read was $2.96 at 23:29:43Z |
+
+- **Kill timing.** Kills are timed from the driver's `kills.jsonl` (`at` less `orbClockOffsetMs`) or the tools edge's `/ssh_kill`, never from the SshFront `/kill` event: Workers Logs stamps an invocation at its end, and a front's kill invocation can stay open up to about 15 min.
+- **The acknowledged-push check.** The SIGTERM ended the driver's log checker before its last pass, so the first report listed four pushes (#6620, #6623, #6626, #6629) as lost. Read after the stop with `LOG_SITE` 0 and 2, both members hold all four, committed at indexes 2286–2289. Those entries are appended to `d5/logged.jsonl`, each marked `readAfterStop`, and the report reads 2,204 of 2,204.
+- **The watcher's miss (harness).** The port watcher fired at 18:09:00.630Z on #195 (port 55790, which answers `github.com:22`), wrote `portstop.json`, and signalled no process. It found the driver with `pgrep` on `load <absolute dir>`, and the driver ran with a relative one. The load ran on 5.4 h. The fix is below.
+
+### The failures
+
+| Sessions | Class | Cause |
+| --- | --- | --- |
+| #195, #1185, #1775, #2165, #4139, #4717, #5308, #6488, #6489 | In flight at a kill, hung 45 to 62 s | **Harness [verified]**: the dialer did not pass the server's close to OpenSSH |
+| #800, #1671 | 0.58 s, no source port | **Harness [strong inference]**: the dialer's happy-eyeballs on the orb's unreachable IPv6 route |
+| #4280 | Push refused "Permission denied (publickey)" at 24 s, front c | **Product**: graft-sshd's key lookup ran out its 20 s budget (F179) |
+| #6199 | Fetch, 46 s connect timeout, front c | **Product event, harness hang**: site c's front was reset |
+| #2625 | Clone, 90 s session timeout, front b | **Product [inference; the cause is unread]**: an SSH stall in F175's shape (F180) |
+
+- **The 9 in flight at a kill: the dialer, not the edge [verified].**
+  - `b024a-dial.mjs`, the `ProxyCommand` that logs each connection's source port, piped the socket into `process.stdout`. Node never closes `process.stdout`, so a server's FIN reached no one, and OpenSSH waited on its own timers.
+  - Real OpenSSH against a local server that sends its banner and a FIN after 1 s: direct, 1,016 ms, "Connection closed"; through the old dialer, 45,068 ms, "Connection to UNKNOWN port 65535 timed out"; through the fixed dialer, 1,058 ms.
+  - d5's errors have that shape: 7 "Timeout, server … not responding", 3 "UNKNOWN port 65535 timed out", 2 "Connection closed by UNKNOWN".
+  - **The edge is not the cause.** In a local workerd bed, d4's edge build (`2afd1dc7`) and d5's (`3640e71b`) close the client the same way after a container RST and after a FIN. Side observation, the same on both builds [measured locally]: an idle client after a container RST is not closed within 25 s. That is not a regression, and nothing is built for it.
+- **#800 and #1671: the dialer's address family [strong inference].** Each session's error reads `b024a-dial: ssh.graftyard.dev:22: ` with an empty message. `ssh.graftyard.dev` resolves to IPv4 and IPv6. Node's `autoSelectFamily` (on by default, 500 ms per attempt) on the orb gives an empty AggregateError, ETIMEDOUT on v4 and ENETUNREACH on v6, when the v4 connect is slow. OpenSSH dials one address and waits.
+- **#4280: graft-sshd's key lookup gave up (F179).** graft-sshd logged "key lookup gave up: … context deadline exceeded" at 21:36:05Z (its `lookupBudget` is 20 s, at `lookupTry` 5 s a try). The edge's `/_graftyard/ssh/key` lookups between 21:35:42Z and 21:36:08Z took 3.2 to 16.5 s, all 200, waiting on Member reads, `suspect` calls and raft on sites a and b. **It does not recur in d1–d4** [measured]: no session of d1–d4 failed "Permission denied (publickey)", and graft-sshd's "key lookup" lines across all three apps from 2026-11-30 06:00Z to d5's end are this one alone. The same query returns graft-sshd's lines in d1's and d4's windows, so it finds what is there.
+- **#6199: site c's front was reset.** Site c's front logged "Durable Object connection closed because the object was reset." at 23:12:51Z, and the edge `connect()` was canceled after 45,875 ms. The client's 46 s hang is the dialer: with the fix the session would still have failed, but fast.
+- **#2625: an F175 stall on front b.** SshFront's `connect()` lasted 89.9 s and graft-sshd logged `git-upload-pack … 0 in 1m28.481s` at the close, with other sessions on the same container served normally before and after. Its `ssh-hops` line reads `edgeIn` 4,270 = `portOut` 4,270 (last at 76,272 ms) and `portIn` 5,845 = `edgeOut` 5,845, so the front passed every byte each side gave it [measured]. **It recurs:** d1's #17187 has the same shape (a clone at the 90 s session timeout, upload-pack `exit 0 in 1m28.563s`). d2, d3 and d4 have no failure over 80 s. It is F180 (`decisions/OPEN-QUESTIONS.md`), the first such stall with `ssh-hops` deployed.
+
+### BF-51 per replica [measured]
+
+The driver's client runs `StrictHostKeyChecking=yes`, `BatchMode=yes` and `UserKnownHostsFile` set to the row's own file. That file holds one line, slot A's ed25519 key, and there is no global known_hosts. No session of the 6,629 failed on a host key. Connections that carried more than 3,000 client bytes, so past the key exchange and authentication, were 2,174 of 2,227 on front a, 2,222 of 2,262 on b, and 2,228 of 2,276 on c. Every replica presented the same host key. With the client half on 2026-11-20, **BF-51 passes**.
+
+### Harness fixes after d5
+
+- **The dialer** (`b024a-dial.mjs`) writes to a stream of its own over fd 1, which it ends on the server's FIN, and dials with `autoSelectFamily: false`. `b024a.test.mjs` runs real OpenSSH through it against a server that closes cleanly, and fails on the old dialer (no "Connection closed by" within its bound).
+- **The stop.** The driver reads `portstop.json` itself before each session and in every sleep, stores `stopped` and exits. The port watcher is in the repo (`b024a-portwatch.mjs`) and finds the driver with `driverPids`, which resolves the driver's own `load <dir>` against that process's working directory and matches only the node process. `b024a.test.mjs` starts a real driver with a relative directory from another working directory, finds it, writes `portstop.json` and checks it exits with `stopped` stored. The test fails without the driver's read, with the worker's sleeps not cut short, or with a match on the argument as given.
+
+### Teardown
+
+- **Driver and services.** SIGTERM at 23:35:32.362Z; the row's services stopped; every schedule cleared.
+- **Shards.** `git#0..2#net:3932170` torn down through a scratch Worker named outside `graft-m3f-`, which was then deleted.
+- **Fronts.** Destroyed. **Key.** Dropped, answered 204.
+- **Later.** An outside connect restarted site c's front. It stays, by the lead's earlier ruling.
+- **Kept.** The site and edge versions stay on d5's. The repositories stay.
