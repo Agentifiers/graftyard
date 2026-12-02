@@ -158,7 +158,7 @@ export const milestones: Milestone[] = [
     ],
   },
   {
-    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Gate met 1 December',
+    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Drill passed 1 December',
     lead: 'Replacing a lost region\'s members with every account API token revoked, opt-in native SSH on port 22 through Cloudflare Spectrum, and the lifeboat: a read-only copy on the customer\'s own hosts that serves clones and reads when Cloudflare is down.',
     groups: [
       { title: 'Started early', items: [
@@ -166,7 +166,7 @@ export const milestones: Milestone[] = [
         'SSH host keys rotated with clients learning the new set, and 20 of 20 SSH pushes from a suspended user refused' + row('BF-51, BF-52'),
         'The lifeboat: the main edge refuses its token, and it pulls the log and packs from followers with the R2 feed stopped' + row('BF-53'),
       ] },
-      { title: 'The gate, a 24-hour region-loss drill on a hosted test install', items: [
+      { title: 'The region-loss drill, 24 hours on a hosted test install (passed)', items: [
         'A site\'s members and containers failed for a day with every account API token revoked. <code>graft-ops</code> replaced them on the spare by itself: 3,169 of 3,169 groups moved, none left out, and no restore while the site was down' + row('BF-50'),
         'No script version created, and the spare read every enabled format' + row('BM-6'),
         'Every acknowledged write present: 36 of 36 register chains read back, and all 15 acknowledged pushes in a fresh clone, <code>fsck</code> clean' + row('BM-6'),
@@ -174,7 +174,7 @@ export const milestones: Milestone[] = [
         'With the main edge blocked, enrolled <code>gh pr list</code> worked against the lifeboat 5 of 5 times' + row('BM-6'),
       ] },
       { title: 'Still to pass', items: [
-        'SSH sessions through a day of front kills, at 99.9%. It is being rerun' + row('B0-24a'),
+        'SSH sessions through a day of front kills, at 99.9%: the last run reached 99.79%, and a fix to how the edge closes a session after a front is killed comes before the rerun' + row('B0-24a'),
       ] },
     ],
   },
