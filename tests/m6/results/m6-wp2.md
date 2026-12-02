@@ -840,3 +840,10 @@ The driver's client runs `StrictHostKeyChecking=yes`, `BatchMode=yes` and `UserK
   - Site a fired again from 02:46:27Z for 189,250 ms (1,149 ms CPU) with the 02:30 slot's `scheduledTime` (02:30:55Z), not the 02:45 slot's; sweep at 02:47:36Z, fold audit at 02:49:35Z. Sites b and c did not, and no site fired at 03:00.
   - Outside those runs the install sat at 15 to 47 DO requests a minute (02:37–02:45Z and 02:50–03:04Z), with 0 site-a alarms.
 - **No rollback.** The lead ruled the first failure the cron after the clear, which d5's GO allows; the rerun failed on the same cron's second delivery.
+
+### d6a and d6b (in progress; the section is finished with the end report)
+
+- **The third gate, 03:00–03:15Z, held** (`d6/gate-third.json`): 0 site-a alarms, 15–48 requests a minute, no run over 300/min. No cron fired on any site from 02:49:35Z through 03:18:54Z (`d6/scheduled-events.txt`).
+- **d6a**, repo:3932171, 03:19:48.521Z to 04:42:00.903Z, stopped on the lead's order to restart the driver with `--row-cap 20` (the operator's $20 row cap). 1,636 sessions, 3 failed, all in flight at a kill; 543 of 543 acknowledged pushes in the log, read after the stop on sites 0 and 2 (site 1's member answered only to index 14).
+- **d6b**, repo:3932172, from 04:43:39.326Z, `--row-from 02:06:37Z --row-cap 20`.
+- **Live shapes corrected.** The port watcher hand-binds a failed session's source port; when the bind fails with errno 98 ("Address already in use", the port still held locally) it reads the port as dead, shapes the failure f177 and reserves the port. d6b's #3885 (port 49098) and #4830 (port 53602) were shaped that way. Corrected: **#3885 is the F180 stall shape** (a clone into the 90 s session timeout), and **#4251, #4320 and #4830 are "other"**. #4320 is F182. The two extra reservations are harmless; the watcher stays as it is for the row and the probe is fixed after it.
