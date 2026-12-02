@@ -816,3 +816,27 @@ The driver's client runs `StrictHostKeyChecking=yes`, `BatchMode=yes` and `UserK
 - **Fronts.** Destroyed. **Key.** Dropped, answered 204.
 - **Later.** An outside connect restarted site c's front. It stays, by the lead's earlier ruling.
 - **Kept.** The site and edge versions stay on d5's. The repositories stay.
+
+## B0-24a d6, the 24 h row from main `5e418c4b` (2026-12-02, `graft-m3f`)
+
+**Status: not started.** The site and edge day went clean, and both loop gates after it failed on the site cron firing after the crons were cleared (F181). By the lead's rule no load starts.
+
+### Site and edge day
+
+- **Pre-day versions** (`d6/preday.jsonl`): sites a `9c5b6898`, b `d47f2500`, c `a7a64e09`; edge `3640e71b`; tools edge `1f309117`; crons `[]` on all three sites.
+- **The day** (`day-d6.log`), main `5e418c4b`, `--test-faults --ssh`, 02:06:37Z to 02:27:36Z. The only product change since d5's `a03c926a` is F178 (`crates/git` compose and host, and the edge). The sites link `crates/git`, so they shipped; `containers/` is unchanged, so d5's image digests were reused (gitshard `7212e29a…`, sshfront tail `4a032077dcb3`).
+  - Sites a `0776ec15`, b `759e829a`, c `ac7dd203`, rolled 02:24:04–02:24:24Z. Edge `5f0df03f` at 02:27:20Z (its deploy went through first time). Tools edge `f68c6c5e`.
+  - Crons `[]` on all five scripts; `SSH_KILL=1` on every site; `meta/ssh` slot A; every `ssh_status` 200.
+
+### The loop gates
+
+| Window | Holds | Highest minute | Site a `Member` alarms | Runs over 300/min |
+| --- | --- | --- | --- | --- |
+| 02:28–02:43Z (`d6/gate-first.json`) | no: alarms and a minute over 2,000 | 2,860 at 02:31 | 304, 239, 98 at 02:31–02:33 | 02:31–02:37, max 2,860 |
+| 02:37–02:52Z, rerun on the lead's order (`d6/gate-rerun.json`) | no: alarms | 789 at 02:47 | 28, 97, 19 at 02:46–02:48 | 02:46–02:50, max 789 |
+
+- **Both are the site cron (F181) [measured, `d6/scheduled-events.txt`].** The schedules API read `[]` on all three sites at 02:27Z, 02:45Z and 03:04Z.
+  - The 02:30 slot fired on every site on the day's versions: site a from 02:30:57Z for 316,727 ms wall (1,047 ms CPU), running its sweep (02:32:33Z), fold audit (02:36:12Z) and export feed (02:36:14Z); site b from 02:30:54Z for 71,138 ms; site c from 02:31:00Z for 67,154 ms.
+  - Site a fired again from 02:46:27Z for 189,250 ms (1,149 ms CPU) with the 02:30 slot's `scheduledTime` (02:30:55Z), not the 02:45 slot's; sweep at 02:47:36Z, fold audit at 02:49:35Z. Sites b and c did not, and no site fired at 03:00.
+  - Outside those runs the install sat at 15 to 47 DO requests a minute (02:37–02:45Z and 02:50–03:04Z), with 0 site-a alarms.
+- **No rollback.** The lead ruled the first failure the cron after the clear, which d5's GO allows; the rerun failed on the same cron's second delivery.
