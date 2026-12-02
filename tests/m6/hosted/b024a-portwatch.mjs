@@ -63,15 +63,23 @@ const BACKGROUND_STOP = 30;
 const shape = (s, dead) => (dead.length ? "f177" : /Permission denied \(publickey\)/.test(s.err ?? "") ? "f179"
   : /\[b024a: session timeout\]/.test(s.err ?? "") ? "f180" : "other");
 
+// A session's class is its last row: a restart reads them back, and a correction row (`corrected`) replaces a class.
 const seen = new Set();
-let background = jsonl("portwatch.jsonl").filter((r) => r.cls === "background").length;
-for (const r of jsonl("portwatch.jsonl")) if (r.n) seen.add(r.n);
+const cls = new Map();
+for (const r of jsonl("portwatch.jsonl")) if (r.n) { seen.add(r.n); cls.set(r.n, r.cls); }
+let background = [...cls.values()].filter((c) => c === "background").length;
 for (;;) {
   const kills = jsonl("kills.jsonl").filter((k) => !k.error).map((k) => k.at - (k.orbClockOffsetMs ?? 0));
+  // The driver counts a kill in state.json before it kills, and logs its line only once the front is back (up to the
+  // next kill): while one is unlogged, every failure waits for it. d6's #1394 ended 37 ms after kill 7, whose line
+  // came after the 15 s this used to wait, and was counted background.
+  let pending = false;
+  try { pending = JSON.parse(readFileSync(`${dir}/state.json`, "utf8")).kills > jsonl("kills.jsonl").length; } catch { /* not yet */ }
   const sessions = jsonl("sessions.jsonl");
   for (const s of sessions) {
     if (s.ok || seen.has(s.n)) continue;
     const end = s.start + s.ms;
+    if (pending) continue;
     // A failure that ended just before the next kill was logged waits for that kill's line.
     if (!kills.some((k) => k >= end - KILL_WINDOW_MS) && Date.now() - end < 15_000) continue;
     seen.add(s.n);

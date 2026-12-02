@@ -5,7 +5,7 @@
 // where it stopped. Run it as a supervised orb service.
 //
 //   node tests/m6/hosted/b024a.mjs setup <dir>                  a new key on m3-member, a repository with a README
-//   node tests/m6/hosted/b024a.mjs load <dir> [--hours 24] [--kill-every-min 10] [--row-from <ISO>] [--kill-mode stop]
+//   node tests/m6/hosted/b024a.mjs load <dir> [--hours 24] [--kill-every-min 10] [--row-from <ISO>] [--row-cap 10] [--kill-mode stop]
 //   node tests/m6/hosted/b024a.mjs report <dir>                 <dir>/summary.json, by b024a-judge.mjs
 //   node tests/m6/hosted/b024a.mjs bf52 <dir>                   BF-52's revocation half, on its own key and repository
 //   node tests/m6/hosted/b024a.mjs kill <dir> <site>            one kill (teardown), printed
@@ -24,7 +24,8 @@
 // and is then acknowledged. Every acknowledged (ref, commit) must appear in a committed entry of the repository
 // leader's log (test-faults `/log`, tailed every minute). A deleter removes verified branches over HTTPS, 50 every 5
 // minutes, so the ref count, and with it the session time d, stays flat. Every 10 minutes the driver reads the cost:
-// the row from `--row-from` over $10, graft-m3f's UTC day over $40, or the account's over $200 stops the load.
+// the row from `--row-from` over `--row-cap` ($10 unless given; d6's was $20, the operator's ruling of 2026-12-02),
+// graft-m3f's UTC day over $40, or the account's over $200 stops the load.
 import { spawn, execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,13 +40,15 @@ const SESSION_TIMEOUT_MS = 90_000;
 const PERIOD_MS = 6_000; // each of the two workers starts one session this often
 const WORKERS = 2;
 const SITES = [0, 1, 2];
-const STOPS = { row: 10, install: 40, account: 200 };
+// The cost stops, in dollars; only the row's is an argument.
+export const stops = (rowCap = 10) => ({ row: rowCap, install: 40, account: 200 });
 const ROOT = resolve(new URL("../../..", import.meta.url).pathname);
 
 // Run as a script, the arguments are the command line; imported (b024a.test.mjs), there are none and nothing runs.
 const isMain = import.meta.url === pathToFileURL(process.argv[1] ?? "").href;
 const { values: opt, positionals } = parseArgs({ args: isMain ? process.argv.slice(2) : [], allowPositionals: true, options: {
   hours: { type: "string", default: "24" }, "kill-every-min": { type: "string", default: "10" }, "row-from": { type: "string" }, "kill-mode": { type: "string", default: "destroy" },
+  "row-cap": { type: "string", default: "10" },
 } });
 const [cmd, dirArg, extra] = positionals;
 const dir = resolve(dirArg ?? ".");
@@ -230,6 +233,9 @@ async function load() {
   if (st.nextKill < Date.now()) st.nextKill = Date.now() + everyMs;
   keep();
   log(`b024a load ${st.stopped ? "already stopped" : "start/resume"}: n=${st.n} kills=${st.kills} until ${new Date(st.endAt).toISOString()}`);
+  const caps = stops(Number(opt["row-cap"]));
+  if (!(caps.row > 0)) throw new Error(`--row-cap ${opt["row-cap"]}: not a dollar amount`);
+  log(`b024a cost stops: row $${caps.row} from ${st.rowFrom ?? "the UTC day"}, install $${caps.install} a UTC day, account $${caps.account} a UTC day`);
   // A watcher's stop file is a stop too, read here, so every worker sees it before its next session: d5's port watcher
   // wrote `portstop.json` at 18:09:00Z, its signal reached no process, and the row ran on 5.4 h.
   const live = () => {
@@ -345,13 +351,13 @@ async function load() {
       else log(`delete batch: ${r.out.slice(0, 200)}`);
     }
   };
-  const stops = async () => {
+  const coster = async () => {
     while (live()) {
       try {
         const c = await costs(st.rowFrom);
         row(P("cost.jsonl"), c);
         st.costFails = 0;
-        const over = Object.entries(STOPS).find(([k, cap]) => c[k] >= cap);
+        const over = Object.entries(caps).find(([k, cap]) => c[k] >= cap);
         if (over) { st.stopped = { at: Date.now(), why: `${over[0]} $${c[over[0]]} reached its $${over[1]} stop` }; log(`STOP: ${st.stopped.why}`); }
       } catch (e) {
         // A stop the driver cannot read is a stop.
@@ -361,7 +367,7 @@ async function load() {
       for (let i = 0; i < 600 && live(); i++) await sleep(1000);
     }
   };
-  await Promise.all([...works.map((_, w) => worker(w)), ticker(), killer(), checker(), deleter(), stops()]);
+  await Promise.all([...works.map((_, w) => worker(w)), ticker(), killer(), checker(), deleter(), coster()]);
   log(`b024a load end: n=${st.n} kills=${st.kills}${st.stopped ? `, stopped: ${st.stopped.why}` : ""}`);
 }
 
