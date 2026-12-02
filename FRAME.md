@@ -452,6 +452,12 @@ Under that direction the orchestrator settled how graft-m6a's BF-50 rows read "L
 
 - **No work on revisiting `edge-refusal`'s advert (A50 in `decisions/OPEN-QUESTIONS.md`) until Milestone 6 closes.** B0-24a's d5 record and its d6 rerun come first. The revisit needs its own B0-33-shaped row on `graft-m2b` and is a candidate for AM4.
 
+### Operator decision, 2026-12-02, B0-24a's d6 row may spend $20
+
+> "Yes take $20"
+
+- **B0-24a's d6 row on `graft-m3f` stops at $20, not the standing $10**, for this row only, counted from its site day's start (02:06:37Z). By 04:32Z it had spent $0.68, at about $0.52 an hour with three git shards and three SSH fronts up all day, so $10 would have stopped the load near 22:30Z, about 19 h in and short of the 24 h the gate reads. The full 24 h projects to about $12.5 (`acctcost.py`, `prefix_usd`). graft-m3f's $40 a UTC day, the account's $180 hard stop, and the row's other stops stay.
+
 ## Four Cloudflare questions still carry the run's defaults
 
 The run asked these on 2026-10-26 and adopted a default for each. The operator's numbered answers match the agent-layer list in content, so these four stay unanswered [inference]. Each default is the run's choice, not the operator's. `decisions/DECISIONS.md` and `design/DESIGN.md`, "Open questions and risks", track them.
