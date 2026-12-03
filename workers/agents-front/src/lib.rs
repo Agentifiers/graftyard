@@ -23,11 +23,11 @@
 //! - **Pure here, HTTP in the host.** This file decides; `worker` (wasm32 only) reads the pages, signs the JWT, and
 //!   forwards. No path here calls the Cloudflare API.
 
-use graftyard_release::VersionId;
 use graftyard_release::agents::{AgentsAnchor, AgentsReleaseView, ENTRIES_PER_PAGE, controller_pin};
 use graftyard_release::gate::{self, FLUSH_CALLS_MAX, FLUSH_MS, ScriptErrors};
 use graftyard_release::view::version_override;
 use graftyard_release::view::{Freshness, Need};
+use graftyard_release::{SecretName, VersionId};
 use graftyard_types::{Index, Timestamp};
 
 #[cfg(target_arch = "wasm32")]
@@ -165,6 +165,30 @@ impl Tally {
 pub fn next_after(after: Index, page: &Page) -> Option<Index> {
     let last = page.last()?.0;
     (page.len() >= ENTRIES_PER_PAGE && last > after).then_some(last)
+}
+
+/// `GET /_agents_front/pointer`'s answer for `graft-controller`'s `TaskBox` alarms: the view's `Pointers.controller`,
+/// whether the view is `caught_up`, and (AM3-WP6) `keySlots`, the active slot of `graftyard-agent`'s and
+/// `graftyard-workspace`'s keys (`ReleaseFold::slot`), which the controller signs its App JWTs with. `keySlots` is a
+/// field an older controller ignores, and a controller that reads no `keySlots` keeps the slots it held.
+pub fn pointer_answer(view: &AgentsReleaseView) -> serde_json::Value {
+    serde_json::json!({
+        "caughtUp": view.caught_up(),
+        "controller": view.controller().map(|c| c.to_string()),
+        "keySlots": key_slots(view),
+    })
+}
+
+/// `{"agent": <slot>, "workspace": <slot>}`: the view's active slots of `AgentsAppKey` and `WorkspaceAppKey`.
+fn key_slots(view: &AgentsReleaseView) -> serde_json::Value {
+    let slot = |s| view.fold().slot(s);
+    serde_json::json!({ "agent": slot(SecretName::AgentsAppKey), "workspace": slot(SecretName::WorkspaceAppKey) })
+}
+
+/// The `KEY_SLOTS_HEADER` value of a forwarded request: the active slots while the view is `caught_up`, `None`
+/// otherwise, so a prefix of the history that predates a switch names no slot and the controller reads slot 0.
+pub fn key_slots_header(view: &AgentsReleaseView) -> Option<String> {
+    view.caught_up().then(|| key_slots(view).to_string())
 }
 
 /// The pin and `Cloudflare-Workers-Version-Overrides` value of a forwarded request (`graftyard_release::agents::

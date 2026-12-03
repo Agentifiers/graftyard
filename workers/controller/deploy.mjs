@@ -11,8 +11,12 @@
 //   "store", "image", "host", "harness", "route_others", "agents_front", "secrets"}) the `sandbox` image (a registry image, or a Dockerfile path relative to the
 //   repository root, which wrangler builds), the two App ids, the Secrets Store bindings
 //   `AGENT_APP_KEY`, `WORKSPACE_APP_KEY`, and `MODEL_KEY` in `store`, and `AGENTS_FRONT`, the `fetch()` binding to
-//   `graft-agents-front` with `props` `{"pointer": true}`. `agents_front` is optional: the two scripts bind each other,
-//   so the first deploy of an install omits it, and the one after `graft-agents-front` exists adds it. A
+//   `graft-agents-front` with `props` `{"pointer": true}`. AM3-WP6: `"slots": {"AGENT_APP_KEY": [<slot 0 secret name>,
+//   <slot 1 secret name>], "WORKSPACE_APP_KEY": [...]}` also binds both slots of each App key as `<NAME>_0` and
+//   `<NAME>_1`; the slots `graft-agents-front`'s view names pick the one each App JWT is signed with, so a `Rotate`
+//   ships no version, and a deploy with both slots must precede the first one. `agents_front` is optional: the two
+//   scripts bind each other, so the first deploy of an install omits it, and the one after `graft-agents-front`
+//   exists adds it. A
 //   `graftyard_task` delivery starts a box from `host` (`GRAFTYARD_HOST`, the install's host), `harness` (`HARNESS`,
 //   the Sandbox's command as an array), and the optional `route_others` (`ROUTE_OTHERS`, the route's model and
 //   registry arms, `[]` without).
@@ -64,6 +68,12 @@ const cfg = {
     ...(tb ? ["AGENT_APP_KEY", "WORKSPACE_APP_KEY", "MODEL_KEY"]
       .map((n) => [n, tb.secrets && n in tb.secrets ? tb.secrets[n] : n]).filter(([, s]) => s)
       .map(([n, s]) => ({ binding: n, store_id: tb.store, secret_name: s })) : []),
+    ...Object.entries(tb?.slots ?? {}).flatMap(([base, names]) => {
+      if (!["AGENT_APP_KEY", "WORKSPACE_APP_KEY"].includes(base) || !Array.isArray(names) || names.length !== 2) {
+        throw new Error(`${tbPath}: slots.${base} takes two secret names`);
+      }
+      return names.map((n, i) => ({ binding: `${base}_${i}`, store_id: tb.store, secret_name: n }));
+    }),
   ],
   ...(tb ? {
     vars: { AGENT_APP_ID: String(tb.agent_app_id), WORKSPACE_APP_ID: String(tb.workspace_app_id),

@@ -300,6 +300,21 @@ pub fn app_lists(
     }
 }
 
+/// The agents account's App-key `Rotate` probe (AM3-WP6, `src/agents.rs`): the install's answer to `GET
+/// /api/v3/app/hook/config` under an App JWT signed with the new slot's key. The edge verifies it against the App's
+/// record (`workers/edge/src/ident.rs`, `app_hook_config`): 200 lists the key, 401 does not. Any other status says
+/// nothing about the key (a 404 before `FormatsEnable` enabled 0x12.13, a 503), so it fails the probe too, and the
+/// next run asks again.
+pub fn app_key_probe(status: u16) -> Result<(), String> {
+    match status {
+        200 => Ok(()),
+        401 => {
+            Err("the install refused an App JWT signed with the new slot's key: the App lists no such key yet".into())
+        }
+        s => Err(format!("GET /app/hook/config answered {s}, which does not say whether the App lists the key")),
+    }
+}
+
 /// A PEM RSA private key's public half as DER `SubjectPublicKeyInfo`. The PEM armour is stripped by hand, as
 /// `workers/runners` does, so `rsa` needs no `pem` feature.
 fn rsa_public_der(pem: &str) -> Result<Vec<u8>, &'static str> {
@@ -605,6 +620,32 @@ mod tests {
                 .into(),
             callbacks: Vec::new().into(),
             public: false,
+        }
+    }
+
+    /// AM3-WP6's agents App-key probe: a JWT signed with the new slot's key, as the agents `graft-ops` signs it,
+    /// verifies against the App's record exactly when the record lists that key, which is when the edge's `GET
+    /// /app/hook/config` answers 200 rather than 401; only 200 passes, and no other status reads as a listed key.
+    #[test]
+    fn an_agents_app_key_probe_passes_only_when_the_install_takes_a_jwt_of_the_new_key() {
+        use graftyard_identity::appauth::{sign_app_jwt, verify_app_jwt};
+        use graftyard_types::Timestamp;
+        use rand::SeedableRng as _;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(19);
+        let (old, new) =
+            (rsa::RsaPrivateKey::new(&mut rng, 1024).unwrap(), rsa::RsaPrivateKey::new(&mut rng, 1024).unwrap());
+        let now = Timestamp(1_800_000_000_000);
+        // The edge's answer to the probe: 200 when `verify_app_jwt` takes it, 401 otherwise.
+        let answer = |rec: &graftyard_identity::AppRecord| {
+            if verify_app_jwt(&sign_app_jwt(&new, rec.id, now), rec, now).is_ok() { 200 } else { 401 }
+        };
+        let before = app(&[&old], &[]);
+        assert_eq!(answer(&before), 401);
+        assert!(app_key_probe(answer(&before)).unwrap_err().contains("lists no such key"));
+        let both = app(&[&old, &new], &[]);
+        assert_eq!(app_key_probe(answer(&both)), Ok(()));
+        for s in [404, 500, 503, 204] {
+            assert!(app_key_probe(s).is_err(), "{s}");
         }
     }
 

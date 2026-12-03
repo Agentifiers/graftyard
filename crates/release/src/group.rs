@@ -88,7 +88,9 @@ pub fn rotate_steps(secret: SecretName) -> Result<&'static [RotateStep], &'stati
         SecretName::SshHostKeys => Ok(&[Probe, Wait, Switch]),
         // The App must list the new key or secret before the switch; the probe reads its record.
         SecretName::McpAppKey | SecretName::McpClientSecret | SecretName::InsightsAppKey => Ok(&[Probe, Switch]),
-        SecretName::AgentsAppKey | SecretName::WorkspaceAppKey => Err("the agents account's graft-ops rotates it"),
+        // The agents account's `graft-ops` alone runs these (`ops::rotate_next` pages in the install's): its probe
+        // signs an App JWT with the new slot's key, which the install's edge takes only when the App's record lists it.
+        SecretName::AgentsAppKey | SecretName::WorkspaceAppKey => Ok(&[Probe, Switch]),
         SecretName::HostedRunnersAppKey => {
             Err("it lives in the runner account, which holds no Release view: it rotates in that account's store")
         }

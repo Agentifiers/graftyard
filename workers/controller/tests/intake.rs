@@ -142,3 +142,37 @@ fn the_agent_bot_is_matched_by_app_id_not_login() {
     assert!(!assigns_app_bot(&assigned(json!({ "login": "alice", "id": APP, "type": "User" })), APP));
     assert!(!assigns_app_bot(&json!({ "action": "assigned", "issue": { "number": 1 } }), APP));
 }
+
+/// AM3-WP6: the controller holds no `Release` view and takes the App keys' active slots from `graft-agents-front`'s
+/// pointer answer. A caught-up answer names them; no answer, a prefix's, one from a front before AM3-WP6 (no
+/// `keySlots`), or a slot that is neither 0 nor 1 keeps the slots last held. The slot picks the binding: slot 1's
+/// alone, or slot 0's then the unslotted one.
+#[test]
+fn am3_the_controller_keeps_the_last_key_slots_until_a_caught_up_front_names_new_ones() {
+    use graftyard_controller::KeySlots;
+    use serde_json::json;
+    let start = KeySlots::default();
+    assert_eq!((start.agent, start.workspace), (0, 0));
+    assert_eq!(start.bindings("AGENT"), ["AGENT_APP_KEY_0", "AGENT_APP_KEY"]);
+    assert_eq!(start.bindings("WORKSPACE"), ["WORKSPACE_APP_KEY_0", "WORKSPACE_APP_KEY"]);
+    let switched = json!({ "caughtUp": true, "controller": null, "keySlots": { "agent": 0, "workspace": 1 } });
+    let s = KeySlots::read(Some(&switched), start);
+    assert_eq!(s, KeySlots { agent: 0, workspace: 1 });
+    assert_eq!(
+        (s.bindings("AGENT")[0].as_str(), s.bindings("WORKSPACE")),
+        ("AGENT_APP_KEY_0", vec!["WORKSPACE_APP_KEY_1".into()])
+    );
+    let prefix = json!({ "caughtUp": false, "controller": null, "keySlots": { "agent": 0, "workspace": 0 } });
+    let old_front = json!({ "caughtUp": true, "controller": null });
+    let bad = json!({ "caughtUp": true, "keySlots": { "agent": 2, "workspace": 0 } });
+    for (why, a) in
+        [("unread", None), ("prefix", Some(&prefix)), ("old front", Some(&old_front)), ("slot 2", Some(&bad))]
+    {
+        assert_eq!(KeySlots::read(a, s), s, "{why}: the last slots stand");
+    }
+    let back = json!({ "caughtUp": true, "keySlots": { "agent": 1, "workspace": 0 } });
+    assert_eq!(KeySlots::read(Some(&back), s), KeySlots { agent: 1, workspace: 0 });
+    // The header graft-agents-front puts on a forwarded request carries the same object.
+    assert_eq!(KeySlots::parse(&json!({ "agent": 1, "workspace": 1 })), Some(KeySlots { agent: 1, workspace: 1 }));
+    assert_eq!(KeySlots::parse(&json!("1")), None);
+}

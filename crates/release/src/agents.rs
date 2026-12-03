@@ -28,7 +28,7 @@
 use graftyard_types::{Digest, Index, Timestamp};
 
 use crate::group::Accepted;
-use crate::types::{IntentId, KeyId, Keys, Script, VersionId};
+use crate::types::{IntentId, KeyId, Keys, Script, SecretName, VersionId};
 use crate::view::version_override;
 use crate::{Anchor, InstallId, Refusal, ReleaseFold};
 
@@ -169,6 +169,109 @@ pub fn parse_page(body: &[u8]) -> Result<Vec<(Index, Vec<u8>, Timestamp)>, Strin
             Ok((Index(index), bytes, Timestamp(at)))
         })
         .collect()
+}
+
+/// The Secrets Store bindings an agents-account script reads `secret`'s `slot` from, in order (AM3-WP6):
+/// `AGENT_APP_KEY_<slot>` or `WORKSPACE_APP_KEY_<slot>`, as the install's `graft-ops` names its slots, then for slot 0
+/// the unslotted `AGENT_APP_KEY` or `WORKSPACE_APP_KEY`, which every deploy binds as slot 0. Empty for a secret no
+/// agents-account script holds.
+pub fn key_bindings(secret: SecretName, slot: u8) -> Vec<String> {
+    let base = match secret {
+        SecretName::AgentsAppKey => "AGENT_APP_KEY",
+        SecretName::WorkspaceAppKey => "WORKSPACE_APP_KEY",
+        _ => return Vec::new(),
+    };
+    let mut out = vec![format!("{base}_{slot}")];
+    if slot == 0 {
+        out.push(base.into());
+    }
+    out
+}
+
+/// The header `graft-agents-front` sets on each request it forwards to `graft-controller` while its view is caught up,
+/// and removes from every other: `{"agent": <slot>, "workspace": <slot>}`, the active slots of `AgentsAppKey` and
+/// `WorkspaceAppKey`, so the App JWT of a webhook the controller handles outside a `TaskBox` signs with the active key.
+pub const KEY_SLOTS_HEADER: &str = "x-graftyard-key-slots";
+
+/// The slot of an App key an agents-account script signs its own App JWTs with, the key it read from that slot, and
+/// the last JWT it signed (AM3-WP6). The slot follows a caught-up view's active slot when that changes (`follow`), so
+/// a switch reaches the next JWT with no new script version. A JWT the install refused, or a slot whose key cannot be
+/// read, moves it to the other slot (`refused`): a cold isolate's view is empty and reads slot 0, and once the old key
+/// has left the App's record that read is refused, so it reads the view with the other slot's key instead of never
+/// again; a view that last caught up before the switch does not move it back. Any slot change drops the key and the
+/// JWT, which an isolate would otherwise keep for its whole life.
+#[derive(Clone, Debug)]
+pub struct AppKeyCache<K> {
+    /// The view's slot `follow` last took.
+    seen: u8,
+    slot: u8,
+    key: Option<K>,
+    /// (signed at ms, JWT).
+    jwt: Option<(u64, String)>,
+}
+
+impl<K> Default for AppKeyCache<K> {
+    fn default() -> Self {
+        AppKeyCache { seen: 0, slot: 0, key: None, jwt: None }
+    }
+}
+
+impl<K> AppKeyCache<K> {
+    /// The slot whose binding the next key is read from.
+    pub fn slot(&self) -> u8 {
+        self.slot
+    }
+
+    /// Takes the active slot of a view that is `caught_up` (a prefix of the history may predate the switch, so the
+    /// caller passes no other) when it differs from the one last taken.
+    pub fn follow(&mut self, view_slot: u8) {
+        if view_slot != self.seen {
+            self.seen = view_slot;
+            self.set(view_slot);
+        }
+    }
+
+    /// `slot`'s binding has no key: the next JWT is signed with the other slot's. A slot already left behind changes
+    /// nothing.
+    pub fn refused(&mut self, slot: u8) {
+        if slot == self.slot {
+            self.set(1 - slot.min(1));
+        }
+    }
+
+    /// The install refused `jwt` (401): when it is the JWT held, signed with the current slot's key, the next one is
+    /// signed with the other slot's. A JWT signed before a slot change (two reads refused at once) changes nothing.
+    pub fn refused_jwt(&mut self, jwt: &str) {
+        if self.jwt.as_ref().is_some_and(|(_, j)| j == jwt) {
+            self.refused(self.slot);
+        }
+    }
+
+    fn set(&mut self, slot: u8) {
+        if slot != self.slot {
+            self.slot = slot;
+            self.key = None;
+            self.jwt = None;
+        }
+    }
+
+    /// The key read from the current slot, if it is held.
+    pub fn key(&self) -> Option<&K> {
+        self.key.as_ref()
+    }
+
+    pub fn put_key(&mut self, key: K) {
+        self.key = Some(key);
+    }
+
+    /// The last JWT, while it was signed less than `reuse` ms before `now` with the current slot's key.
+    pub fn jwt(&self, now: u64, reuse: u64) -> Option<String> {
+        self.jwt.as_ref().filter(|(at, _)| now < at.saturating_add(reuse)).map(|(_, j)| j.clone())
+    }
+
+    pub fn put_jwt(&mut self, now: u64, jwt: String) {
+        self.jwt = Some((now, jwt));
+    }
 }
 
 /// The `Cloudflare-Workers-Version-Overrides` value `graft-agents-front` sets on its call to `graft-controller`:

@@ -4,7 +4,8 @@
 //! The install's `graft-ops` sits idle while a `ControllerRoll` is current, and this one while anything else is.
 //!
 //! - **The view** is an `AgentsReleaseView`, read over HTTPS from `GET https://<GRAFTYARD_HOST>/api/graftyard/v1/
-//!   release/entries` under a `graftyard-agent` App JWT (`AGENT_APP_ID`, `AGENT_APP_KEY`), checked against the
+//!   release/entries` under a `graftyard-agent` App JWT (`AGENT_APP_ID`, and the key of `AgentsAppKey`'s active slot
+//!   from `AGENT_APP_KEY_0` or `AGENT_APP_KEY_1`, slot 0 falling back to `AGENT_APP_KEY`), checked against the
 //!   `AgentsAnchor` (`GRAFTYARD_INSTALL`, `GRAFTYARD_CUSTOMER_KEY`), and kept by the isolate between runs. No Durable
 //!   Object binding reaches the install: the agents account is another account.
 //! - **Commits** are `POST` to the same path, as `graftyard release post` sends them: 201, 409, or 422.
@@ -19,10 +20,14 @@
 //! - **The front's default.** A `graft-controller` deploy whose split serves no version 100% first sets
 //!   `graft-agents-front`'s `CONTROLLER_DEFAULT` to N, and one that serves a version 100% clears it after; a controller
 //!   deployment read while the front's value differs sets it and fails the run (`agents::controller_default`).
+//! - **`Rotate`** of `AgentsAppKey` and `WorkspaceAppKey` (AM3-WP6): probe, then switch (`rotate_steps`). The probe
+//!   signs an App JWT with the new slot's key (`AGENT_APP_KEY_<slot>` or `WORKSPACE_APP_KEY_<slot>`) for `AGENT_APP_ID`
+//!   or `WORKSPACE_APP_ID` and wants 200 from the install's `GET /api/v3/app/hook/config`, which verifies the JWT
+//!   against the App's record (`crate::app_key_probe`); the switch commits nothing here. The agents account has no
+//!   route to read the record itself. This script's own JWTs follow the view's slot (`AppKeyCache`).
 //! - Pages are `PAGE graft-agents-ops` lines.
 //!
-//! Not built: `graft-agents-front`'s own 1%-for-a-day roll under the same intent (OPEN-QUESTIONS A52), and `Rotate`
-//! of the agents secrets, which pages by name.
+//! Not built: `graft-agents-front`'s own 1%-for-a-day roll under the same intent (OPEN-QUESTIONS A52).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -32,8 +37,8 @@ use graftyard_identity::AppId;
 use graftyard_identity::appauth::{app_key, sign_app_jwt};
 use graftyard_lookup::within;
 use graftyard_release::agents::{
-    AgentsAnchor, AgentsReleaseView, CONTROLLER_DEFAULT, ENTRIES_PER_PAGE, controller_default, front_bindings,
-    front_default, parse_page,
+    AgentsAnchor, AgentsReleaseView, AppKeyCache, CONTROLLER_DEFAULT, ENTRIES_PER_PAGE, controller_default,
+    front_bindings, front_default, key_bindings, parse_page,
 };
 use graftyard_release::gate::{self, Verdict};
 use graftyard_release::ops::{
@@ -49,6 +54,8 @@ use crate::exec::{Api, bundle, dwell, secret, seed, var};
 
 const ENTRIES_PATH: &str = "/api/graftyard/v1/release/entries";
 const ERRORS_PATH: &str = "/api/graftyard/v1/release/errors";
+/// GHES's "Get a webhook configuration for an app" on the install: 200 only under an App JWT the App's record verifies.
+const HOOK_CONFIG_PATH: &str = "/api/v3/app/hook/config";
 /// How long an App JWT is reused: well inside the 9 minutes `sign_app_jwt` gives it [inference].
 const JWT_REUSE_MS: u64 = 300_000;
 /// Pages one view read takes at most: a cold isolate replays the install's history 100 entries at a time.
@@ -60,11 +67,42 @@ const COMMIT_MS: u64 = 30_000;
 
 thread_local! {
     static VIEW: RefCell<AgentsReleaseView> = RefCell::new(AgentsReleaseView::default());
-    static JWT: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
+    /// `graftyard-agent`'s key of the active slot and its last JWT (`AppKeyCache`), kept by the isolate between runs.
+    static KEY: RefCell<AppKeyCache<rsa::RsaPrivateKey>> = RefCell::new(AppKeyCache::default());
 }
 
 fn now_ms() -> u64 {
     Date::now().as_millis()
+}
+
+/// The PEM key in `secret`'s `slot`: `AGENT_APP_KEY_<slot>` or `WORKSPACE_APP_KEY_<slot>`, then for slot 0 the
+/// unslotted binding (`graftyard_release::agents::key_bindings`). The error names the bindings, never a value.
+async fn key_value(env: &Env, secret: SecretName, slot: u8) -> std::result::Result<String, String> {
+    let names = key_bindings(secret, slot);
+    for b in &names {
+        if let Ok(s) = env.secret_store(b)
+            && let Some(v) = s.get().await.map_err(|e| format!("{b}: {e}"))?.filter(|v| !v.is_empty())
+        {
+            return Ok(v);
+        }
+    }
+    Err(format!("{} not bound or empty", names.join(" and ")))
+}
+
+/// The App id a key of `secret` signs for: `AGENT_APP_ID` (`graftyard-agent`) or `WORKSPACE_APP_ID`
+/// (`graftyard-workspace`).
+fn app_id(env: &Env, secret: SecretName) -> std::result::Result<AppId, String> {
+    let name = if secret == SecretName::WorkspaceAppKey { "WORKSPACE_APP_ID" } else { "AGENT_APP_ID" };
+    let id = var(env, name)?.parse::<i64>().map_err(|_| format!("{name} is not a number"))?;
+    Ok(AppId(DbId(id)))
+}
+
+/// The install answered 401 to `jwt`: the slot it was signed with is not in `graftyard-agent`'s record, so the next
+/// JWT is signed with the other slot's key (`AppKeyCache::refused_jwt`).
+fn refused_jwt(status: u16, jwt: &str) {
+    if status == 401 {
+        KEY.with(|k| k.borrow_mut().refused_jwt(jwt));
+    }
 }
 
 pub struct AgentsLive<'a> {
@@ -89,17 +127,61 @@ impl<'a> AgentsLive<'a> {
         })
     }
 
-    /// A `graftyard-agent` App JWT, reused for `JWT_REUSE_MS`.
+    /// A `graftyard-agent` App JWT, reused for `JWT_REUSE_MS`, signed with the key of the slot the caught-up view
+    /// names (`AppKeyCache`), read once per slot; a 401 to a read moves it to the other slot (`refused_jwt`).
     async fn jwt(&self) -> std::result::Result<String, String> {
         let now = now_ms();
-        if let Some((_, j)) = JWT.with(|j| j.borrow().clone()).filter(|(at, _)| now < at + JWT_REUSE_MS) {
+        let caught_up = VIEW.with(|v| {
+            let v = v.borrow();
+            v.caught_up().then(|| v.fold().slot(SecretName::AgentsAppKey))
+        });
+        if let Some(slot) = caught_up {
+            KEY.with(|k| k.borrow_mut().follow(slot));
+        }
+        if let Some(j) = KEY.with(|k| k.borrow().jwt(now, JWT_REUSE_MS)) {
             return Ok(j);
         }
-        let app = var(self.env, "AGENT_APP_ID")?.parse::<i64>().map_err(|_| "AGENT_APP_ID is not a number")?;
-        let key = app_key(&secret(self.env, "AGENT_APP_KEY").await?)?;
-        let j = sign_app_jwt(&key, AppId(DbId(app)), Timestamp(now));
-        JWT.with(|x| *x.borrow_mut() = Some((now, j.clone())));
-        Ok(j)
+        let slot = KEY.with(|k| k.borrow().slot());
+        if KEY.with(|k| k.borrow().key().is_none()) {
+            let pem = match key_value(self.env, SecretName::AgentsAppKey, slot).await {
+                Ok(p) => p,
+                Err(e) => {
+                    KEY.with(|k| k.borrow_mut().refused(slot));
+                    return Err(e);
+                }
+            };
+            let key = app_key(&pem)?;
+            KEY.with(|k| k.borrow_mut().put_key(key));
+        }
+        let app = app_id(self.env, SecretName::AgentsAppKey)?;
+        KEY.with(|k| {
+            let mut k = k.borrow_mut();
+            let j = sign_app_jwt(k.key().ok_or("the key was dropped")?, app, Timestamp(now));
+            k.put_jwt(now, j.clone());
+            Ok(j)
+        })
+    }
+
+    /// AM3-WP6's probe of `secret`'s `slot`: an App JWT signed with that slot's key for the App's id, sent to the
+    /// install's `GET /api/v3/app/hook/config`, which verifies it against the App's record (`ident::app_hook_config`).
+    /// 200 means the record lists the new key, so the switch moves no holder to a key the install refuses; 401 means
+    /// it does not yet. The JWT and the key are never logged.
+    async fn probe(&self, secret: SecretName, slot: u8) -> std::result::Result<(), String> {
+        let pem = key_value(self.env, secret, slot).await?;
+        let jwt = sign_app_jwt(&app_key(&pem)?, app_id(self.env, secret)?, Timestamp(now_ms()));
+        let url = format!("https://{}{HOOK_CONFIG_PATH}", self.anchor.host);
+        let h = Headers::new();
+        h.set("authorization", &format!("Bearer {jwt}")).map_err(|e| e.to_string())?;
+        h.set("accept", "application/vnd.github+json").map_err(|e| e.to_string())?;
+        h.set("user-agent", "graft-agents-ops").map_err(|e| e.to_string())?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Get).with_headers(h);
+        let req = Request::new_with_init(&url, &init).map_err(|e| e.to_string())?;
+        let sent = async { Fetch::Request(req).send().await.map(|r| r.status_code()).map_err(|e| e.to_string()) };
+        let status = within(Duration::from_millis(COMMIT_MS), sent)
+            .await
+            .unwrap_or_else(|| Err(format!("no answer within {COMMIT_MS} ms")))?;
+        crate::app_key_probe(status)
     }
 
     fn url(&self) -> String {
@@ -122,6 +204,7 @@ impl<'a> AgentsLive<'a> {
         let read = async {
             let mut r = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
             if r.status_code() != 200 {
+                refused_jwt(r.status_code(), jwt);
                 return Err(format!("after={}: HTTP {}", after.0, r.status_code()));
             }
             parse_page(&r.bytes().await.map_err(|e| e.to_string())?).map_err(|e| format!("after={}: {e}", after.0))
@@ -145,6 +228,7 @@ impl<'a> AgentsLive<'a> {
         let read = async {
             let mut r = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
             if r.status_code() != 200 {
+                refused_jwt(r.status_code(), jwt);
                 return Err(format!("since={since}: {}", r.status_code()));
             }
             let v: Value = r.json().await.map_err(|e| e.to_string())?;
@@ -359,14 +443,23 @@ impl Exec for AgentsLive<'_> {
         self.api.upload(s, tag, modules).await
     }
 
+    /// One host step of a `Rotate` of `AgentsAppKey` or `WorkspaceAppKey` (AM3-WP6): the probe (`probe`), a read
+    /// with no write, so safe to repeat. The switch is its `IntentStep` alone: every holder reads the slot from a view.
     async fn rotate(
         &mut self,
         _fold: &ReleaseFold,
         secret: SecretName,
-        _slot: u8,
-        _step: RotateStep,
+        slot: u8,
+        step: RotateStep,
     ) -> std::result::Result<(), String> {
-        Err(format!("the agents graft-ops does not rotate {secret:?} yet"))
+        match (secret, step) {
+            (SecretName::AgentsAppKey | SecretName::WorkspaceAppKey, RotateStep::Probe) => {
+                self.probe(secret, slot).await?;
+                console_log!("graft-agents-ops Rotate {secret:?} slot {slot} probe: the install takes the new key");
+                Ok(())
+            }
+            (s, st) => Err(format!("no host step {st:?} for {s:?} in the agents graft-ops")),
+        }
     }
 
     async fn move_run(&mut self, _intent: IntentId) -> MoveRun {

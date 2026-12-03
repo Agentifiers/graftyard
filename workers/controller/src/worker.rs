@@ -84,6 +84,7 @@ async fn webhook(mut req: Request, env: &Env) -> Result<Response> {
         // A missing secret refuses every delivery; GitHub's automatic retries bring them back once it is bound.
         return reply(503, json!({ "message": "graft-controller is not configured" }));
     };
+    let slots = crate::taskbox::request_slots(&req);
     let body = req.bytes().await?;
     let h = req.headers();
     let headers = |name: &str| h.get(name).ok().flatten();
@@ -110,17 +111,17 @@ async fn webhook(mut req: Request, env: &Env) -> Result<Response> {
         // was signed with `graftyard-agent`'s secret).
         Intake::Accepted { event, .. } if event == graftyard_git::hooks::TASK_EVENT => {
             let payload: serde_json::Value = serde_json::from_slice(&body)?;
-            crate::taskbox::deliver(env, &payload).await
+            crate::taskbox::deliver(env, &payload, slots).await
         }
         // An issue edited or assigned: its open tasks' boxes follow the base, which may have paused or resumed them
         // (`taskbox::follow`). Assigned to `graftyard-agent`'s bot with no open task: the controller's one task
         // create (`taskbox::assigned`).
         Intake::Accepted { event, action: Some(a), .. } if event == "issues" && (a == "assigned" || a == "edited") => {
             let payload: serde_json::Value = serde_json::from_slice(&body)?;
-            let open = crate::taskbox::follow(env, &payload).await?;
+            let open = crate::taskbox::follow(env, &payload, slots).await?;
             let agent = env.var("AGENT_APP_ID").ok().and_then(|v| v.to_string().parse().ok());
             if a == "assigned" && agent.is_some_and(|id| assigns_app_bot(&payload, id)) && open == 0 {
-                crate::taskbox::assigned(env, &payload).await
+                crate::taskbox::assigned(env, &payload, slots).await
             } else {
                 reply(202, json!({ "accepted": event, "followed": open }))
             }

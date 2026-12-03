@@ -30,7 +30,12 @@
 // agent App id>, "app_key": <secret name>, "executor_key": <secret name>, "deploy_token": <secret name>, "scripts":
 // {"agents-front": "<name>", "controller": "<name>"}, "releases": <agents release bucket>, "gate": ..., "step_dwell_ms":
 // n, "first_day_ms": n, "cron": ...}`; the last four are optional and for test installs. `GRAFTYARD_HOST` is what makes
-// a run the agents one. Its MINT_WRAP_KEY argument may name any secret of the store: nothing mints there.
+// a run the agents one. Its MINT_WRAP_KEY argument may name any secret of the store: nothing mints there. AM3-WP6's
+// `Rotate` of the two agents App keys: `"workspace_app_id": <graftyard-workspace App id>` (`WORKSPACE_APP_ID`) and
+// `"slots": {"AGENT_APP_KEY": [<slot 0 secret name>, <slot 1 secret name>], "WORKSPACE_APP_KEY": [...]}` bind both
+// slots of each as `<NAME>_0` and `<NAME>_1`, as the install's `slots` does, and the view names the active one
+// (`graftyard_release::agents::key_bindings`); without them `AGENT_APP_KEY` (`app_key`) stands for slot 0. Both slots
+// must be bound by the deploy before the first `Rotate`: a switch to a slot this version does not bind fails its probe.
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. The secret itself is written by `wrangler secrets-store secret
 // create` with its value on stdin, never here.
 
@@ -125,6 +130,16 @@ if (agents) {
     { binding: "AGENTS_EXECUTOR_KEY", store_id: storeId, secret_name: agents.executor_key },
     { binding: "AGENT_APP_KEY", store_id: storeId, secret_name: agents.app_key },
   );
+  for (const [base, names] of Object.entries(agents.slots ?? {})) {
+    if (!["AGENT_APP_KEY", "WORKSPACE_APP_KEY"].includes(base) || !Array.isArray(names) || names.length !== 2) {
+      throw new Error(`agents.slots: ${base} takes two secret names`);
+    }
+    names.forEach((n, i) =>
+      cfg.secrets_store_secrets.push({ binding: `${base}_${i}`, store_id: storeId, secret_name: n }));
+  }
+  if (agents.workspace_app_id != null && !/^\d+$/.test(String(agents.workspace_app_id))) {
+    throw new Error("agents.workspace_app_id is the App's numeric id");
+  }
   if (agents.releases) cfg.r2_buckets = [{ binding: "RELEASES", bucket_name: agents.releases }];
   cfg.vars = {
     ...(cfg.vars ?? {}),
@@ -132,6 +147,7 @@ if (agents) {
     GRAFTYARD_CUSTOMER_KEY: anchor.customer_key,
     GRAFTYARD_HOST: agents.host,
     AGENT_APP_ID: String(agents.app_id),
+    ...(agents.workspace_app_id != null ? { WORKSPACE_APP_ID: String(agents.workspace_app_id) } : {}),
     CF_ACCOUNT: process.env.CLOUDFLARE_ACCOUNT_ID,
     OPS_SCRIPTS: JSON.stringify(agents.scripts),
     ...(agents.gate ? { GATE: agents.gate } : {}),
