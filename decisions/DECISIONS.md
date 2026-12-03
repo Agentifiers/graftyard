@@ -13298,3 +13298,33 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Evidence.** `crates/identity/src/names.rs`, `NamesOp::ClaimLogin` ("the account takes the next id of the group's block"); `crates/identity/src/ids.rs`, `IdsFold { cell }`.
 
 **Flip.** If the front's `Names` becomes a bottleneck for `/user/{id}` or installation routes, an id route cache per edge isolate (`READ_CACHE`) is the first step, and per-cell id leasing at signup the second.
+
+### `insights-consumer`: the `Insights` cursor sends every `InsightJob`, `graftyard-insights` commits each row through the edge under its installation token, and check runs name their ref so the controller passes verdicts to the harness, 2026-12-03
+
+**Status.** AM4-WP2 on branch `am4-predictor`, code at $0. Repository format `REPO_FORMAT_INSIGHTS` is 32.48, with `RepoEvent::InsightVerdict` at tag 55 and `IssueOp::PutInsight` at tag 53, as the lead assigned after M7-WP11 took 32.47 and tag 54. LF-14, LF-15 and LF-16 pass natively and LF-11's key half passes in `cli/src/apps.rs`. LM-4's "A5 and A6 pass on a seeded repository" is hosted and not run. plant336.
+
+**Decision.**
+- **One producer.** `insights::jobs` reads one committed entry: a `PathSet` written gives a job at its head, a pull request opened on a ref with a row gives one, and a close or merge gives a delete job. The site's `Insights` consumer (`workers/site/src/insights.rs`) reads batches from `consumer_cursor(Insights)` on the leader and commits `ConsumerCursorCmd { Insights }` after them, so a new leader restarts at the cursor. `apply` sends nothing.
+- **The row.** `PutInsight`'s `decide` refuses a head that is not the ref's tip (409) and writes nothing for a row equal to the stored one (200). Otherwise one entry holds the row, a neutral check run for each check that changed on the same head (both on a new head), and the label changes on the ref's open pull request: `agent:<app>` once and one `overlap:<cluster>`. Only an App whose record on the install's `Authz` has the slug `graftyard-insights` may commit it.
+- **Through the edge.** The consumer mints a `graftyard-insights` installation token at the edge with an App JWT signed by the `INSIGHTS_APP_KEY_A` Secrets Store binding, the key `graftyard apps init` stored in the install account, and posts each row to `POST /api/graftyard/v1/repos/{o}/{r}/insights`. The body adds `agent`, the slug for `agent:<app>`, which the consumer reads from the pull request's `AgentMeta` because `decide` cannot read `Names`.
+- **Clusters.** Connected components of two or more overlapping `PathSet` rows, bucketed by each glob's first literal segment, named by the lowest pull request number. Each job re-posts every stored row whose cluster moved; a closed pull request has no row and keeps its label.
+- **Reads.** The feed's `Verdict`, `GET .../overlaps`' `verdict`, and `graftyard_overlaps` on a pull request under the agent media type read only the row.
+- **F146.** Each check run's `external_id` is the ref. `graft-controller` takes a `check_run` delivery for `graftyard/overlap` or `graftyard/provenance` on `refs/heads/graftyard/<uuid>/...` to that task's box, which keeps it once per check and head while the task is not final. The harness reads `GET https://controller.graftyard.internal/verdicts`, and each verdict it read becomes a `graftyard/verdict` step of the session log.
+- **Deploy.** `workers/site/deploy.mjs --insights <store>[/<secret>] --edge-origin <origin>` sets `GRAFTYARD_INSIGHTS=1` and `GRAFTYARD_EDGE_ORIGIN` and binds the key. It is a site day, after `FormatsEnable` enables 32.48.
+
+**Why.** The design gives `InsightJob` one producer so a leader change cannot double or drop one (WK-Y2), and commits through `POST .../insights` so the App check, the head check and the unchanged check are `decide`'s, which followers verify. The edge already mints installation tokens and checks them, so the consumer is an ordinary App client and no request path calls the Cloudflare API. A check run's payload renders `pull_requests: []` and `head_branch: null` for a draftless ref (F146), and `external_id` is the field a check run's author owns, so the ref rides there.
+
+**What it beat.**
+- **Committing the row on the leader with `commit_here`.** It skips the App and installation check the design puts on `POST .../insights`, and the 409 and 200 would be the consumer's word, not `decide`'s.
+- **Mapping `head_sha` to a task in the controller.** The controller would need every task's pushed heads, and a head two tasks share has no answer.
+- **Resolving `agent:<app>` in `decide`.** `decide` reads the repository's fold and the install's `Authz`, not `Names`, so the slug would need a new dependency for one label.
+
+**Evidence.**
+- `crates/git/tests/insights.rs` (7 tests): LF-14 with every job twice and a stale head (409, no second entry or check run, each feed `verdict` at its row's index); LF-15's 1,000 agent pushes across a real leader change, one job per `PathSet` entry; LF-16's 4, 7 and 9; bucketed clusters against all pairs; followers replaying the rows.
+- `crates/git/tests/taskbox.rs`: a verdict reaches the harness once and lands in its session log. `crates/api/tests/coordination.rs`: `/overlaps` and `graftyard_overlaps` read the row through the whole and the narrow read.
+- `fold_corpus`: every earlier row folds unchanged, and version 48 rows were added. Edgeboot and ctlboot pass in both modes.
+- plant336 catches 11 of 11.
+
+**Activation.** `PutInsight` is a new op at a new format, so no committed entry carries one. `decide` refuses nothing it allowed before.
+
+**Flip.** If A5's hosted replay shows the edge round trip and token mint too slow for the 30 s verdict target, the consumer commits on the leader through a command that carries the installation check. If GHES clients read `external_id` on these check runs, the ref moves to `details_url`'s query.

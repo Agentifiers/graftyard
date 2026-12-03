@@ -589,6 +589,11 @@ pub enum What {
     LabelCreated,
     /// `PUT /api/graftyard/v1/repos/{o}/{r}/agents/policy`.
     AgentPolicy,
+    /// `POST /api/graftyard/v1/repos/{o}/{r}/insights` (AM4-WP2): 201 when the entry wrote the row, 200 when it was
+    /// unchanged, 409 for a moved head. The put rides here so the leader renders the reply without the request.
+    Insight {
+        put: Box<graftyard_git::insights::InsightPut>,
+    },
     /// A task command under `/api/graftyard/v1/repos/{o}/{r}/tasks` (`crate::tasks`): 201 for a create, else 200. The
     /// caller's `contents: read` says whether the reply carries `prompt`.
     Task {
@@ -835,6 +840,7 @@ pub fn render_ok(render: &Render, acked: &Acked<IssueOut>, core: &dyn Read, meta
             IssueOut::Created => Reply::json(201, serde_json::json!({})),
             _ => Reply::empty(204),
         }),
+        What::Insight { put } => WireReply::of(&crate::agents::insight_ok(put, acked.out == IssueOut::Created)),
     }
 }
 
@@ -856,6 +862,7 @@ pub fn render_err(render: &Render, e: &IssueErr) -> WireReply {
         What::LabelUpdated { .. } => WireReply::of(&crate::rest::label_update_refused(e)),
         What::MilestoneSaved { created } => WireReply::of(&crate::rest::milestone_refused(e, *created)),
         What::AgentPolicy => WireReply::of(&crate::release::refused(e)),
+        What::Insight { .. } => WireReply::of(&crate::agents::insight_refused(e)),
         What::Task { .. } => WireReply::of(&crate::tasks::refused(e)),
         What::RepoSaved { .. } => WireReply::of(&crate::repos::refused(e)),
         What::RepoCreatedGraphql { .. } => graphql(crate::graphql::refused_field("createRepository", e)),

@@ -7,7 +7,7 @@
 //                                [--ops <graft-ops script>] [--var K=V ...] [--only <site id>] [--down <site id>]
 //                                [--audit-stream <Basin Pipelines stream id>] [--run-key <store id>/<secret name>]
 //                                [--ssh <store id> --ssh-image <digest-pinned image> --edge <edge script>] [--ssh-off]
-//                                [--export-bucket <bucket>]
+//                                [--export-bucket <bucket>] [--insights <store id>[/<secret name>] --edge-origin <https origin>]
 // `--test-faults` builds with the `test-faults` feature, for test installs only, and with `--ssh` sets `SSH_KILL=1`,
 // which lets the SSH front answer B0-24a's `POST /kill` (`ssh.mjs`, `kill`); `--vars` adds variables to every site
 // (the 24-hour run's GRAFTYARD_FAULTS and GRAFTYARD_REQUEST_RETENTION_S, and `GRAFTYARD_HOST`, the API host webhook
@@ -40,6 +40,11 @@
 // `ActionsOidcKey`, the RSA-2048 PKCS#8 key Actions ID tokens are signed under (src/actions/oidc.rs), which
 // deploy/actions-oidc/oidckey.mjs writes. The slot signed under is the `Release` view's, so a rotation is no site day:
 // write the idle slot, then the customer's `Rotate`.
+// `--insights <store id>[/<secret name>]` turns the `Insights` consumer on (AM4-WP2, src/insights.rs): every site gets
+// `GRAFTYARD_INSIGHTS=1` and `GRAFTYARD_EDGE_ORIGIN` from `--edge-origin`, the origin it posts `InsightVerdict` rows
+// and mints installation tokens at, and binds that store's secret (default `INSIGHTS_APP_KEY_A`; with apps init's
+// `--secret-prefix`, the prefixed name apps.json records) as `INSIGHTS_APP_KEY_A`: the `graftyard-insights` App key
+// `graftyard apps init` stored in the install account. Pass it only once `FormatsEnable` enabled 32.48.
 // `--genesis` (test-faults installs only) names the system chains' records, which each site reads from
 // GRAFTYARD_GENESIS in place of the `Release` view; a product install reads them from the genesis its `Release`
 // group accepted, and needs `--anchor` (the trust anchor `graftyard init` wrote: GRAFTYARD_INSTALL and
@@ -89,6 +94,9 @@ const sshImage = flagValue("--ssh-image");
 const edgeScript = flagValue("--edge");
 if (sshStore && !edgeScript) throw new Error("--ssh needs --edge <edge script>, which the SSH front's git requests go to");
 const exportBucket = flagValue("--export-bucket");
+const [insightsStore, insightsSecret = "INSIGHTS_APP_KEY_A"] = (flagValue("--insights") ?? "").split("/").map((x) => x || undefined);
+const edgeOrigin = flagValue("--edge-origin");
+if (insightsStore && !/^https:\/\/[^/]+$/.test(edgeOrigin ?? "")) throw new Error("--insights needs --edge-origin <https origin>, with no path");
 const feedSite = Math.min(...sites.map((s) => s.id));
 const oi = flags.indexOf("--ops");
 const ops = oi >= 0 ? flags[oi + 1] : null;
@@ -153,6 +161,7 @@ function config(site, targets, own = true, phase1 = false) {
       ...Object.fromEntries(Object.entries(extraVars).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)])),
       ...(site.id === down ? { GRAFTYARD_SITE_DOWN: "1" } : {}),
       ...(exportBucket ? { GRAFTYARD_EXPORT: "1" } : {}),
+      ...(insightsStore ? { GRAFTYARD_INSIGHTS: "1", GRAFTYARD_EDGE_ORIGIN: edgeOrigin } : {}),
       // B0-24a's front kill (`ssh.mjs`, `kill`): a test install's SSH fronts only.
       ...(sshStore && flags.includes("--test-faults") ? { SSH_KILL: "1" } : {}),
     },
@@ -168,10 +177,11 @@ function config(site, targets, own = true, phase1 = false) {
     ],
     r2_buckets: sites.map((s) => ({ binding: `BUCKET_${s.id}`, bucket_name: s.bucket }))
       .concat(exportBucket && site.id === feedSite ? [{ binding: "EXPORT", bucket_name: exportBucket }] : []),
-    ...((runKey || sshStore || oidcStore) ? { secrets_store_secrets: [
+    ...((runKey || sshStore || oidcStore || insightsStore) ? { secrets_store_secrets: [
       ...(runKey ? [{ binding: "RUN_SERVICE_KEY", store_id: runKey[0], secret_name: runKey[1] }] : []),
       ...(sshStore ? ["SSH_HOST_KEY_A", "SSH_HOST_KEY_B"].map((n) => ({ binding: n, store_id: sshStore, secret_name: n })) : []),
       ...(oidcStore ? ["ACTIONS_OIDC_KEY_A", "ACTIONS_OIDC_KEY_B"].map((n) => ({ binding: n, store_id: oidcStore, secret_name: n })) : []),
+      ...(insightsStore ? [{ binding: "INSIGHTS_APP_KEY_A", store_id: insightsStore, secret_name: insightsSecret }] : []),
     ] } : {}),
     ...(auditStream ? { pipelines: [{ binding: "AUDIT_STREAM", stream: auditStream }] } : {}),
     containers: [{

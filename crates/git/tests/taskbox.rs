@@ -487,6 +487,56 @@ fn a_reported_session_log_holds_the_final_state_until_its_push_is_answered() {
     assert_eq!((old.pushes.len(), old.log), (0, LogState::Unreported));
 }
 
+/// F146 (A3 step 8): a `graftyard-insights` check run on a task's ref reaches its box, which keeps each check on each
+/// head once for the harness; the harness takes every waiting verdict in one read, and each one read becomes a
+/// `graftyard/verdict` step of the session log. Other check runs, other refs, and a final task keep nothing.
+#[test]
+fn insights_verdicts_reach_the_running_harness_once_and_land_in_its_session_log() {
+    use graftyard_git::taskbox::{VERDICT_TOOL, verdict_of};
+    // As `check_run_json` renders it: `pull_requests` is `[]` and `head_branch` null, so only `external_id` names the ref.
+    let payload = |name: &str, ext: &str, sha: &str| {
+        serde_json::json!({ "action": "created", "check_run": {
+            "name": name, "head_sha": sha, "external_id": ext, "pull_requests": [],
+            "check_suite": { "head_branch": null, "pull_requests": [] },
+            "output": { "title": "1 overlapping ref(s), worst conflict", "summary": "- refs/heads/claude/y: conflict" },
+        }})
+    };
+    let work = format!("refs/heads/graftyard/{ID}/work");
+    let (id, v) = verdict_of(&payload("graftyard/overlap", &work, "aa")).expect("the task's verdict");
+    assert_eq!(id, SessionId::Run(RUN));
+    assert_eq!((v.refname.as_str(), v.head_sha.as_str()), (work.as_str(), "aa"));
+    for other in [
+        payload("ci/build", &work, "aa"),
+        payload("graftyard/overlap", "refs/heads/claude/y", "aa"),
+        payload("graftyard/overlap", "", "aa"),
+        serde_json::json!({ "action": "created", "check_run": { "name": "graftyard/overlap", "head_sha": "aa" } }),
+    ] {
+        assert_eq!(verdict_of(&other), None, "{other}");
+    }
+    let mut b = started();
+    assert!(b.verdict(v.clone()));
+    assert!(!b.verdict(v.clone()), "a redelivery of the same check on the same head is kept once");
+    let (_, prov) = verdict_of(&payload("graftyard/provenance", &work, "aa")).unwrap();
+    let (_, next) = verdict_of(&payload("graftyard/overlap", &work, "bb")).unwrap();
+    assert!(b.verdict(prov.clone()) && b.verdict(next.clone()));
+    assert_eq!(b.take_verdicts(7), [v.clone(), prov, next]);
+    assert_eq!(b.take_verdicts(8), [], "read once");
+    let steps = b.verdict_steps();
+    assert_eq!(steps.len(), 3);
+    assert_eq!((steps[0].at, steps[0].tool.as_deref()), (7, Some(VERDICT_TOOL)));
+    assert!(steps[0].input.contains("graftyard/overlap") && steps[0].output.contains("conflict"));
+    // A final task keeps nothing more.
+    b.on(Input::Report { from: sb(1), event: TaskEvent::Finished }, 9).unwrap();
+    assert!(!b.verdict(v));
+    // A box stored before F146 reads as one with no verdicts.
+    let mut old = serde_json::to_value(started()).unwrap();
+    let o = old.as_object_mut().unwrap();
+    o.remove("verdicts");
+    o.remove("delivered");
+    let old: TaskBox = serde_json::from_value(old).unwrap();
+    assert!(old.verdicts.is_empty() && old.delivered.is_empty());
+}
+
 /// The host pause: the box follows the base's task after an issue delivery. A paused base stops the Sandbox, whose
 /// later reports are late; a resumed base starts a new Sandbox from the base and owes the base `in_progress`; any other
 /// base state, or a final box, moves nothing.

@@ -351,6 +351,8 @@ export type GraftyardPaths = {
           head_sha: string;
           checks: ("overlap" | "provenance")[];
           cluster?: number;
+          // The App slug for `agent:<app>`, which the consumer reads from the PR's AgentMeta.
+          agent?: string;
         }>;
         // The YAML says "written" and "unchanged" without a body; the echo is [inference].
         responses: {
@@ -498,8 +500,9 @@ export type ProvenanceSource =
 export type AgentPullFields = {
   graftyard_trust: TrustView;
   graftyard_agent?: { app_id: number; session: string | null; requester: User | null } | null;
+  // Read from the head ref's InsightVerdict row; null until graftyard-insights wrote one.
   graftyard_overlaps?: {
-    with: { ref: string; pr_number: number | null; verdict: Verdict }[];
+    with: { ref: string; pr_number: number | null; verdict: Verdict; files?: string[] }[];
     same_issue: number[];
   } | null;
   graftyard_provenance?: { sessions: ProvenanceSource[] } | null;

@@ -735,12 +735,12 @@ grant: {id, client, redirect_hosts: [host], generation, created_at}
   # event: {type: lease, change: acquired | released | expired, lease} | {type: task, task_id, state}
   #   | {type: agent_push, ref, head_sha, paths} | {type: verdict, ref, verdict: clean | path_overlap | conflict | stale, files?}
   #   | {type: agent_pr, number, action: opened | readied | closed | merged, title: trust_view}
-/repos/{owner}/{repo}/overlaps: {get: {query: [ref?, pr?, paths? (repeated, <= 32); at least one], 200: {overlaps: [{ref, pr, draft, app, session, requester, last_push: head sha, shared_paths, truncated, verdict: null until AM4-WP2's InsightVerdict, never "no conflict"}] (<= 100), leases: [lease], truncated}, 422: [no subject, bad ref, pr, or glob]}}   # contents: read; 503 before 32.14
+/repos/{owner}/{repo}/overlaps: {get: {query: [ref?, pr?, paths? (repeated, <= 32); at least one], 200: {overlaps: [{ref, pr, draft, app, session, requester, last_push: head sha, shared_paths, truncated, verdict: the ref's InsightVerdict overlap check for that pair, or null before graftyard-insights wrote one, never "no conflict"}] (<= 100), leases: [lease], truncated}, 422: [no subject, bad ref, pr, or glob]}}   # contents: read; 503 before 32.14
 /repos/{owner}/{repo}/provenance: {get: {query: [ref, path, line], 200: {commit, lines: {start, end}, pr: {number, state, merged, draft} | null, sessions: [{id, app, requester, issue, snapshot}], sources: [{kind: session, id, linked: true} | {kind: claimed, key, value: trust_view (<= 200 chars), linked: false} | {kind: ai_note, note}]}, 422: [blame refused, line past the end, missing field]}}   # contents: read; 503 before 32.8
 /repos/{owner}/{repo}/workspace:   # a graftyard-workspace token on the org's workspace org; idempotent
   post: {201: {full_name, created: true}, 200: {full_name, created: false}, 422: [workspace in_repo, agents_enabled off]}
 /repos/{owner}/{repo}/insights:   # a graftyard-insights installation token only; commits an InsightVerdict
-  post: {body: {ref, head_sha, checks: [overlap, provenance], cluster?}, 201: written, 200: unchanged, 409: head moved}
+  post: {body: {ref, head_sha, checks: [overlap, provenance], cluster?, agent? (the App slug for agent:<app>)}, 201: written, 200: unchanged, 409: head moved, 403: another token, 503: before 32.48}
 /repos/{owner}/{repo}/agents/policy: {get: {200: policy}, put: {body: policy, 200: policy}}   # repository admin
 /repos/{owner}/{repo}/actions/runs/{run_id}/approve: {post: {201: {} (the held run queues), 403: an Agent's token, or a token without actions: write, 404: no write access or another repository's run, 409: not waiting for approval, 503: before 21.13}}   # write access or actions: write
 /orgs/{org}/agents:   # org admin; GET also takes the Graftyard MCP client credentials, which graft-mcp uses for code_mode

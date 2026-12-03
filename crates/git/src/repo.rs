@@ -500,6 +500,9 @@ pub enum RepoEvent {
         head: crate::refs::ObjectId,
         pusher: Option<AccountId>,
     },
+    // AM4-WP2, format `crate::insights::REPO_FORMAT_INSIGHTS`: tag `crate::insights::INSIGHT_TAG`.
+    /// Core. One ref's `InsightVerdict` row; its check runs and labels ride the same entry as their own events.
+    InsightVerdict(crate::insights::InsightVerdict),
 }
 
 impl RepoEvent {
@@ -2243,6 +2246,8 @@ impl Record for RepoEvent {
             }
             // M7-WP11, `crate::merge::REPO_FORMAT_RULES`: tag 54.
             RepoEvent::LastPush { n, head, pusher } => return tagged(out, 54, &(n, head, pusher)),
+            // AM4-WP2.
+            RepoEvent::InsightVerdict(v) => return tagged(out, crate::insights::INSIGHT_TAG, v),
         };
         e.u8(0);
         e.u128(push.0.0);
