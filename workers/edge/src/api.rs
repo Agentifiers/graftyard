@@ -199,7 +199,30 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
             );
         }
     };
-    let m = Meta { rid: c.rid, version, rate: RateLimits::Off };
+    // Rate limits (`crate::rate`): REST and GraphQL spend a resource, and `/rate_limit` none. `authenticate` counts
+    // the request against its caller; a route that never authenticates counts here, by its source address.
+    let limits = crate::rate::on(c.env);
+    if limits {
+        c.rate.borrow_mut().resource = match &e {
+            Endpoint::Rest(p) => graftyard_wire::Resource::of_rest(p),
+            Endpoint::Graphql => Some(graftyard_wire::Resource::Graphql),
+            _ => None,
+        };
+    }
+    let rate_limit = matches!(e, Endpoint::Rest(p) if p.trim_end_matches('/') == "/rate_limit");
+    let mut m = Meta { rid: c.rid, version, rate: RateLimits::Off };
+    if limits && rate_limit {
+        let who = crate::authenticate_only(c, req).await.ok().flatten();
+        m.rate = crate::rate::windows(c, who.as_ref(), req).await;
+    } else if limits && req.headers().get("authorization")?.is_none() {
+        // An anonymous request counts by its source address before any handler runs.
+        if crate::rate::count(c, None, req).await.is_err()
+            && let Some(no) = c.rate.borrow().refusal()
+        {
+            m.rate = c.rate.borrow().limits();
+            return frame(&i, no, s, &m);
+        }
+    }
     // The colo this edge ran in, so a latency gate can show where the client entered (BM-2's home-site clause).
     #[cfg(feature = "test-faults")]
     let colo = crate::colo(req);
@@ -213,6 +236,23 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
         Ok(r) => r,
         Err(err) => unavailable(&format!("Service Unavailable: {err}")),
     };
+    if limits && !rate_limit {
+        // A spent window stopped the handler at its `authenticate`. A route that never authenticated (the root,
+        // `/meta`) counts now against the caller its token names.
+        if !c.rate.borrow().refused {
+            let who = crate::authenticate_only(c, req).await.ok().flatten();
+            let _ = crate::rate::count(c, who.as_ref(), req).await;
+        }
+        let refused = c.rate.borrow().refusal();
+        m.rate = c.rate.borrow().limits();
+        if let Some(no) = refused {
+            return frame(&i, no, s, &m);
+        }
+        // A `304` does not count against the limit (`graftyard_wire::counts_against_limit`).
+        if r.status == 200 && r.header("etag").is_some_and(|t| graftyard_wire::not_modified(i.if_none_match, t)) {
+            crate::rate::release(c);
+        }
+    }
     if js_sys::Math::random() * TIMING_SAMPLE < 1.0 {
         let stages: serde_json::Map<String, Value> =
             c.timing.phases().into_iter().map(|(n, d)| (n.to_owned(), json!(d.round()))).collect();
