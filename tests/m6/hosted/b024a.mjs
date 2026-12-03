@@ -6,12 +6,18 @@
 //
 //   node tests/m6/hosted/b024a.mjs setup <dir>                  a new key on m3-member, a repository with a README
 //   node tests/m6/hosted/b024a.mjs load <dir> [--hours 24] [--kill-every-min 10] [--row-from <ISO>] [--row-cap 10] [--kill-mode stop]
+//                                       [--workers 2] [--ops mix] [--stop-after-errors <n> --stop-error <regex>]
 //   node tests/m6/hosted/b024a.mjs report <dir>                 <dir>/summary.json, by b024a-judge.mjs
 //   node tests/m6/hosted/b024a.mjs bf52 <dir>                   BF-52's revocation half, on its own key and repository
 //   node tests/m6/hosted/b024a.mjs kill <dir> <site>            one kill (teardown), printed
 //   node tests/m6/hosted/b024a.mjs drop-key <dir>               DELETE /user/keys/{id} for the row's key
 //
 // The smoke is `load` with `--hours 0.25 --kill-every-min 4`: about 300 sessions and one kill on each site.
+// `--kill-every-min 0` kills nothing. `--workers` sets how many workers start a session every PERIOD_MS, and `--ops`
+// what each does: `mix` (every worker cycles clone, fetch, push, as B0-24a's rows did) or one op a worker, comma-separated,
+// such as `clone,clone,clone,clone,clone,clone,push` (F182's row: clones through the shard's stock upload-pack, with
+// one pusher keeping refs moving). `--stop-after-errors` stops the load once that many sessions failed with an error
+// matching `--stop-error` (F182's row stops at 3 cases).
 // `--kill-mode stop` makes each kill a planned stop (the front's `stop`: SIGTERM, a drain of up to 60 s, then a destroy
 // of a container still running), the drain's measure, where a session in flight at a kill should not fail; the default
 // `destroy` is B0-24a's SIGKILL.
@@ -37,8 +43,7 @@ import { judge } from "./b024a-judge.mjs";
 
 const HOST = process.env.HOST ?? "ssh.graftyard.dev";
 const SESSION_TIMEOUT_MS = 90_000;
-const PERIOD_MS = 6_000; // each of the two workers starts one session this often
-const WORKERS = 2;
+const PERIOD_MS = 6_000; // each worker starts one session this often
 const SITES = [0, 1, 2];
 // The cost stops, in dollars; only the row's is an argument.
 export const stops = (rowCap = 10) => ({ row: rowCap, install: 40, account: 200 });
@@ -48,8 +53,24 @@ const ROOT = resolve(new URL("../../..", import.meta.url).pathname);
 const isMain = import.meta.url === pathToFileURL(process.argv[1] ?? "").href;
 const { values: opt, positionals } = parseArgs({ args: isMain ? process.argv.slice(2) : [], allowPositionals: true, options: {
   hours: { type: "string", default: "24" }, "kill-every-min": { type: "string", default: "10" }, "row-from": { type: "string" }, "kill-mode": { type: "string", default: "destroy" },
-  "row-cap": { type: "string", default: "10" },
+  "row-cap": { type: "string", default: "10" }, workers: { type: "string", default: "2" }, ops: { type: "string", default: "mix" },
+  "stop-after-errors": { type: "string" }, "stop-error": { type: "string" },
 } });
+
+// What the load runs, from its options: each worker's op (`mix`: cycle clone, fetch, push by session number) and the
+// kill period, `null` for none.
+export function plan(o) {
+  const workers = Number(o.workers ?? 2);
+  if (!(Number.isInteger(workers) && workers > 0)) throw new Error(`--workers ${o.workers}: not a count`);
+  const ops = (o.ops ?? "mix") === "mix" ? Array(workers).fill("mix") : o.ops.split(",");
+  if (ops.length !== workers || ops.some((x) => !["mix", "clone", "fetch", "push"].includes(x))) {
+    throw new Error(`--ops ${o.ops}: mix, or one of clone, fetch, push for each of ${workers} workers`);
+  }
+  const every = Number(o["kill-every-min"] ?? 10);
+  if (!(every >= 0)) throw new Error(`--kill-every-min ${o["kill-every-min"]}: not a period`);
+  return { ops, killEveryMs: every === 0 ? null : every * 60_000 };
+}
+
 const [cmd, dirArg, extra] = positionals;
 const dir = resolve(dirArg ?? ".");
 if (isMain) mkdirSync(dir, { recursive: true });
@@ -222,7 +243,9 @@ async function killOnce(site) {
 async function load() {
   reserveDeadPorts();
   const s = readJson("setup.json");
-  const everyMs = Number(opt["kill-every-min"]) * 60_000;
+  const { ops: workerOps, killEveryMs } = plan(opt);
+  const everyMs = killEveryMs ?? 0;
+  const stopAfter = opt["stop-after-errors"] ? { n: Number(opt["stop-after-errors"]), re: new RegExp(opt["stop-error"] ?? ".") } : null;
   const st = existsSync(P("state.json")) ? readJson("state.json") : {
     started: Date.now(), endAt: Date.now() + Number(opt.hours) * 3_600_000, n: 0, kills: 0, nextKill: Date.now() + everyMs,
     logFrom: 1, pauses: [], lastTick: Date.now(), costFails: 0, rowFrom: opt["row-from"] ?? null,
@@ -263,7 +286,7 @@ async function load() {
   if (st.stopped) return log(`b024a load end: n=${st.n} kills=${st.kills}, stopped: ${st.stopped.why}`);
 
   const works = [];
-  for (let w = 0; w < WORKERS; w++) {
+  for (let w = 0; w < workerOps.length; w++) {
     const wd = P(`work-${w}`);
     while (live() && !existsSync(join(wd, ".git"))) {
       const r = await git(["clone", "-q", remote(s), wd], dir, s);
@@ -272,12 +295,20 @@ async function load() {
     works.push(wd);
   }
   const ops = ["clone", "fetch", "push"];
+  log(`b024a workers: ${workerOps.join(",")}; kills ${killEveryMs ? `every ${killEveryMs / 60_000} min` : "none"}`);
   const worker = async (w) => {
-    await nap(w * (PERIOD_MS / WORKERS));
+    await nap(w * (PERIOD_MS / workerOps.length));
     while (live()) {
       const t0 = Date.now();
       const n = ++st.n; keep();
-      row(P("sessions.jsonl"), await session(s, n, w, ops[n % 3], works[w]));
+      const x = await session(s, n, w, workerOps[w] === "mix" ? ops[n % 3] : workerOps[w], works[w]);
+      row(P("sessions.jsonl"), x);
+      if (stopAfter && !x.ok && stopAfter.re.test(x.err ?? "")) {
+        st.matched = (st.matched ?? 0) + 1;
+        log(`session #${n} matched --stop-error (${st.matched} of ${stopAfter.n})`);
+        if (st.matched >= stopAfter.n && !st.stopped) { st.stopped = { at: Date.now(), why: `${st.matched} sessions matched --stop-error` }; log(`STOP: ${st.stopped.why}`); }
+        keep();
+      }
       await nap(Math.max(0, PERIOD_MS - (Date.now() - t0)));
     }
   };
@@ -290,6 +321,7 @@ async function load() {
     }
   };
   const killer = async () => {
+    if (!killEveryMs) return;
     while (live()) {
       if (Date.now() < st.nextKill) { await sleep(Math.min(5000, st.nextKill - Date.now())); continue; }
       const site = SITES[st.kills % SITES.length];
