@@ -39,13 +39,14 @@ MUTANTS = [
     ("an answer that ends mid-packet passes", RELAY, '\tif err == nil {\n\t\tr.check.end()\n\t}\n', '', RELAY_T),
     ("a packet's head is kept from the one before, so a pack's band reads as the section name", RELAY,
      '\t\tc.payload, c.checked = c.payload[:0], false\n', '\t\tc.checked = false\n', RELAY_T),
-    ("the front's digest misses a chunk's first byte", OUT, '      w.write(got.value.slice());\n', '      w.write(got.value.slice(1));\n', OUT_T),
+    ("the front's digest misses a chunk's first byte", OUT, '    w.write(got.value.slice());\n    head.push(got.value);',
+     '    w.write(got.value.slice(1));\n    head.push(got.value);', OUT_T),
     ("the front reads the edge's body ahead of graft-sshd", OUT, '  }, { highWaterMark: 0 });\n  return new Response(body, r);',
      '  }, { highWaterMark: 64 });\n  return new Response(body, r);', OUT_T),
     ("a cancelled answer logs no line", OUT, '      finish("cancelled");\n', '', OUT_T),
     ("the front logs every answer through git.graft, not only upload-pack's", OUT,
-     'return url.pathname.endsWith("/git-upload-pack") && r.body ? answerLogged(r, url.pathname, ctx) : r;',
-     'return r.body ? answerLogged(r, url.pathname, ctx) : r;', OUT_T),
+     'return url.pathname.endsWith("/git-upload-pack") && r.body ? await answerLogged(r, url.pathname, ctx) : r;',
+     'return r.body ? await answerLogged(r, url.pathname, ctx) : r;', OUT_T),
 ]
 
 if __name__ == '__main__':

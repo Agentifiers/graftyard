@@ -43,12 +43,13 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use base64::Engine as _;
+use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 use graftyard_git::controller::{
     Delivery, RepoRef, Resume, SandboxId, TASK_WALL, Task, TaskBudget, TaskEvent, Workspace,
 };
 use graftyard_git::issues::IssueNumber;
-use graftyard_git::outbound::{Allowed, Arm, Cred, OutReq, Route, Scheme, outbound};
+use graftyard_git::outbound::{ANSWER_WHOLE, Allowed, Answer, Arm, Cred, OutReq, Route, Scheme, outbound, read_answer};
 use graftyard_git::refs::ObjectId;
 use graftyard_git::session_log::{self as sl, LogReport, Pushed};
 use graftyard_git::task::TaskApiState;
@@ -636,7 +637,18 @@ impl TaskBox {
             return Ok(Response::from_bytes(bytes)?.with_status(status).with_headers(out_headers));
         }
         if !push {
-            return Ok(resp);
+            // F182: a Graftyard-host answer (smart HTTP or REST) crosses the intercept into the Sandbox as one body
+            // when it is at most `ANSWER_WHOLE`, so no chunk of it can arrive out of order; a longer one sends that
+            // head as one piece and streams the rest (`graftyard_git::outbound::read_answer`).
+            let (status, out_headers) = (resp.status_code(), resp.headers().clone());
+            let Ok(body) = resp.stream() else { return Ok(resp) };
+            return match read_answer(body, ANSWER_WHOLE).await? {
+                Answer::Whole(b) => Ok(Response::from_bytes(b)?.with_status(status).with_headers(out_headers)),
+                Answer::Head(head, rest) => {
+                    let all = futures_util::stream::once(async move { Ok::<_, Error>(head) }).chain(rest);
+                    Ok(Response::from_stream(all)?.with_status(status).with_headers(out_headers))
+                }
+            };
         }
         // A push: the host's report moves `last_push` on its `ok`, and the Sandbox gets the same bytes.
         let (status, out_headers) = (resp.status_code(), resp.headers().clone());
