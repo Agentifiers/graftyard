@@ -67,6 +67,9 @@ pub enum Consumer {
     Audit,
     Counts,
     Insights,
+    /// M7-WP9, format 32.41 (`crate::watch::REPO_FORMAT_EMAIL`): the notification email consumer, on the same
+    /// committed entries as `Notify` but with its own cursor, so a mail outage holds only this one.
+    Email,
 }
 
 impl Consumer {

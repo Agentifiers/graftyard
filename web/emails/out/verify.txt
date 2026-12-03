@@ -1,0 +1,19 @@
+Account · {{login}}
+
+Confirm your email address
+
+Welcome, {{login}}. Confirm {{email}} to finish creating your account. Until you do, the account cannot sign in, push, or comment.
+
+Confirm email address {{link}}
+
+This link works once and expires in {{expires}}.
+
+If the button does not work, paste this address into your browser: {{link}}
+
+----------------------------------------
+
+You are receiving this because {{email}} was used to sign up on {{host}}. If that was not you, ignore this message: the account cannot be used until the address is confirmed.
+
+Email settings https://{{host}}/settings/emails
+
+Graftyard · Git hosting compatible with GHES 3.22 · {{host}}

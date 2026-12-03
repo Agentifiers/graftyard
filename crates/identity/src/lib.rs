@@ -19,6 +19,7 @@ mod cache;
 mod compat;
 mod credential;
 pub mod edge;
+pub mod email;
 mod enc;
 pub mod export_token;
 pub mod finish;
@@ -58,9 +59,9 @@ pub use credential::{
 };
 pub use identity::{
     AUDIT_KEEP, AccountCapture, AuditEvent, CredentialEvent, CredentialRef, GrantRow, IDENTITY_FORMAT,
-    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IdentityCmd, IdentityErr, IdentityEvent, IdentityFold,
-    IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant, McpRows, RecordAt, SessionEvent, SsoEvent,
-    ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
+    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V5, IdentityCmd, IdentityErr,
+    IdentityEvent, IdentityFold, IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant, McpRows, RecordAt,
+    SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
 };
 pub use ids::{IdBlock, IdCursor, IdsCmd, IdsErr, IdsEvent, IdsFold, IdsScratch};
 pub use names::{
