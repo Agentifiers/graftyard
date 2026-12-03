@@ -3,6 +3,7 @@
 // first connections to a cold container close with no bytes, later ones send graft-sshd's banner.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as nodeCrypto from "node:crypto";
 import * as ssh from "../ssh.mjs";
 
 // A socket whose readable yields `chunks` and whose writable records what it is given.
@@ -563,4 +564,151 @@ test("F175: a hop that stops taking the client's bytes shows as the edge's count
   assert.deepEqual([h.portIn.bytes, h.edgeOut.bytes], [13, 13]);
   assert.match(h.upEnd, /the port closed/);
   assert.equal(h.downEnd, "closed");
+});
+
+// F182: an upload-pack answer through git.graft reaches graft-sshd byte for byte, and one line logs its length and
+// SHA-256 once it ends, from a tee, in any chunking; any other path is passed on with no line.
+test("SshOutbound logs an upload-pack answer's length and SHA-256 and passes it on unchanged", async () => {
+  const parts = ["000dpackfile\n", "0010\u0001PACK\u0000\u0000\u0000\u0002", "0000"];
+  const whole = new TextEncoder().encode(parts.join(""));
+  const env = {
+    EDGE: {
+      fetch: async () => new Response(new ReadableStream({
+        start(c) {
+          for (const p of parts) c.enqueue(new TextEncoder().encode(p));
+          c.close();
+        },
+      }), { status: 200, headers: { "content-type": "application/x-git-upload-pack-result" } }),
+    },
+  };
+  const lines = [];
+  const waits = [];
+  const log = console.log;
+  console.log = (l) => lines.push(l);
+  // workerd's crypto.DigestStream, which Node lacks: a WritableStream whose `digest` resolves at close.
+  const had = crypto.DigestStream;
+  const Digest = class extends WritableStream {
+    constructor(algo) {
+      const { createHash } = nodeCrypto;
+      const h = createHash(algo.replace("-", "").toLowerCase());
+      let done;
+      const p = new Promise((r) => (done = r));
+      super({ write: (c) => h.update(c), close: () => done(new Uint8Array(h.digest()).buffer) });
+      this.digest = p;
+    }
+  };
+  crypto.DigestStream = Digest;
+  try {
+    const ctx = { waitUntil: (p) => waits.push(p) };
+    const r = await ssh.outbound({ host: "git" }, env, new Request("http://git.graft/o/r.git/git-upload-pack", { method: "POST", body: "x" }), ctx);
+    assert.equal(r.headers.get("content-type"), "application/x-git-upload-pack-result");
+    assert.deepEqual(new Uint8Array(await r.arrayBuffer()), whole);
+    await Promise.all(waits);
+    const info = await ssh.outbound({ host: "git" }, env, new Request("http://git.graft/o/r.git/info/refs?service=git-upload-pack"), ctx);
+    await info.arrayBuffer();
+    await Promise.all(waits);
+  } finally {
+    console.log = log;
+    crypto.DigestStream = had;
+  }
+  // Past the bound the answer streams: a reader that takes the head and stops reads at most one chunk past it from the
+  // edge, and the line, logged at the cancel, counts what passed.
+  let pulled = 0;
+  const endless = new Response(new ReadableStream({
+    pull(c) {
+      pulled++;
+      c.enqueue(new Uint8Array(1000).fill(pulled));
+    },
+  }, { highWaterMark: 0 }));
+  const waits2 = [];
+  const lines2 = [];
+  console.log = (l) => lines2.push(l);
+  crypto.DigestStream = Digest;
+  try {
+    const r = await ssh.answerLogged(endless, "/o/r.git/git-upload-pack", { waitUntil: (p) => waits2.push(p) }, 2999);
+    const rd = r.body.getReader();
+    const head = (await rd.read()).value;
+    assert.equal(head.byteLength, 3000, "the head is every chunk read until past the bound, as one piece");
+    assert.deepEqual([head[0], head[1000], head[2000]], [1, 2, 3]);
+    await new Promise((d) => setTimeout(d, 20));
+    assert.ok(pulled <= 4, `the edge's body was read ${pulled - 3} chunks past the head ahead of graft-sshd`);
+    assert.equal((await rd.read()).value[0], 4, "then the rest streams in order");
+    await rd.cancel();
+    await Promise.all(waits2);
+  } finally {
+    console.log = log;
+    crypto.DigestStream = had;
+  }
+  assert.equal(lines2.length, 1, lines2.join("\n"));
+  const v2 = JSON.parse(lines2[0]);
+  assert.deepEqual({ end: v2.end, sent: v2.sent, bytes: v2.bytes }, { end: "cancelled", sent: "stream", bytes: 4000 });
+  const want = [...new Uint8Array(await crypto.subtle.digest("SHA-256", whole))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  assert.equal(lines.length, 1, lines.join("\n"));
+  const v = JSON.parse(lines[0]);
+  assert.deepEqual({ answer: v.answer, path: v.path, status: v.status, bytes: v.bytes, sha256: v.sha256, chunks: v.chunks, sent: v.sent, end: v.end },
+    { answer: "outbound", path: "/o/r.git/git-upload-pack", status: 200, bytes: whole.byteLength, sha256: want, chunks: parts.map((p) => new TextEncoder().encode(p).byteLength), sent: "whole", end: "ok" });
+});
+
+// F182 #3781 (row f182, `decisions/OPEN-QUESTIONS.md`): the edge's ls-refs answer left SshOutbound in nine chunks and
+// reached graft-sshd with the last chunk ahead of chunks 5 to 8. The stand-in intercept below does that to whatever
+// chunks the Response's body is made of; an answer under the bound must still reach graft-sshd byte for byte.
+test("F182: an upload-pack answer under the bound crosses the intercept as one piece, so a chunk reorder cannot change it", async () => {
+  const sizes = [80, 27, 1045, 27, 1045, 27, 1045, 25, 241];
+  const whole = new Uint8Array(sizes.reduce((a, b) => a + b));
+  for (let i = 0; i < whole.length; i++) whole[i] = (i * 7 + (i >> 8)) & 0xff;
+  const env = { EDGE: { fetch: async () => {
+    let at = 0;
+    let k = 0;
+    return new Response(new ReadableStream({
+      pull(c) {
+        if (k === sizes.length) return c.close();
+        c.enqueue(whole.slice(at, at + sizes[k]));
+        at += sizes[k++];
+      },
+    }), { status: 200 });
+  } } };
+  // #3781's transport: chunk 9 delivered after chunk 4.
+  const intercept = async (r) => {
+    const got = [];
+    const rd = r.body.getReader();
+    for (;;) {
+      const x = await rd.read();
+      if (x.done) break;
+      got.push(x.value);
+    }
+    if (got.length >= 9) got.splice(4, 0, got.splice(8, 1)[0]);
+    const out = new Uint8Array(got.reduce((a, b) => a + b.byteLength, 0));
+    let o = 0;
+    for (const g of got) {
+      out.set(g, o);
+      o += g.byteLength;
+    }
+    return out;
+  };
+  const had = crypto.DigestStream;
+  const log = console.log;
+  const lines = [];
+  crypto.DigestStream = class extends WritableStream {
+    constructor() {
+      let done;
+      const p = new Promise((r) => (done = r));
+      super({ close: () => done(new ArrayBuffer(32)) });
+      this.digest = p;
+    }
+  };
+  console.log = (l) => lines.push(l);
+  try {
+    const waits = [];
+    const r = await ssh.outbound({ host: "git" }, env, new Request("http://git.graft/o/r.git/git-upload-pack", { method: "POST", body: "x" }), { waitUntil: (p) => waits.push(p) });
+    assert.deepEqual(await intercept(r), whole);
+    // An answer exactly at the bound is still one piece.
+    const atBound = await ssh.answerLogged(await env.EDGE.fetch(), "/o/r.git/git-upload-pack", { waitUntil: (p) => waits.push(p) }, whole.length);
+    assert.deepEqual(await intercept(atBound), whole);
+    await Promise.all(waits);
+  } finally {
+    crypto.DigestStream = had;
+    console.log = log;
+  }
+  assert.deepEqual(JSON.parse(lines[0]).chunks, sizes, "the edge's own chunks are still logged");
+  assert.deepEqual(lines.map((l) => JSON.parse(l).sent), ["whole", "whole"]);
 });

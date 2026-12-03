@@ -50,6 +50,10 @@ pub struct OrgPolicy {
     /// AM1-WP2: where the org's agents work, `Fork` (into `<org>-agents`) by default. Stored as `agents_enabled` is.
     #[serde(skip)]
     pub agents_workspace: WorkspaceMode,
+    /// AM4-WP3: `graft-mcp` serves Code Mode (`/codemode`) for the org's repositories. Off by default. Written by
+    /// `AuthzEvent::CodeMode` (format 0x12.17) and stored in the fold's `CodeModeRows`, as `agents_enabled` is.
+    #[serde(skip)]
+    pub code_mode: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

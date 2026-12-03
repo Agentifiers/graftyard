@@ -175,6 +175,9 @@ pub trait ShardIo {
         repack: bool,
         head: Option<&str>,
     ) -> Result<(), StoreError>;
+    /// The names of the refs on the disk under `prefix` (`GET /refs` with `prefix=`): what a fork's re-join deletes
+    /// when its pages no longer list them (`join`, OPEN-QUESTIONS F159).
+    async fn ref_names(&self, prefix: &str) -> Result<BTreeSet<String>, StoreError>;
     /// Ref changes, and HEAD pointed at `head` when given: with no changes, only HEAD. With `repack` the container
     /// starts its repack after the changes, as a last ref page does; a rehydrate whose backstop check follows sends
     /// false, so the check's walk runs before the repack rather than waiting it out.
@@ -1083,9 +1086,8 @@ pub async fn catch_up<I: ShardIo, S: Saved, L: ChainLog>(
 /// rehydrate's does. A fork's first call, or one whose log was archived past its cursor, costs this one chain, never
 /// a rehydrate of the network: through the network's rehydrate, a hot root waited 20 minutes and more
 /// (`tests/am1/results/lm1-memory.md`, round 21). Its pages never clear the disk (`apply_refs`, not `put_refs_page`):
-/// the fork's stale refs go with a delete of each name its namespace holds that no page lists, which the disk cannot
-/// list here, so a re-join after an archive keeps a deleted fork branch until the next rehydrate [inference: a rare
-/// case, a fork whose log was archived while this disk lagged it; OPEN-QUESTIONS F159].
+/// after the pages, each name the fork's namespace holds on the disk that no page listed is deleted, so a branch
+/// deleted while this disk lagged an archive is gone after the re-join (OPEN-QUESTIONS F159, `ref_names`).
 async fn join<I: ShardIo, S: Saved, L: ChainLog>(
     io: &I,
     saved: &S,
@@ -1119,6 +1121,12 @@ async fn join<I: ShardIo, S: Saved, L: ChainLog>(
         }
     }
     let (mut after, mut first) = (None, None);
+    // The names the fork's namespace held before the pages; whatever no page lists is deleted after them.
+    let ns = crate::shard::fork_ref(network, chains, chain, "").filter(|p| !p.is_empty());
+    let mut stale = match &ns {
+        Some(p) => io.ref_names(p).await?,
+        None => BTreeSet::new(),
+    };
     loop {
         let (page, index) = log.refs_page(chain, after.take()).await?;
         let refs: Vec<(String, Option<String>)> = page
@@ -1126,12 +1134,20 @@ async fn join<I: ShardIo, S: Saved, L: ChainLog>(
             .iter()
             .filter_map(|(n, o)| Some((crate::shard::fork_ref(network, chains, chain, n)?, Some(o.clone()))))
             .collect();
-        io.apply_refs(&refs, None, page.next.is_none()).await?;
+        for (n, _) in &refs {
+            stale.remove(n);
+        }
+        let last = page.next.is_none();
+        io.apply_refs(&refs, None, last && stale.is_empty()).await?;
         first.get_or_insert(index);
         match page.next {
             Some(n) => after = Some(n),
             None => break,
         }
+    }
+    if !stale.is_empty() {
+        let deletes: Vec<(String, Option<String>)> = stale.into_iter().map(|n| (n, None)).collect();
+        io.apply_refs(&deletes, None, true).await?;
     }
     if let Some(h) = &head.default_branch {
         io.apply_refs(&[], crate::shard::fork_ref(network, chains, chain, h).as_deref(), false).await?;

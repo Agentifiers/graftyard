@@ -703,7 +703,12 @@ fn gated() -> TaskBox {
 /// else is refused with a reason naming the file.
 #[test]
 fn the_test_file_names_one_command_on_one_line() {
-    use graftyard_git::testgate::{TEST_FILE, test_command};
+    use graftyard_git::testgate::{TEST_FILE, raw_url, test_command};
+    // Read through `raw-content` at the base's default branch.
+    assert_eq!(
+        raw_url("ghes.example.com", &task().base),
+        "https://ghes.example.com/acme/app/raw/HEAD/.github/agents/graftyard.yml"
+    );
     let ok = |t: &str| test_command(t).unwrap().map(String::from);
     assert_eq!(ok("test: cargo test -q\n"), Some("cargo test -q".into()));
     assert_eq!(ok("# agents\nmodel: x\n\ntest:   make check   # the suite\nother: 1\n"), Some("make check".into()));

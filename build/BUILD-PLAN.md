@@ -1699,7 +1699,14 @@ Head 4 (DECISIONS, "`fork-refns`"; plant277 mutants 41 to 60):
 - **Fork fields.** `GET /repos/{o}/{r}` renders `forks_count`, `network_count`, and a fork's `parent` and `source` (a fork of a fork names the root) from one network-chain read once the forks formats are enabled. A repository with no forks keeps main's body and ETag.
 - **Export scope.** A network's packs are covered as on main until it forks, then only by an `Install` export token (`export_token::covers_network`, DECISIONS "`fork-pack-scope`", narrowed by the lead 2026-11-27).
 
-Left: the fork merge's fresh fork head (journey 2's plan, next head), the lifeboat's fork chains (it still catches up the root chain alone, and serves a fork's fetch from the root's refs), `/ui/resolve` on a fork (it resolves against the root's refs), and slice 2.
+Head 5 (DECISIONS, "`fork-merge-head`"; plant324):
+- **The fork merge.** A fork head's merge request names the fork (`MergeRequest::fork`). The edge reads the head branch's tip through the fork's own `fresh`, plans at it (`MergeRequest::at_tip`, where GitHub's `sha` or `expectedHeadOid` must match it, else 409), and passes the fork's chain to the shard's `/merge` (`headfork=`, `headrecord=`), which catches it up. `Merge::decide` lands the pinned head on the base chain alone: a push to the fork after the plan is not merged.
+- **`x-graft-cursor`** names the call's own chain's index, so a fork's fetch reports the fork's cursor. A root-only network's header is unchanged.
+- **`/ui/resolve` on a fork** resolves the fork's branches, tags and default branch from its namespace (`refns=`).
+- **The lifeboat's fork chains.** A git turn catches up the root chain and each held fork chain onto one disk. A fork's fetch is judged on its own chain's index and halt, and served from its namespace (`Ready.view`); a root's beside forks hides them. A root-only network's puller state and URLs keep their bytes.
+- **F159.** A fork's re-join deletes each name its namespace held that no page lists (`ShardIo::ref_names`, the container's `GET /refs?prefix=`).
+
+Left: a required check on a fork's later tip (F195), and slice 2. A fork-head `createPullRequest` came in with fork mode's hosted head (DECISIONS "`fork-mode-hosted`").
 
 **Acceptance.**
 
@@ -1909,6 +1916,23 @@ Built (`design/AGENT-LAYER.md`, "Milestones"): the insights consumer fed only by
 
 **Acceptance.** No gate row of its own. It carries LM-4's rerun of L0-05 and L0-06.
 
+**Built (branch `am4-predictor`, code and a local bed, $0)** (`tests/am4/results/am4-wp1.md`; `decisions/DECISIONS.md`, "`predict-built`").
+- The container's `POST /predict` (`containers/git/server/predict.go`) runs M0-WP16's queue-order method. It lands the head on base as a merge commit, merges each of up to `PREDICT_PAIRS` refs into it, answers `Stale` for a side that conflicts with base, and writes nothing to the repository. At most floor(`PREDICT_CPU` × vCPU) `merge-tree`s run at once, and a pair waiting past 30 s answers `Stale`.
+- `crates/git/src/predict.rs` holds the rest:
+  - the overlap rule and the order (class, then shared paths, then recency);
+  - `PathOverlap` without a run for a ref that overlaps only through `planned`;
+  - the second warm site, which is none on `Solo`, and the pause while that site leads.
+- `ShardHost::predict` is the call, and the site's `/predict` spreads jobs over the network's pool shards.
+- Checks: `crates/git/tests/predict.rs`, `TestPredict`, and plant335 (10 of 10).
+- `tests/am4/predictbed` reruns L0-05 and L0-06 locally on M0-WP16's linux replay with the product code, against an oracle of its own.
+  - It found 0 false conflicts, and every verdict that ran agreed with queue truth.
+  - It never ran more than 2 `merge-tree`s at once on a 4-vCPU shard, and sent 0 pairs while the site led.
+  - The orb's cores miss the 30 s p95, so the rerun is hosted.
+- **LM-4's hosted rerun passed** on `graft-m4p` (2026-12-03, k = 7 `standard-4` shards, about $0.60, torn down; `tests/am4/results/am4-wp1.md`, "The hosted rerun on graft-m4p").
+  - L0-05: 66 of 66 conflicts on current tips found, 0 false, and 0 of 5,645 pairs run disagreed with queue truth. Push to verdict p95 26.2 s, p99 30.7 s.
+  - L0-06: 25.3% of the site's 28 vCPU over the run, worst minute 47.9%, at most 2 `merge-tree`s at once per shard, and 0 pairs while the site led.
+  - CPU per run pair is 0.98 s against M0-WP16's 0.32 s, which leaves p95 3.8 s of margin (F205).
+
 ### AM4-WP2. The insights consumer and the agents page
 
 **Build.** `Consumer::Insights`, the only producer of `InsightJob`. Its cursor sends one job per entry that writes or deletes a `PathSet` row or opens a PR on its ref, and `apply` enqueues nothing. `InsightVerdict`, one core row per ref, which `graftyard-insights` commits through `POST .../insights` (`design/AGENT-LAYER.md`, "API reference"). `decide` refuses a `head` that is no longer the ref's tip and writes nothing for an unchanged result. Otherwise one entry holds the row plus, as metadata, the changed `InsightCheck` runs (`neutral`, on the head SHA) and the label changes. The feed's `Verdict` event, the PR and agents pages, and `graftyard_overlaps` read only that row. Clusters are connected components of overlapping `PathSet` rows, named by the lowest PR number, and a label is removed when its cluster dissolves. `graftyard-insights` uses the key that `graftyard apps init` stored in the install account (AM2-WP1), so a self-hoster without a controller gets insights. The labels `agent:<app>` and `overlap:<cluster>`. The agents page (`design/AGENT-LAYER.md`, Shape, "Overlaps and prediction" and "First-party Apps"; journeys A5 and A6).
@@ -1942,7 +1966,15 @@ It also carries LM-4's "A5 and A6 pass on a seeded repository".
 
 LM-4 enables it only if it serves 2026-07-28.
 
-**Flip condition.** Code Mode stays off unless it serves MCP spec 2026-07-28 (LM-4). Whether `openApiMcpServer()` does is open (`decisions/OPEN-QUESTIONS.md`, A7).
+**Flip condition.** Code Mode stays off unless it serves MCP spec 2026-07-28 (LM-4). `openApiMcpServer()` does not: `@cloudflare/codemode` 0.5.6 returns an SDK v1 server, whose newest protocol is 2025-11-25 [doc, read 2026-12-03] (`decisions/OPEN-QUESTIONS.md`, A7). The lead ruled that `graft-mcp`'s own 2026-07-28 lane meets the condition (A69; `decisions/DECISIONS.md`, "`codemode-own-lane`"), so Code Mode is built there and adopts `openApiMcpServer()` only if Cloudflare ships it on SDK v2.
+
+**Built (branch `am4-codemode`, code and local beds, $0).**
+- `/codemode` on both of `graft-mcp`'s lanes with `search` and `execute`, each a new Dynamic Worker with `globalOutbound: null`; `execute`'s only binding is `codemode.request()`, through `call`'s deny-list and the trust view (`workers/mcp/src/codemode.rs`, `entry.mjs`). `search` reads GHES 3.22's repository operations, pinned by `workers/mcp/spec.py`.
+- The org gate with its 60 s cache, read with the `Graftyard MCP` client credentials from a new `GET /orgs/{org}/agents` path on the edge that reads fresh (`workers/edge/src/agents.rs`, `org_for_mcp`).
+- `org_agents.code_mode`: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode` in Authz format 0x12.17, org admin only, and the `PATCH` that commits it.
+- Checks: LF-18's rows natively (`workers/mcp/tests/wp2a.rs`), the switch on real members (`crates/identity/tests/agents.rs`), and `bash tests/codemodebed/run.sh` (graft-mcp's own build in local workerd, 14 checks, about 4 minutes). Plant 340 (`tests/m0carried/plant340.py`).
+- The host's own `WriteScope` check (FX-24), which nothing enforced before: the edge's `authenticate` refuses an MCP-scoped token outside its scope on every route, 403 (`graftyard_identity::scope_allows`; `decisions/DECISIONS.md`, "`mcp-scope-at-edge`"). Checks: `crates/identity/tests/access.rs`, `an_mcp_scoped_token_acts_only_within_its_write_scope`; `workers/mcp/tests/wp2a.rs`, `the_hosts_write_scope_check_passes_every_call_a_tool_makes_within_its_scope`; both edgeboot builds. Plant 341 (`tests/m0carried/plant341.py`).
+- Left: LF-18 hosted on graft-m4a (the lead's GO, $3 stop), once this check is on main and in an edge day there. Step 7b sends step 7's 100 approve and merge calls straight to the edge with the `Write`-scoped token; pass is 0 of 100 served.
 
 ### AM4-WP4. AM4 gate
 
@@ -1967,6 +1999,16 @@ Built: BYOC and self-hosted through Terraform and Wrangler, account-separated si
 **Build.** Terraform for the zone, DNS, buckets, queues, and WAF; the Spectrum app comes from `graftyard ssh spectrum` (M6-WP2). Wrangler for the first creation of `graft-front`, the edge, the site scripts, and `graft-ops`, after which only `graft-ops` creates versions. The install, vault, and runner accounts, and `Keys { vendor: None }` for self-hosted ("Install operations", Tools; "Deployment modes", "What each mode requires of the customer").
 
 **Depends on.** M6.
+
+**Status (2026-12-03).** Built at $0 on branch `m7-byoc` (`decisions/DECISIONS.md`, "`m7-byoc`").
+- `deploy/install/` is the Terraform module for the zone, buckets, queues, custom domains and rate rules.
+- `graftyard init --mode` records the vault and runner accounts, and the vault and runner commands refuse any other account.
+- A self-hosted `genesis` writes `Keys { vendor: None }` and refuses `--vendor-key`.
+- On a mode install, `sites add` finds Terraform's buckets and creates none.
+- `graftyard seal` ends the Wrangler phase, after which the deploy tools refuse the install (`workers/site/installguard.mjs`).
+- `deploy/install/README.md` is the runbook.
+
+A self-hosted smoke on the test account passed on 2026-12-03 (`tests/m7/results/m7-wp1-smoke.md`). It ran Terraform, `init`, `sites add` finding the buckets, genesis with no vendor key, install, `vault init` with the runner account standing in as the vault account, and `seal`, after which every deploy tool refused the install. Spend was $1.21, and the teardown was clean. BM-7's full install still waits for a real third account (the operator's decision). The rate rules' numbers are a guess (`decisions/OPEN-QUESTIONS.md`, F238).
 
 **Acceptance.** No gate row of its own. It carries BM-7's self-hosted install.
 
@@ -2076,6 +2118,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional
 
 **Depends on.** M4-WP2 (the `Notify` cursors and the watcher index); M3-WP3 (the `Identity` chain).
 
+**Built so far (2026-12-03), code only, not deployed** (branch `m7-email`; `decisions/DECISIONS.md`, "`email-templates`"). The fourteen templates in `web/emails/` (comment, opened, three review verdicts, review requested, merged, closed, reopened, verify, reset, sign-in, new key, invitation), rendered by `npm run emails` to `web/emails/out/` and checked current by `npm run check`; Chromium screenshots of each in light and dark (`web/emails/shots.sh`). The pure half in `crates/git/src/email.rs`: `mails` from `inbox::notices`, `fill` with HTML escaping, threading and `List-Unsubscribe` headers, the signed reply address (`ReplyToken`), and `Inbound::parse` (Cloudflare's first `Authentication-Results` with `dmarc=pass`, no auto-replies, the text above the quote). The account rows in `crates/identity/src/email.rs` on Identity format 0x14.5: addresses and their verification, the delivery setting, and single-use codes checked against the entry's time on the leader and every follower; the `Email` cursor on repository format 32.41. plant343 catches 7 of 7. **Then, at $0 under the lead's GO** (`decisions/DECISIONS.md`, "`email-edge`"): the site's `Email` consumer beside `Notify` (`workers/site/src/email.rs`), which holds its cursor on a service failure and keeps a sent-set so a retried batch mails nothing twice; the edge's `email()` handler, which posts a routed reply as a comment only from one of the token account's verified addresses (`workers/edge/src/mail.rs`); the signup, verify, reset, resend and delivery routes under `/_t/ui/`, sign-in refused until an address is verified, and RFC 8058's one-click unsubscribe; the `send_account` seam for M7-WP10; and the web pages `/signup`, `/login/verify`, `/login/reset`, and the delivery choice on `/settings/notifications`. plant343 catches 8 of 8. **Left:** both gate rows, on one test zone with Email Sending and Email Routing, after the lead's GO on a costed plan; the `EMAIL` send binding, `GRAFTYARD_MAIL_FROM`, `GRAFTYARD_REPLY_DOMAIN`, `GRAFTYARD_EMAIL` and `EMAIL_REPLY_KEY` go in through a site day. The invitation-by-email send waits for an org invite route that takes an address. BF-81's three clients are OPEN-QUESTIONS F213.
+
 **Acceptance.**
 
 | Row | Measurement | Pass | Fail |
@@ -2128,9 +2172,11 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 - **`graft-ops`'s Cloudflare API crons**: the bucket location check and `place_learners` from Analytics Engine reads (M3-WP5's "not yet").
 - **Analytics Engine**: per-repository and per-group traffic counters and SLO data points, which `place_learners` reads.
 - **SLO history**: SLO events streamed through Basin into Iceberg tables next to the audit stream, with Basin SQL for operator queries.
-- **Paging**: the install's alert on `PAGE` lines in Workers Logs, created by install tooling (`graftyard alerts init`) and kept by M7-WP1's Terraform. Every existing `PAGE` writer and every design alarm (vault lag, lifeboat silent 7 days, mint errors) routes through it.
+- **Paging**: every `PAGE` line also writes an Analytics Engine point, which `graft-ops`'s minute cron sends to the operator's destination that install tooling sets (`graftyard alerts init`; `decisions/DECISIONS.md`, "`pager-from-ae`", the lead's ruling of 2026-12-03 in place of an alert on Workers Logs). Every existing `PAGE` writer and every design alarm (vault lag, lifeboat silent 7 days, mint errors) routes through it.
 - **The bucket readiness probe**: a canary object written and read per bucket, which bucket failover and the R2-outage inline path read.
 - `logs-sample`, so ok invocation logs sample and no error line is dropped.
+
+**Built so far (2026-12-03, branch `m7-ops`, $0)** (`tests/m7/results/m7-wp12.md`). The bucket readiness probe: each site's `Registry` object `bucket_probe` puts, gets and deletes a canary every 30 s, the edge reads every verdict per isolate, and placement fails over while the ready buckets span two regions (`decisions/DECISIONS.md`, "`bucket-probe`"). Paging without Monitors: every `PAGE` writer also writes a `PAGES` point, and `graft-ops`'s minute cron sends new pages to the operator's destination with a heartbeat; `graftyard alerts init` checks and stores the destination ("`pager-from-ae`"). The edge's `TRAFFIC` point per request (chain, region, journey, status), the daily `place_learners` and bucket location check, the edge's per-minute `SLO_STREAM` rows, `graftyard slo query`, and `logs-sample` on the edge (`--log-sample`). Object GC's fold half: `RepoEvent::Gc` (`Start`, `Collect`), `ref_log` from `Start`, `verify`'s roots and cruft guards, and the leader's daily plan, which expires only on a single-chain network once the push guard is on (`decisions/DECISIONS.md`, "`object-gc`"; F229 for forks). Not yet: the leader's GC run and the sweeper's deletions, blob GC's sweeper table, the push form with `walked` (`REPO_FORMAT_GC`, main's newest repository format plus one at merge), and BF-84 hosted on `graft-m2b` after M7-WP13's BF-85, which needs a site day and a plan to the lead.
 
 **Depends on.** M5-WP3, M3-WP5.
 
@@ -2150,6 +2196,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 - `graftyard admin undelete`, appending `Undeleted` for a tombstoned repository, user, or org within its 90 days.
 
 **Depends on.** M3-WP3, M4-WP5.
+
+**Built so far (2026-12-03), code and native tests at $0, not deployed** (branch `m7-admin`; `decisions/DECISIONS.md`, "`site-admin`"). `Actor::SiteAdmin`, checked fresh against the install's `Authz` chain; a repository unlock (`SiteAdminCmd`, at most 2 hours, with a reason) that lets the admin read through the API and fetch with git, and every issue-call write under it audited as `RepoEvent::SiteAdmin` in the same entry, on repository format 32.46 (never a push, F235); an account's delete and undelete, and a repository's undelete with its `LifecycleOp::Undelete` and finisher step, on Authz format 0x12.18, refused after 90 days. The edge's `/api/graftyard/v1/admin/*` routes (404 for anyone else, 503 until the format is enabled), `graftyard admin undelete`, and `/stafftools` in `web/` with undelete, unlock and audit. Native: `crates/identity/tests/site_admin.rs` and `crates/git/tests/lifecycle.rs`, with day 1, 89 and 91; plant363 (9 of 9 caught). **Left:** Cloudflare Access in front of the console (`decisions/OPEN-QUESTIONS.md`, F233) and hosted BF-85 (F236) on graft-m2b after merge, with the lead's GO (2026-12-03, $3 stop).
 
 **Acceptance.**
 

@@ -1,0 +1,17 @@
+Invitation · {{org}}
+
+Join {{org}} on Graftyard
+
+{{inviter}} invited you to join the {{org}} organization as {{role}}.
+
+Accept invitation {{link}}
+
+Sign in or create an account, then confirm {{email}} to accept. The invitation expires in {{expires}}.
+
+If the button does not work, paste this address into your browser: {{link}}
+
+----------------------------------------
+
+You are receiving this because {{inviter}} invited {{email}}. The invitation goes to whoever confirms this address on their account; ignore this message to let it lapse.
+
+Graftyard · Git hosting compatible with GHES 3.22 · {{host}}

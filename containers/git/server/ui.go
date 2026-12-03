@@ -6,8 +6,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -213,6 +217,15 @@ func handleUIResolve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad splat")
 		return
 	}
+	// A fork's call (`refns=`) resolves its own branches and tags, under its namespace, and its own HEAD.
+	refns, ok := refnsParam(w, r)
+	if !ok {
+		return
+	}
+	ns := ""
+	if refns != "" {
+		ns = "refs/namespaces/" + refns + "/"
+	}
 	segs := strings.Split(splat, "/")
 	l := lock(net)
 	l.RLock()
@@ -222,7 +235,7 @@ func handleUIResolve(w http.ResponseWriter, r *http.Request) {
 	args := []string{"for-each-ref", "--format=%(refname)", "--end-of-options"}
 	for i := 1; i <= len(segs); i++ {
 		p := strings.Join(segs[:i], "/")
-		args = append(args, "refs/heads/"+p, "refs/tags/"+p)
+		args = append(args, ns+"refs/heads/"+p, ns+"refs/tags/"+p)
 	}
 	out, err := git(rp, nil, nil, args...)
 	if err != nil {
@@ -236,11 +249,11 @@ func handleUIResolve(w http.ResponseWriter, r *http.Request) {
 	var prefix, kind, sha string
 	for i := len(segs); i >= 1 && sha == ""; i-- {
 		prefix = strings.Join(segs[:i], "/")
-		if refs["refs/heads/"+prefix] {
-			kind, sha = "branch", commitOf(rp, "refs/heads/"+prefix)
+		if refs[ns+"refs/heads/"+prefix] {
+			kind, sha = "branch", commitOf(rp, ns+"refs/heads/"+prefix)
 		}
-		if sha == "" && refs["refs/tags/"+prefix] {
-			kind, sha = "tag", commitOf(rp, "refs/tags/"+prefix)
+		if sha == "" && refs[ns+"refs/tags/"+prefix] {
+			kind, sha = "tag", commitOf(rp, ns+"refs/tags/"+prefix)
 		}
 		if sha == "" && abbrevRe.MatchString(prefix) {
 			kind, sha = "commit", commitByPrefix(rp, prefix)
@@ -261,8 +274,8 @@ func handleUIResolve(w http.ResponseWriter, r *http.Request) {
 		typ = ptr(map[bool]string{true: "dir", false: "file"}[e.typ == "tree"])
 	}
 	var def *string
-	if head, err := git(rp, nil, nil, "symbolic-ref", "-q", "HEAD"); err == nil {
-		def = ptr(strings.TrimPrefix(strings.TrimSpace(string(head)), "refs/heads/"))
+	if head, err := git(rp, nil, nil, "symbolic-ref", "-q", ns+"HEAD"); err == nil {
+		def = ptr(strings.TrimPrefix(strings.TrimSpace(string(head)), ns+"refs/heads/"))
 	}
 	jsonOut(w, map[string]any{"ref": prefix, "path": path, "kind": kind, "sha": sha, "type": typ,
 		"default_branch": def})
@@ -989,4 +1002,379 @@ func handleUIBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOut(w, map[string]any{"path": p, "sha": e.oid, "size": e.size, "text": string(content)})
+}
+
+// rawMaxBytes: the largest file /ui/raw serves [guess]. The edge holds a file's bytes once in its 128 MB isolate, as it
+// holds an archive, so a larger one answers 422 and is read through `rest:repos` contents or a clone.
+const rawMaxBytes = 25 << 20
+
+// handleUIRaw is `raw-content`'s read (design/SHARED.md, "Surfaces, tiers, and oracles"): the bytes of the file at
+// path at commit, with its blob id in x-graft-oid and x-graft-binary 1 when git's own test calls it binary
+// (isBinary), which the edge's content type follows. A symlink answers its target, as its blob holds it; a directory
+// or a submodule is not a file and answers 404.
+func handleUIRaw(w http.ResponseWriter, r *http.Request) {
+	net, rp, ok := netParam(w, r, true)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	c, p := q.Get("commit"), q.Get("path")
+	if !hexRe.MatchString(c) || p == "" || !uiPath(p) {
+		fail(w, 400, "bad commit or path")
+		return
+	}
+	l := lock(net)
+	l.RLock()
+	defer l.RUnlock()
+	if commitOf(rp, c) == "" {
+		fail(w, 404, "no commit %s", c)
+		return
+	}
+	e, ok, err := entryAt(rp, c, p)
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	if !ok || e.typ != "blob" {
+		fail(w, 404, "%s is not a file at %s", p, c)
+		return
+	}
+	if e.size > rawMaxBytes {
+		fail(w, 422, "%s is over %d bytes", p, rawMaxBytes)
+		return
+	}
+	content, err := git(rp, nil, nil, "cat-file", "blob", e.oid)
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	w.Header().Set("content-type", "application/octet-stream")
+	w.Header().Set("content-length", strconv.Itoa(len(content)))
+	w.Header().Set("x-graft-oid", e.oid)
+	if isBinary(rp, c, p, content) {
+		w.Header().Set("x-graft-binary", "1")
+	}
+	w.Write(content)
+}
+
+// objectMaxBytes: the largest object /ui/object answers, `rest:git`'s blob limit [doc: GHES 3.22 REST, "Get a blob":
+// "This API supports blobs up to 100 megabytes in size"].
+const objectMaxBytes = 100 << 20
+
+// handleUIObject is `rest:git`'s read of one object by id (design/SHARED.md, "Surfaces, tiers, and oracles"): its raw
+// bytes as git stores them, with its type in x-graft-type, except a tree, which answers `ls-tree -l -z` of it (with
+// `-r -t` for `recursive=1`), so REST gets each blob's size. An id the disk lacks answers "no commit ", which the
+// shard reads as missing and catches up for.
+func handleUIObject(w http.ResponseWriter, r *http.Request) {
+	net, rp, ok := netParam(w, r, true)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	id := q.Get("oid")
+	if !hexRe.MatchString(id) {
+		fail(w, 400, "bad oid")
+		return
+	}
+	l := lock(net)
+	l.RLock()
+	defer l.RUnlock()
+	// A tree read of a commit reads the commit's tree, as GitHub's "Get a tree" takes either; the answer's
+	// x-graft-oid names the tree.
+	spec := id
+	if q.Get("peel") == "tree" {
+		spec = id + "^{tree}"
+	}
+	meta, err := git(rp, nil, strings.NewReader(spec+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)")
+	f := strings.Fields(string(meta))
+	if err == nil && len(f) != 3 && spec != id {
+		// No tree under it: a blob or a tag of one is "not a tree", and an id the disk lacks is missing.
+		if t, _ := git(rp, nil, nil, "cat-file", "-t", id); len(t) > 0 {
+			fail(w, 422, "%s is not a tree or a commit", id)
+			return
+		}
+	}
+	if err != nil || len(f) != 3 {
+		fail(w, 404, "no commit %s", id)
+		return
+	}
+	id, typ := f[0], f[1]
+	if size, _ := strconv.ParseInt(f[2], 10, 64); size > objectMaxBytes {
+		fail(w, 422, "%s is over %d bytes", id, objectMaxBytes)
+		return
+	}
+	var body []byte
+	if typ == "tree" {
+		args := []string{"ls-tree", "-l", "-z"}
+		if q.Get("recursive") == "1" {
+			args = append(args, "-r", "-t")
+		}
+		body, err = git(rp, nil, nil, append(args, "--end-of-options", id)...)
+	} else {
+		body, err = git(rp, nil, nil, "cat-file", typ, id)
+	}
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	w.Header().Set("content-type", "application/octet-stream")
+	w.Header().Set("x-graft-type", typ)
+	w.Header().Set("x-graft-oid", id)
+	w.Write(body)
+}
+
+// objectsReq is one `rest:git` write (handleObjects). Content and raw objects are base64 (Go's []byte in JSON).
+type objectsReq struct {
+	Kind     string        `json:"kind"`
+	Content  []byte        `json:"content"`
+	BaseTree string        `json:"base_tree"`
+	Entries  []objectEntry `json:"entries"`
+	Raw      []byte        `json:"raw"`
+}
+
+// objectEntry is one entry of a tree write: sha null deletes the path, content writes a blob for it.
+type objectEntry struct {
+	Path    string  `json:"path"`
+	Mode    string  `json:"mode"`
+	Type    string  `json:"type"`
+	Sha     *string `json:"sha"`
+	Content *[]byte `json:"content"`
+}
+
+// objectsRefusal is a write the request itself makes invalid: 422 with the text the edge answers.
+type objectsRefusal string
+
+// handleObjects is `rest:git`'s write (design/SHARED.md, `rest:git`: "Objects written by the git cache as a small
+// pack"): a blob from content, a tree from base_tree and entries, or a commit or tag the edge built (raw), each
+// written in a quarantine object directory beside the repository's own objects, never into them. It answers the new
+// object's id, a pack of only the objects it wrote, and for a tree its `ls-tree -l -z` listing. The pack reaches this
+// and every other shard through the chain's log once the edge commits it. A base tree, entry, tree, parent or tagged
+// object the disk lacks answers 404 "no commit ", which the shard reads as missing and catches up for (a previous
+// write's objects arrive that way); once caught up, the edge answers GitHub's 422.
+func handleObjects(w http.ResponseWriter, r *http.Request) {
+	net, rp, ok := netParam(w, r, true)
+	if !ok {
+		return
+	}
+	var req objectsReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, objectMaxBytes*2)).Decode(&req); err != nil {
+		fail(w, 400, "bad body: %v", err)
+		return
+	}
+	l := lock(net)
+	l.RLock()
+	defer l.RUnlock()
+	os.MkdirAll(filepath.Join(rp, "graft"), 0o755)
+	qd, err := os.MkdirTemp(filepath.Join(rp, "graft"), "objects-")
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	defer os.RemoveAll(qd)
+	env := []string{"GIT_OBJECT_DIRECTORY=" + qd, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(rp, "objects")}
+	var id string
+	var listing []byte
+	switch req.Kind {
+	case "blob":
+		id, err = writeObject(rp, env, "blob", req.Content)
+	case "tree":
+		id, err = writeTree(rp, env, qd, req.BaseTree, req.Entries)
+		if err == nil {
+			listing, err = git(rp, env, nil, "ls-tree", "-l", "-z", "--end-of-options", id)
+		}
+	case "commit", "tag":
+		id, err = writeRaw(rp, env, req.Kind, req.Raw)
+	default:
+		fail(w, 400, "bad kind %q", req.Kind)
+		return
+	}
+	var missing missingObject
+	var refused objectsRefusal
+	switch {
+	case errors.As(err, &missing):
+		fail(w, 404, "no commit %s", string(missing))
+		return
+	case errors.As(err, &refused):
+		fail(w, 422, "%s", string(refused))
+		return
+	case err != nil:
+		fail(w, 500, "%v", err)
+		return
+	}
+	pack, err := quarantinePack(rp, env, qd)
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	jsonOut(w, map[string]any{"oid": id, "pack": pack, "listing": listing})
+}
+
+// missingObject is an id a write names that the disk does not hold.
+type missingObject string
+
+func (m missingObject) Error() string  { return "no object " + string(m) }
+func (r objectsRefusal) Error() string { return string(r) }
+
+// typeOf is the type of id on the disk or in the quarantine, or "" when neither holds it.
+func typeOf(rp string, env []string, id string) string {
+	out, err := git(rp, env, nil, "cat-file", "-t", id)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// need checks that id names an object of type want: missing when the disk lacks it, refused with text otherwise.
+func need(rp string, env []string, id, want, text string) error {
+	if !hexRe.MatchString(id) {
+		return objectsRefusal(text)
+	}
+	switch typeOf(rp, env, id) {
+	case want:
+		return nil
+	case "":
+		return missingObject(id)
+	}
+	return objectsRefusal(text)
+}
+
+func writeObject(rp string, env []string, typ string, body []byte) (string, error) {
+	out, err := git(rp, env, bytes.NewReader(body), "hash-object", "-t", typ, "-w", "--stdin")
+	if err != nil {
+		return "", objectsRefusal("Invalid " + typ)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// writeRaw writes a commit or tag the edge built, after checking what it names: a commit's tree and parents, a tag's
+// object and its type. hash-object's own fsck checks refuse a malformed one.
+func writeRaw(rp string, env []string, typ string, raw []byte) (string, error) {
+	head, _, _ := bytes.Cut(raw, []byte("\n\n"))
+	var object, objType string
+	for _, line := range strings.Split(string(head), "\n") {
+		k, v, _ := strings.Cut(line, " ")
+		switch {
+		case typ == "commit" && k == "tree":
+			if err := need(rp, env, v, "tree", "Tree SHA does not exist"); err != nil {
+				return "", err
+			}
+		case typ == "commit" && k == "parent":
+			if err := need(rp, env, v, "commit", "Parent SHA does not exist or is not a commit object"); err != nil {
+				return "", err
+			}
+		case typ == "tag" && k == "object":
+			object = v
+		case typ == "tag" && k == "type":
+			objType = v
+		}
+	}
+	if typ == "tag" {
+		if err := need(rp, env, object, objType, "Object does not exist"); err != nil {
+			return "", err
+		}
+	}
+	return writeObject(rp, env, typ, raw)
+}
+
+// writeTree is GitHub's "Create a tree": base_tree's entries, then each entry in order, through an index in the
+// quarantine. A sha of null deletes the path (an error when nothing is there); a tree entry replaces the path with
+// that tree's files; content writes a blob. A submodule's commit is not checked, as it lives in another repository.
+func writeTree(rp string, env []string, qd, base string, entries []objectEntry) (string, error) {
+	// update-index runs only in a work tree: an empty one in the quarantine, which no command here reads.
+	wt := filepath.Join(qd, "worktree")
+	if err := os.Mkdir(wt, 0o755); err != nil {
+		return "", err
+	}
+	ienv := append(append(append([]string{}, env...), literal...), "GIT_INDEX_FILE="+filepath.Join(qd, "index"),
+		"GIT_WORK_TREE="+wt)
+	if base != "" {
+		if err := need(rp, env, base, "tree", "base_tree is not a valid tree oid"); err != nil {
+			// A commit's id as the base is GitHub's too, which reads its tree [inference].
+			if typeOf(rp, env, base) != "commit" {
+				return "", err
+			}
+		}
+		if _, err := git(rp, ienv, nil, "read-tree", "--end-of-options", base); err != nil {
+			return "", err
+		}
+	} else if _, err := git(rp, ienv, nil, "read-tree", "--empty"); err != nil {
+		return "", err
+	}
+	modes := map[string]string{"100644": "blob", "100755": "blob", "120000": "blob", "040000": "tree", "160000": "commit"}
+	for _, e := range entries {
+		if e.Path == "" || !uiPath(e.Path) {
+			return "", objectsRefusal("tree.path contains a malformed path component")
+		}
+		kind, ok := modes[e.Mode]
+		if !ok || (e.Type != "" && e.Type != kind) {
+			return "", objectsRefusal("Must supply a valid tree.mode")
+		}
+		if e.Sha != nil && e.Content != nil {
+			return "", objectsRefusal("Only tree.sha or tree.content may be given")
+		}
+		under, err := git(rp, ienv, nil, "ls-files", "-z", "--", e.Path, e.Path+"/")
+		if err != nil {
+			return "", err
+		}
+		if e.Sha == nil && e.Content == nil {
+			if len(under) == 0 {
+				return "", objectsRefusal("tree.sha null is not a valid blob")
+			}
+		}
+		if len(under) > 0 {
+			if _, err := git(rp, ienv, bytes.NewReader(under), "update-index", "-z", "--force-remove", "--stdin"); err != nil {
+				return "", err
+			}
+		}
+		var id string
+		switch {
+		case e.Content != nil:
+			if kind != "blob" {
+				return "", objectsRefusal("tree.content is only valid for a blob")
+			}
+			if id, err = writeObject(rp, env, "blob", *e.Content); err != nil {
+				return "", err
+			}
+		case e.Sha != nil:
+			id = *e.Sha
+			if kind != "commit" {
+				if err := need(rp, env, id, kind, fmt.Sprintf("tree.sha %s is not a valid %s", id, kind)); err != nil {
+					return "", err
+				}
+			} else if !hexRe.MatchString(id) {
+				return "", objectsRefusal(fmt.Sprintf("tree.sha %s is not a valid commit", id))
+			}
+		default:
+			continue
+		}
+		if kind == "tree" {
+			_, err = git(rp, ienv, nil, "read-tree", "--prefix="+e.Path+"/", "--end-of-options", id)
+		} else {
+			_, err = git(rp, ienv, nil, "update-index", "--add", "--replace", "--cacheinfo", e.Mode+","+id+","+e.Path)
+		}
+		if err != nil {
+			return "", objectsRefusal("Invalid tree info")
+		}
+	}
+	out, err := git(rp, ienv, nil, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// quarantinePack packs every object the write put in the quarantine, and nothing the repository already holds.
+func quarantinePack(rp string, env []string, qd string) ([]byte, error) {
+	var ids bytes.Buffer
+	dirs, _ := os.ReadDir(qd)
+	for _, d := range dirs {
+		if !d.IsDir() || len(d.Name()) != 2 {
+			continue
+		}
+		files, _ := os.ReadDir(filepath.Join(qd, d.Name()))
+		for _, f := range files {
+			ids.WriteString(d.Name() + f.Name() + "\n")
+		}
+	}
+	return git(rp, env, &ids, "pack-objects", "--stdout", "-q")
 }

@@ -323,6 +323,7 @@ mod tests {
             zone: "git.acme.example".into(),
             customer_key: public_key(&SEED).hex(),
             evaluation: false,
+            mode: None,
             genesis: None,
             sites: Vec::new(),
             rtt: Vec::new(),

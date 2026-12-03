@@ -344,6 +344,12 @@ func TestUploadPackEOFBeforeARequestIsLogged(t *testing.T) {
 	if got := waitFor("connection closed after"); strings.Contains(got, "EOF before a request") || !strings.Contains(got, "git-upload-pack /acme/app.git") {
 		t.Fatalf("a clone that sent its requests logged otherwise:\n%s", got)
 	}
+	// F182: the clone's ls-refs and fetch answers each logged one relay line, its framing whole.
+	for _, cmd := range []string{"ls-refs", "fetch"} {
+		if got := read(); strings.Count(got, `"cmd":"`+cmd+`"`) != 1 || strings.Contains(got, `"broke"`) {
+			t.Fatalf("want one clean %s relay line:\n%s", cmd, got)
+		}
+	}
 
 	logs.Reset()
 	args := append(strings.Fields(b.sshCmd)[1:], "-o", "SendEnv=GIT_PROTOCOL", "git@127.0.0.1", "git-upload-pack 'acme/app.git'")

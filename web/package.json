@@ -8,9 +8,10 @@
     "preview": "node ./scripts/preview.mjs",
     "typecheck": "tsr generate && tsrs --noEmit --pretty false && node ./scripts/check-nav.mjs && node ./scripts/check-persisted.mjs",
     "gen:api": "node ./scripts/gen-api.mjs",
+    "emails": "node emails/build.mjs",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
-    "check": "npm run format:check && npm run typecheck && npm run build",
+    "check": "npm run format:check && npm run typecheck && node emails/build.mjs --check && npm run build",
     "routes:generate": "tsr generate"
   },
   "dependencies": {
@@ -69,6 +70,7 @@
     "@vitejs/plugin-react": "^6",
     "openapi-typescript": "^7.13.0",
     "oxfmt": "0.56.0",
+    "react-email": "6.11.18",
     "tsrs": "0.18.0-ts7.1.0-dev.20260929",
     "typescript": "~5.9.3",
     "vite": "^8"

@@ -24,6 +24,10 @@ pub struct InstallToml {
     /// The signed `evaluation` flag the genesis will carry. Only an evaluation install may place `Solo`.
     #[serde(default)]
     pub evaluation: bool,
+    /// A customer install's mode and accounts, from `graftyard init --mode`. Absent on a test install, which keeps
+    /// every tool's old behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<InstallMode>,
     /// The digest of the genesis the edge committed, once `graftyard install --genesis` saw 201.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub genesis: Option<String>,
@@ -35,6 +39,84 @@ pub struct InstallToml {
     /// The install account's record as `placement set default` last emitted it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_placement: Option<PlacementRecord>,
+}
+
+/// A customer install's mode (`design/DESIGN.md`, "Deployment modes"). It decides the genesis's vendor key: BYOC names
+/// the vendor's intent key, and self-hosted has none (`Keys { vendor: None }`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    Byoc,
+    SelfHosted,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Res<Mode> {
+        match s {
+            "byoc" => Ok(Mode::Byoc),
+            "self-hosted" => Ok(Mode::SelfHosted),
+            _ => Err(format!("{s:?} is not a mode: byoc or self-hosted")),
+        }
+    }
+}
+
+/// `install.toml`'s `[mode]` table ("What each mode requires of the customer").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallMode {
+    pub kind: Mode,
+    /// The vault account, which no install token reaches: `vault init` and `vault upgrade` deploy there only.
+    pub vault_account: String,
+    /// The runner account for hosted runners, or none when the install uses only customer runners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_account: Option<String>,
+    /// Set by `graftyard seal` once Wrangler created every script and the edge carries the committed genesis. From
+    /// then the Wrangler deploy tools refuse this install (`workers/site/installguard.mjs`), so only `graft-ops`
+    /// creates versions, each through a signed intent.
+    #[serde(default)]
+    pub sealed: bool,
+}
+
+impl InstallMode {
+    /// The three accounts are distinct, so neither the install's deploy token nor `graft-ops` reaches the vault or
+    /// the runner account.
+    pub fn check(&self, install_account: &str) -> Res<()> {
+        let v = &self.vault_account;
+        if v.is_empty() || v == install_account {
+            return Err("the vault account must be its own account, not the install's".into());
+        }
+        if let Some(r) = &self.runner_account
+            && (r == install_account || r == v)
+        {
+            return Err("the runner account must be its own account, not the install's or the vault's".into());
+        }
+        Ok(())
+    }
+}
+
+/// Which side account a vault or runner command deploys to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Vault,
+    Runner,
+}
+
+/// On a mode install, a vault or runner command's `--account` must be the side account `install.toml` records, so
+/// no command run with the wrong token deploys the vault or `graft-runners` into the install's account. A test
+/// install, or no install.toml at all, checks nothing.
+pub fn check_side_account(config: &Path, given: &str, side: Side) -> Res<()> {
+    if !config.exists() {
+        return Ok(());
+    }
+    let Some(m) = InstallToml::load(config)?.mode else { return Ok(()) };
+    let (name, recorded) = match side {
+        Side::Vault => ("vault", Some(m.vault_account.as_str())),
+        Side::Runner => ("runner", m.runner_account.as_deref()),
+    };
+    match recorded {
+        Some(r) if r == given => Ok(()),
+        Some(_) => Err(format!("--account is not the {name} account install.toml records")),
+        None => Err(format!("install.toml records no {name} account; this install has none")),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +279,7 @@ mod tests {
             zone: "git.acme.example".into(),
             customer_key: public_key(&[7; 32]).hex(),
             evaluation: false,
+            mode: None,
             genesis: None,
             sites: vec![Site {
                 id: SiteId(0),
@@ -214,6 +297,55 @@ mod tests {
         };
         let text = toml::to_string(&t).unwrap();
         assert_eq!(toml::from_str::<InstallToml>(&text).unwrap(), t, "{text}");
+    }
+
+    /// M7-WP1: the install, vault and runner accounts are distinct, and a vault or runner command on a mode install
+    /// deploys only to the account install.toml records.
+    #[test]
+    fn a_mode_install_keeps_its_three_accounts_apart() {
+        let m = |runner: Option<&str>| InstallMode {
+            kind: Mode::SelfHosted,
+            vault_account: "vault".into(),
+            runner_account: runner.map(String::from),
+            sealed: false,
+        };
+        assert!(m(None).check("install").is_ok());
+        assert!(m(Some("runner")).check("install").is_ok());
+        assert!(m(None).check("vault").is_err());
+        assert!(m(Some("install")).check("install").is_err());
+        assert!(m(Some("vault")).check("install").is_err());
+
+        let dir = std::env::temp_dir().join(format!("graftyard-config-test-{}", hex(&random::<6>())));
+        fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("install.toml");
+        // No install.toml, and a test install, check nothing.
+        assert!(check_side_account(&config, "anything", Side::Vault).is_ok());
+        let mut t = InstallToml {
+            install: mint_install().to_string(),
+            account: "install".into(),
+            zone: "git.acme.example".into(),
+            customer_key: public_key(&[7; 32]).hex(),
+            evaluation: false,
+            mode: None,
+            genesis: None,
+            sites: Vec::new(),
+            rtt: Vec::new(),
+            default_placement: None,
+        };
+        t.save(&config).unwrap();
+        assert!(check_side_account(&config, "install", Side::Runner).is_ok());
+        t.mode = Some(m(None));
+        t.save(&config).unwrap();
+        assert!(check_side_account(&config, "vault", Side::Vault).is_ok());
+        assert!(
+            check_side_account(&config, "install", Side::Vault).is_err_and(|e| e.contains("not the vault account"))
+        );
+        assert!(check_side_account(&config, "vault", Side::Runner).is_err_and(|e| e.contains("no runner account")));
+        t.mode = Some(m(Some("runner")));
+        t.save(&config).unwrap();
+        assert!(check_side_account(&config, "runner", Side::Runner).is_ok());
+        assert!(check_side_account(&config, "vault", Side::Runner).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

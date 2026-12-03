@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { refuseSealed } from "../site/installguard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -25,6 +26,7 @@ const [mcp, mcpHost] = [flag("--mcp"), flag("--mcp-host")];
 if (!mcp !== !mcpHost) throw new Error("--mcp and --mcp-host go together");
 const domains = flags.flatMap((f, i) => (f === "--domain" ? [flags[i + 1]] : []));
 const sites = JSON.parse(readFileSync(sitesPath, "utf8"));
+refuseSealed(readFileSync(flag("--anchor"), "utf8"), "workers/front/deploy.mjs");
 const anchor = Object.fromEntries(readFileSync(flag("--anchor"), "utf8").split("\n")
   .map((l) => l.match(/^(install|customer_key)\s*=\s*"([^"]*)"/)).filter(Boolean).map((m) => [m[1], m[2]]));
 const out = join(here, "build");

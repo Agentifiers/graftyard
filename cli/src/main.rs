@@ -5,6 +5,7 @@
 
 mod admin;
 mod agents;
+mod alerts;
 mod apps;
 mod cf;
 mod config;
@@ -24,7 +25,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use graftyard_types::{Jurisdiction, Region};
 
-use crate::config::{InstallToml, Res, mint_install, read_public_key};
+use crate::config::{InstallMode, InstallToml, Mode, Res, Side, check_side_account, mint_install, read_public_key};
 
 #[derive(Parser)]
 #[command(name = "graftyard", about = "Graftyard operator CLI")]
@@ -50,6 +51,23 @@ enum Cmd {
         /// The signed evaluation flag: lets `Solo` placements through, with no region-loss guarantee and no SLO.
         #[arg(long)]
         evaluation: bool,
+        /// A customer install: `byoc` (the genesis names the vendor's intent key) or `self-hosted` (it names none).
+        /// Without it, a test install.
+        #[arg(long, requires = "vault_account")]
+        mode: Option<String>,
+        /// The vault account, separate from the install's (required with --mode).
+        #[arg(long, requires = "mode")]
+        vault_account: Option<String>,
+        /// The runner account for hosted runners, separate from both (with --mode; leave it out for customer runners).
+        #[arg(long, requires = "mode")]
+        runner_account: Option<String>,
+    },
+    /// Records that Wrangler has created every script of a mode install and the edge carries its committed genesis.
+    /// From then the deploy tools refuse the install, and only `graft-ops` creates versions.
+    Seal {
+        /// `graft-ops`' executor file (`workers/ops/deploy.mjs --executor`), whose `scripts` name every script.
+        #[arg(long)]
+        executor: PathBuf,
     },
     Sites {
         #[command(subcommand)]
@@ -137,6 +155,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: LifeboatCmd,
     },
+    /// The install's paging destination, which `graft-ops`'s pager sends every `PAGE` to (`cli/src/alerts.rs`).
+    Alerts {
+        #[command(subcommand)]
+        cmd: AlertsCmd,
+    },
+    /// SLO history in Basin SQL, from the edge's `SLO_STREAM` table (`cli/src/alerts.rs`).
+    Slo {
+        #[command(subcommand)]
+        cmd: SloCmd,
+    },
     /// Sends the signed genesis to the edge, which writes it to the empty Release group.
     Install {
         #[arg(long)]
@@ -144,6 +172,40 @@ enum Cmd {
         /// The edge's base URL (default: https://<zone>).
         #[arg(long)]
         edge: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AlertsCmd {
+    /// Sends a test page and the heartbeat to the destination, then writes it as `PAGER_DEST` in Secrets Store.
+    /// The destination is JSON: `{"kind": "pagerduty", "routing_key": ...}`, `{"kind": "slack", "url": ...}` or
+    /// `{"kind": "webhook", "url": ...}`, each with an optional `"heartbeat": <https URL>`.
+    Init {
+        /// The destination's JSON, or `@<file>`.
+        #[arg(long)]
+        dest: String,
+        /// The Secrets Store id `graft-ops` binds its secrets from.
+        #[arg(long)]
+        store: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SloCmd {
+    /// Each journey's bad minutes since a day, or `--sql`, with the Basin SQL token in `GRAFTYARD_BASIN_SQL_TOKEN`.
+    Query {
+        /// The R2 bucket that holds the SLO table's Basin Catalog warehouse.
+        #[arg(long)]
+        bucket: String,
+        /// The table, `namespace.table`.
+        #[arg(long, default_value = "graftyard.slo")]
+        table: String,
+        /// The first day counted, `YYYY-MM-DD`.
+        #[arg(long)]
+        since: Option<String>,
+        /// A query of your own instead.
+        #[arg(long)]
+        sql: Option<String>,
     },
 }
 
@@ -494,6 +556,21 @@ enum AdminCmd {
         #[arg(long, default_value = "bootstrap.request.json")]
         out: PathBuf,
     },
+    /// Restores a deleted repository (`owner/name`) or account (`login`) before its `retain_until`, as the site admin
+    /// whose token is in `--token-file`: an audited API call that names the admin and the reason (M7-WP13).
+    Undelete {
+        /// `owner/name` for a repository, or a login for a user or an org.
+        target: String,
+        /// Why; recorded on the chain with the admin's login.
+        #[arg(long)]
+        reason: String,
+        /// The edge's origin, such as `https://git.example.com`.
+        #[arg(long)]
+        edge: String,
+        /// A file holding the site admin's own token.
+        #[arg(long)]
+        token_file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -615,12 +692,22 @@ fn parse_jurisdiction(s: &str) -> Res<Jurisdiction> {
         .map_err(|_| format!("{s:?} is not a jurisdiction: eu or us"))
 }
 
-fn init(config: &Path, account: String, zone: String, key: &Path, evaluation: bool) -> Res<()> {
+fn init(
+    config: &Path,
+    account: String,
+    zone: String,
+    key: &Path,
+    evaluation: bool,
+    mode: Option<InstallMode>,
+) -> Res<()> {
     if config.exists() {
         return Err(format!(
             "{} exists: the install id is minted once, and the anchor never changes",
             config.display()
         ));
+    }
+    if let Some(m) = &mode {
+        m.check(&account)?;
     }
     let customer = read_public_key(key)?;
     let id = mint_install();
@@ -630,6 +717,7 @@ fn init(config: &Path, account: String, zone: String, key: &Path, evaluation: bo
         zone,
         customer_key: customer.hex(),
         evaluation,
+        mode,
         genesis: None,
         sites: Vec::new(),
         rtt: Vec::new(),
@@ -644,7 +732,42 @@ fn init(config: &Path, account: String, zone: String, key: &Path, evaluation: bo
 fn run(cli: Cli) -> Res<()> {
     let config = &cli.config;
     match cli.cmd {
-        Cmd::Init { account, zone, customer_key, evaluation } => init(config, account, zone, &customer_key, evaluation),
+        Cmd::Init { account, zone, customer_key, evaluation, mode, vault_account, runner_account } => {
+            let mode = match (mode, vault_account) {
+                (Some(m), Some(vault_account)) => {
+                    Some(InstallMode { kind: Mode::parse(&m)?, vault_account, runner_account, sealed: false })
+                }
+                _ => None,
+            };
+            init(config, account, zone, &customer_key, evaluation, mode)
+        }
+        Cmd::Seal { executor } => genesis::seal(config, &executor),
+        Cmd::Alerts { cmd: AlertsCmd::Init { dest, store } } => {
+            let t = config::InstallToml::load(config)?;
+            let text = match dest.strip_prefix('@') {
+                Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?,
+                None => dest,
+            };
+            alerts::init(&cf::Cf::from_env(&t.account)?, &t.install, &store, &text, config::now().0)
+        }
+        Cmd::Slo { cmd: SloCmd::Query { bucket, table, since, sql } } => {
+            let t = config::InstallToml::load(config)?;
+            let token = std::env::var("GRAFTYARD_BASIN_SQL_TOKEN")
+                .map_err(|_| "GRAFTYARD_BASIN_SQL_TOKEN is not set: a token with Basin SQL Read on the bucket")?;
+            let sql = match (sql, since) {
+                (Some(q), _) => q,
+                (None, Some(d)) => alerts::bad_minutes(&table, &d)?,
+                (None, None) => return Err("slo query takes --since or --sql".into()),
+            };
+            let v = alerts::query(&t.account, &token, &bucket, &sql)?;
+            println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
+            if sql.contains("bad_minutes") {
+                for (j, b) in alerts::BUDGETS {
+                    println!("  {j}: budget {b} bad minutes a month");
+                }
+            }
+            Ok(())
+        }
         Cmd::Sites { cmd: SitesCmd::Add { script, region, jurisdiction, link, account, bundle, image } } => {
             if link != "binding" || account.is_some() {
                 return Err("--link https and --account are the account-separated option: its signed-HTTPS ring \
@@ -715,6 +838,7 @@ fn run(cli: Cli) -> Res<()> {
         } => {
             let vault = match (&vault_account, &vault_release, &release_key) {
                 (Some(account), Some(dir), Some(key)) => {
+                    check_side_account(config, account, Side::Vault)?;
                     Some(release::VaultStep { account, script: &vault_script, release: dir, release_key: key })
                 }
                 _ => None,
@@ -724,20 +848,23 @@ fn run(cli: Cli) -> Res<()> {
         Cmd::Install { genesis, edge } => genesis::install(config, &genesis, edge.as_deref()),
         Cmd::Vault {
             cmd: VaultCmd::Init { account, key, release, release_key, bucket, region, script, edge, days },
-        } => vault::init(
-            config,
-            &vault::InitArgs {
-                account: &account,
-                key: &key,
-                release: vault::Release { dir: &release, release_key: &release_key },
-                bucket: &bucket,
-                region: &region,
-                script: &script,
-                edge: edge.as_deref(),
-                days,
-            },
-        ),
+        } => check_side_account(config, &account, Side::Vault).and_then(|()| {
+            vault::init(
+                config,
+                &vault::InitArgs {
+                    account: &account,
+                    key: &key,
+                    release: vault::Release { dir: &release, release_key: &release_key },
+                    bucket: &bucket,
+                    region: &region,
+                    script: &script,
+                    edge: edge.as_deref(),
+                    days,
+                },
+            )
+        }),
         Cmd::Vault { cmd: VaultCmd::Upgrade { account, release, release_key, script } } => {
+            check_side_account(config, &account, Side::Vault)?;
             vault::upgrade(&vault::UpgradeArgs {
                 account: &account,
                 script: &script,
@@ -810,6 +937,7 @@ fn run(cli: Cli) -> Res<()> {
             Ok(())
         }
         Cmd::Runners { cmd: RunnersCmd::Init { account, spec, bundle, image, app_key, webhook_secret } } => {
+            check_side_account(config, &account, Side::Runner)?;
             runners::init(runners::InitArgs {
                 account: &account,
                 spec: &spec,
@@ -820,6 +948,7 @@ fn run(cli: Cli) -> Res<()> {
             })
         }
         Cmd::Runners { cmd: RunnersCmd::Upgrade { account, spec, bundle, image, record, sig, release_key } } => {
+            check_side_account(config, &account, Side::Runner)?;
             runners::upgrade(runners::UpgradeArgs {
                 account: &account,
                 spec: &spec,
@@ -832,6 +961,9 @@ fn run(cli: Cli) -> Res<()> {
         }
         Cmd::Admin { cmd: AdminCmd::Bootstrap { account, link_out, out } } => {
             admin::bootstrap(account, &link_out, &out)
+        }
+        Cmd::Admin { cmd: AdminCmd::Undelete { target, reason, edge, token_file } } => {
+            admin::undelete(&target, &reason, &edge, &token_file)
         }
         Cmd::Apps { cmd: AppsCmd::Init { host, app_ids, store, secret_prefix, mcp_origin, out } } => {
             match (host, app_ids) {

@@ -517,6 +517,26 @@ func readPkt(r *bufio.Reader, raw *bytes.Buffer) (int, error) {
 	return size, nil
 }
 
+// v2Command is a v2 request's command, `fetch` or `ls-refs`, from its `command=` line before the delim (git sends it
+// first, but the spec does not fix the order), or "" for anything else.
+func v2Command(req []byte) string {
+	for len(req) >= 4 {
+		n, ok := hexLen([4]byte(req[:4]))
+		if !ok || n < 4 || n > len(req) {
+			return ""
+		}
+		// git sends `command=fetch` with no newline and `command=ls-refs` with one.
+		switch strings.TrimSuffix(string(req[4:n]), "\n") {
+		case "command=ls-refs":
+			return "ls-refs"
+		case "command=fetch":
+			return "fetch"
+		}
+		req = req[n:]
+	}
+	return ""
+}
+
 // stripPreamble drops smart HTTP's `# service=...` line and its flush, which the SSH transport does not send.
 func stripPreamble(b []byte) []byte {
 	if len(b) >= 4+len("# service=") && string(b[4:4+len("# service=")]) == "# service=" {
@@ -579,12 +599,16 @@ func (s *server) uploadPack(fp, path, proto string, ch ssh.Channel) uint32 {
 			return 0
 		}
 		served = true
+		cmd := v2Command(req.Bytes())
+		sent := time.Now()
 		r, err := s.request("POST", path+"/git-upload-pack", fp, proto, "application/x-git-upload-pack-request", &req)
 		if err != nil || r.StatusCode != 200 {
 			return refuse(ch, r, err)
 		}
-		_, err = io.Copy(ch, r.Body)
+		// F182: the answer's length, digest and framing as relayed, one line each (`relay.go`).
+		got, err := copyAnswer(ch, r.Body, cmd)
 		r.Body.Close()
+		got.log(path, r.StatusCode, time.Since(sent))
 		if err != nil {
 			return 128
 		}

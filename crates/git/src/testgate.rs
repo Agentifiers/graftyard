@@ -2,11 +2,11 @@
 //! `build/BUILD-PLAN.md`, AM3-WP6 and LF-19's "a task whose tests fail"), pure: the parse of the file that names it,
 //! and the Sandbox's report of one run. The box's gate on a receive-pack is `TaskBox::test_gate`.
 //!
-//! - **The file.** `TEST_FILE` on the base's default branch, read by the controller under `graftyard-agent`'s token at
-//!   the task's first start and kept in the box, so a resumed Sandbox runs the same command. It is under
-//!   `agent::PROTECTED_PATHS` (`.github/agents/**`), so no agent can change it. The format is minimal: a top-level
-//!   `test:` key whose value is one command on the same line, plain or quoted (`test_command`). No file, or no
-//!   `test:` key, is no gate.
+//! - **The file.** `TEST_FILE` on the base's default branch, read by the controller at the task's first start through
+//!   the host's `raw-content` route (`raw_url`) under `graftyard-agent`'s installation token, and kept in the box, so a
+//!   resumed Sandbox runs the same command. It is under `agent::PROTECTED_PATHS` (`.github/agents/**`), so no agent
+//!   can change it. The format is minimal: a top-level `test:` key whose value is one command on the same line, plain
+//!   or quoted (`test_command`). No file, or no `test:` key, is no gate.
 //! - **The run.** The controller hands the command to the Sandbox as `GRAFTYARD_TEST`. Before each push the harness
 //!   runs it and reports `{"tested": {"commit": "<sha>", "ok": true|false, "exit": n}}` to the report host
 //!   (`TaskEvent::Tested`).
@@ -17,6 +17,14 @@ use crate::refs::ObjectId;
 
 /// The file on the base's default branch that names the test command.
 pub const TEST_FILE: &str = ".github/agents/graftyard.yml";
+
+/// Where the controller reads `TEST_FILE` of `base` on the install's `host`: `raw-content` at `HEAD`, the base's
+/// default branch (`graftyard_api::raw::plan`), `https://<host>/<owner>/<repo>/raw/HEAD/<TEST_FILE>`. The edge
+/// serves raw there on every install, since it runs without host isolation. The route answers the file's bytes, and
+/// 404 for a missing file or a repository the caller cannot read.
+pub fn raw_url(host: &str, base: &crate::controller::RepoRef) -> String {
+    format!("https://{host}/{}/{}/raw/HEAD/{TEST_FILE}", base.owner.as_str(), base.name.as_str())
+}
 
 /// The command `TEST_FILE`'s text names: `None` with no top-level `test:` key, or the reason (naming the file) the
 /// task fails for a value that is not one command on one line. Only lines that start at column 0 with `test:` are

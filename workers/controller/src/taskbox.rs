@@ -22,9 +22,10 @@
 //! - **The org's slots.** Each start that follows no running Sandbox (the first, and a resume after a pause or a hold)
 //!   asks the org's `OrgSlots` first, and waits queued, retrying at each alarm, until it is granted; a running box
 //!   renews its lease at each alarm and a final, paused, or held one releases it (`org_slot`).
-//! - **The test gate.** The first start reads `.github/agents/graftyard.yml` from the base's default branch
-//!   (`test_file`) and keeps its `test:` command. A receive-pack whose commits the current Sandbox has not reported
-//!   passing (`{"tested": ...}` to `REPORT_HOST`) is refused here (`tb::TaskBox::test_gate`) and never forwarded.
+//! - **The test gate.** The first start reads `.github/agents/graftyard.yml` from the base's default branch through
+//!   the host's `raw-content` route under `graftyard-agent`'s token (`test_file`) and keeps its `test:` command. A
+//!   receive-pack whose commits the current Sandbox has not reported passing (`{"tested": ...}` to `REPORT_HOST`) is
+//!   refused here (`tb::TaskBox::test_gate`) and never forwarded.
 //! - **Outbound.** `TaskBox::admit` refuses a Sandbox the task no longer holds (counted in `late`, logged).
 //!   `graftyard_git::outbound` refuses or rewrites the request; the host attaches the credential, sends it with
 //!   `redirect: "manual"`, and for a receive-pack reads the host's report (`acked_pushes`), so `last_push` moves only
@@ -52,12 +53,13 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use base64::Engine as _;
+use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 use graftyard_git::controller::{
     Delivery, RepoRef, Resume, SandboxId, TASK_WALL, Task, TaskBudget, TaskEvent, TaskState, Workspace,
 };
 use graftyard_git::issues::IssueNumber;
-use graftyard_git::outbound::{Allowed, Arm, Cred, OutReq, Route, Scheme, outbound};
+use graftyard_git::outbound::{ANSWER_WHOLE, Allowed, Answer, Arm, Cred, OutReq, Route, Scheme, outbound, read_answer};
 use graftyard_git::refs::ObjectId;
 use graftyard_git::session_log::{self as sl, LogReport, Pushed};
 use graftyard_git::task::TaskApiState;
@@ -98,8 +100,9 @@ const BUDGET: TaskBudget = TaskBudget { task_tokens: 2_000_000, org_month_tokens
 /// alarm (`queued_start`), which Cloudflare retries, and the stop in its next alarm. Bindings: `GRAFTYARD_HOST`, the
 /// install's host; `HARNESS`, the harness's command as a JSON array; `ROUTE_OTHERS`, the route's model and registry
 /// arms as JSON (`graftyard_git::outbound::Allowed`), `[]` for a harness that calls no model. The box is stored
-/// in-repo; its first start learns the org's mode from the workspace endpoint and moves a fork-mode task to its fork
-/// (`workspace_target`, `decisions/DECISIONS.md`, "`fork-mode`"), since the delivery does not carry the org's settings.
+/// in-repo with the org's mode the delivery names (`workspace`); its first start asks no fork in-repo, and in fork
+/// mode, or for a delivery that names no mode, asks the workspace endpoint and moves the task to its fork
+/// (`workspace_target`, `decisions/DECISIONS.md`, "`fork-mode`").
 pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
     let Some((action, task)) = Task::of_delivery(payload, WorkspaceMode::InRepo, BUDGET) else {
         return reply(422, json!({ "message": "not a Graftyard-run task delivery" }));
@@ -117,7 +120,8 @@ pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
     let route = Route::of(&task, &host, others).ok_or_else(|| err("no route for the task"))?;
     let repo = task.base.name.as_str().to_owned();
     let agent = payload["installation"]["id"].as_i64().ok_or_else(|| err("the delivery names no installation"))?;
-    let start = Start { task, route, command, agent: Inst { installation: agent, repo }, workspace: None };
+    let mode = graftyard_git::controller::delivery_mode(payload);
+    let start = Start { task, route, command, agent: Inst { installation: agent, repo }, workspace: None, mode };
     let mut init = RequestInit::new();
     init.with_method(Method::Post).with_body(Some(serde_json::to_string(&start)?.into()));
     stub.fetch_with_request(Request::new_with_init("https://taskbox/start", &init)?).await
@@ -310,6 +314,10 @@ pub struct Start {
     /// `graftyard-workspace`'s installation, read by the box's first start; `None` until then (F156).
     #[serde(default)]
     pub workspace: Option<Inst>,
+    /// The org's `agents_workspace` the delivery named; `None` from a site that names none, whose first start then
+    /// learns it from the workspace endpoint.
+    #[serde(default)]
+    pub mode: Option<WorkspaceMode>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -556,6 +564,10 @@ impl TaskBox {
         let host = host(&s.start.route).ok_or_else(|| err("the route names no host"))?.to_owned();
         let read = match &s.start.workspace {
             Some(w) => Ok((w.installation, None)),
+            // In-repo by the delivery: `graftyard-workspace` is installed on the base, and no fork is asked for.
+            None if s.start.mode == Some(WorkspaceMode::InRepo) => {
+                workspace_installation(&self.env, &host, &s.b.task).await.map(|i| (i, None))
+            }
             None => workspace_target(&self.env, &host, &s.b.task).await,
         };
         // The test command is read once, at the first start, and kept for every later Sandbox of the task.
@@ -608,9 +620,11 @@ impl TaskBox {
         Ok(true)
     }
 
-    /// `TEST_FILE` on the base's default branch, under `graftyard-agent`'s token, as `AGENTS.md` is read (journey A3
-    /// step 4): `GET /api/v3/repos/{owner}/{repo}/contents/{TEST_FILE}` with the raw media type. Its text, `None` for a
-    /// 404 (no file), or why the read failed, which counts toward `START_TRIES`.
+    /// `TEST_FILE` on the base's default branch, read through the host's `raw-content` route
+    /// (`graftyard_git::testgate::raw_url`, `HOST/{owner}/{repo}/raw/HEAD/{TEST_FILE}`) under `graftyard-agent`'s
+    /// installation token as `Authorization: Bearer`, which the route's read gate takes as the App's installation:
+    /// `contents: read` on the base reads it. Its text, `None` for a 404 (no file; the route answers the same 404 for a
+    /// repository the token cannot read), or why the read failed, which counts toward `START_TRIES`.
     async fn test_file(&self, s: &Stored, host: &str) -> std::result::Result<Option<String>, String> {
         let auth = match self.credential(Cred::Agent(Scheme::Bearer), s).await {
             Ok(Ok(Some(a))) => a,
@@ -618,12 +632,10 @@ impl TaskBox {
             Ok(Ok(None)) => return Err("no graftyard-agent token".into()),
             Err(e) => return Err(e.to_string()),
         };
-        let (o, n) = (s.b.task.base.owner.as_str(), s.b.task.base.name.as_str());
-        let url = format!("https://{host}/api/v3/repos/{o}/{n}/contents/{TEST_FILE}");
+        let url = graftyard_git::testgate::raw_url(host, &s.b.task.base);
         let read = async {
             let h = Headers::new();
             h.set("authorization", &auth)?;
-            h.set("accept", "application/vnd.github.raw+json")?;
             h.set("user-agent", "graft-controller")?;
             let mut init = RequestInit::new();
             init.with_method(Method::Get).with_headers(h);
@@ -634,8 +646,8 @@ impl TaskBox {
             Ok((200, b)) if b.len() <= TEST_FILE_MAX => String::from_utf8(b).map(Some).map_err(|_| "not UTF-8".into()),
             Ok((200, b)) => Err(format!("{} bytes, over {TEST_FILE_MAX}", b.len())),
             Ok((404, _)) => Ok(None),
-            Ok((code, _)) => Err(format!("GET contents: {code}")),
-            Err(e) => Err(format!("GET contents: {e}")),
+            Ok((code, _)) => Err(format!("GET raw: {code}")),
+            Err(e) => Err(format!("GET raw: {e}")),
         }
     }
 
@@ -772,7 +784,18 @@ impl TaskBox {
             return Ok(Response::from_bytes(bytes)?.with_status(status).with_headers(out_headers));
         }
         if !push {
-            return Ok(resp);
+            // F182: a Graftyard-host answer (smart HTTP or REST) crosses the intercept into the Sandbox as one body
+            // when it is at most `ANSWER_WHOLE`, so no chunk of it can arrive out of order; a longer one sends that
+            // head as one piece and streams the rest (`graftyard_git::outbound::read_answer`).
+            let (status, out_headers) = (resp.status_code(), resp.headers().clone());
+            let Ok(body) = resp.stream() else { return Ok(resp) };
+            return match read_answer(body, ANSWER_WHOLE).await? {
+                Answer::Whole(b) => Ok(Response::from_bytes(b)?.with_status(status).with_headers(out_headers)),
+                Answer::Head(head, rest) => {
+                    let all = futures_util::stream::once(async move { Ok::<_, Error>(head) }).chain(rest);
+                    Ok(Response::from_stream(all)?.with_status(status).with_headers(out_headers))
+                }
+            };
         }
         // A push: the host's report moves `last_push` on its `ok`, and the Sandbox gets the same bytes.
         let (status, out_headers) = (resp.status_code(), resp.headers().clone());
@@ -968,8 +991,9 @@ impl TaskBox {
 
     /// A3 step 6, at task start and at each alarm until done (`tb::TaskBox::open_due`): the task's Shared lease on
     /// `**` for an hour, the task's 60-minute cap, since no planner names its paths yet (DECISIONS \"`a3-open`\"), and
-    /// its draft pull request, opened at once from an empty commit on the base's default branch. The lease and the
-    /// push go under `graftyard-workspace`'s token, which can push; the draft goes over GraphQL `createPullRequest`
+    /// its draft pull request, opened at once from an empty commit on the base's default branch. The lease goes under
+    /// `graftyard-workspace`'s token in-repo and `graftyard-agent`'s in fork mode, and the push under
+    /// `graftyard-workspace`'s, which can push; the draft goes over GraphQL `createPullRequest`
     /// under `graftyard-agent`'s token, the task's App, with the `graftyard_task` claim and `X-Graftyard-Agent-Session`,
     /// so `PrOpened` records `AgentMeta` naming the task. The task's final state releases the lease. A failed step is
     /// logged and tried at the next alarm, up to `OPEN_TRIES`; it never fails the task.
@@ -987,16 +1011,23 @@ impl TaskBox {
             Ok(Some(a)) => a,
             _ => return self.opened_fail(&id, "no workspace token").await,
         };
-        // In fork mode no token of the controller may write the base's leases: `graftyard-agent` reads contents, and
-        // `graftyard-workspace`'s installation is on the workspace org (OPEN-QUESTIONS A60). The task takes none.
-        let fork = matches!(s.b.task.workspace, Workspace::Fork(_));
-        let mut leased = s.b.leased || fork;
+        // The task's Shared lease on the base: under `graftyard-workspace`'s token in-repo, and in fork mode under
+        // `graftyard-agent`'s, the task's own App, which may hold it without push (`LeaseView::task_app`), since
+        // `graftyard-workspace` is installed on the workspace org and reaches only the fork.
+        let mut leased = s.b.leased;
         if !leased {
+            let holder = match s.b.task.workspace {
+                Workspace::Fork(_) => match self.credential(Cred::Agent(Scheme::Bearer), &s).await? {
+                    Ok(Some(a)) => a,
+                    _ => return self.opened_fail(&id, "no agent token for the lease").await,
+                },
+                Workspace::InRepo => ws.clone(),
+            };
             let url = format!("https://{host}/api/graftyard/v1/repos/{o}/{n}/leases");
             let body = json!({ "paths": ["**"], "mode": "shared", "ttl_seconds": TASK_WALL.as_secs(),
                                "intent": format!("graftyard task {session}") });
             let (code, v) =
-                self.call(Method::Post, &url, &ws, Some(&body), &[("x-graftyard-agent-session", &session)]).await?;
+                self.call(Method::Post, &url, &holder, Some(&body), &[("x-graftyard-agent-session", &session)]).await?;
             console_log!("graft-controller: task {session} lease: {code} {}", v["id"]);
             leased = (200..300).contains(&code);
         }

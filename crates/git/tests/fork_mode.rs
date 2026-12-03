@@ -13,7 +13,7 @@
 mod common;
 use common::*;
 
-use graftyard_git::lease::{LeaseMode, NewLease};
+use graftyard_git::lease::{LeaseErr, LeaseMode, NewLease};
 use graftyard_git::repo::REPO_FORMAT_FORK_MODE;
 use graftyard_git::task::{self, AgentTask, TaskActor, TaskApiState, TaskErr, TaskKind, TaskTokenError};
 use graftyard_identity::{AuthzRead, CredentialRefusal, SessionId, WorkspaceMode};
@@ -285,6 +285,75 @@ fn committed_history_verifies_on_a_fresh_follower() {
         }
     }
     assert!(forked >= 1, "a 32.39 entry committed");
+}
+
+// ---- the task's lease on the base ----
+
+/// `graftyard-agent` as the shipped install has it: `contents: read`, so it never passes `can_push` on the base.
+fn read_only_agent(w: &mut World) {
+    let c = claims(RUN);
+    let perms = PermissionSet(
+        [("contents", Access::Read), ("issues", Access::Write), ("pull_requests", Access::Write)]
+            .iter()
+            .map(|(n, a)| (Box::from(*n), *a))
+            .collect(),
+    );
+    let row = InstallationRow { app: RUN, repos: c.repos.clone(), permissions: perms };
+    w.ident.owner.apply(&AuthzEvent::Installation { id: c.installation, row: Some(row), not_before: Timestamp(0) });
+}
+
+fn task_lease(mode: LeaseMode) -> IssueOp<graftyard_git::blob::BlobRef> {
+    IssueOp::AcquireLease(NewLease {
+        paths: vec!["src/**".into()],
+        refs: Vec::new(),
+        mode,
+        ttl_seconds: Some(3_600),
+        intent: "".into(),
+        session: None,
+    })
+}
+
+/// In fork mode the controller holds its task's Shared lease on the base under `graftyard-agent`'s token, which reads
+/// contents only: the lease commits, shows as live, and lapses with the task. A Shared lease is all it gets: an
+/// Exclusive one, another task's claim, or a task already final still needs push.
+#[test]
+fn the_task_s_own_app_holds_its_shared_lease_on_the_base_without_push() {
+    let mut w = fork_world();
+    read_only_agent(&mut w);
+    let s = run_task();
+    let live = |w: &mut World| {
+        let f = w.fold();
+        graftyard_git::lease::LeaseView { core: &f.core, owner: &w.ident.owner, repo: REPO, at: w.now }.live().len()
+    };
+    let shared = w.commit(issue(claimed(RUN, &s), task_lease(LeaseMode::Shared)));
+    assert!(matches!(&shared, Ok(RepoOut::Issue(c)) if matches!(c.out, IssueOut::Lease(_))), "{shared:?}");
+    assert_eq!(live(&mut w), 1, "held while the task is live");
+    let excl = w.commit(issue(claimed(RUN, &s), task_lease(LeaseMode::Exclusive)));
+    assert!(matches!(&excl, Err(RepoErr::Issue { err: IssueErr::Lease(LeaseErr::NoPush), .. })), "{excl:?}");
+    // Another App with the same read-only reach and the claim of a task not its own: no lease.
+    let mut c = claims(WS);
+    c.task = Some(s.clone());
+    c.repos = RepoScope::Selected(smallvec![REPO]);
+    let row = InstallationRow {
+        app: WS,
+        repos: c.repos.clone(),
+        permissions: PermissionSet([(Box::from("contents"), Access::Read)].into_iter().collect()),
+    };
+    w.ident.owner.apply(&AuthzEvent::Installation { id: c.installation, row: Some(row), not_before: Timestamp(0) });
+    let other = w.commit(issue(Principal::installation(&c), task_lease(LeaseMode::Shared)));
+    assert!(matches!(&other, Err(RepoErr::Issue { err: IssueErr::Lease(LeaseErr::NoPush), .. })), "{other:?}");
+    // The task ends: its lease no longer holds, and a new acquire under the same claim is refused.
+    let done = RepoEvent::TaskUpdated {
+        session: s.clone(),
+        state: Some(TaskApiState::Completed),
+        pr: None,
+        summary: None,
+        actor: TaskActor::App { app: RUN, installation: claims(RUN).installation },
+    };
+    w.record_in(graftyard_git::repo::REPO_FORMAT_TASKS, vec![done]);
+    assert_eq!(live(&mut w), 0, "a final task's lease lapses");
+    let late = w.commit(issue(claimed(RUN, &s), task_lease(LeaseMode::Shared)));
+    assert!(matches!(&late, Err(RepoErr::Issue { err: IssueErr::Lease(LeaseErr::NoPush), .. })), "{late:?}");
 }
 
 // ---- the create ----

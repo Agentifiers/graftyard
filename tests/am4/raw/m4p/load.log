@@ -1,0 +1,9 @@
+2026-12-03T09:35:38Z
+b0f525a7
+{"init":"{\"created\":true}\n","env":"4\nmax 100000\nCLOUDFLARE_LOCATION=mad05\nCLOUDFLARE_REGION=WEUR\n","ingest":{"bytes":810906492,"index_ms":37892,"ingested":true,"lock_excl_wait_ms":0,"lock_ms":715,"lock_wait_ms":0,"midx_ms":0,"spool_ms":42635},"ms":87017} shard 5
+{"init":"{\"created\":true}\n","env":"4\nmax 100000\nCLOUDFLARE_LOCATION=lhr20\nCLOUDFLARE_REGION=WEUR\n","ingest":{"bytes":810906492,"index_ms":44240,"ingested":true,"lock_excl_wait_ms":0,"lock_ms":797,"lock_wait_ms":0,"midx_ms":0,"spool_ms":42712},"ms":93476} shard 1
+{"init":"{\"created\":true}\n","env":"4\nmax 100000\nCLOUDFLARE_LOCATION=ams17\nCLOUDFLARE_REGION=WEUR\n","ingest":{"bytes":810906492,"index_ms":44380,"ingested":true,"lock_excl_wait_ms":0,"lock_ms":836,"lock_wait_ms":0,"midx_ms":0,"spool_ms":42617},"ms":93503} shard 2
+{"init":"{\"created\":true}\n","env":"4\nmax 100000\nCLOUDFLARE_LOCATION=cdg10\nCLOUDFLARE_REGION=WEUR\n","ingest":{"bytes":810906492,"index_ms":52491,"ingested":true,"lock_excl_wait_ms":0,"lock_ms":1047,"lock_wait_ms":0,"midx_ms":0,"spool_ms":42635},"ms":101560} shard 0
+{"init":"{\"created\":true}\n","env":"4\nmax 100000\nCLOUDFLARE_LOCATION=lhr10\nCLOUDFLARE_REGION=WEUR\n","ingest":{"bytes":810906492,"index_ms":54646,"ingested":true,"lock_excl_wait_ms":0,"lock_ms":1118,"lock_wait_ms":0,"midx_ms":0,"spool_ms":42627},"ms":103788} shard 3
+{"init":"{\"created\":true}\n","env":"4\nmax 100000\nCLOUDFLARE_LOCATION=lhr10\nCLOUDFLARE_REGION=WEUR\n","ingest":{"bytes":810906492,"index_ms":55798,"ingested":true,"lock_excl_wait_ms":0,"lock_ms":1110,"lock_wait_ms":0,"midx_ms":0,"spool_ms":42628},"ms":104986} shard 6
+{"init":"{\"created\":true}\n","env":"4\nmax 100000\nCLOUDFLARE_LOCATION=ams13\nCLOUDFLARE_REGION=WEUR\n","ingest":{"bytes":810906492,"index_ms":66827,"ingested":true,"lock_excl_wait_ms":0,"lock_ms":1390,"lock_wait_ms":0,"midx_ms":0,"spool_ms":42607},"ms":115990} shard 4
