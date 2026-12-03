@@ -1827,6 +1827,44 @@ fn a_rest_label_update_is_32_36_and_keeps_its_issues() {
     assert!(serde_json::from_value::<IssueCall>(wire).is_err(), "32.36 marks only a label update");
 }
 
+/// F264's REST pull request create (format 32.52): GraphQL `createPullRequest`'s `OpenPr`, unmarked, keeps its format
+/// and bytes; marked it crosses as 32.52 and back, an App's claims riding it as 32.29's do; and 32.52 on anything but an
+/// `OpenPr` is malformed.
+#[test]
+fn a_rest_pull_create_is_32_52_and_only_an_open_pr() {
+    use graftyard_git::issue_ops::call::{IssueCall, REPO_FORMAT_ISSUES, REPO_FORMAT_PULL_CREATE};
+    let open = IssueOp::OpenPr {
+        head: HeadSpec { repo: REPO, branch: name("refs/heads/f") },
+        base: name("refs/heads/main"),
+        title: "t".into(),
+        body: "".into(),
+        draft: false,
+        head_sha: oid(2),
+        base_sha: oid(1),
+    };
+    let blobless = |op: IssueOp| op.map_blob(|_| Err::<graftyard_git::blob::BlobRef, ()>(())).expect("no blob");
+    let call = |op| IssueCall::new(blobless(op), who(WRITER), RequestId(Ulid(92)), serde_json::json!({}));
+    let mut m = call(open.clone());
+    assert_eq!(m.format(), REPO_FORMAT_ISSUES, "GraphQL's createPullRequest keeps its format");
+    let graphql_bytes = serde_json::to_vec(&m).unwrap();
+    m.rest_pull = true;
+    assert_eq!(m.format(), REPO_FORMAT_PULL_CREATE);
+    let wire = serde_json::to_value(&m).unwrap();
+    assert_eq!(wire["format"], serde_json::json!([0x20, 52]));
+    let back: IssueCall = serde_json::from_value(wire.clone()).unwrap();
+    assert!(back.rest_pull && !back.rest_issue && back.op == m.op, "{back:?}");
+    let mut plain = wire.clone();
+    plain["format"] = serde_json::json!([0x20, 5]);
+    let plain: IssueCall = serde_json::from_value(plain).unwrap();
+    assert!(!plain.rest_pull);
+    assert_eq!(serde_json::to_vec(&plain).unwrap(), graphql_bytes, "the unmarked command's bytes are GraphQL's");
+    let issue =
+        IssueOp::OpenIssue { title: "t".into(), body: "".into(), labels: SmallVec::new(), assignees: SmallVec::new() };
+    let mut wire = serde_json::to_value(call(issue)).unwrap();
+    wire["format"] = serde_json::json!([0x20, 52]);
+    assert!(serde_json::from_value::<IssueCall>(wire).is_err(), "32.52 marks only a pull request create");
+}
+
 /// Milestones (format 32.37): numbers count from 1 and are never reused, a title another milestone has in any case is
 /// refused, an issue's milestone moves its counts and so does closing or reopening the issue in the entry that does it,
 /// a delete clears every issue's milestone, a reader's set changes nothing, and an edit with a milestone commits whole

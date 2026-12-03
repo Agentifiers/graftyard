@@ -1147,6 +1147,7 @@ async fn commit_issue_rid(
         )));
     }
     let rest_issue = what == What::IssueCreated;
+    let rest_pull = what == What::PullCreated;
     let rest_comment = matches!(what, What::IssueCommentCreated { .. });
     let rest_edit = matches!(what, What::IssueCommentUpdated { .. } | What::IssueLocked);
     let rest_label = matches!(what, What::LabelUpdated { .. });
@@ -1164,6 +1165,8 @@ async fn commit_issue_rid(
     let mut call = IssueCall::new(op, who.clone(), rid, serde_json::to_value(&render)?);
     // 32.29 (`bf77-routes`) for a REST issue create, whose reply only a member of that release renders.
     call.rest_issue = rest_issue && !matches!(call.op, IssueOp::OpenPr { .. });
+    // 32.52 (F264) for a REST pull request create, likewise; GraphQL's `createPullRequest` is never marked.
+    call.rest_pull = rest_pull && matches!(call.op, IssueOp::OpenPr { .. });
     // 32.32 (F137) for a REST issue comment, likewise.
     call.rest_comment = rest_comment && IssueCall::issue_comment(&call.op);
     // 32.35 (F137) for a REST comment edit or lock change, likewise; an `Edit` is always 32.35.
@@ -2521,6 +2524,26 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
     } else {
         None
     };
+    // F264's REST pull request create, served only once 32.52 is enabled (404 before, as it was): its body, read before
+    // the view borrows `rd`. A `head` of `owner:branch` naming another owner is a fork's head, read for the plan as
+    // GraphQL's `createPullRequest` reads one (`fork_head_tip`), once forks are enabled.
+    let pulls_on = c.cfg.enabled.contains(&graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE);
+    let pull_body = if pulls_on && method == Method::Post && tail == ["pulls"] {
+        let b = serde_json::from_slice::<Value>(&req.bytes().await?).unwrap_or(Value::Null);
+        if let Some(w) = &who
+            && crate::forks::on(c)
+            && let Some(owner) = rest::pull_create_head_owner(&b).filter(|o| !o.eq_ignore_ascii_case(&rd.at.owner))
+            && let Some((_, branch)) = b["head"].as_str().and_then(|h| h.split_once(':'))
+        {
+            let h = graphql::ForkHead::Owner { owner: owner.to_owned(), branch: branch.to_owned() };
+            if let Some(found) = fork_head_tip(c, w, h, rd.repo.id, &rd.at.name).await? {
+                rd.dir.heads.push(found);
+            }
+        }
+        Some(b)
+    } else {
+        None
+    };
     // An assignment's body, read before the view borrows `rd`: a login the tiers do not name is read into the
     // directory, so the plan resolves it and the leader renders it; a bot login (`{slug}[bot]`) resolves only to
     // `graftyard-agent`'s bot account, which `decide` checks is installed.
@@ -2965,6 +2988,18 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
             };
             match plan {
                 Ok(op) => commit_issue(c, &rd, &who, to_wire(op), What::IssueCreated).await?,
+                Err(x) => x,
+            }
+        }
+        // GHES's REST pull request create (F264): GraphQL `createPullRequest`'s `OpenPr` and `decide`, rendered as the
+        // pinned `pull-request` with `Location` by a member that reads 32.52.
+        (Method::Post, ["pulls"]) if pulls_on => {
+            let who = match need(&who) {
+                Ok(w) => w,
+                Err(x) => return Ok(x),
+            };
+            match rest::plan_create_pull(&r, pull_body.as_ref().unwrap_or(&Value::Null)) {
+                Ok(op) => commit_issue(c, &rd, &who, to_wire(op), What::PullCreated).await?,
                 Err(x) => x,
             }
         }

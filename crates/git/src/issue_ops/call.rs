@@ -103,6 +103,13 @@ pub const REPO_FORMAT_MILESTONES: Format = Format { family: 0x20, version: 37 };
 /// carries an App's claims, a task's included, and a review comment's single-comment review as 32.22 does. It is
 /// main's highest repository format plus one when it merged ("`format-order`").
 pub const REPO_FORMAT_APP_AUTHOR: Format = Format { family: 0x20, version: 38 };
+/// F264 (M7-WP11): REST `POST /repos/{o}/{r}/pulls`, GraphQL `createPullRequest`'s `OpenPr` the edge marks
+/// (`IssueCall::rest_pull`), whose 201 a release without `What::PullCreated` cannot render after the entry commits. It
+/// carries what 32.29 does: an App's claims, or none for a user. A REST create that 32.8, 32.12 or 32.14 marks keeps
+/// that format, as a REST issue create does under 32.29. A member that cannot read it refuses it before it commits,
+/// and the edge sends it only once `FormatsEnable` enabled it, so GraphQL's `createPullRequest` keeps its bytes. It is
+/// main's highest repository format plus one when it merged ("`format-order`").
+pub const REPO_FORMAT_PULL_CREATE: Format = Format { family: 0x20, version: 52 };
 /// AM3-WP2a, base forks (`build/BUILD-PLAN.md`): `RepoEvent::Genesis` (tag 50), whose fork's core `fork` row names the
 /// repository's network. A member that cannot read it refuses it before it commits, and the edge sends it only once
 /// `FormatsEnable` enabled it. It is above every format on main when it merged, not 32.31: an entry takes the highest
@@ -144,6 +151,9 @@ pub struct IssueCall {
     /// Format 32.36 (`REPO_FORMAT_LABEL_UPDATE`): a REST label update (`IssueCall::label_mark`), whose reply only a
     /// 32.36 member renders.
     pub rest_label: bool,
+    /// Format 32.52 (`REPO_FORMAT_PULL_CREATE`): an `OpenPr` from REST `POST .../pulls`, whose reply is
+    /// `What::PullCreated`.
+    pub rest_pull: bool,
     /// Format 32.38 (`REPO_FORMAT_APP_AUTHOR`): an App's command `bot_mark` names, authored by its bot.
     pub app_bot: bool,
     /// Format 32.39 (`crate::repo::REPO_FORMAT_FORK_MODE`): a Graftyard-run create the edge marked once 32.39 was
@@ -255,6 +265,10 @@ impl IssueCall {
         if matches!(self.op, IssueOp::InitRepo(_) | IssueOp::DeleteRepo { .. }) {
             return REPO_FORMAT_REPOS;
         }
+        // 32.52: a REST pull request create, after the agent, task and lease formats, which carry what it does.
+        if self.rest_pull {
+            return REPO_FORMAT_PULL_CREATE;
+        }
         // 32.29: a REST issue create, and an App's commit status.
         if self.rest_issue
             || (matches!(self.op, IssueOp::RecordStatus(_)) && matches!(self.actor.actor, Actor::App { .. }))
@@ -289,6 +303,7 @@ impl IssueCall {
             pause: false,
             rest_edit: false,
             rest_label: false,
+            rest_pull: false,
             app_bot: false,
             fork_mode: false,
         }
@@ -441,6 +456,7 @@ impl<'de> Deserialize<'de> for IssueCall {
             crate::repo::REPO_FORMAT_FORK_MODE,
             crate::repo::REPO_FORMAT_SITE_ADMIN,
             crate::insights::REPO_FORMAT_INSIGHTS,
+            REPO_FORMAT_PULL_CREATE,
         ];
         if !reads.iter().any(|r| f == serde_json::json!([r.family, r.version])) {
             return Err(serde::de::Error::custom(format!("issue command format {f} is not one this release reads")));
@@ -465,6 +481,9 @@ impl<'de> Deserialize<'de> for IssueCall {
         let secrets = fmt(crate::secrets::REPO_FORMAT_SECRETS);
         // 32.29 carries an App's claims, or none for a user, as 32.16 does.
         let routes = fmt(REPO_FORMAT_ROUTES);
+        // 32.52 carries what 32.29 does.
+        let pulls = fmt(REPO_FORMAT_PULL_CREATE);
+        let routes = routes || pulls;
         // 32.30 carries an App's claims, a task claim included, or none for a user, and 32.32 and 32.33 what 32.30 does.
         let comment = fmt(REPO_FORMAT_ISSUE_COMMENT);
         let pause = fmt(REPO_FORMAT_HOST_PAUSE);
@@ -517,7 +536,8 @@ impl<'de> Deserialize<'de> for IssueCall {
         c.leases = leases && !c.op.is_lease();
         c.agent = agent;
         c.reviews = (reviews || bots) && IssueCall::single_comment(&c.op);
-        c.rest_issue = routes && matches!(c.op, IssueOp::OpenIssue { .. });
+        c.rest_issue = routes && !pulls && matches!(c.op, IssueOp::OpenIssue { .. });
+        c.rest_pull = pulls && matches!(c.op, IssueOp::OpenPr { .. });
         c.rest_comment = comment && IssueCall::issue_comment(&c.op);
         c.pause = pause && IssueCall::pausable(&c.op);
         c.rest_edit = edit && IssueCall::edit_mark(&c.op);
