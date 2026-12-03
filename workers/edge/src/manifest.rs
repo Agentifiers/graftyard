@@ -270,7 +270,7 @@ pub async fn convert(c: &Ctx<'_>, code: &str) -> Result<Reply> {
         Ok(None) => return Ok(not_found()),
         Err(e) => return Ok(crate::api::unavailable(&e)),
     };
-    let row = fold.actions().more.more.more.more.codes.get(&hash).filter(|r| r.expires > crate::now());
+    let row = fold.actions().more.more.more.more.more.codes.get(&hash).filter(|r| r.expires > crate::now());
     let Some((row, rec)) = row.and_then(|r| Some((r.clone(), fold.app(r.app)?.clone()))) else {
         return Ok(not_found());
     };

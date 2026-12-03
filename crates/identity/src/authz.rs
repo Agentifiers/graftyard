@@ -33,7 +33,7 @@ use crate::tokens::RepoScope;
 use crate::{
     AUTHZ_FORMAT, AUTHZ_FORMAT_V2, AUTHZ_FORMAT_V3, AUTHZ_FORMAT_V4, AUTHZ_FORMAT_V11, AUTHZ_FORMAT_V12,
     AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17, AUTHZ_FORMAT_V18,
-    AUTHZ_FORMAT_V21,
+    AUTHZ_FORMAT_V19, AUTHZ_FORMAT_V21,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -221,6 +221,11 @@ pub enum AuthzEvent {
         repo: Option<RepoId>,
         suspended: bool,
         reason: Box<str>,
+    },
+    // ---- M7-WP10, format 19 ----
+    /// `OrgPolicy.two_factor_required`: every member and outside collaborator needs a second factor.
+    TwoFactorRequired {
+        on: bool,
     },
     // ---- AM3-WP6, format 21 ----
     /// A manifest flow's one-time code (`crate::manifest`), by its hash: written with the App's record, removed when
@@ -439,8 +444,12 @@ impl Record for AuthzEvent {
                 e.u8(12);
                 graftyard_fold::canon::write(e.0, &(actor, repo, suspended, reason));
             }
+            AuthzEvent::TwoFactorRequired { on } => {
+                e.u8(24);
+                e.u8(u8::from(*on));
+            }
             AuthzEvent::ManifestCode { code, row } => {
-                e.u8(25);
+                e.u8(26);
                 e.0.extend_from_slice(code);
                 e.option(row.as_ref(), |e, r| {
                     apps::app_id(e, r.app);
@@ -607,17 +616,38 @@ tail_serde!(CodeModeRows {
     code_mode: bool,
 } more: TombstoneRows);
 
-/// The account's own tombstone (`AuthzEvent::Deleted`, format 0x12.18), `None` while it is not deleted, then AM3-WP6's
-/// manifest codes (format 0x12.21) as a trailing part, so a fold that never held one keeps M7-WP13's bytes.
+/// The account's own tombstone (`AuthzEvent::Deleted`, format 0x12.18), `None` while it is not deleted, then M7-WP10's
+/// `two_factor_required` as a trailing part, so a fold that never set it keeps M7-WP13's bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TombstoneRows {
     pub account: Option<AccountTombstone>,
-    pub more: crate::manifest::ManifestRows,
+    pub more: TwoFactorRows,
 }
 
 tail_serde!(TombstoneRows {
     account: Option<AccountTombstone>,
+} more: TwoFactorRows);
+
+/// `OrgPolicy.two_factor_required` (`AuthzEvent::TwoFactorRequired`, format 0x12.19), then AM3-WP6's manifest codes
+/// (format 0x12.21) as a trailing part, so a fold that never held one keeps M7-WP10's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TwoFactorRows {
+    pub two_factor_required: bool,
+    pub more: crate::manifest::ManifestRows,
+}
+
+tail_serde!(TwoFactorRows {
+    two_factor_required: bool,
 } more: crate::manifest::ManifestRows);
+
+/// Whether `user` is the only admin of an org that requires two factors: GHES refuses such an owner's removal of
+/// their last factor (`IdentityOp::RemoveFactor`).
+pub fn sole_admin_of_requiring(a: &AuthzFold, user: AccountId) -> bool {
+    a.policy().two_factor_required
+        && a.opened == Some(AccountKind::Org)
+        && a.members.get(&UserId(user)) == Some(&OrgRole::Admin)
+        && a.members.values().filter(|r| **r == OrgRole::Admin).count() == 1
+}
 
 impl ActionsRows {
     fn write(&mut self, ev: &AuthzEvent) {
@@ -647,11 +677,12 @@ impl ActionsRows {
                     Some(AccountTombstone { retain_until: *retain_until, actor: *actor, suspended: *suspended });
             }
             AuthzEvent::Undeleted { repo: None, .. } => self.more.more.more.account = None,
+            AuthzEvent::TwoFactorRequired { on } => self.more.more.more.more.two_factor_required = *on,
             AuthzEvent::ManifestCode { code, row: Some(r) } => {
-                self.more.more.more.more.codes.insert(*code, r.clone());
+                self.more.more.more.more.more.codes.insert(*code, r.clone());
             }
             AuthzEvent::ManifestCode { code, row: None } => {
-                self.more.more.more.more.codes.remove(code);
+                self.more.more.more.more.more.codes.remove(code);
             }
             _ => {}
         }
@@ -710,8 +741,13 @@ impl OrgRows {
             }
             // The agent fields are `OrgAgents`'s, never a `Policy` entry's (`OrgPolicy`'s note).
             AuthzEvent::Policy(p) => {
-                self.policy =
-                    OrgPolicy { agents_enabled: false, agents_workspace: WorkspaceMode::Fork, code_mode: false, ..*p }
+                self.policy = OrgPolicy {
+                    agents_enabled: false,
+                    agents_workspace: WorkspaceMode::Fork,
+                    code_mode: false,
+                    two_factor_required: false,
+                    ..*p
+                }
             }
             AuthzEvent::Invitation(InvitationEvent::Sent { id, invitee, grant, inviter, expires }) => {
                 let row =
@@ -943,6 +979,7 @@ impl AuthzRead for AuthzFold {
             agents_enabled: self.more.more.agents_enabled,
             agents_workspace: self.more.more.agents_workspace,
             code_mode: self.more.more.more.more.more.more.code_mode,
+            two_factor_required: self.more.more.more.more.more.more.more.more.two_factor_required,
             ..self.more.org.policy
         }
     }
@@ -1050,6 +1087,7 @@ where
         | AuthzEvent::Deleted { .. }
         | AuthzEvent::Undeleted { .. }
         | AuthzEvent::ManifestCode { .. } => {}
+        AuthzEvent::TwoFactorRequired { .. } => {}
         AuthzEvent::Team(TeamEvent::Created { team, .. }) => t.ids.apply_assigned(team.0),
         AuthzEvent::Invitation(InvitationEvent::Sent { id, .. }) => t.ids.apply_assigned(id.0),
         // `OrgRows::write`'s.
@@ -1132,6 +1170,7 @@ impl AuthzRead for AuthzScratch<'_> {
             agents_enabled: self.agents.0,
             agents_workspace: self.agents.1,
             code_mode: self.actions.more.more.code_mode,
+            two_factor_required: self.actions.more.more.more.more.two_factor_required,
             ..self.org.policy
         }
     }
@@ -1182,6 +1221,7 @@ impl Scratch for AuthzScratch<'_> {
                 | AuthzEvent::CodeMode { .. }
                 | AuthzEvent::Deleted { .. }
                 | AuthzEvent::Undeleted { .. }
+                | AuthzEvent::TwoFactorRequired { .. }
                 | AuthzEvent::ManifestCode { .. }
         ) {
             self.actions.to_mut().write(ev);
@@ -1587,6 +1627,12 @@ pub enum AuthzOp {
         repo: RepoId,
         reason: Box<str>,
     },
+    // ---- M7-WP10, format 19 ----
+    /// An org admin requires two factors of every member and outside collaborator, or stops requiring them. The edge
+    /// refuses to turn it on for an admin without a factor of their own and writes their `HoldForOrg` first (GHES).
+    SetTwoFactorRequired {
+        on: bool,
+    },
     // ---- AM3-WP6, format 21 ----
     /// The manifest flow's create (`crate::manifest`), an owner admin's after the slug's `ClaimSlug` committed for
     /// this App and owner: `PutApp`'s record, which holds no key and no secret yet, and the code's row, expiring
@@ -1898,15 +1944,19 @@ impl Record for AuthzCmd {
                 e.u8(43);
                 graftyard_fold::canon::write(e.0, &(key, repo, reason));
             }
-            AuthzOp::PutManifestApp { record, code, url, description } => {
+            AuthzOp::SetTwoFactorRequired { on } => {
                 e.u8(45);
+                e.u8(u8::from(*on));
+            }
+            AuthzOp::PutManifestApp { record, code, url, description } => {
+                e.u8(46);
                 apps::app_record(&mut e, record);
                 e.0.extend_from_slice(code);
                 apps::url(&mut e, url);
                 e.option(description.as_ref(), |e, d| e.str(d));
             }
             AuthzOp::ConvertManifest { code, public, client_secret, webhook_secret } => {
-                e.u8(46);
+                e.u8(47);
                 e.0.extend_from_slice(code);
                 e.bytes(&public.0);
                 e.0.extend_from_slice(&client_secret.0);
@@ -2520,6 +2570,13 @@ impl AuthzCmd {
                 }
                 Ok((smallvec![AuthzEvent::CodeMode { on: *on }], AuthzOut::Done))
             }
+            AuthzOp::SetTwoFactorRequired { on } => {
+                org_only(s)?;
+                if s.policy().two_factor_required == *on {
+                    return Ok((SmallVec::new(), AuthzOut::Done));
+                }
+                Ok((smallvec![AuthzEvent::TwoFactorRequired { on: *on }], AuthzOut::Done))
+            }
             AuthzOp::SetAppHook { app, webhook, secret } => {
                 let Some(have) = s.app(*app) else { return Err(AuthzErr::NoApp) };
                 let record = AppRecord { webhook: webhook.clone(), webhook_secret: secret.clone(), ..have.clone() };
@@ -2550,6 +2607,7 @@ impl AuthzCmd {
                     .more
                     .more
                     .more
+                    .more
                     .codes
                     .iter()
                     .filter(|(_, c)| c.expires <= s.at)
@@ -2570,7 +2628,7 @@ impl AuthzCmd {
                 if !self.cred.is_operator() {
                     return Err(AuthzErr::Forbidden);
                 }
-                let row = s.actions.more.more.more.more.codes.get(code).filter(|c| c.expires > s.at);
+                let row = s.actions.more.more.more.more.more.codes.get(code).filter(|c| c.expires > s.at);
                 let Some(have) = row.and_then(|c| s.app(c.app)) else { return Err(AuthzErr::NoRecord) };
                 let key = apps::AppKey { id: graftyard_types::DbId(1), public: public.clone(), created: s.at };
                 let record = AppRecord {
@@ -2696,6 +2754,7 @@ impl Command for AuthzCmd {
             AuthzOp::DeleteAccount { .. } | AuthzOp::UndeleteAccount { .. } | AuthzOp::UndeleteRepo { .. } => {
                 AUTHZ_FORMAT_V18
             }
+            AuthzOp::SetTwoFactorRequired { .. } => AUTHZ_FORMAT_V19,
             AuthzOp::PutManifestApp { .. } | AuthzOp::ConvertManifest { .. } => AUTHZ_FORMAT_V21,
             AuthzOp::Install { ref row, .. } if row.app == crate::stateless::ACTIONS_APP => AUTHZ_FORMAT_V14,
             AuthzOp::PutAgentApp(_) | AuthzOp::DeleteAgentApp { .. } | AuthzOp::SetOrgAgents { .. } => AUTHZ_FORMAT_V3,

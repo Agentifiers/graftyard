@@ -207,6 +207,45 @@ pub struct OAuthAppRecord {
     pub device_flow: bool,
 }
 
+/// Whether an authorization request's `redirect_uri` is one of `callbacks`, by GitHub's rule for OAuth apps: the same
+/// scheme, host and port, and a path at or under the callback's. A loopback callback (`localhost`, `127.0.0.1`) takes
+/// any port, as RFC 8252 asks for native clients such as gh.
+pub fn redirect_allowed(callbacks: &[Url], redirect: &str) -> bool {
+    let Some(r) = UrlParts::parse(redirect) else { return false };
+    callbacks.iter().filter_map(|c| UrlParts::parse(&c.0)).any(|c| {
+        let loopback = matches!(c.host, "localhost" | "127.0.0.1");
+        c.scheme == r.scheme
+            && c.host == r.host
+            && (c.port == r.port || loopback)
+            && (r.path == c.path
+                || r.path.starts_with(c.path) && (c.path.ends_with('/') || r.path[c.path.len()..].starts_with('/')))
+    })
+}
+
+/// A URL's scheme, host, port and path, without a query or fragment: enough for `redirect_allowed`.
+struct UrlParts<'a> {
+    scheme: &'a str,
+    host: &'a str,
+    port: &'a str,
+    path: &'a str,
+}
+
+impl<'a> UrlParts<'a> {
+    fn parse(u: &'a str) -> Option<UrlParts<'a>> {
+        let (scheme, rest) = u.split_once("://")?;
+        let rest = rest.split(['?', '#']).next()?;
+        let (authority, path) = rest.find('/').map_or((rest, "/"), |i| (&rest[..i], &rest[i..]));
+        if authority.contains('@') || path.split('/').any(|s| s == "..") {
+            return None;
+        }
+        let (host, port) = authority
+            .rsplit_once(':')
+            .filter(|(_, p)| p.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or((authority, ""));
+        Some(UrlParts { scheme, host, port, path })
+    }
+}
+
 // ---- canonical encodings (`crates/raft`'s `Enc` rule) ----
 
 pub(crate) fn app_id(e: &mut Enc, a: AppId) {
@@ -272,4 +311,26 @@ pub(crate) fn oauth_app_record(e: &mut Enc, r: &OAuthAppRecord) {
     urls(e, &r.callbacks);
     secrets(e, &r.client_secrets);
     e.u8(u8::from(r.device_flow));
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::*;
+
+    #[test]
+    fn a_redirect_matches_its_callback_by_host_port_and_path_prefix() {
+        let cb = [Url("https://app.test/auth/callback".into())];
+        assert!(redirect_allowed(&cb, "https://app.test/auth/callback"));
+        assert!(redirect_allowed(&cb, "https://app.test/auth/callback/more?x=1"));
+        assert!(!redirect_allowed(&cb, "https://app.test/auth/callbackx"));
+        assert!(!redirect_allowed(&cb, "https://app.test/auth"));
+        assert!(!redirect_allowed(&cb, "http://app.test/auth/callback"));
+        assert!(!redirect_allowed(&cb, "https://app.test:8443/auth/callback"));
+        assert!(!redirect_allowed(&cb, "https://evil.test/auth/callback"));
+        assert!(!redirect_allowed(&cb, "https://app.test@evil.test/auth/callback"));
+        assert!(!redirect_allowed(&cb, "https://app.test/auth/callback/../../steal"));
+        let lo = [Url("http://127.0.0.1/".into())];
+        assert!(redirect_allowed(&lo, "http://127.0.0.1:43117/callback"));
+        assert!(!redirect_allowed(&lo, "http://localhost:43117/callback"));
+    }
 }

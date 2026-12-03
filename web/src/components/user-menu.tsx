@@ -1,8 +1,10 @@
 import { Link } from "@tanstack/react-router";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { navGroups } from "@/areas/nav";
 import { userQuery } from "@/areas/core/queries";
+import { signedOut } from "@/areas/account/auth-shell";
+import { Skeleton } from "@/components/ui/skeleton";
 import { UserAvatar } from "@/components/github";
 import {
   DropdownMenu,
@@ -16,8 +18,18 @@ import {
 
 // The avatar at the top right and its menu, built from every area's "user-menu" entries.
 // Entries may use $owner, which is filled with the viewer's login.
+// A signed-out viewer (401) gets a sign-in link, as on every sign-in page; any other failure
+// is the region's to show.
 export function UserMenu() {
-  const { data: user } = useSuspenseQuery(userQuery());
+  const { data: user, error } = useQuery(userQuery());
+  if (error && !signedOut(error)) throw error;
+  if (error)
+    return (
+      <Link to="/login" className="hover:bg-muted rounded-sm px-2 py-0.5 text-sm">
+        Sign in
+      </Link>
+    );
+  if (!user) return <Skeleton className="size-6 rounded-sm" />;
   const groups = navGroups("user-menu");
   return (
     <DropdownMenu>

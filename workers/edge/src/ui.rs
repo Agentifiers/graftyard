@@ -13,13 +13,13 @@ use crate::Ctx;
 use crate::api::{Read, read, read_failed, unavailable};
 
 pub const PREFIX: &str = "/_t/ui/";
-const COOKIE: &str = "__Host-gy_session";
+pub(crate) const COOKIE: &str = "__Host-gy_session";
 /// The cookie's lifetime [guess, GitHub's `user_session` lasts about two weeks].
 const SESSION_DAYS: u64 = 14;
 /// The header a cookie-authenticated request must carry, which a cross-site form cannot send without a CORS preflight
 /// the edge never grants.
 const WEB_HEADER: &str = "x-graftyard-web";
-const DOC: &str = "graftyard/web";
+pub(crate) const DOC: &str = "graftyard/web";
 
 /// The persisted GraphQL documents the app sends by hash (`web/src/api/persisted.json`, checked by `npm run check`).
 const PERSISTED: &str = include_str!("../../../web/src/api/persisted.json");
@@ -130,6 +130,12 @@ async fn sign_in(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     if fold.as_ref().is_some_and(|f| !f.email().addresses.is_empty() && f.email().verified().next().is_none()) {
         return respond(c, Reply::error(403, "Confirm your email address first: open the link we sent you.", DOC));
     }
+    // A second factor is owed: the attempt, not a session (`crate::signin`).
+    match crate::signin::owed(c, account, fold.as_ref(), login).await {
+        Ok(Some(r)) => return respond(c, r),
+        Ok(None) => {}
+        Err(x) => return respond(c, x),
+    }
     let id = WebSessionId(Ulid::new(crate::now(), crate::rand10()));
     let install = graftyard_identity::install_account();
     let graftyard_identity::finish::Step::Identity(chain, cmd) =
@@ -141,13 +147,8 @@ async fn sign_in(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
         Ok(d) => match crate::ident::refused(&d).as_deref() {
             None => {
                 let login = crate::ident::login(c, account).await.unwrap_or_else(|| login.to_owned());
-                let set = format!(
-                    "{COOKIE}={}.{}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",
-                    account.0.0,
-                    id.0,
-                    SESSION_DAYS * 86_400
-                );
-                Reply::json(200, json!({ "login": login, "two_factor": false, "attempt": "" })).with("set-cookie", set)
+                Reply::json(200, json!({ "login": login, "two_factor": false, "attempt": "" }))
+                    .with("set-cookie", session_cookie(account, id))
             }
             Some("WrongMethod") => Reply::error(403, "This install does not sign in with a password.", DOC),
             Some("Suspended") => wrong(),
@@ -158,8 +159,19 @@ async fn sign_in(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     respond(c, r)
 }
 
+/// The session cookie for a session `SignIn` or `UseFactor` committed.
+pub(crate) fn session_cookie(account: AccountId, id: WebSessionId) -> String {
+    format!(
+        "{COOKIE}={}.{}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",
+        account.0.0,
+        id.0,
+        SESSION_DAYS * 86_400
+    )
+}
+
 /// `PUT /_t/ui/settings/password` with `{password}`, under the account's own credential: `SetPassword` with a new
-/// PBKDF2 hash. 204 after its quorum.
+/// PBKDF2 hash. 204 after its quorum. An account with a second factor also sends `code`, which `Confirm` spends first
+/// (`crate::signin::confirm`), so a stolen session alone cannot take the account.
 async fn set_password(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     let Some(who) = crate::authenticate(c, req).await? else {
         return respond(c, Reply::error(401, "Requires authentication", DOC));
@@ -170,6 +182,9 @@ async fn set_password(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     else {
         return respond(c, Reply::error(422, "password must be at least 8 characters", DOC));
     };
+    if let Err(x) = crate::signin::confirm(c, &who, me.0, b["code"].as_str()).await {
+        return respond(c, x);
+    }
     let hash = new_password_hash(p);
     let cmd = json!({ "cred": who.credential_shard(), "op": { "SetPassword": { "hash": hash } } });
     let r = match crate::ident::commit_owner(c, ChainId::Identity(me.0), me.0, cmd).await {
@@ -209,7 +224,7 @@ pub(crate) async fn identity_fold(
 
 // ---- the private API ----
 
-fn respond(c: &Ctx<'_>, r: Reply) -> Result<Response> {
+pub(crate) fn respond(c: &Ctx<'_>, r: Reply) -> Result<Response> {
     let mut r = r;
     if !r.headers.iter().any(|(k, _)| *k == "content-type") {
         r = r.with("content-type", "application/json; charset=utf-8");
@@ -229,6 +244,14 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, rest: &str) -> R
         (Method::Put, ["settings", "password"]) => return set_password(c, req).await,
         (Method::Post, ["settings", "apps"]) if crate::manifest::on(c) => {
             let r = crate::manifest::ui_create(c, req).await?;
+            respond(c, r)
+        }
+        (
+            _,
+            ["login", "two-factor"] | ["login", "device", ..] | ["oauth", "authorize"] | ["settings", "security", ..],
+        )
+        | (_, ["orgs", _, "two-factor"]) => {
+            let r = crate::signin::serve(c, req, &method, &segs).await?;
             respond(c, r)
         }
         (Method::Get, ["repos", o, r, tail @ ..]) => {

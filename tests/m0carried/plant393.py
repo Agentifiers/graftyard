@@ -17,14 +17,15 @@ A = 'crates/identity/src/authz.rs'
 M = 'crates/identity/src/manifest.rs'
 T = ['cargo', 'test', '-q', '-p', 'graftyard-identity', '--test', 'manifest']
 SPEND = '                    AuthzEvent::ManifestCode { code: *code, row: None },\n'
-LIVE = '                let row = s.actions.more.more.more.more.codes.get(code).filter(|c| c.expires > s.at);\n'
+LIVE = '                let row = s.actions.more.more.more.more.more.codes.get(code).filter(|c| c.expires > s.at);\n'
 OWNER = '        Some(a) if a.opened() == Some(AccountKind::Org) && a.is_admin(me) => a.owner(),\n'
 MUTANTS = [
     ("the conversion leaves the code's row, so the code converts twice", A, SPEND, '', T),
     ("a code converts after its hour", A, LIVE,
-     '                let row = s.actions.more.more.more.more.codes.get(code);\n', T),
+     '                let row = s.actions.more.more.more.more.more.codes.get(code);\n', T),
     ("a code converts at the instant its hour ends", A, LIVE,
-     '                let row = s.actions.more.more.more.more.codes.get(code).filter(|c| c.expires >= s.at);\n', T),
+     '                let row = s.actions.more.more.more.more.more.codes.get(code)'
+     '.filter(|c| c.expires >= s.at);\n', T),
     ("the record keeps no key of the conversion's, so the pem verifies nothing", A,
      '                    keys: smallvec![key],\n', '                    keys: have.keys.clone(),\n', T),
     ("the pem is PKCS#8 under GitHub's PKCS#1 label", M,

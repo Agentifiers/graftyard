@@ -9,6 +9,7 @@
 //   node tests/m3/hosted/bf33-kill.mjs <state dir> <runs>
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { approveDevice, webSession } from "../websession.mjs";
 const [dir, runsArg] = process.argv.slice(2);
 const runs = Number(runsArg ?? 20);
 // The kill modes, in turn: `after_quorum` and `before_commit_sent` keep the entry, so the code is spent;
@@ -17,7 +18,7 @@ const KILLS = (process.env.BF33_KILLS ?? "after_quorum,before_commit_sent").spli
 const EDGE = process.env.GRAFT_EDGE ?? `https://graft-m1-edge.${process.env.CF_WORKERS_SUBDOMAIN}.workers.dev`;
 const BED = readFileSync(process.env.BED_TOKEN_FILE ?? `${process.env.HOME}/.graft-wp6/bed.token`, "utf8").trim();
 const GH = "178c6fc778ccc68e1d6a";
-const member = readFileSync(`${dir}/m3-tokens.txt`, "utf8").split("\n").find((l) => l.startsWith("member "))?.split(" ")[1];
+const session = await webSession(EDGE, BED, JSON.parse(readFileSync(`${dir}/m3.json`, "utf8")).member);
 const form = (o) => new URLSearchParams(o).toString();
 const post = async (path, body, auth) => {
   const r = await fetch(EDGE + path, { method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded", ...(auth ? { authorization: `token ${auth}` } : {}) }, body: form(body), signal: AbortSignal.timeout(180_000) });
@@ -30,7 +31,7 @@ const rid = () => { const C = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; let v = BigInt
 const c = { runs, fired: 0, token: 0, restarted: 0, killedCommitted: 0, killedNot: 0, replayRefused: 0, other: [] };
 for (let i = 1; i <= runs; i++) {
   const d = (await post("/login/device/code", { client_id: GH, scope: "repo" })).body;
-  await post("/login/oauth/device/approve", { user_code: d.user_code }, member);
+  await approveDevice(EDGE, session, d.user_code);
   const h = codeHash(d.device_code);
   const kill = KILLS[(i - 1) % KILLS.length];
   const down_ms = i % 5 === 0 ? 12_000 : 0;

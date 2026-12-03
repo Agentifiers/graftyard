@@ -80,6 +80,7 @@ mod release;
 mod repos;
 mod rules;
 mod secrets;
+mod signin;
 mod ssh;
 mod traffic;
 mod transfer;
@@ -754,6 +755,8 @@ async fn fresh_gate_on(
     };
     repo.fix(graftyard_git::tiers::fork(&core).map(|f| f.network));
     let access = graftyard_git::issue_ops::Access { repo: repo.id, owner: repo.owner, core: &core };
+    // M7-WP10: whether the repository is public, and whether its owner requires two factors, from the same fold.
+    let two_factor = std::cell::Cell::new((true, false));
     let decide = |owner| {
         let owner = gate_owner(owner)?;
         let folds: [&dyn graftyard_identity::AuthzRead; 1] = [&owner];
@@ -761,9 +764,19 @@ async fn fresh_gate_on(
         if let Some(w) = writable {
             w.set(who.is_some_and(|p| may_push(p, fields.as_ref(), &folds, &access, &core)));
         }
+        let public =
+            graftyard_identity::authorize_read(None, None, &folds, &access) == graftyard_identity::Decision::Allow;
+        two_factor.set((public, signin::requires(&owner)));
         Ok(graftyard_identity::authorize_read(who, fields.as_ref(), &folds, &access))
     };
     let (d, stamp) = reopened(held.map(|(t, _)| t), at, decide(owner), fresh, decide).await.map_err(GateFail::Read)?;
+    let (public, requires) = two_factor.get();
+    let root = graftyard_git::tiers::fork(&core).map(|f| f.network.root());
+    if d == graftyard_identity::Decision::Allow
+        && signin::barred(c, who, public, repo.owner, requires, root).await.map_err(GateFail::Read)?
+    {
+        return Ok((graftyard_identity::Decision::Hidden, Some(stamp)));
+    }
     Ok((d, Some(stamp)))
 }
 
@@ -5320,7 +5333,7 @@ async fn serve(
             };
         }
         let page = match endpoint {
-            Some(graftyard_wire::Endpoint::Web(_)) => true,
+            Some(graftyard_wire::Endpoint::Web(_) | graftyard_wire::Endpoint::OAuth("/login/oauth/authorize")) => true,
             Some(graftyard_wire::Endpoint::Repo { .. }) => {
                 matches!(smart::route(&path, url.query().unwrap_or("")), Some(Route::Dumb { .. }) | None)
             }

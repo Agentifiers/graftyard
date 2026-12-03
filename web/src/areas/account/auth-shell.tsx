@@ -1,4 +1,7 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
+import { Login01Icon } from "@hugeicons/core-free-icons";
+import { ApiError } from "@/api/client";
+import { Button } from "@/components/ui/button";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { IconSvgElement } from "@hugeicons/react";
 
@@ -28,5 +31,28 @@ export function AuthCard({
         <div className="text-muted-foreground w-full border p-3 text-center text-sm">{footer}</div>
       )}
     </main>
+  );
+}
+
+/** Whether `e` says the viewer is not signed in. */
+export const signedOut = (e: unknown) => e instanceof ApiError && e.status === 401;
+
+/** This page's address, for `/login?return_to=` to bring the person back to. */
+export const here = () =>
+  typeof window === "undefined" ? "/" : window.location.pathname + window.location.search;
+
+// The OAuth pages sign the person in first, as GitHub does: straight to the sign-in page,
+// which returns them here with every query parameter the app sent. The card shows only
+// for the moment before the browser leaves.
+export function SignInFirst({ what }: { what: string }) {
+  const to = `/login?return_to=${encodeURIComponent(here())}`;
+  useEffect(() => window.location.replace(to), [to]);
+  return (
+    <AuthCard icon={Login01Icon} title="Sign in to continue" subtitle={`Sign in to ${what}.`}>
+      <div className="flex flex-col gap-3 text-sm" data-testid="sign-in-first">
+        <p>You will come back to this page once you are signed in.</p>
+        <Button render={<a href={to} />}>Sign in</Button>
+      </div>
+    </AuthCard>
   );
 }

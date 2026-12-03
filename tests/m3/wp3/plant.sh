@@ -95,5 +95,5 @@ plant instance-auth-by-anyone crates/identity/src/authz.rs \
 	'                one(AuthzEvent::InstanceAuth'
 # BF-36: a suspended account starts a session.
 plant sign-in-while-suspended crates/identity/src/identity.rs \
-	'                if !n.account(account).is_some_and(|r| !r.suspended) {' \
-	'                if n.account(account).is_none() {'
+	'    if !n.account(account).is_some_and(|r| !r.suspended) {' \
+	'    if n.account(account).is_none() {'

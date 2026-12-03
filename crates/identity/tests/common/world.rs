@@ -86,6 +86,7 @@ impl World {
                     AUTHZ_FORMAT_V16,
                     graftyard_identity::AUTHZ_FORMAT_V17,
                     graftyard_identity::AUTHZ_FORMAT_V18,
+                    graftyard_identity::AUTHZ_FORMAT_V19,
                     graftyard_identity::AUTHZ_FORMAT_V21,
                 ],
                 AuthzFold::new(owner),
@@ -106,6 +107,7 @@ impl World {
                     graftyard_identity::IDENTITY_FORMAT_V4,
                     graftyard_identity::IDENTITY_FORMAT_V5,
                     graftyard_identity::IDENTITY_FORMAT_V6,
+                    graftyard_identity::IDENTITY_FORMAT_V7,
                 ],
                 IdentityFold::new(account),
             );

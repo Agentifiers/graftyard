@@ -218,7 +218,7 @@ MUTANTS = [
      '    if network.root() != repo {\n        return (None, false);\n',
      '    if false {\n        return (None, false);\n', FRONT),
     ("a fork-head pull request reads no Names shard", ISSUEOPS,
-     '            && head.repo != view.repo()\n', '            && false\n', FORKPR),
+     '        && head.repo != repo\n', '        && false\n', FORKPR),
     ("a fork head of another network opens", ISSUEOPS,
      '                    if head_network != crate::tiers::network(v.core(), v.tiers.repo) {\n',
      '                    if false && head_network != crate::tiers::network(v.core(), v.tiers.repo) {\n', FORKPR),

@@ -1706,7 +1706,9 @@ Head 5 (DECISIONS, "`fork-merge-head`"; plant324):
 - **The lifeboat's fork chains.** A git turn catches up the root chain and each held fork chain onto one disk. A fork's fetch is judged on its own chain's index and halt, and served from its namespace (`Ready.view`); a root's beside forks hides them. A root-only network's puller state and URLs keep their bytes.
 - **F159.** A fork's re-join deletes each name its namespace held that no page lists (`ShardIo::ref_names`, the container's `GET /refs?prefix=`).
 
-Left: a required check on a fork's later tip (F195), and slice 2. A fork-head `createPullRequest` came in with fork mode's hosted head (DECISIONS "`fork-mode-hosted`").
+F195 (DECISIONS, "`fork-merge-checks`"; plant325): a fork merge appends, in its own entry, the conclusions on the pinned tip of each required check the base chain never recorded, from the metadata tier. F201: `GET /repos/{o}/{r}` renders the fork fields on the narrow-read path too (`tests/f201bed`). F202: a member's `IssueCall` reads a cross-repository head's `Names` shard, so `decide` checks the network (422) instead of failing closed (401).
+
+Left: slice 2. A fork-head `createPullRequest` came in with fork mode's hosted head (DECISIONS "`fork-mode-hosted`").
 
 **Acceptance.**
 
@@ -2157,6 +2159,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **Depends on.** M3-WP3, M4-WP5; M7-WP9 for the notices.
 
+**Built so far (2026-12-03), code and local beds at $0, not deployed** (branch `m7-signin`; `decisions/DECISIONS.md`, "`second-factors`"). Second factors on Identity format 0x14.7: `AddFactor`, `RemoveFactor`, `StartAttempt`, `FailAttempt`, `UseFactor` and `HoldForOrg`, with TOTP seeds, WebAuthn P-256 keys (`crates/identity/src/webauthn.rs`) and sets of 16 recovery codes. `UseFactor` spends the attempt and the step, counter or code and starts the session in one entry, so every follower refuses a replay; a password alone no longer signs in an account with a factor, and a change to the factors or the password spends a current one. The org setting on Authz format 0x12.19 (`SetTwoFactorRequired`), with GHES's four behaviours: only an owner with a factor turns it on, outside collaborators without one are removed, a member without one keeps the membership and is refused the org's private repositories and their forks at the edge (F220, F222), and an admin of a requiring org cannot drop the last factor (F221). The web pages in `web/`: the sign-in's second step (`/login`), the device page (`/login/device`), the consent page (`/login/oauth/authorize`), security settings (`/settings/security`) and the org's authentication security page, each signing the person in first; the PAT-authenticated test routes are gone and the hosted drivers sign in through a bed `SignIn` (`tests/m3/websession.mjs`). The sign-in notice goes through M7-WP9's `send_account`. Checked by `crates/identity/tests/factors.rs`, plant348, and `tests/signinbed` (the edge's own wasm in local workerd). **Left:** hosted BF-82 with `gh auth login` on a test install after merge and `FormatsEnable` of 0x14.7 and 0x12.19, with the lead's GO on a costed plan (`decisions/OPEN-QUESTIONS.md`, F218); a second-factor-change notice, which needs an M7-WP9 template (F218).
+
 **Acceptance.**
 
 | Row | Measurement | Pass | Fail |
@@ -2198,6 +2202,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 - Each rule refused its case and allowed the other: a non-owner's approval, then the code owner's; the last pusher's own approval, then another reviewer's; an unsigned commit and one signed by an unregistered key, then GPG- and SSH-signed commits with registered keys.
 - GCM 3.0.2 detected the host as GitHub and cloned (F226 answered).
 - Not yet: S/MIME, which has no certificate storage (F227); the lead set it aside for its own package.
+
+**F264 (2026-12-03), at $0:** REST `POST /repos/{o}/{r}/pulls`, GraphQL `createPullRequest`'s command (`graphql::open_pr`, shared), with Renovate's `owner:branch` head, GHES's `pull-request` 201 and `Location`, and the 422 "A pull request already exists" Renovate reads. Repository format 32.52 (`REPO_FORMAT_PULL_CREATE`), served only once enabled (404 before). GraphQL `defaultBranchRef` falls back to REST's default branch for a repository with no settings row. Not yet: the Renovate-only hosted row.
 
 ### M7-WP12. Operations: GC, crons, metrics, paging, and the readiness probe
 

@@ -12132,8 +12132,33 @@ Container calls:
 **Evidence.** `crates/git/tests/merge_queue.rs`, `a_fork_merge_lands_the_forks_fresh_head` and `a_merge_planned_before_a_head_or_base_push_is_refused`; `crates/api/tests/surfaces.rs`, `a_fork_heads_rest_merge_checks_sha_against_the_forks_fresh_tip`; plant324.
 
 **Flip.**
-- A required check on a fork's tip: `record_check` commits a `RequiredCheck` only for a SHA the base chain's fold guards (`open_head`), and a fork head's row there is the head at open, so a check on a later fork tip is never required and the merge refuses `CheckExpected` [inference, OPEN-QUESTIONS F195]. If fork pull requests under required checks are a target, the base chain learns a fork's tip on each fork push (a `PrSync` read of the fork's chain), or the planner appends the conclusion as SHARED's "merge planner appends that conclusion" says.
+- A required check on a fork's tip: `record_check` commits a `RequiredCheck` only for a SHA the base chain's fold guards (`open_head`), and a fork head's row there is the head at open, so a check on a later fork tip is never required and the merge refuses `CheckExpected` [inference, OPEN-QUESTIONS F195]. If fork pull requests under required checks are a target, the base chain learns a fork's tip on each fork push (a `PrSync` read of the fork's chain), or the planner appends the conclusion as SHARED's "merge planner appends that conclusion" says. Met: the merge appends it ("`fork-merge-checks`").
 - A reviewed head: a review's verdict names the commit it reviewed, so a rule with `dismiss_stale` counts approvals of the planned tip only. A pull request whose approvals named the head at open needs a review of the fork's tip, which is GitHub's rule too.
+
+### `fork-merge-checks`: a fork merge appends, in its own entry, the conclusions on its pinned tip of the required checks the base chain never recorded, 2026-12-03
+
+**Status.** The lead's ruling (T-01a17bda), 2026-12-03: F195, the merge planner appends the conclusion, not a `PrSync` read of the fork's chain. Built at $0 on branch `f195-fork-checks`. No new event, format or wire number. Not hosted: BF-79 b (`tests/am3/results/fork-hosted-plan.md`) is its hosted row.
+
+**Decision.**
+- **When.** A fork head's `Merge::decide` judges the rules over the base on the core tier's `RequiredCheck` rows for the pinned head first, as before. Only when that refuses does it look further, and only for each required check with no row on the head, which `check_state` calls `CheckExpected`.
+- **What it appends.** For each such check, the latest conclusion on the head from the metadata tier, one per source as `record_check` keys them: a check run of the rule's App (or any App when the rule names none) by run, then version; a status by its id, as `record_status` maps its state. Each is a `RepoEvent::RequiredCheck` before `Merged` in the merge's own entry, and the rules are judged again with them. A refusal commits nothing, so the next merge reads the tier again.
+- **A loading tier.** A merge that needs those rows on a member whose metadata tier is not loaded (`RepoScratch::view` is `None`) refuses `MergeError::Store`, 503 with `Retry-After: 5`, and never judges an empty tier. A same-repository merge, and a fork merge whose checks the base chain recorded, never read Metadata.
+- **No change for any other merge.** A same-repository merge and a fork merge that passes on the core rows decide and write the bytes they did on main. Every `Merge` entry is already tagged with both tiers.
+
+**Why.** SHARED, "Required checks": "the merge planner appends that conclusion as a `RequiredCheck` entry before it plans, idempotent by run and version. A merge never waits on a check that already ran." A fork's tip after its pull request opened is not a SHA the base chain guards (`issue_ops::required` reads `open_head`, which holds the head at open), so `record_check` writes only its metadata row there (OPEN-QUESTIONS F195). The planner's freshness is the fork read it already does for the tip (`fork-merge-head`); the conclusions are the base chain's own metadata rows, so `decide` still reads only its own fold.
+
+**What it beat.**
+- A `PrSync` read of the fork's chain that moves the base chain's `pull_head` and `open_head` on each fork push: a bot command on the base chain for every fork push, the cross-chain fan-out "Fork networks" avoids. The lead ruled it out.
+- The edge appending the rows in a separate command before it plans: a second commit on every fork merge, and a check that lands between that command and the merge would still be missing.
+- Appending on every fork merge, whether or not the core rows pass: it would change the entry bytes of fork merges that already pass.
+
+**Evidence.** `crates/git/tests/fork_checks.rs` on three real members with both tiers: CI's check run and status through `record_check` and `record_status` on the fork's tip, green on the head at open; the merge refuses `CheckExpected` until the tip is green, then merges with two appended `RequiredCheck`s before `Merged`; a failing run, a re-requested run and a newer failed status each refuse; an unloaded metadata tier answers `Store`; every committed entry verifies on a fresh follower. All three fail on main `48681e69`. plant325 catches 8 of 8.
+
+**Replay.** No refusal is new: on main a merge in this state refused `CheckExpected`, which commits nothing, and every committed `Merged` entry passed the rules on core rows alone, so this `decide` takes the same branch on it. A follower's `verify` checks the appended events as any `RequiredCheck` (`Repo::check` refuses none), so committed history replays unchanged and needs no activation point.
+
+**Flip.**
+- A hosted BF-79 b cell whose fork merge waits on `Store` for a loading metadata tier past its row's bound: then the edge's merge plan names the conclusions it read from the fork-side check rows, and `decide` checks them against the tier.
+- A fork's check reported only to the fork's chain, as a fork's own Actions run does: then those conclusions reach the base chain's metadata tier first.
 
 ### `fork-network-read`: on the `o/r` path the edge learns a fork's network from the access rows it already reads; `RepoOwner` carries it for id-only routes, 2026-11-26
 
@@ -13130,6 +13155,9 @@ Path case and empty segments are ignored, so a path the router serves is never j
 **Status.** Built and tested at $0 on the lead's GO of 2026-12-03, on branch `f182-buffer`. It ships through a site day
 after it merges, then one hosted row of row f182's shape (no kills, six clone workers and one pusher) at a $3 stop for
 2 to 3 h, about 10,000 clones; 0 F182 cases is the pass (the lead, 2026-12-03).
+It shipped in the site day of 2026-12-03 from main `6966b444`, and its row passed: row f182fix, 10,731 clones, 0 cases,
+every `SshOutbound` answer `sent: "whole"` and every graft-sshd read with its digest, $1.75 [measured;
+`decisions/OPEN-QUESTIONS.md`, F182].
 
 **Decision.**
 - `SshOutbound` (`workers/site/ssh.mjs`, `answerLogged`) reads the edge's upload-pack answer into one buffer until it
@@ -13152,8 +13180,9 @@ at p99 and 17,635 at most [measured], so every ls-refs answer, where 4 of the 5 
 - **Streaming as before with a framing check in graft-sshd that drops the session.** It turns a refused clone into
   another refused clone; the answer would still arrive reordered.
 - **Waiting for a workerd or Containers fix.** The local workerd bed did not reorder 20,000 answers, and the real
-  intercept does not run on the orb (`proxy-everything` needs `xt_socket`), so there is no repro to file yet. A hosted
-  repro is held until after the fix's row (the lead, 2026-12-03).
+  intercept does not run on the orb (`proxy-everything` needs `xt_socket`), so there is no repro to file yet. After the fix's
+  row the lead chose not to run the repro or file it: we file only if Cloudflare asks or the 16 MiB bound bites
+  (the lead, 2026-12-03; `decisions/OPEN-QUESTIONS.md`, F182).
 
 **Cost.** Up to 16 MiB of isolate memory per answer in flight on a front or a task box, and the answer's first byte
 waits for its last up to the bound: under 20 KB for every answer row f182 saw.
@@ -13342,6 +13371,35 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Evidence.** `check_body` accepts a restore genesis that names its source and a non-zero cutoff and refuses one that does not (`crates/release/src/tests.rs`, `genesis_body_rules`). Before this change it refused every restore genesis, and no committed history holds one, so nothing committed replays differently. `workers/vault/src/restore.rs`, `plan`, skips the source's `Release` chain (`a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds`, `workers/vault/tests/vault.rs`).
 
 **Flip.** If a restore never runs beside a live source, and keeping the source's id would remove real code (token re-minting, export cursor resets), then the restore takes the source's id and anchor instead.
+
+### `second-factors`: second factors are `Identity` rows whose spends start the session in one entry, the OAuth pages authorize under the web session, and an org's two-factor requirement is enforced at the edge, 2026-12-03
+
+**Status.** M7-WP10 on branch `m7-signin`, at $0, code and local beds only. Identity format 0x14.7 and Authz format 0x12.19 were assigned by the lead (T-01a17bda), who holds `FormatsEnable` of both on test installs until the branch merges. No repository format, R number or row id was taken. Nothing is set up on a zone.
+
+**Decision.**
+- **Factors** (`crates/identity/src/factors.rs`) are rows on the account's `Identity` chain in a trailing part after 0x14.5's email rows: a TOTP seed (RFC 6238, SHA-1, 30 s, six digits, one step of skew), WebAuthn P-256 keys (at most 10, ES256 only, `crates/identity/src/webauthn.rs`), and one set of 16 recovery codes kept as SHA-256 hashes. `AddFactor`, `RemoveFactor` and a new recovery set need proof of a current factor once one exists, and the first factor answers the recovery codes.
+- **Sign-in.** A password that checks on an account with a factor commits `StartAttempt` with the hash of a 20-byte secret the browser holds, never a session. `POST /_t/ui/login/two-factor` verifies the TOTP code, the assertion, or the recovery code on the edge, then commits `UseFactor`, whose `decide` refuses a TOTP step or WebAuthn counter at or behind the last (a counter of 0, a key that keeps none, always passes), and a spent recovery code, and starts the session in the same entry. A wrong factor commits `FailAttempt`; the fifth drops the attempt. From 0x14.7, `SignIn { Password }` refuses an account with a factor.
+- **Step-up.** A factor change and a new password spend a current factor (`Confirm` for the password). A WebAuthn challenge is SHA-256 of the session or the attempt with a purpose word, in 5-minute buckets (current or previous), so the edge keeps no state between a ceremony's two requests.
+- **OAuth pages.** `/login/oauth/authorize` and `/login/device` are the web app's pages. With no session they send the person to `/login?return_to=`. The consent page's `POST` commits `PutCode` under `Credential::Session` and answers the app's redirect with `code` and `state`, or `error=access_denied`; a `redirect_uri` outside the app's callbacks by GitHub's rule (scheme, host and port, a path at or under the callback's, any port on a loopback callback) is refused before the page shows. The device page commits `ApproveCode` under the session; a PAT is refused. The PAT-authenticated test routes are gone.
+- **The org requirement** (`AuthzOp::SetTwoFactorRequired`, 0x12.19, org admins only). GHES's four behaviours: (1) only an owner with a factor turns it on; (2) turning it on removes each outside collaborator without one, under the owner's session (at most 50 repositories); (3) a member without one keeps the membership and the edge refuses them the org's non-public repositories and their forks, 404 as for a stranger; (4) each admin with a factor gets `HoldForOrg`, and `RemoveFactor` reads each held org's `Authz` as a dependency and refuses the last factor of a requiring org's only admin. The membership `PUT` with role admin writes the hold too (F221).
+- **Notices.** A sign-in from a browser with no `__Host-gy_device` cookie sends M7-WP9's `sign-in` template through `crate::mail::send_account` to the first verified address. A factor change sends nothing yet (F218).
+
+**Why.** A spend that starts the session in the same entry cannot leave a used code without a session or a session from a code used twice, and every follower's `verify` refuses the same replays. Checking the code or the signature on the edge keeps `decide` pure: it sees only the step, the counter, or the hash. A session-only consent page is the one credential a browser holds; a PAT on it would let a script approve an app without the person. Enforcing the requirement at the edge from a read at most `READ_CACHE` old needs no change to every repository `decide`, which the lead ruled enough for launch (F220).
+
+**What it beat.**
+- **A `TwoFactor` dependency in every repository `decide`** (F220's follow-up (b)). It closes the 10 s gap for writes at the cost of one more `fresh` read per write.
+- **Removing members without a factor**, as GitHub.com once did. GHES keeps the membership and refuses access, so the member recovers by adding a factor.
+- **A server-held WebAuthn challenge.** It needs a store and a lookup per ceremony; a derived one needs neither.
+- **A deny op for device codes.** It needs a Tokens format for a wait gh already handles (F219).
+
+**Evidence.** `crates/identity/tests/factors.rs` on real members whose followers verify every entry: a TOTP step and a recovery code each spent once, a security key's counter only forward and 0 always, a password refused past a factor, a factor change without proof refused, the only admin of a requiring org refused the last factor. Unit tests for `webauthn` (signature, origin, RP id, user presence) and `redirect_allowed`. `tests/m0carried/plant348.py`, 10 of 10 caught. `tests/signinbed` runs the edge's own wasm in local workerd through both OAuth pages, the second step, and the four org behaviours. Screenshots of every page state come from the mock app.
+
+**Activation.** The new refusals bind only an account with a factor or an org with the requirement, which exist only from 0x14.7's and 0x12.19's own entries, so no committed entry can meet them.
+
+**Flip.**
+- **The gate's gap.** If an audit or BF-82 needs a member without a factor refused a write within the entry, build F220's (b).
+- **Collaborators.** If GHES 3.22 removes a collaborator who later drops their factor (F222), add a sweep.
+- **Algorithms.** If a security key BF-82 uses signs with anything but ES256, `webauthn::register` takes that algorithm too.
 
 ### `am3-wp6-items`: how AM3-WP6 builds the agent-layer items left without a package, 2026-12-03
 

@@ -41,11 +41,17 @@ pub struct GpgRow {
     pub armored: Box<str>,
 }
 
-/// Format 0x14.6's rows, a trailing part after `EmailRows`, so a fold with no GPG key keeps 0x14.5's bytes.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Format 0x14.6's rows, a trailing part after `EmailRows`, so a fold with no GPG key keeps 0x14.5's bytes. Then
+/// 0x14.7's `FactorRows` as a trailing part of its own, so a fold with no second factor keeps 0x14.6's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpgRows {
     pub keys: BTreeMap<u64, GpgRow>,
+    pub more: crate::factors::FactorRows,
 }
+
+crate::compat::tail_serde!(GpgRows {
+    keys: BTreeMap<u64, GpgRow>,
+} more: crate::factors::FactorRows);
 
 impl GpgRows {
     pub(crate) fn write(&mut self, ev: &GpgEvent) {

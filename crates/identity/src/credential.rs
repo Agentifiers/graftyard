@@ -124,7 +124,7 @@ impl Principal {
 
 /// A fold of another chain, read once per entry through that chain's `fresh`. The design's `deps: &[Fresh]`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[allow(clippy::large_enum_variant)] // a few per entry, read once through `fresh` and moved into `decide`
+#[allow(clippy::large_enum_variant)] // a few per entry, read once and dropped with it; boxing would change postcard's callers
 pub enum IdentityDep {
     Names(NamesFold),
     Tokens(TokensFold),

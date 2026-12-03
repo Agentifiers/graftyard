@@ -19,6 +19,9 @@ graftyard-release = { path = "../release" }
 # timing does not apply. No default features, so it builds for wasm32 with no randomness.
 rsa = { version = "0.9", default-features = false, features = ["sha2"] }
 graftyard-types.workspace = true
+# Verifies WebAuthn ES256 assertions (`webauthn`): public-key operations only, no default features, so it builds for
+# wasm32 with no randomness.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 sha1 = { version = "0.10", default-features = false }

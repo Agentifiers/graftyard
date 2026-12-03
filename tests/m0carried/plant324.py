@@ -32,10 +32,10 @@ F159 = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_fo
 PREFIX = ['go', '-C', 'containers/git/server', 'test', '-count=1', '-run', 'TestForkNamespaces', '.']
 MUTANTS = [
     ("a fork merge lands the head the base chain recorded at open", MERGE,
-     '        let head = if ph.head.repo == v.repo() { ph.head_sha } else { self.plan.head };\n',
+     '        let head = if fork { self.plan.head } else { ph.head_sha };\n',
      '        let head = ph.head_sha;\n', FORKMERGE),
     ("every merge trusts the plan's head, so a same-repository push after the plan is merged", MERGE,
-     '        let head = if ph.head.repo == v.repo() { ph.head_sha } else { self.plan.head };\n',
+     '        let head = if fork { self.plan.head } else { ph.head_sha };\n',
      '        let head = self.plan.head;\n', FORKMERGE),
     ("a merge request never names its fork", MERGE,
      '    let fork = (ph.head.repo != repo).then(|| ph.head.clone());\n', '    let fork = None;\n', FORKMERGE),

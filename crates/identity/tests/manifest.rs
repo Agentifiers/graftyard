@@ -11,7 +11,7 @@ use graftyard_identity::manifest::{self, MANIFEST_CODE_TTL, code_hash, code_owne
 use graftyard_identity::{
     AUTHZ_FORMAT_V21, Access, AccountKind, AccountTombstone, ActionsSubstitution, AppId, AuthzCmd, AuthzErr, AuthzFold,
     AuthzOp, AuthzRead, IdBlock, NameKey, NamesCmd, NamesErr, NamesOp, NamesOut, NamesRead, OrgRole, RsaPublic,
-    SubstitutionRows, TombstoneRows, UserId, account_shard, name_shard,
+    SubstitutionRows, TombstoneRows, TwoFactorRows, UserId, account_shard, name_shard,
 };
 use graftyard_raft::{CommitError, codec};
 use graftyard_types::{AccountId, ChainId, CredentialShard, Timestamp};
@@ -139,7 +139,7 @@ fn a_claude_manifest_registers_and_converts_exactly_once() {
         ["pull_request", "issue_comment", "pull_request_review_comment", "pull_request_review", "check_run", "status"]
     );
     assert!(rec.keys.is_empty() && rec.client_secrets.is_empty() && rec.webhook_secret.is_none(), "nothing secret");
-    let row = &f.actions().more.more.more.more.codes[&code_hash(&code)];
+    let row = &f.actions().more.more.more.more.more.codes[&code_hash(&code)];
     assert_eq!((row.app, &*row.url.0), (id, "https://claude.ai"));
     assert_eq!(names_owner(&mut w, id), Some(dev));
     // A re-sent create writes nothing.
@@ -163,7 +163,7 @@ fn a_claude_manifest_registers_and_converts_exactly_once() {
     w.authz_cmd(dev, cmd).unwrap();
     let f: AuthzFold = w.authz(dev).fresh_leader();
     let rec = f.app(id).unwrap();
-    assert!(f.actions().more.more.more.more.codes.is_empty(), "the code is spent");
+    assert!(f.actions().more.more.more.more.more.codes.is_empty(), "the code is spent");
     assert!(client_secret_ok(&rec.client_secrets, "s3cret"));
     assert_eq!(rec.webhook_secret.as_deref(), Some(&[7u8, 7, 7][..]));
     let now = Timestamp(1_800_000_000_000);
@@ -208,8 +208,11 @@ fn an_expired_or_unknown_code_is_refused() {
     b["name"] = json!("Claude Three");
     create(&mut w, &manifest::parse(&b).unwrap(), dev, dev, 4);
     let f: AuthzFold = w.authz(dev).fresh_leader();
-    assert!(!f.actions().more.more.more.more.codes.contains_key(&code_hash(&late_code)), "the lapsed row is dropped");
-    assert_eq!(f.actions().more.more.more.more.codes.len(), 1);
+    assert!(
+        !f.actions().more.more.more.more.more.codes.contains_key(&code_hash(&late_code)),
+        "the lapsed row is dropped"
+    );
+    assert_eq!(f.actions().more.more.more.more.more.codes.len(), 1);
     for bad in ["", "zz", &late_code[..55], &format!("{late_code}0"), &"0".repeat(56)] {
         assert_eq!(code_owner(bad), None, "{bad}");
     }
@@ -224,7 +227,7 @@ fn a_code_lapses_at_its_expiry_to_the_millisecond() {
     open(&mut w, dev, AccountKind::User);
     let (_, code) = create(&mut w, &manifest::parse(&claude()).unwrap(), dev, dev, 6);
     let f: AuthzFold = w.authz(dev).fresh_leader();
-    let expires = f.actions().more.more.more.more.codes[&code_hash(&code)].expires;
+    let expires = f.actions().more.more.more.more.more.codes[&code_hash(&code)].expires;
     let at = |t: u64| {
         let s = f.scratch_at(Timestamp(t), graftyard_raft::TierSet::CORE);
         convert(&code, draw(31).1, "x").decide(&s, &[]).map(|_| ())
@@ -303,15 +306,17 @@ fn manifests_parse_and_older_folds_keep_their_bytes() {
     assert_eq!(bad(json!({ "hook_attributes": { "url": "https://x", "secret": "mine" } })), "hook_attributes.secret");
     assert_eq!(bad(json!({ "default_permissions": { "issues": "all" } })), "default_permissions");
     assert_eq!(bad(json!({ "callback_urls": vec!["https://x"; 11] })), "callback_urls");
-    // The trailing part is absent until a code is written: M7-WP13's tombstone keeps its bytes, and so does BF-76's
-    // policy above it.
+    // The trailing part is absent until a code is written: M7-WP10's two-factor switch keeps its bytes, and so do
+    // M7-WP13's tombstone and BF-76's policy above it.
     let p = ActionsSubstitution { tags: true, pin_map: None };
     let rows = SubstitutionRows { substitution: p, more: Default::default() };
     assert_eq!(codec::to_bytes(&rows), codec::to_bytes(&p));
     let gone = AccountTombstone { retain_until: Timestamp(7), actor: acct(1, 0, 1), suspended: false };
     let tomb = TombstoneRows { account: Some(gone), more: Default::default() };
     assert_eq!(codec::to_bytes(&tomb), codec::to_bytes(&tomb.account));
-    let mut with = tomb.clone();
+    let two = TwoFactorRows { two_factor_required: true, more: Default::default() };
+    assert_eq!(codec::to_bytes(&two), codec::to_bytes(&true));
+    let mut with = two.clone();
     with.more.codes.insert(
         [1; 32],
         manifest::ManifestCode {
@@ -321,10 +326,10 @@ fn manifests_parse_and_older_folds_keep_their_bytes() {
             description: None,
         },
     );
-    assert_eq!(codec::from_bytes::<TombstoneRows>(&codec::to_bytes(&with)).unwrap(), with);
-    assert_eq!(codec::from_bytes::<TombstoneRows>(&codec::to_bytes(&tomb.account)).unwrap(), tomb);
+    assert_eq!(codec::from_bytes::<TwoFactorRows>(&codec::to_bytes(&with)).unwrap(), with);
+    assert_eq!(codec::from_bytes::<TwoFactorRows>(&codec::to_bytes(&true)).unwrap(), two);
     let mut deep = rows.clone();
-    deep.more.more = with;
+    deep.more.more.more = with;
     assert_eq!(codec::from_bytes::<SubstitutionRows>(&codec::to_bytes(&deep)).unwrap(), deep);
     assert_eq!(codec::from_bytes::<SubstitutionRows>(&codec::to_bytes(&p)).unwrap(), rows);
 }

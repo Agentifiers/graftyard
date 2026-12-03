@@ -1365,6 +1365,102 @@ fn rest_issue_create_and_a_bot_status_render_ghes_shapes() {
     assert_eq!((mine["creator"]["login"].clone(), mine["creator"]["type"].clone()), (json!("alice"), json!("User")));
 }
 
+/// F264: `POST /repos/{o}/{r}/pulls` plans the `OpenPr` GraphQL `createPullRequest` plans for the same head and base,
+/// with Renovate's `owner:branch` head, and renders the pinned `pull-request` with `Location` from `&Acked`. Its
+/// refusals are GHES's 422s, and a second create for the same head and base names "A pull request already exists",
+/// which Renovate reads as one.
+#[test]
+fn rest_pull_create_is_create_pull_request_s_command_and_renders_the_pull_request() {
+    use graftyard_api::hosted::{HostedDir, Render, What, render_err, render_ok};
+    use graftyard_api::rest::plan_create_pull;
+    let mut c = Chain::new(1);
+    c.push("refs/heads/main", oid(1));
+    c.push("refs/heads/f", oid(2));
+    c.commit(OWNER, IssueOp::Settings(settings())).unwrap();
+    let (h, dir) = (host(), Dir::new(WRITER));
+    let body = json!({ "title": "Update left-pad", "head": "o:f", "base": "main", "body": "b", "draft": false });
+    let op = plan_create_pull(&c.repo(0, &h, &dir), &body).unwrap();
+    // GraphQL's command for the same request, planned by `createPullRequest`.
+    let q =
+        r#"mutation($input: CreatePullRequestInput!) { createPullRequest(input: $input) { pullRequest { number } } }"#;
+    let id = NodeId::top(NodeType::Repository, REPO.0.0).encode();
+    let vars = json!({ "input": { "repositoryId": id, "headRefName": "f", "baseRefName": "main", "title": "Update left-pad",
+        "body": "b" } });
+    let gql = plan(&Request::parse(q, vars.as_object().cloned(), None).unwrap(), &c.repo(0, &h, &dir)).unwrap();
+    assert_eq!(gql.plan, Plan::Issue(Box::new(op.clone())), "the same OpenPr as createPullRequest");
+    let refused = |b: Value| plan_create_pull(&c.repo(0, &h, &dir), &b).unwrap_err();
+    for (bad, field) in [
+        (json!({ "title": "t", "base": "main" }), "head"),
+        (json!({ "title": "t", "head": "f" }), "base"),
+        (json!({ "head": "f", "base": "main" }), "title"),
+        (json!({ "title": "t", "head": "nope", "base": "main" }), "head"),
+        (json!({ "title": "t", "head": "f", "base": "nope" }), "base"),
+        (json!({ "title": "t", "head": "stranger:f", "base": "main" }), "head"),
+        (json!({ "head": "f", "base": "main", "issue": 1 }), "issue"),
+    ] {
+        let r = refused(bad.clone());
+        assert_eq!((r.status, r.value()["errors"][0]["field"].clone()), (422, json!(field)), "{bad}");
+    }
+    let out = c.commit(WRITER, op.clone()).unwrap();
+    let hosted = HostedDir {
+        home: Some(dir.home()),
+        logins: [(OWNER, "o".to_owned()), (WRITER, "alice".to_owned())].into(),
+        ..Default::default()
+    };
+    let render =
+        Render { host: h.name().to_owned(), isolation: false, dir: hosted, what: What::PullCreated, doc: None };
+    let m = &c.members[0];
+    let reply = render_ok(&render, &ack(out), &m.core, &m.meta).reply();
+    assert_eq!(reply.status, 201);
+    let v = reply.value();
+    assert_eq!((&v["number"], &v["title"], &v["state"]), (&json!(1), &json!("Update left-pad"), &json!("open")));
+    assert_eq!(
+        (&v["head"]["ref"], &v["head"]["sha"], &v["base"]["ref"]),
+        (&json!("f"), &json!(oid(2).hex()), &json!("main"))
+    );
+    assert_eq!(v["user"]["login"], "alice");
+    assert_eq!(
+        reply.headers.iter().find(|(k, _)| *k == "location").map(|(_, l)| l.as_str()),
+        Some("https://ghes.example.com/api/v3/repos/o/r/pulls/1")
+    );
+    keep_rest_as("pull-created", "POST", "/repos/{owner}/{repo}/pulls", &reply);
+    // The same head and base again: `decide` refuses `Exists`, rendered as GitHub's text Renovate looks for.
+    let again = c.commit(WRITER, op).unwrap_err();
+    let dup = render_err(&render, &again).reply();
+    assert_eq!(dup.status, 422);
+    assert!(dup.value()["errors"][0]["message"].as_str().unwrap().starts_with("A pull request already exists"));
+    keep_rest_as("pull-create-exists", "POST", "/repos/{owner}/{repo}/pulls", &dup);
+    let forbidden = render_err(&render, &IssueErr::Forbidden).reply();
+    assert_eq!(forbidden.status, 403);
+    keep_rest_as("pull-create-forbidden", "POST", "/repos/{owner}/{repo}/pulls", &forbidden);
+}
+
+/// F264's note: a repository with no `RepoSettings` row (made without settings) names REST's default branch on
+/// GraphQL too, so Renovate does not read it as empty; a row's own default branch wins once written.
+#[test]
+fn default_branch_ref_without_settings_is_rest_s_default_branch() {
+    use graftyard_api::repos::full_repository;
+    let mut c = Chain::new(1);
+    c.push("refs/heads/main", oid(1));
+    c.push("refs/heads/dev", oid(3));
+    let (h, dir) = (host(), Dir::new(WRITER));
+    let q = r#"query { repository(owner: "o", name: "r") { defaultBranchRef { name target { oid } } } }"#;
+    let ask = |c: &Chain| query(&Request::parse(q, None, None).unwrap(), Some(&c.repo(0, &h, &dir)));
+    let rest = full_repository(&c.repo(0, &h, &dir))["default_branch"].clone();
+    assert_eq!(rest, json!("main"));
+    assert_eq!(
+        ask(&c)["data"]["repository"]["defaultBranchRef"],
+        json!({ "name": rest, "target": { "oid": oid(1).hex() } })
+    );
+    c.commit(OWNER, IssueOp::Settings(RepoSettings { default_branch: name("refs/heads/dev"), ..settings() })).unwrap();
+    let rest = full_repository(&c.repo(0, &h, &dir))["default_branch"].clone();
+    assert_eq!(rest, json!("dev"));
+    assert_eq!(
+        ask(&c)["data"]["repository"]["defaultBranchRef"],
+        json!({ "name": rest, "target": { "oid": oid(3).hex() } })
+    );
+}
+
 /// F137: `POST /repos/{o}/{r}/issues/{n}/comments` plans `addComment`'s `Comment` on an issue or a pull request's
 /// conversation and renders the pinned `issue-comment` with `Location` from `&Acked`. A missing item is 404 and a
 /// missing `body` 422, before any commit.

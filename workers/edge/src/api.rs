@@ -46,7 +46,9 @@ use crate::{Ctx, Repo, authenticate, ensure_group, resolve};
 
 /// Whether `endpoint` is one this module serves; `Repo` and `Web` are git's or nobody's.
 pub fn serves(e: &Endpoint<'_>) -> bool {
-    !matches!(e, Endpoint::Repo { .. } | Endpoint::Web(_))
+    // The consent page is the web app's (M7-WP10): its browser `GET` gets the shell, and its decision is posted to
+    // `/_t/ui/oauth/authorize` (`crate::signin`).
+    !matches!(e, Endpoint::Repo { .. } | Endpoint::Web(_) | Endpoint::OAuth("/login/oauth/authorize"))
 }
 
 fn surface(e: &Endpoint<'_>) -> Surface {
@@ -599,6 +601,18 @@ pub(crate) async fn read_repo(
             }
             _ => return Ok(Err(Reply::not_found())),
         }
+        // M7-WP10: a member or collaborator without a second factor, in an org that requires one (`crate::signin`).
+        if !c.site_admin.get()
+            && let Some(a) = authz.as_ref()
+        {
+            let public = may_read(c, &repo, &core, Some(a), None) == graftyard_identity::Decision::Allow;
+            let root = graftyard_git::tiers::fork(&core).map(|f| f.network.root());
+            match crate::signin::barred(c, viewer, public, repo.owner, crate::signin::requires(a), root).await {
+                Ok(false) => {}
+                Ok(true) => return Ok(Err(Reply::not_found())),
+                Err(e) => return Ok(Err(read_failed("the two-factor check's read failed; retry", &e))),
+            }
+        }
     }
     let picks = graftyard_api::narrow::Picks::of(rows.picks.clone());
     let mut dir = HostedDir { home: Some(at.clone()), authz, viewer: None, picks, ..HostedDir::default() };
@@ -1067,8 +1081,6 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
         Endpoint::OAuth(p) => match (method, p) {
             (Method::Post, "/login/device/code") => crate::ident::device_code(c, req).await,
             (Method::Post, "/login/oauth/access_token") => crate::ident::access_token(c, req).await,
-            (Method::Get | Method::Post, "/login/oauth/authorize") => crate::ident::authorize(c, req).await,
-            (Method::Post, "/login/oauth/device/approve") => crate::ident::device_approve(c, req).await,
             (Method::Post, "/login/oauth/link") => crate::ident::sign_in_link(c, req).await,
             _ => Ok(Reply::not_found()),
         },
@@ -1150,6 +1162,7 @@ async fn commit_issue_rid(
         )));
     }
     let rest_issue = what == What::IssueCreated;
+    let rest_pull = what == What::PullCreated;
     let rest_comment = matches!(what, What::IssueCommentCreated { .. });
     let rest_edit = matches!(what, What::IssueCommentUpdated { .. } | What::IssueLocked);
     let rest_label = matches!(what, What::LabelUpdated { .. });
@@ -1167,6 +1180,8 @@ async fn commit_issue_rid(
     let mut call = IssueCall::new(op, who.clone(), rid, serde_json::to_value(&render)?);
     // 32.29 (`bf77-routes`) for a REST issue create, whose reply only a member of that release renders.
     call.rest_issue = rest_issue && !matches!(call.op, IssueOp::OpenPr { .. });
+    // 32.52 (F264) for a REST pull request create, likewise; GraphQL's `createPullRequest` is never marked.
+    call.rest_pull = rest_pull && matches!(call.op, IssueOp::OpenPr { .. });
     // 32.32 (F137) for a REST issue comment, likewise.
     call.rest_comment = rest_comment && IssueCall::issue_comment(&call.op);
     // 32.35 (F137) for a REST comment edit or lock change, likewise; an `Edit` is always 32.35.
@@ -2581,6 +2596,26 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
     } else {
         None
     };
+    // F264's REST pull request create, served only once 32.52 is enabled (404 before, as it was): its body, read before
+    // the view borrows `rd`. A `head` of `owner:branch` naming another owner is a fork's head, read for the plan as
+    // GraphQL's `createPullRequest` reads one (`fork_head_tip`), once forks are enabled.
+    let pulls_on = c.cfg.enabled.contains(&graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE);
+    let pull_body = if pulls_on && method == Method::Post && tail == ["pulls"] {
+        let b = serde_json::from_slice::<Value>(&req.bytes().await?).unwrap_or(Value::Null);
+        if let Some(w) = &who
+            && crate::forks::on(c)
+            && let Some(owner) = rest::pull_create_head_owner(&b).filter(|o| !o.eq_ignore_ascii_case(&rd.at.owner))
+            && let Some((_, branch)) = b["head"].as_str().and_then(|h| h.split_once(':'))
+        {
+            let h = graphql::ForkHead::Owner { owner: owner.to_owned(), branch: branch.to_owned() };
+            if let Some(found) = fork_head_tip(c, w, h, rd.repo.id, &rd.at.name).await? {
+                rd.dir.heads.push(found);
+            }
+        }
+        Some(b)
+    } else {
+        None
+    };
     // An assignment's body, read before the view borrows `rd`: a login the tiers do not name is read into the
     // directory, so the plan resolves it and the leader renders it; a bot login (`{slug}[bot]`) resolves only to
     // `graftyard-agent`'s bot account, which `decide` checks is installed.
@@ -3028,6 +3063,18 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 Err(x) => x,
             }
         }
+        // GHES's REST pull request create (F264): GraphQL `createPullRequest`'s `OpenPr` and `decide`, rendered as the
+        // pinned `pull-request` with `Location` by a member that reads 32.52.
+        (Method::Post, ["pulls"]) if pulls_on => {
+            let who = match need(&who) {
+                Ok(w) => w,
+                Err(x) => return Ok(x),
+            };
+            match rest::plan_create_pull(&r, pull_body.as_ref().unwrap_or(&Value::Null)) {
+                Ok(op) => commit_issue(c, &rd, &who, to_wire(op), What::PullCreated).await?,
+                Err(x) => x,
+            }
+        }
         (Method::Post, ["actions", "runs", run, "cancel"]) => {
             let who = match need(&who) {
                 Ok(w) => w,
@@ -3276,7 +3323,15 @@ async fn rest_narrow(
     };
     let reply = graftyard_api::trust::layer(accept, p, &r, reply);
     c.timing.add("render", rendered);
-    Ok((!rd.dir.picks.missed()).then_some(reply))
+    if rd.dir.picks.missed() {
+        return Ok(None);
+    }
+    // `GET /repos/{o}/{r}` answers here before `repos::repo_route`, so it takes the fork fields here too once forks
+    // are on (F201): the narrow read carries the `fork` row with the access rows.
+    if tail.is_empty() && crate::forks::on(c) {
+        return Ok(Some(crate::forks::with_fork_fields(c, &rd, reply, rd.index).await));
+    }
+    Ok(Some(reply))
 }
 
 /// A command planned over `DurableBlob`s, as it crosses the binding: its blob as the `BlobRef`.
