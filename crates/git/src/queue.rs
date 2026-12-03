@@ -309,6 +309,8 @@ impl QueueOp {
                     actor: Some(user),
                     admin: perm == Some(RepoPermission::Admin),
                     via: Via::Enqueue,
+                    facts: None,
+                    pusher: crate::tiers::pull_pusher(core, *n, *head),
                 };
                 protect(core, &rules, &pr, &[]).map_err(MergeError::Protection)?;
                 QueueEvent::Enqueued { n: *n, base: ph.base, head: *head, actor: user }
@@ -455,6 +457,8 @@ impl QueueMerge {
                 actor: Some(row.by),
                 admin: false,
                 via: Via::Queue,
+                facts: plan.rules.clone(),
+                pusher: crate::tiers::pull_pusher(core, row.n, row.head),
             };
             // Under `HeadGreen` a check read on the last entry's ref is the last entry's failure.
             let culprit = |v: &RuleViolation| match (settings.grouping, v) {

@@ -202,7 +202,7 @@ fn collaborators(rd: &Read) -> Vec<AccountId> {
 }
 
 /// An account's permission on the repository: the owner's `Authz` grants and the collaborator rows.
-fn permission(rd: &Read, user: AccountId) -> Option<RepoPermission> {
+pub(crate) fn permission(rd: &Read, user: AccountId) -> Option<RepoPermission> {
     let access = graftyard_git::issue_ops::Access { repo: rd.repo.id, owner: rd.repo.owner, core: &rd.core };
     let p = Principal {
         actor: graftyard_identity::Actor::User(UserId(user)),
@@ -430,7 +430,7 @@ fn slug(name: &str) -> String {
     s.trim_matches('-').to_owned()
 }
 
-fn team_by_slug<'a>(a: &'a AuthzFold, s: &str) -> Option<(TeamId, &'a graftyard_identity::TeamRow)> {
+pub(crate) fn team_by_slug<'a>(a: &'a AuthzFold, s: &str) -> Option<(TeamId, &'a graftyard_identity::TeamRow)> {
     a.org().teams.iter().find(|(_, t)| slug(&t.name) == s).map(|(id, t)| (*id, t))
 }
 

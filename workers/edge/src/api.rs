@@ -2113,6 +2113,11 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
                 }
                 Ok(Err(CacheError::Bad(e))) | Err(e) => return Ok(unavailable(&format!("the git cache: {e}"))),
             };
+            // After the plan, whose call brought a fork head's commits to the shard's disk.
+            let plan = match crate::rules::facts(c, &rd, &req).await {
+                Ok(rules) => MergePlan { rules, ..plan },
+                Err(e) => return Ok(unavailable(&format!("the merge rules: {e}"))),
+            };
             let cmd = MergeCmd::Merge(graphql::merge_command(&m, plan, who.clone()));
             rd.dir.logins = logins;
             commit_merge(c, &rd, cmd, what).await
@@ -2970,10 +2975,14 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 Err(e) => return Ok(unavailable(&format!("the head repository: {e}"))),
             };
             match merge_plan(c, &rd.repo, &req, fork.as_ref()).await {
-                Ok(Ok(plan)) => {
-                    let m = graftyard_git::merge::Merge { n, plan, expected_head: sha, actor: who.clone() };
-                    commit_merge(c, &rd, MergeCmd::Merge(m), What::RestMerge).await?
-                }
+                Ok(Ok(plan)) => match crate::rules::facts(c, &rd, &req).await {
+                    Ok(rules) => {
+                        let plan = MergePlan { rules, ..plan };
+                        let m = graftyard_git::merge::Merge { n, plan, expected_head: sha, actor: who.clone() };
+                        commit_merge(c, &rd, MergeCmd::Merge(m), What::RestMerge).await?
+                    }
+                    Err(e) => unavailable(&format!("the merge rules: {e}")),
+                },
                 Ok(Err(CacheError::Conflict(_))) => {
                     Reply::error(405, "Pull Request is not mergeable", "rest/pulls/pulls#merge-a-pull-request")
                 }

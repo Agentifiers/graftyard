@@ -79,6 +79,10 @@ pub struct SyncBatch<T = IssueNumber> {
     pub from: Index,
     pub through: Index,
     pub prs: Vec<T>,
+    /// `PrSync`'s head pushes in `(from, through]`, the last per pull request, only where the site records pushers
+    /// (`crate::merge::REPO_FORMAT_RULES`). Absent from every earlier message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pushers: Vec<Pushed>,
 }
 
 /// The pull requests an entry asks `PrSync` to look at: a push to an open pull request's head branch, an open, or a
@@ -126,6 +130,8 @@ pub struct Dispatcher<T = IssueNumber> {
     running: Option<u64>,
     tries: u32,
     tried_at: Index,
+    /// `PrSync`'s: the last head push of each pull request since the cursor, by the entry it is in (`pushes`).
+    pushed: BTreeMap<IssueNumber, (Index, Pushed)>,
 }
 
 impl<T> Default for Dispatcher<T> {
@@ -138,6 +144,7 @@ impl<T> Default for Dispatcher<T> {
             running: None,
             tries: 0,
             tried_at: Index(0),
+            pushed: BTreeMap::new(),
         }
     }
 }
@@ -148,7 +155,15 @@ impl<T: Ord + Clone> Dispatcher<T> {
     pub fn to_read(&mut self, cursor: Index, applied: Index) -> Option<(Index, Index)> {
         self.scanned = self.scanned.max(cursor);
         self.pending = self.pending.split_off(&Index(cursor.0 + 1));
+        self.pushed.retain(|_, (i, _)| *i > cursor);
         (applied > self.scanned).then_some((self.scanned, applied))
+    }
+
+    /// Records the head pushes entry `index` holds, the last one per pull request winning.
+    pub fn pushed_at(&mut self, index: Index, pushes: Vec<Pushed>) {
+        for p in pushes {
+            self.pushed.insert(p.n, (index, p));
+        }
     }
 
     /// The last entry this dispatcher has read: a new leadership's starts at 0, and `to_read` lifts it to the cursor.
@@ -210,7 +225,8 @@ impl<T: Ord + Clone> Dispatcher<T> {
         self.sent = self.scanned;
         let prs: BTreeSet<T> = self.pending.values().flatten().cloned().collect();
         self.tries = self.tries.saturating_add(1);
-        Some((SyncBatch { from: cursor, through: self.scanned, prs: prs.into_iter().collect() }, how))
+        let pushers = self.pushed.values().map(|(_, p)| *p).collect();
+        Some((SyncBatch { from: cursor, through: self.scanned, prs: prs.into_iter().collect(), pushers }, how))
     }
 
     /// Whether this consumer's chain is parked at `cursor` after `PARK_AFTER` batches without the cursor moving.
@@ -256,7 +272,31 @@ pub fn scan(
     applied: Index,
     entry: impl FnMut(Index) -> Option<(LogEntry<RepoEvent>, usize)>,
 ) -> Result<bool, Index> {
-    scan_with(d, cursor, applied, entry, |e| touched(core, repo, e))
+    scan_pushers(d, core, repo, cursor, applied, entry, false)
+}
+
+/// `scan`, and with `pushers` each entry's head pushes too (`Dispatcher::pushed_at`), which the batch carries for
+/// `LastPush`. A site records them only once `crate::merge::REPO_FORMAT_RULES` is enabled.
+pub fn scan_pushers(
+    d: &mut Dispatcher,
+    core: &dyn Read,
+    repo: RepoId,
+    cursor: Index,
+    applied: Index,
+    entry: impl FnMut(Index) -> Option<(LogEntry<RepoEvent>, usize)>,
+    pushers: bool,
+) -> Result<bool, Index> {
+    let mut seen = Vec::new();
+    let r = scan_with(d, cursor, applied, entry, |e| {
+        if pushers {
+            seen.push((e.index, pushes(core, repo, e)));
+        }
+        touched(core, repo, e)
+    });
+    for (i, p) in seen {
+        d.pushed_at(i, p);
+    }
+    r
 }
 
 /// `scan`'s loop, for any consumer's dispatcher and what it records of each entry.
@@ -845,6 +885,7 @@ pub fn on_demand(n: IssueNumber, base: ObjectId, head: ObjectId, answer: MergeAn
         merges: vec![m],
         unmerged: Vec::new(),
         request: RequestId(Ulid(0)),
+        pushers: Vec::new(),
     };
     c.request = request_id(&c);
     Some(c)
@@ -1055,6 +1096,34 @@ pub struct PrSync {
     pub merges: Vec<TestMerge>,
     pub unmerged: Vec<(IssueNumber, ObjectId)>,
     pub request: RequestId,
+    /// Format `crate::merge::REPO_FORMAT_RULES`: who pushed each head (`Pushed`), recorded as `LastPush` while it is
+    /// still the pull request's head. Empty in every earlier command, which keeps its bytes and JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pushers: Vec<Pushed>,
+}
+
+/// A push that moved an open pull request's head branch: the pull request, the new head, and the push's account
+/// (`RepoEvent::Refs`'s `actor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pushed {
+    pub n: IssueNumber,
+    pub head: ObjectId,
+    pub pusher: Option<graftyard_types::AccountId>,
+}
+
+/// The pushes in entry `e` that moved an open pull request's head branch, in order.
+pub fn pushes(core: &dyn Read, repo: RepoId, e: &LogEntry<RepoEvent>) -> Vec<Pushed> {
+    let EntryBody::Events(evs) = &e.body else { return Vec::new() };
+    let mut out = Vec::new();
+    for ev in evs {
+        if let RepoEvent::Refs { actor, updates, .. } = ev {
+            for u in updates {
+                let Some(head) = u.new else { continue };
+                out.extend(pulls_from(core, repo, &u.name).into_iter().map(|n| Pushed { n, head, pusher: *actor }));
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1088,6 +1157,13 @@ pub fn commands(
     merges: Vec<TestMerge>,
     shed: Vec<(IssueNumber, ObjectId)>,
 ) -> Vec<PrSync> {
+    // Only a push of a pull request's current head, which `decide_sync` checks again on the fold.
+    let pushers: Vec<Pushed> = batch
+        .pushers
+        .iter()
+        .filter(|p| views.iter().any(|v| v.n == p.n && v.open && v.head == p.head))
+        .copied()
+        .collect();
     let heads: Vec<(IssueNumber, ObjectId)> =
         views.iter().filter(|v| v.open && v.same_repo && v.head_ref != Some(v.head)).map(|v| (v.n, v.head)).collect();
     let bytes = |m: &TestMerge| match &m.pack {
@@ -1122,6 +1198,7 @@ pub fn commands(
                 merges,
                 unmerged: if i == 0 { unmerged.clone() } else { Vec::new() },
                 request: RequestId(Ulid(0)),
+                pushers: if i == 0 { pushers.clone() } else { Vec::new() },
             };
             c.request = request_id(&c);
             c
@@ -1183,6 +1260,12 @@ impl PrSync {
                 pack: m.pack.clone(),
             });
         }
+        for p in &self.pushers {
+            let have = crate::tiers::pull_pusher(core, p.n, p.head);
+            if open_head(p.n).is_some_and(|(h, _)| h == p.head) && have.map(|r| r.pusher) != Some(p.pusher) {
+                events.push(RepoEvent::LastPush { n: p.n, head: p.head, pusher: p.pusher });
+            }
+        }
         let mut next = cursor;
         if let Some(t) = self.through {
             events.push(RepoEvent::ConsumerCursor { consumer: Consumer::PrSync, through: t });
@@ -1207,7 +1290,7 @@ impl Command for PrSync {
     type Err = std::convert::Infallible;
 
     fn format(&self) -> Format {
-        REPO_FORMAT_V3
+        if self.pushers.is_empty() { REPO_FORMAT_V3 } else { crate::merge::REPO_FORMAT_RULES }
     }
     fn tiers(&self) -> TierSet {
         TierSet::CORE

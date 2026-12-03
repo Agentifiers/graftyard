@@ -96,8 +96,8 @@ pub const REPO_FORMAT_SSH: Format = Format { family: 0x20, version: 26 };
 /// objects a `POST /git/blobs`, `trees`, `commits`, or `tags` wrote, which `decide` records as `Refs` with no update so
 /// `packs_of` carries the pack to every shard. Laid out as 32.12 (any principal, its task claim). Before it such a
 /// push could not be built (the edge drops a push of no command's pack), and a 32.44 push is never anything else, so
-/// every earlier form keeps its bytes. It also marks the merge rules' plan fields (`crate::merge`). An edge sends it
-/// only once `FormatsEnable` has enabled it.
+/// every earlier form keeps its bytes. The merge rules' plan fields are `crate::merge::REPO_FORMAT_RULES`'s. An edge
+/// sends it only once `FormatsEnable` has enabled it.
 pub const REPO_FORMAT_OBJECTS: Format = Format { family: 0x20, version: 44 };
 /// BM-5's deliberately unreadable format: a push laid out as 32.2 under any principal 32.2 carries, which no product
 /// release reads (`Push::test_format`). Only a test-faults edge sends it (`FORCE_FORMAT`), and only a site built with
@@ -491,6 +491,14 @@ pub enum RepoEvent {
         action: crate::issues::SiteAdminAction,
         reason: Box<str>,
         until: Option<Timestamp>,
+    },
+    // M7-WP11's merge rules, format `crate::merge::REPO_FORMAT_RULES`: tag 54.
+    /// Core. Who pushed pull request `n`'s head `head`, from the push's `Refs`, which `PrSync` recorded while `head`
+    /// was still the head (`crate::prsync::PrSync::pushers`). The last-push rule reads it (`pull_pusher`).
+    LastPush {
+        n: crate::issues::IssueNumber,
+        head: crate::refs::ObjectId,
+        pusher: Option<AccountId>,
     },
 }
 
@@ -2233,6 +2241,8 @@ impl Record for RepoEvent {
             RepoEvent::SiteAdmin { admin, action, reason, until } => {
                 return tagged(out, 53, &(admin, action, reason, until));
             }
+            // M7-WP11, `crate::merge::REPO_FORMAT_RULES`: tag 54.
+            RepoEvent::LastPush { n, head, pusher } => return tagged(out, 54, &(n, head, pusher)),
         };
         e.u8(0);
         e.u128(push.0.0);

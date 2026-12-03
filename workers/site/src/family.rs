@@ -822,9 +822,11 @@ impl Family for Repo {
     /// (AM3-WP3), sent once `FormatsEnable` enabled it. 32.29 is a REST issue create or an App's commit status
     /// (`bf77-routes`), sent once `FormatsEnable` enabled it. 32.33 is a title or body edit or an assignment change
     /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. 32.44 is
-    /// M7-WP11's `rest:git` object write and the merge rules' plan, sent once `FormatsEnable` enabled it. 32.45 is
-    /// `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a site day set
-    /// `GRAFTYARD_GC`. `tests::the_site_reads_every_repository_format_on_main` fails for a format left out here. A
+    /// M7-WP11's `rest:git` object write and, as `REPO_FORMAT_RULES`, its merge rules' plan, sent once `FormatsEnable`
+    /// enabled each, and `PrSync`'s `LastPush`, recorded only where a site day set `GRAFTYARD_LAST_PUSH`
+    /// (`crate::prsync`). 32.45 is `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a
+    /// site day set `GRAFTYARD_GC`. `tests::the_site_reads_every_repository_format_on_main` fails for a format left out
+    /// here. A
     /// `test-format` build also reads
     /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -872,6 +874,8 @@ impl Family for Repo {
             git::gc::REPO_FORMAT_GC,
             // M7-WP13: a site admin's unlock, bypass and undelete (`RepoEvent::SiteAdmin`).
             git::repo::REPO_FORMAT_SITE_ADMIN,
+            // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
+            git::merge::REPO_FORMAT_RULES,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1787,8 +1791,8 @@ impl Family for Names {
             _ => refusal(e, 422),
         }
     }
-    /// `{"placement": owner}`, `{"login": key}`, `{"account": id}`, `{"accountLogins": [id, ..]}`, `{"repoOwner": id}`,
-    /// `{"ids": true}`, `{"slug": s}`, `{"app": id}`, `{"client": id}`, `{"installation": id}`.
+    /// `{"placement": owner}`, `{"login": key}`, `{"account": id}`, `{"email": digest hex}`, `{"accountLogins": [id, ..]}`,
+    /// `{"repoOwner": id}`, `{"ids": true}`, `{"slug": s}`, `{"app": id}`, `{"client": id}`, `{"installation": id}`.
     fn read_json(f: &id::NamesFold, q: &Value) -> Value {
         use id::NamesRead;
         let mut out = serde_json::Map::new();
@@ -1802,6 +1806,10 @@ impl Family for Names {
         }
         if let Some(a) = q_id(q, "account") {
             out.insert("account".into(), json!(f.account(a)));
+        }
+        // The account a verified address's digest names (`NameKey::Email`): the signature rule's committer (M7-WP11).
+        if let Some(d) = q.get("email").and_then(Value::as_str).and_then(graftyard_types::Digest::parse_hex) {
+            out.insert("email".into(), json!(f.email(&d)));
         }
         // The logins of the accounts this shard holds, by id: the edge renders other accounts from them (F50).
         if let Some(ids) = q.get("accountLogins").and_then(Value::as_array) {
