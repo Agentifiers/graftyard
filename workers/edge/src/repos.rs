@@ -51,9 +51,6 @@ use crate::Ctx;
 use crate::api::{Read, commit_issue, unavailable};
 use crate::ident::{account_of, commit_owner, commit_system, refused};
 
-/// How long a deleted repository is kept (`design/SHARED.md`, "Repository repair, tombstones, and retention").
-const RETAIN_MS: u64 = 90 * 86_400_000;
-
 fn enabled(c: &Ctx<'_>) -> std::result::Result<(), Reply> {
     if c.cfg.enabled.contains(&REPO_FORMAT_REPOS) {
         Ok(())
@@ -306,7 +303,8 @@ async fn update(c: &Ctx<'_>, rd: &Read, who: &Principal, body: Value) -> Result<
 async fn delete(c: &Ctx<'_>, rd: &Read, who: &Principal) -> Result<Reply> {
     let Ok(name) = RepoName::parse(&rd.at.name) else { return Ok(Reply::not_found()) };
     let owner = rd.repo.owner;
-    let mut retain_until = Timestamp(crate::now().0 + RETAIN_MS);
+    // 90 days (`design/SHARED.md`, "Repository repair, tombstones, and retention"), shorter only on a test install.
+    let mut retain_until = Timestamp(crate::now().0 + crate::retain_ms(c));
     let cmd = json!({ "cred": who.credential_shard(),
         "op": { "DeleteRepo": { "key": name.key().as_str(), "retain_until": retain_until } } });
     let done = match commit_owner(c, ChainId::Authz(owner), owner, cmd).await {

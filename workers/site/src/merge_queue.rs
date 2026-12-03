@@ -158,7 +158,7 @@ pub async fn on_alarm(h: &Rc<Host<Repo>>) {
     // Due timers ride on the first attempt, or run alone when no batch is due and none runs.
     let due: Vec<RefName> = lead.timers.iter().filter(|(_, at)| **at <= now).map(|(b, _)| b.clone()).collect();
     if first.is_none() && !due.is_empty() && !lead.running {
-        first = Some((SyncBatch { from: cursor, through: cursor, prs: Vec::new() }, false));
+        first = Some((SyncBatch { from: cursor, through: cursor, prs: Vec::new(), pushers: Vec::new() }, false));
     }
     if let Some((b, _)) = first.as_mut() {
         for base in due {

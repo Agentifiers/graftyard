@@ -64,6 +64,7 @@
     {"Genesis": {"owner": 5, "network": 3, "name": "fork", "fork_of": [3, 9]}},
     {"Milestones": {"Defined": {"n": 1, "id": 1401, "title": "v1", "description": "first", "open": true, "due_on": 1500, "actor": 5}}},
     {"Gc": "Start"},
-    {"SiteAdmin": {"admin": 5, "action": "Unlock", "reason": "INC-1", "until": 9000}}
+    {"SiteAdmin": {"admin": 5, "action": "Unlock", "reason": "INC-1", "until": 9000}},
+    {"LastPush": {"n": 2, "head": "@oid:bb", "pusher": 5}}
   ]
 }

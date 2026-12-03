@@ -63,7 +63,7 @@ fn config(me: SiteId) -> MemberConfig {
         },
         regions: vec![(SITES[0], Region::Enam), (SITES[1], Region::Weur), (SITES[2], Region::Apac)],
         release: ReleaseTag { id: ReleaseId([3; 32]), seq: 1 },
-        reads: vec![REPO_FORMAT_V1, REPO_FORMAT_V3],
+        reads: vec![REPO_FORMAT_V1, REPO_FORMAT_V3, graftyard_git::merge::REPO_FORMAT_RULES],
     }
 }
 
@@ -202,12 +202,16 @@ impl G {
     }
 
     fn push(&mut self, branch: &str, new: ObjectId) {
+        self.push_as(branch, new, None)
+    }
+
+    fn push_as(&mut self, branch: &str, new: ObjectId, actor: Option<AccountId>) {
         let r = name(branch);
         let expect = self.get(&r);
         let rid = self.rid();
         let ev = RepoEvent::Refs {
             push: rid,
-            actor: None,
+            actor,
             updates: vec![RefUpdate { name: r, expect, new: Some(new) }],
             pack: None,
         };
@@ -308,6 +312,8 @@ struct Pipe {
     /// TEST_MERGE_BUDGET as the shard applies it, when set (`budgeted`), with the shard's clock, which each merge
     /// advances by the given ms.
     budget: Option<(std::cell::RefCell<graftyard_git::prsync::Budgets>, std::cell::Cell<u64>, u64)>,
+    /// The site records pushers (`REPO_FORMAT_RULES` enabled).
+    pushers: bool,
 }
 
 impl Pipe {
@@ -319,6 +325,7 @@ impl Pipe {
             sent: Vec::new(),
             cache: Cache { conflicts: BTreeSet::new(), pack_bytes: 200, runs: 0 },
             budget: None,
+            pushers: false,
         }
     }
 
@@ -335,7 +342,8 @@ impl Pipe {
         let cursor = consumer_cursor(&*fold.core, Consumer::PrSync);
         let applied = m.state().applied;
         for _ in 0..4 {
-            scan(&mut self.disp, &fold.core, REPO, cursor, applied, |i| m.entry_at(i).map(|e| (e.clone(), 0)))
+            let entry = |i| m.entry_at(i).map(|e| (e.clone(), 0));
+            graftyard_git::prsync::scan_pushers(&mut self.disp, &fold.core, REPO, cursor, applied, entry, self.pushers)
                 .expect("in memory");
         }
         if let Some((b, how)) = self.disp.batch(cursor, g.now) {
@@ -658,6 +666,7 @@ fn the_member_wire_form_reads_a_push_and_a_sync() {
         }],
         unmerged: Vec::new(),
         request: RequestId(Ulid(0)),
+        pushers: Vec::new(),
     };
     c.request = graftyard_git::prsync::request_id(&c);
     let mut again = c.clone();
@@ -775,7 +784,7 @@ fn a_batch_that_fails_every_time_is_parked_after_park_after_attempts() {
 
     // The operator replays the parked batch; its commit moves the cursor and unparks the chain.
     let through = g.m(g.leader()).state().applied;
-    let replay = SyncBatch { from: cursor, through, prs: vec![IssueNumber(1)] };
+    let replay = SyncBatch { from: cursor, through, prs: vec![IssueNumber(1)], pushers: vec![] };
     for c in p.plan(&g, &replay) {
         g.commit(c);
     }
@@ -1011,7 +1020,8 @@ fn a_batch_behind_a_long_merge_line_ends_inside_first_for_and_sheds_the_rest() {
     assert!(s.late > 0, "the line's tail waited past TURN_WAIT_MS and was shed");
     assert!(s.wait_max_ms <= TURN_WAIT_MS as f32, "a merge ran after waiting {} ms", s.wait_max_ms);
     // The batch's commands still move its heads and the cursor, and name every shed head, so `mergeable` reads null.
-    let batch = SyncBatch { from: Index(5), through: Index(9), prs: views.iter().map(|v| v.n).collect() };
+    let batch =
+        SyncBatch { from: Index(5), through: Index(9), prs: views.iter().map(|v| v.n).collect(), pushers: vec![] };
     let shed = got.shed.len();
     let cmds = commands(&batch, &views, got.merges, got.shed);
     assert_eq!(cmds.last().unwrap().through, Some(Index(9)));
@@ -1143,4 +1153,45 @@ fn a_leader_far_behind_reads_the_stored_log_a_bounded_slice_per_alarm() {
     let (b, _) = d.batch(Index(0), g.now).expect("the pushes and openings touched pull requests");
     assert_eq!(b.through, applied);
     assert_eq!(b.prs, vec![IssueNumber(1), IssueNumber(2)]);
+}
+
+/// M7-WP11's last pusher: a site that records pushers commits `LastPush` for a head push, at the format of the merge
+/// rules, and a later push by someone else replaces it; one that does not records nothing and keeps 32.3, so its
+/// entries are the ones it committed before.
+#[test]
+fn a_head_push_records_its_pusher_only_where_the_site_records_pushers() {
+    use graftyard_git::tiers::pull_pusher;
+    let (mona, devon) = (AccountId(DbId(5)), AccountId(DbId(6)));
+    let (mut g, mut p) = setup();
+    g.push_as("refs/heads/f", oid(3), Some(mona));
+    p.drain(&mut g);
+    assert_eq!(pull_pusher(&*g.fold().core, IssueNumber(1), oid(3)), None, "recorded with pushers off");
+    assert!(g.committed().iter().all(|e| !matches!(e, RepoEvent::LastPush { .. })));
+
+    p.pushers = true;
+    g.push_as("refs/heads/f", oid(4), Some(mona));
+    p.drain(&mut g);
+    let row = pull_pusher(&*g.fold().core, IssueNumber(1), oid(4)).expect("the pusher of the head");
+    assert_eq!(row.pusher, Some(mona));
+    g.push_as("refs/heads/f", oid(5), Some(devon));
+    p.drain(&mut g);
+    assert_eq!(pull_pusher(&*g.fold().core, IssueNumber(1), oid(4)), None, "a row of an older head still reads");
+    assert_eq!(pull_pusher(&*g.fold().core, IssueNumber(1), oid(5)).map(|r| r.pusher), Some(Some(devon)));
+    // A late command naming the older head's pusher records nothing: the head moved on.
+    let mut late = PrSync {
+        from: Index(0),
+        through: None,
+        heads: Vec::new(),
+        merges: Vec::new(),
+        unmerged: Vec::new(),
+        request: RequestId(Ulid(0)),
+        pushers: vec![graftyard_git::prsync::Pushed { n: IssueNumber(1), head: oid(4), pusher: Some(mona) }],
+    };
+    late.request = graftyard_git::prsync::request_id(&late);
+    g.commit(late);
+    assert_eq!(pull_pusher(&*g.fold().core, IssueNumber(1), oid(5)).map(|r| r.pusher), Some(Some(devon)));
+    // Each pusher once, and every member agrees.
+    let n = g.committed().iter().filter(|e| matches!(e, RepoEvent::LastPush { .. })).count();
+    assert_eq!(n, 2);
+    assert_synced(&g, &p.cache, &[1]);
 }

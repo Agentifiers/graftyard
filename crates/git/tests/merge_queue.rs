@@ -128,7 +128,7 @@ fn config(me: SiteId) -> MemberConfig {
         },
         regions: vec![(SITES[0], Region::Enam), (SITES[1], Region::Weur), (SITES[2], Region::Apac)],
         release: ReleaseTag { id: ReleaseId([3; 32]), seq: 1 },
-        reads: vec![REPO_FORMAT_V1, REPO_FORMAT_V4],
+        reads: vec![REPO_FORMAT_V1, REPO_FORMAT_V4, graftyard_git::merge::REPO_FORMAT_RULES],
     }
 }
 
@@ -534,6 +534,7 @@ fn plan_of(base_old: ObjectId, head: ObjectId, method: MergeMethod) -> MergePlan
         up_to_date: true,
         verified: TreeDiffDigest(Digest([1; 32])),
         engine: EngineVersion("git 2.51".into()),
+        rules: None,
     }
 }
 
@@ -1101,6 +1102,38 @@ fn bf1_a_group_landing_and_a_bot_batch_in_one_entry_commit_on_all_three() {
 
 // ---- direct merges and the rules ----
 
+/// M7-WP11 on three members: under a signatures rule, a 32.4 plan is refused as before and a `REPO_FORMAT_RULES` plan
+/// whose head is signed merges, at that format, and every follower verifies the entry; one whose head is not is
+/// refused `Signatures`.
+#[test]
+fn a_rules_plan_merges_under_the_signature_rule_and_an_old_plan_is_refused_as_before() {
+    use graftyard_git::merge::{REPO_FORMAT_RULES, RuleFacts};
+    let signed_rule = |g: &mut G| {
+        let RepoEvent::Rule(mut r) = rule(Grouping::AllGreen) else { unreachable!() };
+        let p = r.protection.as_mut().unwrap();
+        p.merge_queue = None;
+        p.checks = None;
+        p.signatures = true;
+        g.record(vec![RepoEvent::Rule(r)]);
+    };
+    let mut g = direct();
+    signed_rule(&mut g);
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), MergeMethod::Merge).unwrap();
+    let cmd = |rules| {
+        let plan = MergePlan { rules, ..plan_of(req.base_old, req.head, MergeMethod::Merge) };
+        MergeCmd::Merge(Merge { n: IssueNumber(1), plan, expected_head: None, actor: who(WRITER) })
+    };
+    assert_eq!(graftyard_raft::Command::format(&cmd(None)), REPO_FORMAT_V4);
+    assert_eq!(g.commit(cmd(None)).unwrap_err().1, MergeError::Protection(RuleViolation::Signatures));
+    let unsigned = Some(RuleFacts { owners: vec![], signed: false });
+    assert_eq!(g.commit(cmd(unsigned)).unwrap_err().1, MergeError::Protection(RuleViolation::Signatures));
+    let signed = cmd(Some(RuleFacts { owners: vec![], signed: true }));
+    assert_eq!(graftyard_raft::Command::format(&signed), REPO_FORMAT_RULES);
+    g.commit(signed).expect("a signed head merges");
+    assert_eq!(g.get(&main_ref()), Some(merged(oid(1), oid(201))));
+    g.assert_agree();
+}
+
 /// The merge `decide` re-checks the plan on the fold it commits on: a head push or a base push between plan and
 /// commit refuses it with GitHub's text, and nothing moves.
 #[test]
@@ -1229,6 +1262,8 @@ mod rules {
             actor: Some(UserId(AccountId(DbId(101)))),
             admin: false,
             via: Via::Direct,
+            facts: None,
+            pusher: None,
         }
     }
 
@@ -1316,6 +1351,72 @@ mod rules {
         admin.admin = true;
         assert_eq!(check(only5.clone(), &admin, &[], &[]), Ok(()));
         assert!(check(Protection { enforce_admins: true, ..only5 }, &admin, &[], &[]).is_err());
+    }
+
+    fn by(who: i64, commit: ObjectId) -> ReviewView {
+        ReviewView { reviewer: Some(AccountId(DbId(who))), state: ReviewState::Approved, commit }
+    }
+
+    /// M7-WP11: each rule refuses the case BF-83 names and allows the other, and refuses as before without its facts
+    /// (a plan from before `REPO_FORMAT_RULES`, or a head no `LastPush` named), so it never refuses every merge.
+    #[test]
+    fn code_owner_last_push_and_signature_rules_refuse_their_case_and_allow_the_other() {
+        use graftyard_git::merge::RuleFacts;
+        use graftyard_git::tiers::PusherRow;
+        let a = |n: i64| AccountId(DbId(n));
+        let owners = Protection { reviews: Some(RequiredReviews { code_owners: true, ..reviews(1) }), ..base() };
+        // Two owned lines: one owned by 102 or a team of 103 and 104, one by 105.
+        let facts = RuleFacts { owners: vec![vec![a(102), a(103), a(104)], vec![a(105)]], signed: false };
+        let mut p = pr();
+        assert_eq!(check(owners.clone(), &p, &[], &[by(102, HEAD)]), Err(RuleViolation::CodeOwnerReview), "no facts");
+        p.facts = Some(facts);
+        assert_eq!(
+            check(owners.clone(), &p, &[], &[by(106, HEAD)]),
+            Err(RuleViolation::CodeOwnerReview),
+            "a non-owner"
+        );
+        assert_eq!(check(owners.clone(), &p, &[], &[by(103, HEAD)]), Err(RuleViolation::CodeOwnerReview), "one of two");
+        assert_eq!(check(owners.clone(), &p, &[], &[by(103, HEAD), by(105, HEAD)]), Ok(()));
+        // A changes-requested owner is no owner's approval.
+        let no = ReviewView { reviewer: Some(a(105)), state: ReviewState::ChangesRequested, commit: HEAD };
+        assert_eq!(check(owners.clone(), &p, &[], &[by(103, HEAD), no]), Err(RuleViolation::CodeOwnerReview));
+        // Under `dismiss_stale` an owner's approval of an older head does not count.
+        let stale = Protection {
+            reviews: Some(RequiredReviews { code_owners: true, dismiss_stale: true, ..reviews(1) }),
+            ..base()
+        };
+        let old = ObjectId([1; 20]);
+        assert_eq!(check(stale, &p, &[], &[by(103, HEAD), by(105, old)]), Err(RuleViolation::CodeOwnerReview));
+        // No line owns a changed path: no owner's review is needed.
+        p.facts = Some(RuleFacts { owners: vec![], signed: false });
+        assert_eq!(check(owners, &p, &[], &[by(106, HEAD)]), Ok(()));
+
+        let last = Protection { reviews: Some(RequiredReviews { last_push: true, ..reviews(1) }), ..base() };
+        let mut p = pr();
+        assert_eq!(check(last.clone(), &p, &[], &[by(102, HEAD)]), Err(RuleViolation::LastPushApproval), "no row");
+        p.pusher = Some(PusherRow { head: HEAD, pusher: Some(a(102)) });
+        assert_eq!(
+            check(last.clone(), &p, &[], &[by(102, HEAD)]),
+            Err(RuleViolation::LastPushApproval),
+            "the pusher's"
+        );
+        assert_eq!(
+            check(last.clone(), &p, &[], &[by(103, old)]),
+            Err(RuleViolation::LastPushApproval),
+            "an older head"
+        );
+        assert_eq!(check(last.clone(), &p, &[], &[by(102, HEAD), by(103, HEAD)]), Ok(()));
+        // A push no account made (an App's): any account's approval of the head is someone else's.
+        p.pusher = Some(PusherRow { head: HEAD, pusher: None });
+        assert_eq!(check(last, &p, &[], &[by(102, HEAD)]), Ok(()));
+
+        let sig = Protection { signatures: true, ..base() };
+        let mut p = pr();
+        assert_eq!(check(sig.clone(), &p, &[], &[]), Err(RuleViolation::Signatures), "no facts");
+        p.facts = Some(RuleFacts { owners: vec![], signed: false });
+        assert_eq!(check(sig.clone(), &p, &[], &[]), Err(RuleViolation::Signatures), "an unsigned commit");
+        p.facts = Some(RuleFacts { owners: vec![], signed: true });
+        assert_eq!(check(sig, &p, &[], &[]), Ok(()));
     }
 }
 

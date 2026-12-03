@@ -9,7 +9,7 @@ use common::{A, B, C, acct};
 use graftyard_identity::appauth::{app_key, client_secret_ok, secret_hash, sign_app_jwt, verify_app_jwt};
 use graftyard_identity::manifest::{self, MANIFEST_CODE_TTL, code_hash, code_owner, new_code};
 use graftyard_identity::{
-    AUTHZ_FORMAT_V19, Access, AccountKind, AccountTombstone, ActionsSubstitution, AppId, AuthzCmd, AuthzErr, AuthzFold,
+    AUTHZ_FORMAT_V21, Access, AccountKind, AccountTombstone, ActionsSubstitution, AppId, AuthzCmd, AuthzErr, AuthzFold,
     AuthzOp, AuthzRead, IdBlock, NameKey, NamesCmd, NamesErr, NamesOp, NamesOut, NamesRead, OrgRole, RsaPublic,
     SubstitutionRows, TombstoneRows, UserId, account_shard, name_shard,
 };
@@ -159,7 +159,7 @@ fn a_claude_manifest_registers_and_converts_exactly_once() {
         rsa::RsaPrivateKey::from_pkcs1_der(&der).expect("the body is PKCS#1, not PKCS#8 under its label");
     }
     let cmd = convert(&code, public, "s3cret");
-    assert_eq!(graftyard_raft::Command::format(&cmd), AUTHZ_FORMAT_V19);
+    assert_eq!(graftyard_raft::Command::format(&cmd), AUTHZ_FORMAT_V21);
     w.authz_cmd(dev, cmd).unwrap();
     let f: AuthzFold = w.authz(dev).fresh_leader();
     let rec = f.app(id).unwrap();
@@ -278,7 +278,7 @@ fn only_the_user_or_an_org_admin_owns_the_app() {
 
 /// What a manifest may say: GitHub's field names or the web form's, `metadata: read` always, an inactive hook kept as
 /// no webhook, and a 422's field for a bad one. A client that never uses the flow sees no change: an owner's fold with
-/// no code row is the bytes it was before 0x12.19.
+/// no code row is the bytes it was before 0x12.21.
 #[test]
 fn manifests_parse_and_older_folds_keep_their_bytes() {
     let form = json!({ "name": "  Octo  App!  ", "homepage_url": "https://octo.example", "description": "",

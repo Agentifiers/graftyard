@@ -33,7 +33,7 @@ use crate::tokens::RepoScope;
 use crate::{
     AUTHZ_FORMAT, AUTHZ_FORMAT_V2, AUTHZ_FORMAT_V3, AUTHZ_FORMAT_V4, AUTHZ_FORMAT_V11, AUTHZ_FORMAT_V12,
     AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17, AUTHZ_FORMAT_V18,
-    AUTHZ_FORMAT_V19,
+    AUTHZ_FORMAT_V21,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -222,7 +222,7 @@ pub enum AuthzEvent {
         suspended: bool,
         reason: Box<str>,
     },
-    // ---- AM3-WP6, format 19 ----
+    // ---- AM3-WP6, format 21 ----
     /// A manifest flow's one-time code (`crate::manifest`), by its hash: written with the App's record, removed when
     /// the conversion spends it.
     ManifestCode {
@@ -608,7 +608,7 @@ tail_serde!(CodeModeRows {
 } more: TombstoneRows);
 
 /// The account's own tombstone (`AuthzEvent::Deleted`, format 0x12.18), `None` while it is not deleted, then AM3-WP6's
-/// manifest codes (format 0x12.19) as a trailing part, so a fold that never held one keeps M7-WP13's bytes.
+/// manifest codes (format 0x12.21) as a trailing part, so a fold that never held one keeps M7-WP13's bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TombstoneRows {
     pub account: Option<AccountTombstone>,
@@ -1587,7 +1587,7 @@ pub enum AuthzOp {
         repo: RepoId,
         reason: Box<str>,
     },
-    // ---- AM3-WP6, format 19 ----
+    // ---- AM3-WP6, format 21 ----
     /// The manifest flow's create (`crate::manifest`), an owner admin's after the slug's `ClaimSlug` committed for
     /// this App and owner: `PutApp`'s record, which holds no key and no secret yet, and the code's row, expiring
     /// `MANIFEST_CODE_TTL` after the entry. The same entry drops the owner's lapsed codes.
@@ -2696,7 +2696,7 @@ impl Command for AuthzCmd {
             AuthzOp::DeleteAccount { .. } | AuthzOp::UndeleteAccount { .. } | AuthzOp::UndeleteRepo { .. } => {
                 AUTHZ_FORMAT_V18
             }
-            AuthzOp::PutManifestApp { .. } | AuthzOp::ConvertManifest { .. } => AUTHZ_FORMAT_V19,
+            AuthzOp::PutManifestApp { .. } | AuthzOp::ConvertManifest { .. } => AUTHZ_FORMAT_V21,
             AuthzOp::Install { ref row, .. } if row.app == crate::stateless::ACTIONS_APP => AUTHZ_FORMAT_V14,
             AuthzOp::PutAgentApp(_) | AuthzOp::DeleteAgentApp { .. } | AuthzOp::SetOrgAgents { .. } => AUTHZ_FORMAT_V3,
             AuthzOp::PutApp { .. }

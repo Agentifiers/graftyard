@@ -138,7 +138,7 @@ pub const AUTHZ_FORMAT_V17: Format = Format { family: 0x12, version: 17 };
 pub const AUTHZ_FORMAT_V18: Format = Format { family: 0x12, version: 18 };
 /// AM3-WP6: the GitHub App manifest flow (`crate::manifest`), `AuthzOp::PutManifestApp` and `ConvertManifest` and the
 /// one-hour code's row, `AuthzEvent::ManifestCode`. Read and enabled on the same terms as version 2.
-pub const AUTHZ_FORMAT_V19: Format = Format { family: 0x12, version: 19 };
+pub const AUTHZ_FORMAT_V21: Format = Format { family: 0x12, version: 21 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.
 pub const NAMES_FORMAT_V3: Format = Format { family: 0x10, version: 3 };

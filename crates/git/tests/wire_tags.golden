@@ -56,6 +56,8 @@ git::repo::RepoEvent 51 Milestones 33000102016100000000
 git::repo::RepoEvent 52 Gc 3400
 # M7-WP13 (32.46): tag 53, the next after main's last when it merges.
 git::repo::RepoEvent 53 SiteAdmin 350200016100
+# M7-WP11 (32.47): tag 54, the next after main's last when it merges.
+git::repo::RepoEvent 54 LastPush 3601010101010101010101010101010101010101010100
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -138,7 +140,7 @@ id::AuthzEvent 22 CodeMode 1600
 # M7-WP13: an account tombstone and its undelete, site admins only (0x12.18).
 id::AuthzEvent 23 Deleted 170102000161
 id::AuthzEvent 24 Undeleted 180200000161
-# AM3-WP6: the App manifest flow's one-time code and its two ops (0x12.19).
+# AM3-WP6: the App manifest flow's one-time code and its two ops (0x12.21).
 id::AuthzEvent 25 ManifestCode 19010101010101010101010101010101010101010101010101010101010101010100
 id::AuthzOp 0 Open 000000
 id::AuthzOp 1 SetMember 010200

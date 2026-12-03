@@ -1,0 +1,36 @@
+2026-12-03T11:26:52Z
+dc80cd0c3
+18.16 graft-m4a-site-a build dc80cd0c3: reader 41475c941 ok
+18.16 graft-m4a-site-b build dc80cd0c3: reader 41475c941 ok
+18.16 graft-m4a-site-c build dc80cd0c3: reader 41475c941 ok
+16.4 graft-m4a-site-a build dc80cd0c3: reader 25b0bcac0 ok
+16.4 graft-m4a-site-b build dc80cd0c3: reader 25b0bcac0 ok
+16.4 graft-m4a-site-c build dc80cd0c3: reader 25b0bcac0 ok
+33.1 graft-m4a-site-a build dc80cd0c3: reader 41475c941 ok
+33.1 graft-m4a-site-b build dc80cd0c3: reader 41475c941 ok
+33.1 graft-m4a-site-c build dc80cd0c3: reader 41475c941 ok
+32.34 graft-m4a-site-a build dc80cd0c3: reader 38016495c ok
+32.34 graft-m4a-site-b build dc80cd0c3: reader 38016495c ok
+32.34 graft-m4a-site-c build dc80cd0c3: reader 38016495c ok
+32.39 graft-m4a-site-a build dc80cd0c3: reader ace757655 ok
+32.39 graft-m4a-site-b build dc80cd0c3: reader ace757655 ok
+32.39 graft-m4a-site-c build dc80cd0c3: reader ace757655 ok
+18.17 graft-m4a-site-a build dc80cd0c3: reader 24aca66e4 ok
+18.17 graft-m4a-site-b build dc80cd0c3: reader 24aca66e4 ok
+18.17 graft-m4a-site-c build dc80cd0c3: reader 24aca66e4 ok
+20.4 graft-m4a-site-a build dc80cd0c3: reader 61d1bf7df ok
+20.4 graft-m4a-site-b build dc80cd0c3: reader 61d1bf7df ok
+20.4 graft-m4a-site-c build dc80cd0c3: reader 61d1bf7df ok
+17.4 graft-m4a-site-a build dc80cd0c3: reader 61d1bf7df ok
+17.4 graft-m4a-site-b build dc80cd0c3: reader 61d1bf7df ok
+17.4 graft-m4a-site-c build dc80cd0c3: reader 61d1bf7df ok
+readers ok
+before {"script":"graft-m4a-edge","created_on":"2026-11-30T09:30:56.780872Z","versions":["14e8b9b9 100"]}
+deploy exit 0
+Current Version ID: 319b8833-4594-40d7-83bc-80eaa7bd6228
+binding diff (plain text; only HOST and FORMATS_ENABLED by ADDFMT may change):
+<   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2
+>   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2
+after {"script":"graft-m4a-edge","created_on":"2026-12-03T11:28:11.249181Z","versions":["319b8833 100"]}
+edge: graft-m4a-edge serves 319b8833 at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/wt-forkrow/tests/m4/raw/wp3/fork/fh1/edge-deploy.raw deployed
+edgever exit 0

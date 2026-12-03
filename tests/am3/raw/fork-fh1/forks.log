@@ -1,0 +1,29 @@
+2026-12-03T11:36:45Z
+dc80cd0c3
+row since 2026-12-03T11:17:00Z: graft-m4a $0.04, graft-agents-m4a- $0, graft-runners $0.0, total $0.04 (stop $3.50)
+2026-12-03T11:36:54.278Z {"i":0,"status":202,"full_name":"m3-fork/fork-fh1-f0","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:36:55.714Z {"i":1,"status":202,"full_name":"m3-fork/fork-fh1-f1","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:36:57.223Z {"i":2,"status":202,"full_name":"m3-fork/fork-fh1-f2","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:36:58.570Z {"i":3,"status":202,"full_name":"m3-fork/fork-fh1-f3","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:37:00.007Z {"i":4,"status":202,"full_name":"m3-fork/fork-fh1-f4","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:37:01.386Z {"i":5,"status":202,"full_name":"m3-fork/fork-fh1-f5","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:37:02.748Z {"i":6,"status":202,"full_name":"m3-fork/fork-fh1-f6","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:37:04.064Z {"i":7,"status":202,"full_name":"m3-fork/fork-fh1-f7","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:37:05.425Z {"i":8,"status":202,"full_name":"m3-fork/fork-fh1-f8","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:37:06.973Z {"i":9,"status":202,"full_name":"m3-fork/fork-fh1-f9","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T11:37:06.974Z {"check":"10 of 10 forks answer 202 with fork: true and parent m3org/fork-fh1","ok":true}
+2026-12-03T11:40:18.180Z {"check":"every fork reads 200 after its finish","ok":true}
+2026-12-03T11:40:19.667Z {"forks_count":{"before":0,"after":0}}
+2026-12-03T11:40:19.667Z {"check":"forks_count counts each (0 -> 0)","ok":false}
+2026-12-03T11:40:36.143Z {"base_network_packs":26,"fork_prefix_packs":[{"id":5701632,"packs":0},{"id":5701633,"packs":0},{"id":5701634,"packs":0},{"id":5701635,"packs":0},{"id":5701636,"packs":0},{"id":5701637,"packs":0},{"id":5701638,"packs":0},{"id":5701639,"packs":0},{"id":5701640,"packs":0},{"id":5701641,"packs":0}]}
+2026-12-03T11:40:36.143Z {"check":"no fork has a pack under its own network prefix (none copied)","ok":true}
+file://~/wt-forkrow/tests/am3/hosted/fork.mjs:90
+  for (let i = 0; !g.clone().ok; i++) { if (i > 10) throw new Error(`clone ${repo}`); await sleep(3000); }
+                                                          ^
+
+Error: clone m3-fork/fork-fh1-f1
+    at clone (file://~/wt-forkrow/tests/am3/hosted/fork.mjs:90:59)
+    at async file://~/wt-forkrow/tests/am3/hosted/fork.mjs:239:40
+
+Node.js v26.12.0
+forks exit 1
