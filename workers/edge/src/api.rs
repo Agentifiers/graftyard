@@ -2931,7 +2931,13 @@ async fn rest_narrow(
     let rendered = js_sys::Date::now();
     let reply = match tail {
         ["commits", reference] => match rest::resolve(&r, reference) {
+            // Under the media type, `graftyard_provenance` from the member's `provenance` rows; a member of an
+            // earlier release made no `provenance.pull` pick, so the render misses and the whole-tier read answers
+            // without the field rather than with an empty one.
             Some(sha) => match commit_object(c, &rd.repo, sha).await {
+                Ok(Some(raw)) if agent => {
+                    graftyard_api::trust::with_provenance(&r, sha, rest::get_commit(&r, sha, &raw))
+                }
                 Ok(Some(raw)) => rest::get_commit(&r, sha, &raw),
                 Ok(None) => rest::commit_not_found(reference),
                 Err(e) => unavailable(&format!("the git cache: {e}")),

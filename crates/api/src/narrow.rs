@@ -262,8 +262,13 @@ pub fn answer(
         Route::Rest { tail, query, path, agent } => {
             let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
             if let ["commits", reference] = tail.as_slice() {
-                // The reply is the git object's; the rows give only which commit (`rest::get_commit`).
-                crate::rest::resolve(&r, reference);
+                // The reply is the git object's; the rows give only which commit (`rest::get_commit`), and under the
+                // media type its `graftyard_provenance` (`trust::with_provenance`).
+                if let Some(sha) = crate::rest::resolve(&r, reference)
+                    && *agent
+                {
+                    crate::overlaps::provenance_json(&r, sha, None);
+                }
             } else {
                 let Some(reply) = rest_get(&r, &tail, query, Index(index)) else { return json!({ "whole": true }) };
                 if *agent {

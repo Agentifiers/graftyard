@@ -1,6 +1,6 @@
 //! `graftyard`, the operator CLI (`design/DESIGN.md`, "Usage (caller's view)", the operator block; "Install
 //! operations"). Milestone 1 builds `init`, `sites add`, `sites add-spare`, `placement set`, `genesis`, `sign`, and
-//! `install --genesis`; Milestone 3 `admin bootstrap` and `mint-key rotate | step`; AM2 `apps init`; AM3 `agents init`.
+//! `install --genesis`; Milestone 3 `admin bootstrap` and `mint-key rotate | step`; AM2 `apps init`; AM3 `agents init`; AM3-WP6 `agents template`.
 //! The deploy token comes from `CLOUDFLARE_API_TOKEN`.
 
 mod admin;
@@ -13,6 +13,7 @@ mod lifeboat;
 mod oidc;
 mod placement;
 mod release;
+mod ruleset;
 mod runners;
 mod sites;
 mod ssh;
@@ -553,6 +554,23 @@ enum AgentsCmd {
         #[arg(long, default_value = ".")]
         out: PathBuf,
     },
+    /// Applies the agent ruleset template to one branch (`cli/src/ruleset.rs`): its branch protection, kept, with
+    /// `require_last_push_approval` and at least --approvals approvals. Needs a repository admin's token.
+    Template {
+        /// The edge's base URL, such as https://git.example.com.
+        #[arg(long)]
+        edge: String,
+        /// A file holding the admin's token.
+        #[arg(long)]
+        token_file: PathBuf,
+        /// owner/name.
+        #[arg(long)]
+        repo: String,
+        #[arg(long, default_value = "main")]
+        branch: String,
+        #[arg(long, default_value_t = 1)]
+        approvals: u8,
+    },
 }
 
 #[derive(Subcommand)]
@@ -851,6 +869,9 @@ fn run(cli: Cli) -> Res<()> {
                 }
                 (None, None) => Err("agents init takes --host or --app-ids".into()),
             }
+        }
+        Cmd::Agents { cmd: AgentsCmd::Template { edge, token_file, repo, branch, approvals } } => {
+            ruleset::apply(&edge, &token_file, &repo, &branch, approvals)
         }
         Cmd::MintKey { cmd: MintKeyCmd::Rotate { kid, secret_out, out } } => admin::rotate(kid, &secret_out, &out),
         Cmd::MintKey { cmd: MintKeyCmd::Step { old_kid, old_public, new_kid, new_published, switched, out } } => {

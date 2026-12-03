@@ -160,12 +160,17 @@ pub fn layer(accept: Option<&str>, rest_path: &str, r: &Repo<'_>, reply: Reply) 
 }
 
 /// `reply` with `graftyard_trust` on each object of `kind` in its JSON body: the body itself, each element of a list,
-/// or each run of a `check_runs` list.
+/// or each run of a `check_runs` list. Each pull request also gets `graftyard_agent` (`agent_field`).
 pub fn annotate(r: &Repo<'_>, kind: Resource, mut reply: Reply) -> Reply {
     let Body::Json(v) = &mut reply.body else { return reply };
     let one = |m: &mut Map<String, Value>| {
         if let Some(t) = view_of(r, kind, m) {
             m.insert("graftyard_trust".into(), serde_json::to_value(t).expect("a trust view serializes"));
+        }
+        if kind == Resource::PullRequest
+            && let Some(n) = m.get("number").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
+        {
+            m.insert("graftyard_agent".into(), agent_field(r, IssueNumber(n)));
         }
     };
     match v {
@@ -222,6 +227,37 @@ pub fn view_of(r: &Repo<'_>, kind: Resource, o: &Map<String, Value>) -> Option<T
         }
     };
     Some(TrustView::of(r, &body, who, bot, agent))
+}
+
+/// `graftyard_agent` of pull request `n` (`design/AGENT-LAYER.md`, "GHES compatibility", trust view row): its
+/// `AgentMeta` as `{app_id, session, requester}`, the requester as a simple user, or `null` for a pull request no
+/// `AgentApp` opened. The shape is the one the web client reads (`web/src/areas/agents/api.ts`, `AgentPullFields`).
+pub fn agent_field(r: &Repo<'_>, n: IssueNumber) -> Value {
+    let Some(m) = graftyard_git::tiers::agent_meta(r.core, n) else { return Value::Null };
+    serde_json::json!({
+        "app_id": m.app.0.0,
+        "session": m.session.map(|s| s.text()),
+        "requester": crate::wire::simple_user(r.host, r.dir, m.requester.map(|u| u.0)),
+    })
+}
+
+/// `reply`, the 2xx `GET /repos/{o}/{r}/commits/{sha}` of `sha`, with `graftyard_provenance` (journey A6, step 2):
+/// `GET /api/graftyard/v1/.../provenance`'s body for the commit without its `commit` and `lines`, so
+/// `{pr, sessions, sources}`. Only a narrow read renders it: whole tiers leave out the `provenance` rows
+/// (`crate::hosted::UNSERVED`), over which every commit would read as having none.
+pub fn with_provenance(r: &Repo<'_>, sha: graftyard_git::refs::ObjectId, mut reply: Reply) -> Reply {
+    if !(200..300).contains(&reply.status) {
+        return reply;
+    }
+    if let Body::Json(Value::Object(m)) = &mut reply.body {
+        let mut p = crate::overlaps::provenance_json(r, sha, None);
+        if let Value::Object(o) = &mut p {
+            o.remove("commit");
+            o.remove("lines");
+        }
+        m.insert("graftyard_provenance".into(), p);
+    }
+    reply
 }
 
 /// Whether pull request `n` carries `AgentMeta`, which `OpenPr` writes when the creating credential is an `AgentApp`'s.
