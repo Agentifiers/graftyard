@@ -1,0 +1,13 @@
+2026-12-02T03:19:48.514Z b024a: source ports 49152,49955,51001-51020 reserved (49152,49955,51001-51020)
+2026-12-02T03:19:48.521Z b024a load start/resume: n=0 kills=0 until 2026-12-03T03:19:48.521Z
+2026-12-02T03:30:21.135Z kill 1 site 0: open 4 restart 32420 ms
+2026-12-02T03:39:50.785Z kill 2 site 1: open 2 restart 1999 ms
+2026-12-02T03:50:03.529Z kill 3 site 2: open 1 restart 14730 ms
+2026-12-02T03:59:55.060Z kill 4 site 0: open 6 restart 6365 ms
+2026-12-02T04:09:51.475Z kill 5 site 1: open 3 restart 2734 ms
+2026-12-02T04:20:00.259Z kill 6 site 2: open 2 restart 11381 ms
+2026-12-02T04:30:09.730Z kill 7 site 0: open 1 restart 21033 ms
+2026-12-02T04:39:54.873Z kill 8 site 1: open 5 restart 6105 ms
+2026-12-02T04:41:59.761Z STOP: portstop.json: the lead: restart the driver with --row-cap 20 (d6a ends, d6b follows on a fresh repo)
+2026-12-02T04:42:00.903Z b024a load end: n=1636 kills=8, stopped: portstop.json: the lead: restart the driver with --row-cap 20 (d6a ends, d6b follows on a fresh repo)
+load exit 0

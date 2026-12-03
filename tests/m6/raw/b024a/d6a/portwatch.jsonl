@@ -1,0 +1,4 @@
+{"at":"2026-12-02T03:50:07.858Z","n":594,"cls":"inFlightAtKill","ports":[36690]}
+{"at":"2026-12-02T03:59:58.607Z","n":794,"cls":"inFlightAtKill","ports":[56152]}
+{"at":"2026-12-02T04:30:06.583Z","n":1394,"cls":"background","shape":"other","background":1,"op":"push","err":"Connection to ssh.graftyard.dev closed by remote host. send-pack: unexpected disconnect while reading sideband packet fatal: the remote end hung up unexpectedly","probes":[{"port":50994,"github":"ok"}]}
+{"at":"2026-12-02T04:38:22.000Z","n":1394,"cls":"inFlightAtKill","corrected":"ended 37 ms after kill 7 (site 0) on the orb clock, kill-shaped; classed background because kill 7 was logged after the watcher waited 15 s"}
