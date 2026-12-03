@@ -815,7 +815,8 @@ impl Family for Repo {
     /// (M6-WP2), whose principal is an SSH key, sent once `FormatsEnable` enabled it. 32.28 is a Graftyard-run create
     /// (AM3-WP3), sent once `FormatsEnable` enabled it. 32.29 is a REST issue create or an App's commit status
     /// (`bf77-routes`), sent once `FormatsEnable` enabled it. 32.33 is a title or body edit or an assignment change
-    /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. A
+    /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. 32.44 is
+    /// M7-WP11's `rest:git` object write and the merge rules' plan, sent once `FormatsEnable` enabled it. A
     /// `test-format` build also reads
     /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -857,6 +858,7 @@ impl Family for Repo {
             git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
             git::repo::REPO_FORMAT_FORK_MODE,
             git::watch::REPO_FORMAT_EMAIL,
+            git::repo::REPO_FORMAT_OBJECTS,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]

@@ -2962,6 +2962,17 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
             };
             if m == Method::Head { Reply { body: graftyard_wire::Body::Empty, ..reply } } else { reply }
         }
+        // `rest:git` writes (format 32.44): the git cache writes the object in quarantine and answers its pack, which
+        // commits as a `Push` with no ref update. Until `FormatsEnable` enabled 32.44 these routes answer as before.
+        (Method::Post, ["git", kind @ ("blobs" | "trees" | "commits" | "tags")])
+            if c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_OBJECTS) =>
+        {
+            let who = match need(&who) {
+                Ok(w) => w,
+                Err(x) => return Ok(x),
+            };
+            write_object(c, &rd, &r, &who, kind, &body(req.bytes().await?)).await?
+        }
         (Method::Delete, ["git", "refs", reference @ ..]) => {
             let who = match need(&who) {
                 Ok(w) => w,
@@ -3212,6 +3223,71 @@ impl Archiver for ShardArchiver<'_> {
         }
         r.bytes().await.map_err(|e| e.to_string())
     }
+}
+
+/// `POST /git/{blobs,trees,commits,tags}` (format 32.44): the git cache writes the object (`/objects`, disk first),
+/// and its pack commits as a `Push` with no ref update; the 201 renders once that entry committed. A commit or tag that
+/// names no author or tagger is the caller's, by login and noreply email, at the edge's time.
+async fn write_object(
+    c: &Ctx<'_>,
+    rd: &Read,
+    r: &View<'_>,
+    who: &Principal,
+    kind: &str,
+    body: &Value,
+) -> Result<Reply> {
+    use graftyard_api::git_objects as g;
+    let doc = g::write_doc(kind);
+    let login = match who.actor {
+        Actor::User(u) => crate::ident::login(c, u.0).await.unwrap_or_default(),
+        Actor::App { app, .. } => bot_login(c, app).await.unwrap_or_default(),
+        Actor::Anonymous => String::new(),
+    };
+    let id = match who.actor {
+        Actor::User(u) => u.0.0.0,
+        Actor::App { app, .. } => app.0.0,
+        Actor::Anonymous => 0,
+    };
+    let email = format!("{id}+{login}@users.noreply.{}", c.cfg.host);
+    let writer = g::Writer { login: &login, email: &email, at: crate::now() };
+    let job = match g::plan_write(kind, body, &writer) {
+        Ok(j) => j,
+        Err(x) => return Ok(x),
+    };
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("repo", &rd.repo.id.0.0.to_string());
+    if rd.repo.network().root() != rd.repo.id {
+        s.append_pair("net", &rd.repo.network().0.0.to_string());
+    }
+    let url = format!("https://shard/objects?{}", s.finish());
+    let fail = |e: String| read_failed("the git cache did not answer; retry", &e);
+    let sent = serde_json::to_vec(&job)?;
+    let mut res = match crate::shard_read(c, &rd.repo, &url, Method::Post, "version=2", Some(&sent)).await {
+        Ok(res) => res,
+        Err(e) => return Ok(fail(e.to_string())),
+    };
+    let text = res.text().await.unwrap_or_default();
+    if res.status_code() != 200 {
+        return Ok(match res.status_code() {
+            404 | 422 => g::write_refused(kind, res.status_code(), &text),
+            s => fail(format!("{s} {text}")),
+        });
+    }
+    let w: g::Written = match serde_json::from_str(&text) {
+        Ok(w) => w,
+        Err(e) => return Ok(fail(e.to_string())),
+    };
+    let pack = w.pack.clone().unwrap_or_default();
+    Ok(match crate::commit_objects(c, &rd.repo, who, &pack).await {
+        Ok(Ok(PushOutcome::Ok(_))) => g::written(r, kind, &job, &w),
+        Ok(Ok(PushOutcome::Refused(x))) if x.status == 403 => {
+            Reply::error(403, "Resource not accessible by integration", doc)
+        }
+        Ok(Ok(PushOutcome::Refused(x))) => crate::agents::ref_refused(x.status, &x.err, doc),
+        Ok(Ok(PushOutcome::Full(f))) => Reply::secondary_rate_limit(f.retry_after_s),
+        Ok(Ok(PushOutcome::NotLeader(_)) | Err(_)) => unavailable("the repository's group has no leader; retry"),
+        Err(e) => unavailable(&format!("the object's pack: {e}")),
+    })
 }
 
 /// Object `sha` as the network's git cache holds it (`/ui/object`, disk first): its type and raw bytes, a tree as its

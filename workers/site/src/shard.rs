@@ -1926,6 +1926,36 @@ impl DurableObject for GitShard {
                 Ok(Response::from_json(&json!({ "computed": true, "committed": events.is_some(), "events": events }))?
                     .with_headers(h))
             }
+            // `rest:git`'s write (`POST /objects`): disk first, as the `rest:git` reads, and again after a catch-up only
+            // when the container answers that an object the write names is not here (a previous write's, whose pack
+            // the chain's log brings).
+            "/objects" => {
+                let body = req.bytes().await?;
+                let cursor = CURSORS.with(|m| m.borrow().contains_key(&(obj.clone(), net.0.0)));
+                let rehydrating = host.rehydrating(net).await;
+                let on_disk = graftyard_git::read_on(running, cursor, rehydrating) == graftyard_git::ValidateOn::Disk;
+                if on_disk {
+                    jobs.start();
+                }
+                let (body, shard, caught_up) = (&body, &host, &caught_up);
+                let r = graftyard_git::read_disk_first(on_disk, |catch_up| async move {
+                    if catch_up {
+                        caught_up().await?;
+                    }
+                    let answer = async {
+                        let mut r = shard.objects(net, body.clone()).await.map_err(se)?;
+                        let status = r.status_code();
+                        let text = r.text().await?;
+                        let missing = graftyard_git::ui_missing(status, &text);
+                        let h = Headers::new();
+                        h.set("content-type", if status == 200 { "application/json" } else { "text/plain" })?;
+                        Ok((Response::ok(text)?.with_status(status).with_headers(h), missing))
+                    };
+                    answer.await.map_err(Err)
+                })
+                .await;
+                r.map(Ok).unwrap_or_else(|e| e)
+            }
             // `git archive` of a commit the cache holds once it caught up (`codeload-archives`).
             "/archive" => {
                 if let Err(r) = caught_up().await {

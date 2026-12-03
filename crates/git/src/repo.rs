@@ -92,6 +92,13 @@ pub const REPO_FORMAT_ROLLUP: Format = Format { family: 0x20, version: 25 };
 /// keeps no `PathSet` and stores no `Leased` refusal [inference: leases are AM1-WP4's HTTPS agent path]. An edge sends
 /// it only once `FormatsEnable` has enabled it; a push under any other credential never takes it.
 pub const REPO_FORMAT_SSH: Format = Format { family: 0x20, version: 26 };
+/// M7-WP11's `rest:git` writes (`design/SHARED.md`, `rest:git`): a push with no ref update that carries a pack, the
+/// objects a `POST /git/blobs`, `trees`, `commits`, or `tags` wrote, which `decide` records as `Refs` with no update so
+/// `packs_of` carries the pack to every shard. Laid out as 32.12 (any principal, its task claim). Before it such a
+/// push could not be built (the edge drops a push of no command's pack), and a 32.44 push is never anything else, so
+/// every earlier form keeps its bytes. It also marks the merge rules' plan fields (`crate::merge`). An edge sends it
+/// only once `FormatsEnable` has enabled it.
+pub const REPO_FORMAT_OBJECTS: Format = Format { family: 0x20, version: 44 };
 /// BM-5's deliberately unreadable format: a push laid out as 32.2 under any principal 32.2 carries, which no product
 /// release reads (`Push::test_format`). Only a test-faults edge sends it (`FORCE_FORMAT`), and only a site built with
 /// the `test-format` feature reads it, so a site day onto such a build writes entries the other sites refuse.
@@ -1218,6 +1225,11 @@ impl Push {
         }
     }
 
+    /// A `rest:git` object write (format 32.44): no ref update, and a pack.
+    pub fn objects_only(&self) -> bool {
+        self.updates.is_empty() && self.pack.is_some()
+    }
+
     /// Whether the push carries any `validate` output, which only format 8 encodes.
     pub fn validated(&self) -> bool {
         !(self.provenance.is_empty() && self.protected.is_empty() && self.changed.is_empty())
@@ -1428,6 +1440,19 @@ impl Push {
             })
             .collect();
         let mut events = SmallVec::new();
+        // A 32.44 object write moves no ref: its `Refs` carries only the pack, so every shard's catch-up ingests it.
+        if self.objects_only() {
+            let account = match self.actor.actor {
+                Actor::User(u) => Some(u.0),
+                Actor::App { .. } | Actor::Anonymous => None,
+            };
+            events.push(RepoEvent::Refs {
+                push: self.request,
+                actor: account,
+                updates: Vec::new(),
+                pack: self.pack.clone(),
+            });
+        }
         if !applied.is_empty() {
             let account = match self.actor.actor {
                 Actor::User(u) => Some(u.0),
@@ -1485,7 +1510,8 @@ impl Push {
         }
         e.option(pack, encode_pack);
         encode_principal(&mut e, &self.actor);
-        if [REPO_FORMAT_TASKS, REPO_FORMAT_LEASES, REPO_FORMAT_FORK_MODE].contains(&self.format()) {
+        if [REPO_FORMAT_TASKS, REPO_FORMAT_LEASES, REPO_FORMAT_FORK_MODE, REPO_FORMAT_OBJECTS].contains(&self.format())
+        {
             encode_task_claim(&mut e, &self.actor);
         }
         if let Some(o) = self.base_owner {
@@ -1527,6 +1553,7 @@ impl Push {
             REPO_FORMAT_SSH,
             REPO_FORMAT_TEST,
             REPO_FORMAT_FORK_MODE,
+            REPO_FORMAT_OBJECTS,
         ];
         if !reads.contains(&format) {
             return Err(WireError::Format(format));
@@ -1545,14 +1572,20 @@ impl Push {
             updates.push(RefUpdate { name, expect, new });
         }
         let pack = d.option(decode_pack)?;
-        let stateless =
-            [REPO_FORMAT_STATELESS, REPO_FORMAT_AGENT, REPO_FORMAT_TASKS, REPO_FORMAT_LEASES, REPO_FORMAT_FORK_MODE];
+        let stateless = [
+            REPO_FORMAT_STATELESS,
+            REPO_FORMAT_AGENT,
+            REPO_FORMAT_TASKS,
+            REPO_FORMAT_LEASES,
+            REPO_FORMAT_FORK_MODE,
+            REPO_FORMAT_OBJECTS,
+        ];
         let mut actor = if format == REPO_FORMAT_SSH {
             decode_ssh_principal(&mut d)?
         } else {
             decode_principal(&mut d, stateless.contains(&format))?
         };
-        if format == REPO_FORMAT_TASKS || format == REPO_FORMAT_LEASES || format == REPO_FORMAT_FORK_MODE {
+        if [REPO_FORMAT_TASKS, REPO_FORMAT_LEASES, REPO_FORMAT_FORK_MODE, REPO_FORMAT_OBJECTS].contains(&format) {
             decode_task_claim(&mut d, &mut actor)?;
         }
         let base_owner = if format == REPO_FORMAT_FORK_MODE {
@@ -2182,7 +2215,9 @@ impl Command for Push {
     fn format(&self) -> Format {
         let stateless =
             matches!(self.actor.credential, Credential::Stateless(_)) || matches!(self.actor.actor, Actor::App { .. });
-        if matches!(self.actor.credential, Credential::Ssh(_)) {
+        if self.objects_only() {
+            REPO_FORMAT_OBJECTS
+        } else if matches!(self.actor.credential, Credential::Ssh(_)) {
             REPO_FORMAT_SSH
         } else if self.base_owner.is_some() {
             REPO_FORMAT_FORK_MODE
