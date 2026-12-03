@@ -34,7 +34,7 @@ use worker::*;
 
 use crate::Ctx;
 use crate::api::unavailable;
-use crate::ident::{commit_owner, commit_system, refused};
+use crate::ident::{commit_owner_as, commit_system_as, refused};
 
 const DOC: &str = "graftyard/email";
 
@@ -48,6 +48,14 @@ fn reply_key(env: &Env) -> Option<ReplyKey> {
 }
 
 const OPERATOR: CredentialShard = CredentialShard::NONE;
+
+/// Each command these routes commit has its own request id: a signup commits several on one chain (three on its
+/// `Names` account shard, four on its `Identity`), and a leader takes an id it already holds as a retry of that one,
+/// so a shared id commits only the first (graft-m7e's first signups, `tests/m7/results/m7-wp9-bf80.md`). `commit_as`
+/// still re-sends each under its own id after a miss.
+fn rid() -> RequestId {
+    RequestId(Ulid::new(crate::now(), crate::rand10()))
+}
 
 // ---- account mail ----
 
@@ -102,7 +110,7 @@ async fn identity_op(
     op: EmailOp,
 ) -> std::result::Result<Option<String>, Reply> {
     let cmd = json!({ "cred": cred, "op": { "Email": op } });
-    let done = commit_owner(c, ChainId::Identity(account), account, cmd).await?;
+    let done = commit_owner_as(c, ChainId::Identity(account), account, rid(), cmd).await?;
     Ok(refused(&done))
 }
 
@@ -192,7 +200,7 @@ async fn signup(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
     }
     // The commit point: `ClaimLogin` with no account takes the shard's next id.
     let claim = json!({ "cred": OPERATOR, "op": { "ClaimLogin": { "login": login, "kind": AccountKind::User, "account": null } } });
-    let done = match commit_system(c, ChainId::Names(name_shard(&NameKey::Login(login.key()))), claim).await {
+    let done = match commit_system_as(c, ChainId::Names(name_shard(&NameKey::Login(login.key()))), rid(), claim).await {
         Ok(d) => d,
         Err(x) => return Ok(x),
     };
@@ -217,8 +225,8 @@ async fn signup(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
             _ => unreachable!("a signup's follow-ups are Names and Identity steps"),
         };
         let done = match chain {
-            ChainId::Identity(_) => commit_owner(c, chain, account, cmd).await,
-            _ => commit_system(c, chain, cmd).await,
+            ChainId::Identity(_) => commit_owner_as(c, chain, account, rid(), cmd).await,
+            _ => commit_system_as(c, chain, rid(), cmd).await,
         };
         match done {
             Ok(d) if refused(&d).is_none_or(|e| e == "RecordExists") => {}
@@ -229,7 +237,7 @@ async fn signup(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
         }
     }
     let open = json!({ "cred": OPERATOR, "op": { "Open": { "kind": AccountKind::User, "enterprise": null } } });
-    match commit_owner(c, ChainId::Authz(account), account, open).await {
+    match commit_owner_as(c, ChainId::Authz(account), account, rid(), open).await {
         Ok(d) if refused(&d).is_none_or(|e| e == "AlreadyOpened") => {}
         Ok(d) => return Ok(unavailable(&format!("the account's Authz was refused: {}", d["refused"]["err"]))),
         Err(x) => return Ok(x),
@@ -242,7 +250,7 @@ async fn signup(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
     }
     let hash = crate::ui::new_password_hash(password);
     let set = json!({ "cred": OPERATOR, "op": { "SetPassword": { "hash": hash } } });
-    match commit_owner(c, ChainId::Identity(account), account, set).await {
+    match commit_owner_as(c, ChainId::Identity(account), account, rid(), set).await {
         Ok(d) if refused(&d).is_none() => {}
         Ok(d) => return Ok(unavailable(&format!("the password was refused: {}", d["refused"]["err"]))),
         Err(x) => return Ok(x),
@@ -283,7 +291,7 @@ async fn verify(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
     }
     let digest = graftyard_identity::email::email_digest(&addr);
     let claim = json!({ "cred": OPERATOR, "op": { "ClaimEmail": { "email": digest, "account": account } } });
-    match commit_system(c, ChainId::Names(name_shard(&NameKey::Email(digest))), claim).await {
+    match commit_system_as(c, ChainId::Names(name_shard(&NameKey::Email(digest))), rid(), claim).await {
         Ok(d) if refused(&d).is_none() => {}
         // Another account verified it first: this account keeps its verified row, but not the invitation claim.
         Ok(d) if refused(&d).as_deref() == Some("Taken") => {}
@@ -350,7 +358,7 @@ async fn reset(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
         .map_err(Error::RustError)?;
     let suspended = row["account"]["suspended"].as_bool().unwrap_or(false);
     let put = json!({ "cred": OPERATOR, "op": { "PutAccount": { "id": account, "suspended": suspended, "sessions_not_before": crate::now() } } });
-    if let Err(x) = commit_system(c, ChainId::Names(account_shard(account)), put).await {
+    if let Err(x) = commit_system_as(c, ChainId::Names(account_shard(account)), rid(), put).await {
         return Ok(x);
     }
     Ok(Reply::empty(204))
@@ -530,6 +538,8 @@ pub async fn inbound(c: &Ctx<'_>, to: &str, raw: &[u8]) -> std::result::Result<(
     .await
     {
         Ok(Ok(rd)) => rd,
+        // A 5xx is the repository's leader not answering yet: fail so Email Routing delivers again.
+        Ok(Err(x)) if x.status >= 500 => return Err(format!("the repository answered {}", x.status)),
         Ok(Err(x)) => {
             console_log!("mail: reply dropped: the repository answered {}", x.status);
             return Ok(());

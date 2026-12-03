@@ -8,6 +8,7 @@
 //                                [--audit-stream <Basin Pipelines stream id>] [--run-key <store id>/<secret name>]
 //                                [--ssh <store id> --ssh-image <digest-pinned image> --edge <edge script>] [--ssh-off]
 //                                [--export-bucket <bucket>] [--insights <store id>[/<secret name>] --edge-origin <https origin>]
+//                                [--email <secrets.json>]
 // `--test-faults` builds with the `test-faults` feature, for test installs only, and with `--ssh` sets `SSH_KILL=1`,
 // which lets the SSH front answer B0-24a's `POST /kill` (`ssh.mjs`, `kill`); `--vars` adds variables to every site
 // (the 24-hour run's GRAFTYARD_FAULTS and GRAFTYARD_REQUEST_RETENTION_S, and `GRAFTYARD_HOST`, the API host webhook
@@ -20,6 +21,9 @@
 // `GRAFTYARD_EXPORT=1`, so its leaders report commit indexes, and the install's first site binds the bucket as `EXPORT`
 // and runs the rounds (workers/site/src/export_feed.rs). The bucket is created in that site's region if missing, with
 // the 7-day lifecycle rule `expire7` on `export/`.
+// `--email <secrets.json>` turns mail on (M7-WP9, `src/email.rs`): every site binds Email Sending as `EMAIL` and gets
+// the file's secrets (`EMAIL_REPLY_KEY`, which the edge holds too). `GRAFTYARD_EMAIL`, `GRAFTYARD_MAIL_FROM` and
+// `GRAFTYARD_REPLY_DOMAIN` go in with `--var`.
 // `--var K=V` adds one more variable to every site deployed. `--only <id>` deploys that site alone (its phase 2
 // config), leaving the others' versions and members untouched. `--down <id>` sets `GRAFTYARD_SITE_DOWN=1` on that
 // site, which stops every class it hosts as if the site were lost (workers/site/src/lib.rs, `site_down`); the next
@@ -97,6 +101,7 @@ const exportBucket = flagValue("--export-bucket");
 const [insightsStore, insightsSecret = "INSIGHTS_APP_KEY_A"] = (flagValue("--insights") ?? "").split("/").map((x) => x || undefined);
 const edgeOrigin = flagValue("--edge-origin");
 if (insightsStore && !/^https:\/\/[^/]+$/.test(edgeOrigin ?? "")) throw new Error("--insights needs --edge-origin <https origin>, with no path");
+const emailSecrets = flagValue("--email") ? resolve(flagValue("--email")) : null;
 const feedSite = Math.min(...sites.map((s) => s.id));
 const oi = flags.indexOf("--ops");
 const ops = oi >= 0 ? flags[oi + 1] : null;
@@ -119,6 +124,8 @@ if (!flags.includes("--skip-build")) {
   execFileSync("worker-build", ["--release", ...features], { cwd: here, stdio: "inherit" });
 }
 
+// Every deploy uploads `--email`'s secrets with the version (wrangler adds them; it never deletes one).
+const deploy = (cfg) => wrangler(["deploy", "-c", cfg, ...(emailSecrets ? ["--secrets-file", emailSecrets] : [])]);
 const wrangler = (args) =>
   execFileSync("npx", ["--prefix", resolve(here, "../../tests/m0"), "wrangler", ...args], { cwd: gen, stdio: "inherit" });
 
@@ -183,6 +190,7 @@ function config(site, targets, own = true, phase1 = false) {
       ...(oidcStore ? ["ACTIONS_OIDC_KEY_A", "ACTIONS_OIDC_KEY_B"].map((n) => ({ binding: n, store_id: oidcStore, secret_name: n })) : []),
       ...(insightsStore ? [{ binding: "INSIGHTS_APP_KEY_A", store_id: insightsStore, secret_name: insightsSecret }] : []),
     ] } : {}),
+    ...(emailSecrets ? { send_email: [{ name: "EMAIL" }] } : {}),
     ...(auditStream ? { pipelines: [{ binding: "AUDIT_STREAM", stream: auditStream }] } : {}),
     containers: [{
       class_name: "GitShard",
@@ -261,7 +269,7 @@ if (only !== null) {
   const site = sites.find((s) => s.id === only);
   if (!site || !listed.includes(site.script)) throw new Error(`--only ${only}: no deployed site with that id`);
   writeFileSync(join(gen, `${site.script}.jsonc`), JSON.stringify(config(site, sites), null, 2));
-  wrangler(["deploy", "-c", `${site.script}.jsonc`]);
+  deploy(`${site.script}.jsonc`);
   process.exit(0);
 }
 
@@ -270,11 +278,11 @@ if (only !== null) {
 for (const site of sites) {
   const targets = listed.includes(site.script) ? sites.filter((s) => s === site || listed.includes(s.script)) : [site];
   writeFileSync(join(gen, `${site.script}.jsonc`), JSON.stringify(config(site, targets, listed.includes(site.script), true), null, 2));
-  wrangler(["deploy", "-c", `${site.script}.jsonc`]);
+  deploy(`${site.script}.jsonc`);
 }
 for (const site of sites) {
   writeFileSync(join(gen, `${site.script}.jsonc`), JSON.stringify(config(site, sites), null, 2));
-  wrangler(["deploy", "-c", `${site.script}.jsonc`]);
+  deploy(`${site.script}.jsonc`);
 }
 
 // `--roll-shards <edge url>` (test installs only): a new version restarts no running shard container, and

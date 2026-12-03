@@ -144,6 +144,18 @@ fn bad_credentials() -> Reply {
 
 /// Commits `cmd` on a system chain through the lookup rule, under this request's id; `Err` is the reply to send.
 pub async fn commit_system(c: &Ctx<'_>, chain: ChainId, cmd: Value) -> std::result::Result<Value, Reply> {
+    commit_system_as(c, chain, c.rid, cmd).await
+}
+
+/// `commit_system` under `rid`. A request that commits more than one command on a chain gives each its own id: a
+/// leader takes a request id it already holds as a retry, so the second command joins the first's row and never
+/// commits (M7-WP9's signup committed only the first of its three `Names` steps so).
+pub async fn commit_system_as(
+    c: &Ctx<'_>,
+    chain: ChainId,
+    rid: graftyard_types::RequestId,
+    cmd: Value,
+) -> std::result::Result<Value, Reply> {
     // A write may create the group, so an isolate on the genesis binding checks it against the view first (once).
     c.rebind().await;
     let record = c.system_record(chain).await.map_err(|e| crate::api::unavailable(&e))?;
@@ -151,7 +163,7 @@ pub async fn commit_system(c: &Ctx<'_>, chain: ChainId, cmd: Value) -> std::resu
     if let Err(e) = graftyard_lookup::create(&b, chain, &record, &json!({})).await {
         return Err(crate::api::unavailable(&e));
     }
-    graftyard_lookup::commit_as(&b, chain, &record, c.rid, cmd).await.map_err(|e| crate::api::unavailable(&e))
+    graftyard_lookup::commit_as(&b, chain, &record, rid, cmd).await.map_err(|e| crate::api::unavailable(&e))
 }
 
 /// Commits `cmd` on an owner's chain (`Authz` or `Identity`) under the owner's `Placement` record.
@@ -159,6 +171,17 @@ pub async fn commit_owner(
     c: &Ctx<'_>,
     chain: ChainId,
     owner: AccountId,
+    cmd: Value,
+) -> std::result::Result<Value, Reply> {
+    commit_owner_as(c, chain, owner, c.rid, cmd).await
+}
+
+/// `commit_owner` under `rid`, for a request's second and later commands on one chain (`commit_system_as`).
+pub async fn commit_owner_as(
+    c: &Ctx<'_>,
+    chain: ChainId,
+    owner: AccountId,
+    rid: graftyard_types::RequestId,
     cmd: Value,
 ) -> std::result::Result<Value, Reply> {
     let record = match crate::placement(c, owner).await {
@@ -170,7 +193,7 @@ pub async fn commit_owner(
     if let Err(e) = graftyard_lookup::create(&b, chain, &record, &json!({})).await {
         return Err(crate::api::unavailable(&e));
     }
-    graftyard_lookup::commit_as(&b, chain, &record, c.rid, cmd).await.map_err(|e| crate::api::unavailable(&e))
+    graftyard_lookup::commit_as(&b, chain, &record, rid, cmd).await.map_err(|e| crate::api::unavailable(&e))
 }
 
 /// GitHub's level name for an `Access`.

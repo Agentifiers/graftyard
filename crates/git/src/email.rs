@@ -459,7 +459,10 @@ impl Inbound {
         let first_ar = msg.headers().iter().find(|h| h.name.as_str().eq_ignore_ascii_case("Authentication-Results"));
         let ar = first_ar.and_then(|h| raw.get(h.offset_start as usize..h.offset_end as usize));
         let ar = ar.map(|b| String::from_utf8_lossy(b).to_ascii_lowercase()).unwrap_or_default();
-        let ar_ok = ar.trim_start().starts_with("mx.cloudflare.net") && ar.split(';').any(|p| p.trim() == "dmarc=pass");
+        // A result is its method and value, then properties: Cloudflare writes `dmarc=pass header.from=<domain>
+        // policy.dmarc=reject` (graft-m7e, `tests/m7/raw/bf80/forged-header-probe.txt`).
+        let ar_ok = ar.trim_start().starts_with("mx.cloudflare.net")
+            && ar.split(';').any(|p| p.split_whitespace().next() == Some("dmarc=pass"));
         if !ar_ok {
             return Err(Drop::Unauthenticated);
         }

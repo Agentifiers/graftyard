@@ -1,0 +1,69 @@
+2026-12-03T14:46:23.011Z signup m7e-ann sink+ann@mail.graftyard.dev: 404 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/rest","message":"Not Found","status":"404"} (33768 ms)
+2026-12-03T14:46:54.083Z signup m7e-bob sink+bob@mail.graftyard.dev: 404 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/rest","message":"Not Found","status":"404"} (31015 ms)
+2026-12-03T14:47:24.372Z signup m7e-cat sink+cat@mail.graftyard.dev: 404 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/rest","message":"Not Found","status":"404"} (30238 ms)
+2026-12-03T15:03:37.515Z signup m7f-ann sink+ann@mail.graftyard.dev: 201  (61223 ms)
+2026-12-03T15:04:34.275Z signup m7f-bob sink+bob@mail.graftyard.dev: 201  (56683 ms)
+2026-12-03T15:05:33.660Z signup m7f-cat sink+cat@mail.graftyard.dev: 201  (59326 ms)
+2026-12-03T15:05:50.765Z signin m7f-ann: 403 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/graftyard/web","message":"Confirm your email address first: open the link we sent you.","st
+2026-12-03T15:05:52.876Z verify mail for m7f-ann: mail/2026-12-03T15:03:40.316Z-985070dd-sink+ann@mail.graftyard.dev subject "Confirm your email address" link found
+2026-12-03T15:06:06.080Z verify m7f-ann: 200; the same link again: 410; sign-in before verify: 403
+2026-12-03T15:06:08.331Z signin m7f-ann: 200 
+2026-12-03T15:06:09.554Z delivery m7f-ann: 200 {"delivery":"Email","verified":["sink+ann@mail.graftyard.dev"]}
+2026-12-03T15:06:12.223Z signin m7f-bob: 403 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/graftyard/web","message":"Confirm your email address first: open the link we sent you.","st
+2026-12-03T15:06:14.101Z verify mail for m7f-bob: mail/2026-12-03T15:04:37.004Z-d7195d07-sink+bob@mail.graftyard.dev subject "Confirm your email address" link found
+2026-12-03T15:06:28.116Z verify m7f-bob: 200; the same link again: 410; sign-in before verify: 403
+2026-12-03T15:06:29.538Z signin m7f-bob: 200 
+2026-12-03T15:06:31.014Z delivery m7f-bob: 200 {"delivery":"Email","verified":["sink+bob@mail.graftyard.dev"]}
+2026-12-03T15:06:34.472Z signin m7f-cat: 403 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/graftyard/web","message":"Confirm your email address first: open the link we sent you.","st
+2026-12-03T15:06:36.787Z verify mail for m7f-cat: mail/2026-12-03T15:05:36.698Z-4f8dc8c1-sink+cat@mail.graftyard.dev subject "Confirm your email address" link found
+2026-12-03T15:06:50.787Z verify m7f-cat: 200; the same link again: 410; sign-in before verify: 403
+2026-12-03T15:06:52.362Z signin m7f-cat: 200 
+2026-12-03T15:06:53.672Z delivery m7f-cat: 200 {"delivery":"Email","verified":["sink+cat@mail.graftyard.dev"]}
+2026-12-03T15:07:36.815Z create m7f-ann/bf80: 201 id 524288
+2026-12-03T15:07:40.237Z token for m7f-ann: 201 
+2026-12-03T15:07:43.650Z token for m7f-bob: 201 
+2026-12-03T15:07:46.047Z invite bob: 204 
+2026-12-03T15:07:47.975Z bob accepts invitation 622592: 404
+2026-12-03T15:07:48.993Z cat watches: 404 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/rest","message":"Not Found","status":"404"}
+2026-12-03T15:08:25.186Z invite bob: 204 
+2026-12-03T15:08:27.908Z bob accepts invitation 622592: 204
+2026-12-03T15:08:30.181Z bob accepts invitation 622593: 204
+2026-12-03T15:08:32.243Z invite cat: 204 
+2026-12-03T15:08:35.989Z cat accepts invitation 622594: 204
+2026-12-03T15:08:37.806Z cat watches: 200 {"created_at":"2026-12-03T15:08:39Z","ignored":false,"reason":null,"repository_url":"https://graft-m7e-edge.graftyard-m0
+2026-12-03T15:08:56.372Z pr: #1 
+2026-12-03T15:09:01.070Z review by bob: ok
+2026-12-03T15:09:06.015Z comment by bob: 201
+2026-12-03T15:09:10.310Z merge by ann: ok
+2026-12-03T15:09:11.540Z issue: 201 #2
+2026-12-03T15:09:16.481Z issue comment by bob: 201
+2026-12-03T15:11:42.078Z signup m7f-dan sink+dan@mail.graftyard.dev: 201  (63898 ms)
+2026-12-03T15:12:00.029Z reply valid: from sink+cat@mail.graftyard.dev with m7f-cat's token on #1: smtp accepted
+2026-12-03T15:12:00.727Z reply valid: from sink+ann@mail.graftyard.dev with m7f-ann's token on #1: smtp accepted
+2026-12-03T15:12:01.501Z reply valid: from sink+bob@mail.graftyard.dev with m7f-bob's token on #1: smtp accepted
+2026-12-03T15:12:02.392Z reply valid: from sink+cat@mail.graftyard.dev with m7f-cat's token on #2: smtp accepted
+2026-12-03T15:12:03.196Z reply valid: from sink+ann@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:12:03.992Z reply unverified: from sink+dan@mail.graftyard.dev with m7f-dan's token on #2: smtp accepted
+2026-12-03T15:12:04.695Z reply stranger: from sink+eve@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:12:05.650Z reply forged: from sink+ann@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:12:06.274Z reply forged-header: from sink+eve@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:17:36.369Z reply valid: from sink+cat@mail.graftyard.dev with m7f-cat's token on #1: smtp accepted
+2026-12-03T15:17:37.208Z reply valid: from sink+ann@mail.graftyard.dev with m7f-ann's token on #1: smtp accepted
+2026-12-03T15:17:37.998Z reply valid: from sink+bob@mail.graftyard.dev with m7f-bob's token on #1: smtp accepted
+2026-12-03T15:17:38.783Z reply valid: from sink+cat@mail.graftyard.dev with m7f-cat's token on #2: smtp accepted
+2026-12-03T15:17:39.535Z reply valid: from sink+ann@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:17:40.277Z reply unverified: from sink+dan@mail.graftyard.dev with m7f-dan's token on #2: smtp accepted
+2026-12-03T15:17:41.039Z reply stranger: from sink+eve@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:17:41.832Z reply forged: from sink+ann@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:17:42.722Z reply forged-header: from sink+eve@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:23:33.424Z reply valid: from sink+ann@mail.graftyard.dev with m7f-ann's token on #2: smtp accepted
+2026-12-03T15:24:59.980Z cat unwatches: 204
+2026-12-03T15:30:32.671Z pushed 100 (phase block)
+2026-12-03T15:32:50.703Z opened and merged 20 (phase block)
+2026-12-03T16:00:33.189Z signin m7f-ann: 200 
+2026-12-03T16:02:00.898Z pushed 20 (phase block2)
+2026-12-03T16:04:40.947Z opened and merged 20 (phase block2)
+2026-12-03T16:33:25.985Z reset request m7f-ann: 202
+2026-12-03T16:34:23.116Z reset mail mail/2026-12-03T16:33:29.541Z-4ad611af-sink+ann@mail.graftyard.dev: first use 204, second use 410
+2026-12-03T16:34:26.656Z signin m7f-ann: 200 
+2026-12-03T16:34:26.656Z after reset: old password 401, new password 200

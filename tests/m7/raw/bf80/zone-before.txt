@@ -1,0 +1,8 @@
+# zone read-back before, 2026-12-03T14:03:36Z
+dns_records: []
+email_routing: {"enabled":false,"status":"unconfigured","support_subaddress":false}
+email_routing_rules: [{"name":"","matchers":[{"type":"all"}],"enabled":false}]
+sending_subdomains: []
+http_ratelimit: false
+"could not find entrypoint ruleset in the http_ratelimit phase"
+custom_domains: []

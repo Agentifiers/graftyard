@@ -192,8 +192,9 @@ fn raw(ar: &str, from: &str, extra: &str, body: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-const PASS: &str =
-    "Authentication-Results: mx.cloudflare.net; spf=pass smtp.mailfrom=mail.example; dkim=pass; dmarc=pass\r\n";
+/// Cloudflare's own field, as graft-m7e's routed replies carried it: each result has properties after its value.
+const PASS: &str = "Authentication-Results: mx.cloudflare.net; dkim=pass header.d=mail.example header.s=s1 \
+     header.b=AbCd; dmarc=pass header.from=mail.example policy.dmarc=reject; spf=pass smtp.mailfrom=mail.example\r\n";
 
 #[test]
 fn a_routed_reply_posts_only_with_a_valid_token_and_cloudflare_s_dmarc_pass() {
