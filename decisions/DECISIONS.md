@@ -13720,3 +13720,31 @@ state across tasks, so it is the only new failure domain.
 - **Caps.** If `OrgSlots`' fail-closed start blocks capped orgs in an outage the operator will not accept, a box may
   start without a slot after a bound.
 - **gh.** If F190's `gh` half must run with stock `gh issue edit`, the bot must appear in `assignableUsers`.
+
+### `import`: a GHES import is `RepoEvent::Imported` steps behind the `importing` row, and only `Search` among the consumers that fire anything reads it, 2026-12-03
+
+**Status.** M7-WP6, piece 1 (the repository side, the CLI and the plan preflight). Piece 2, accounts, orgs, teams, SSH and GPG keys and their `legacy_id` rows on `Authz` and `Identity`, and REST `/migrations`, follows it (the lead's split, 2026-12-03). `REPO_FORMAT_IMPORT` and the `Imported` tag take main's newest repository format plus one and main's last `RepoEvent` position plus one when they merge (`format-order`); they were built as 32.55 and tag 56, and renumbered to 32.56 and tag 57 when AM3-WP6's `Audit` (32.55, tag 56) merged first.
+
+**Decision.**
+- **One repository event.** The design's `EntryBody::Imported(ImportBatch)` is `RepoEvent::Imported(ImportBatch)`, as `Split` and `Promoted` are repository events rather than `EntryBody` variants (`crates/git/src/repo.rs`). An `ImportBatch` is one step (`Begin`, `Items`, `Finish`) of one import; each `ImportItem` carries its event, the archive's id (`legacy`), `created`, `author` (`None` is `ghost`) and `merged`.
+- **The `importing` flag is a core row, not a `Settings` field.** `Begin` writes `importing` naming the import, `Finish` deletes it, and `Items` and `Finish` are refused unless that import runs (`ImportErr::NotImporting`). `RepoSettings` keeps its encoding, so no settings row changes.
+- **One import command, not six.** `RepoCmd::Import(ImportCmd)` carries a step; `decide` accepts only the import set of events (refs, settings, labels, milestones, issues, open pull requests, closes, comments, reviews, releases, branch rules, hooks), refuses a used issue or milestone number, an archive id imported twice, a release on a tag that has one and a hook URL that is not http(s), translates archive ids through `legacy_id`, sets each item's author, and assigns new ids. The owner's `Authz` is its only dep, as for lifecycle commands: an operator command, with no credential checked until an operator route exists (`decisions/OPEN-QUESTIONS.md`, R14).
+- **Numbers and the counter.** An item keeps the archive's number; the counter ends at the largest number any step imported, so `#N` links resolve and the next issue is `#max+1`.
+- **Merged pull requests.** An `Imported` item whose `merged` is set writes `PrState::Merged` with the archive's merge commit and time and no `Merged` event; the bundle's refs already hold the merge commit.
+- **Consumers.** `Search` flattens an `Imported` entry's items. `Webhooks`, `ActionsTrigger`, `RunOwner`, `PrSync`, `MergeQueue`, `Notify`, `Email` and `Insights` match on their own events and skip it. `Counts` and `Audit` read nothing from it yet.
+- **The CLI.** `graftyard import ghes <archive> --source owner/name --repo <id> --plan pro|business|enterprise` reads the tar.gz, packs the bundle with `git pack-objects`, refuses when the pack is over the plan's request body limit (the plan preflight), and writes the steps as `graftyard.repo.command` request files in order.
+
+**Why.** A `RepoEvent` keeps one log shape for every consumer and lets `decide` check imports as it checks every other repository event; an `EntryBody` variant would need a raft change on every member for one repository-chain feature. A core row keeps `RepoSettings`' wire encoding unchanged.
+
+**What it beat.**
+- **An `EntryBody::Imported` variant in `graftyard-raft`.** Every chain type would carry it and every member would need a raft format.
+- **A `RepoSettings.importing` field.** Every committed `Settings` row would refold to new bytes.
+- **The six import commands SHARED names (`ImportIssue` … `ImportRelease`).** One command with typed items carries the same checks with one wire shape.
+
+**Evidence.** `crates/git/tests/import.rs`: `an_archive_import_fires_nothing_and_keeps_numbers_times_and_authors` (with a user's comment after the import as the control, which does hook and notify), `the_import_set_runs_only_while_importing_and_refuses_what_it_would_overwrite`, and `an_import_exports_the_archive_it_came_from` (export, re-import into another repository, export again, equal). `crates/git/tests/fold_corpus.golden`: the new rows at 32.56, every earlier row unchanged. `cli/src/import.rs`: a tar.gz with a real bare repository becomes ordered requests with the pack inline, and the preflight's limit on both sides. `tests/m0carried/plant383.py`: five mutants, each caught. The archive format is synthetic, built from GitHub's documentation and never checked against a GHES export [inference] (`decisions/OPEN-QUESTIONS.md`, F253).
+
+**Activation.** No existing command's `decide` changed. An `Imported` entry exists only once `FormatsEnable` enables `REPO_FORMAT_IMPORT` and a driver sends the CLI's requests.
+
+**Flip.**
+- **A real `ghe-migrator` archive disagrees with the synthetic one.** Fix `crates/git/src/migration.rs` to the archive and add it as a fixture (F253).
+- **A pack over `INLINE_MAX` needs placing.** Until an operator route places packs, the CLI writes a larger pack beside the requests for the driver; if that path sees use, the route should place it in band.

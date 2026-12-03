@@ -1,0 +1,54 @@
+# M7-WP6: BF-65 at $0 (2026-12-03)
+
+Piece 1 of M7-WP6 on branch `m7-import`: the repository side of `graftyard import ghes`, the plan preflight, and
+BF-65 with its `rest:migrations` round trip, all native. No hosted run: no install has `REPO_FORMAT_IMPORT` enabled,
+and no GHES instance exists, so the archive is synthetic, built from GitHub's documented `ghe-migrator` format and
+never checked against a real export [inference] (`decisions/OPEN-QUESTIONS.md`, F253).
+
+## The archive
+
+`crates/git/tests/import.rs`, `archive()`: repository `octo/tool` with a label, a webhook (`push`, `pull_request`),
+a milestone, issues and pull requests numbered 1, 3, 4 and 7 (out of order, with gaps), a merged pull request whose
+merge commit is on `main`, a closed one, an open one with a review and a review-comment thread, comments that link
+`#N`, a release, a protected branch, and a user (`mallory`) with no account here. The bundle has `main`, `fix`,
+`idea` and a tag, and `.github/workflows` is in `main`'s tree. It is imported into `repo:7` on three real
+`graftyard_raft::Member<RepoCmd>`s, through the steps `graftyard_git::migration::plan` makes.
+
+## Results
+
+| BF-65 check | Result |
+| --- | --- |
+| Webhook deliveries | `webhooks` over every import entry: none. The control, a user's comment after the import: one `issue_comment` delivery |
+| Runs | `push_events`, `pr_events` and `gate_events` over every import entry: none, although the workflow file is on `main` |
+| Notifications | `inbox::notices` with watchers subscribed before the import: none. The control: a notice to the watcher |
+| `PrSync`, `MergeQueue`, `Insights` | none of their inputs read an import entry |
+| Numbers | 1, 3, 4 and 7 kept; the next issue a client opens is #8 |
+| `created_at` and authors | every issue, pull request, comment, review and release matches the archive; `mallory`'s records are `ghost` |
+| Merged pull requests | `PrState::Merged` with the archive's merge commit, time and merger, and no `Merged` event in the log |
+| `legacy_id` | resolves every archive id: issues, comments, review comments, reviews, releases, labels, milestones, hooks and rules |
+| Secrets | the imported hook has no secret |
+| The flag | `importing` is set from `Begin` to `Finish` and cleared after it |
+| Round trip | export `repo:7`, plan the export into `repo:8`, export `repo:8`: the two exports are equal, record for record |
+
+Refusals (`the_import_set_runs_only_while_importing_and_refuses_what_it_would_overwrite`): `Items` before `Begin`,
+a second import while one runs, a used issue or milestone number, an archive id imported twice, a `Merged` event, a
+hook URL that is not http(s), `Items` after `Finish`, and a repository its owner's chain does not name `Live`. A
+client's issue during the import takes the number after the counter, and a step whose numbers come out of order
+(#9 then #8) moves the counter past #9. `decide` also refuses a release on a tag that
+already has one; no test sends one yet.
+
+The CLI (`cli/src/import.rs`): a tar.gz with a real bare repository becomes ordered `graftyard.repo.command`
+requests, `Begin` first and `Finish` last, with the pack inline in the git step; the preflight takes a pack at the
+plan's limit and refuses one byte over it, for Pro, Business and Enterprise.
+
+## Plants
+
+`tests/m0carried/plant383.py`, plants 383 to 387, each caught:
+
+| Plant | Mutant |
+| --- | --- |
+| 383 | the import set takes any event |
+| 384 | the counter stays at the last item's number |
+| 385 | no `legacy_id` row is written |
+| 386 | a merged pull request imports as closed |
+| 387 | the preflight lets a pack one byte over the limit through |

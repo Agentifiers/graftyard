@@ -379,11 +379,11 @@ pub const CHILD_GROUP_AT: u64 = 8 << 30; pub const SPLIT_AT: u64 = 7 << 30;  // 
 pub const SLIM_ROWS: usize = 512;   // and at most SLIM_BYTES = 128 KiB of rows a `MetaSlim` [measured, smoke 2]
 pub enum SplitEntry { MetaSplit { child: ChainId }, MetaSeed { at: Index, key: R2Key }, MetaDropped { seed: Index },
                       MetaSlim }
-/// One import entry (SHARED, `rest:migrations`). `apply` applies each `event` with `created` and `author` in place of the
-/// entry's `at` and actor, and `merged` records a merged pull request with no tree-diff check.
-pub struct ImportBatch { pub import: Ulid, pub items: Vec<ImportItem> }
-pub struct ImportItem { pub event: Event, pub legacy: i64, pub created: Timestamp, pub author: AccountId,
-                        pub merged: Option<(ObjectId, Timestamp, AccountId)> }
+/// One import entry (SHARED, `rest:migrations`), an `Event` like `Split` (DECISIONS, "`import`"): `Begin` sets the
+/// `importing` row, `Finish` clears it, and each `event` applies with `created` and `author` (`None` is `ghost`).
+pub struct ImportBatch { pub import: Ulid, pub step: ImportStep /* Begin, Items, Finish */, pub items: Vec<ImportItem> }
+pub struct ImportItem { pub event: Event, pub legacy: i64, pub created: Timestamp, pub author: Option<AccountId>,
+                        pub merged: Option<(ObjectId, Timestamp, Option<AccountId>)> }
 
 // ---- Leadership ----
 /// Raft leadership transfer. The leader stops appending and serving `fresh`, brings an undrained `to` to its last

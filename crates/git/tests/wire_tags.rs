@@ -374,6 +374,8 @@ fn current() -> (Vec<String>, Vec<String>) {
         git::insights::InsightCheck, git::predict::Verdict,
         // AM3-WP6 (32.55): inside `RepoEvent::Audit`.
         git::audit::AccessType,
+        // M7-WP6 (`REPO_FORMAT_IMPORT`): inside `RepoEvent::Imported`, the `legacy_id` key, and the import's refusal.
+        git::import::ImportStep, git::import::LegacyKind, git::import::ImportErr,
     }
 }
 

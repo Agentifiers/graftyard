@@ -10,6 +10,7 @@ mod apps;
 mod cf;
 mod config;
 mod genesis;
+mod import;
 mod leave;
 mod lifeboat;
 mod oidc;
@@ -108,6 +109,11 @@ enum Cmd {
     Restore {
         #[command(subcommand)]
         cmd: RestoreCmd,
+    },
+    /// Imports from another forge (M7-WP6).
+    Import {
+        #[command(subcommand)]
+        cmd: ImportCmd,
     },
     /// Signs a genesis or any other `Release` entry offline. Needs no network and no install.toml.
     Sign {
@@ -251,6 +257,30 @@ enum RestoreCmd {
         /// it creates them.
         #[arg(long)]
         no_tokens: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImportCmd {
+    /// Maps one repository of a `ghe-migrator` archive into the repository's import steps, checks the install's plan
+    /// against its pack, and writes the steps as request files in order. Creates nothing in Cloudflare.
+    Ghes {
+        /// The archive: the tar.gz `ghe-migrator export` writes.
+        archive: PathBuf,
+        /// The repository in the archive, `owner/name`.
+        #[arg(long)]
+        source: String,
+        /// The repository's id on this install, already created and empty.
+        #[arg(long)]
+        repo: i64,
+        /// The install's zone plan: pro, business or enterprise.
+        #[arg(long, default_value = "pro")]
+        plan: String,
+        /// JSON `{"login": account id}` for the archive's users that have accounts here; others import as ghost.
+        #[arg(long)]
+        accounts: Option<PathBuf>,
+        #[arg(long, default_value = "import")]
+        out: PathBuf,
     },
 }
 
@@ -982,6 +1012,16 @@ fn run(cli: Cli) -> Res<()> {
                 None => restore::Source::s3_from_env(&bucket)?,
             };
             restore::apply(config, &src, &genesis, &key, edge.as_deref(), &out, !no_tokens)
+        }
+        Cmd::Import { cmd: ImportCmd::Ghes { archive, source, repo, plan, accounts, out } } => {
+            import::ghes(&import::Opts {
+                archive: &archive,
+                source: &source,
+                repo: graftyard_types::RepoId(graftyard_types::DbId(repo)),
+                plan: import::parse_plan(&plan)?,
+                accounts: accounts.as_deref(),
+                out: &out,
+            })
         }
         Cmd::Sign { input, out, key, prev } => genesis::sign(&input, &out, &key, prev.as_deref()),
         Cmd::Release { cmd: ReleaseCmd::Entry { spec, out, prev, keys } } => {

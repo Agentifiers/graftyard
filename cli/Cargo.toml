@@ -12,8 +12,11 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive"] }
+flate2 = "1"
 getrandom = "0.3"
 graftyard-identity = { path = "../crates/identity" }
+# `import ghes` maps the archive with the repository chain's own planner (`graftyard_git::migration`).
+graftyard-git = { path = "../crates/git" }
 # `lifeboat bundle` reads export-state with the feed token, signed as the puller signs it.
 graftyard-lifeboat = { path = "../lifeboat" }
 graftyard-ops = { path = "../workers/ops" }
@@ -29,11 +32,10 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 smallvec.workspace = true
+tar = "0.4"
 toml = "1"
 ureq = { version = "2.12", features = ["json"] }
 
 [dev-dependencies]
-# `restore plan`'s test writes a vault bucket as the vault Worker writes it.
-graftyard-git = { path = "../crates/git" }
 # LF-11: the insights key `apps init` stores parses as the site scripts parse it (`workers/site/src/insights.rs`).
 graftyard-actions = { path = "../crates/actions" }

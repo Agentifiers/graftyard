@@ -910,6 +910,8 @@ impl Family for Repo {
             git::repo::REPO_FORMAT_AUDIT,
             // F264: REST `POST /repos/{o}/{r}/pulls`, whose 201 only a member of this release renders.
             git::issue_ops::call::REPO_FORMAT_PULL_CREATE,
+            // M7-WP6: an import's steps (`RepoEvent::Imported`), which only the operator's `graftyard import ghes` sends.
+            git::import::REPO_FORMAT_IMPORT,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1321,6 +1323,7 @@ impl Family for Repo {
             git::repo::RepoOut::Counts(o) => json!({ "Counts": o }),
             git::repo::RepoOut::RunChecks(o) => json!({ "RunChecks": o }),
             git::repo::RepoOut::SiteAdmin => json!({ "SiteAdmin": true }),
+            git::repo::RepoOut::Import(o) => json!({ "Import": o }),
             git::repo::RepoOut::Issue(o) => {
                 let m0 = crate::split::mark();
                 // `leader-render`: a first send's render carries no owner `Authz`; the entry's dependency fills it.
@@ -1381,6 +1384,15 @@ impl Family for Repo {
                 };
                 json!({ "err": format!("{e:?}"), "status": status })
             }
+            RepoErr::Import(e) => {
+                let status = match e {
+                    git::import::ImportErr::NotRead | git::import::ImportErr::Unavailable => 503,
+                    git::import::ImportErr::NotLive => 404,
+                    git::import::ImportErr::Invalid(_) => 422,
+                    _ => 409,
+                };
+                json!({ "err": format!("{e:?}"), "status": status })
+            }
             RepoErr::Issue { err, render } => {
                 let reply = serde_json::from_value::<graftyard_api::hosted::Render>(render.clone())
                     .map(|r| graftyard_api::hosted::render_err(&r, err))
@@ -1399,7 +1411,11 @@ impl Family for Repo {
         }
     }
     fn needs_block(e: &Err<Self>) -> bool {
-        matches!(e, git::repo::RepoErr::Issue { err: git::issue_ops::IssueErr::NeedIdBlock, .. })
+        matches!(
+            e,
+            git::repo::RepoErr::Issue { err: git::issue_ops::IssueErr::NeedIdBlock, .. }
+                | git::repo::RepoErr::Import(git::import::ImportErr::NeedIdBlock)
+        )
     }
     /// An issue command that names a blob: the `DurableBlob` again, from a HEAD of every bucket of the placement
     /// (`BlobStore::confirm`), so `decide` refuses it unless two buckets in two regions hold the bytes (BF-25).

@@ -298,8 +298,8 @@ pub fn docs_for(info: RepoInfo, meta: &(impl Read + ?Sized), es: &[LogEntry<Repo
     let mut ns: Vec<IssueNumber> = Vec::new();
     let mut repo = false;
     for ev in es.iter().flat_map(|e| match &e.body {
-        EntryBody::Events(evs) => evs.as_slice(),
-        _ => &[],
+        EntryBody::Events(evs) => evs.iter().flat_map(imported_flat).collect(),
+        _ => Vec::new(),
     }) {
         let n = match ev {
             RepoEvent::IssueOpened { n, .. }
@@ -335,6 +335,14 @@ pub fn docs_for(info: RepoInfo, meta: &(impl Read + ?Sized), es: &[LogEntry<Repo
         });
     }
     out
+}
+
+/// An event, or an import's items' events (`crate::import`).
+fn imported_flat(ev: &RepoEvent) -> Vec<&RepoEvent> {
+    match ev {
+        RepoEvent::Imported(b) => b.items.iter().map(|i| &i.event).collect(),
+        other => vec![other],
+    }
 }
 
 /// The issue a comment belonged to: the comment index keeps `(n, id)`, so a deleted comment's issue is found by scan.
