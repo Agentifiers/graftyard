@@ -5,6 +5,7 @@ import type {
   AppManifest,
   AuthorizedApp,
   ClientSecret,
+  Delivery as NoticeDelivery,
   DeveloperApp,
   EmailVisibility,
   NotificationSettings,
@@ -912,7 +913,19 @@ export const takenLogins = () =>
 export const myAvatar = { custom: false };
 export const defaultAvatar = () => avatar(me.login);
 
+// M7-WP9: where notifications go, and the links a signup or reset mailed. The mock's codes are
+// fixed so the pages can be opened by hand: /login/verify?account=7&code=verify-me and
+// /login/reset?account=7&code=reset-me. A code works once.
+const mail = {
+  delivery: "Both" as NoticeDelivery,
+  codes: new Map<string, "verify" | "reset">([
+    ["verify-me", "verify"],
+    ["reset-me", "reset"],
+  ]),
+};
+
 export const db = {
+  mail,
   emails,
   emailVisibility,
   otherEmails,

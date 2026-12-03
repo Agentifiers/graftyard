@@ -217,6 +217,12 @@ export const appDeliveryQuery = (appId: number, id: number) =>
 
 export { asApp };
 
+export const deliveryQuery = () =>
+  queryOptions({
+    queryKey: ["_t", "ui", "settings", "delivery"],
+    queryFn: ({ signal }) => call(ui.GET("/settings/delivery", { signal })),
+  });
+
 export const notificationSettingsQuery = () =>
   queryOptions({
     queryKey: ["_t", "ui", "settings", "notifications"],
