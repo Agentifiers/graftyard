@@ -187,9 +187,10 @@ export const milestones: Milestone[] = [
   },
   {
     id: 'm7', code: 'M7', name: 'Breadth and modes', state: 'next', when: 'Planned, one package started early',
-    lead: 'Self-hosted installs and installs in the customer\'s own Cloudflare account, managed cell accounts, metadata child groups for very large repositories, a single-site evaluation mode, import from GHES, and whole-install restore.',
+    lead: 'Self-hosted installs and installs in the customer\'s own Cloudflare account, managed cell accounts, metadata child groups for very large repositories, a single-site evaluation mode, import from GHES, whole-install restore, and email.',
     groups: [
       { title: 'Started early', items: ['Metadata child groups, built early for AM1\'s storage run' + row('M7-WP4')] },
+      { title: 'Email', items: ['Pull request, review and issue notifications by email, reply-by-email, and signup and password email, in on-brand templates' + row('BF-80, BF-81')] },
       { title: 'Gate', items: ['A self-hosted install with no vendor key passes the gates of Milestones 1 to 6, and two restores into new accounts lose no entry up to their cutoff' + row('BM-7')] },
     ],
   },

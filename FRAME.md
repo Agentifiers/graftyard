@@ -458,6 +458,14 @@ Under that direction the orchestrator settled how graft-m6a's BF-50 rows read "L
 
 - **B0-24a's d6 row on `graft-m3f` stops at $20, not the standing $10**, for this row only, counted from its site day's start (02:06:37Z). By 04:32Z it had spent $0.68, at about $0.52 an hour with three git shards and three SSH fronts up all day, so $10 would have stopped the load near 22:30Z, about 19 h in and short of the 24 h the gate reads. The full 24 h projects to about $12.5 (`acctcost.py`, `prefix_usd`). graft-m3f's $40 a UTC day, the account's $180 hard stop, and the row's other stops stay.
 
+### Operator decision, 2026-12-03, transactional email in Milestone 7
+
+> "Add to M7. Make sure they are beautifully styled emails with react-email and on brand"
+
+- **Email is built in Milestone 7, as M7-WP9** (`build/BUILD-PLAN.md`): notification email for pull requests, reviews, issues and comments, reply-by-email, and account email (signup verification, password reset, sign-in and key notices, and invitations by email). `design/DESIGN.md`, "Stack", has listed Email Sending and Email Routing from the start, but no milestone scheduled them, and M4 closed without them.
+- **Every message is a React Email template, on brand with graftyard.com.** It uses the site's logo, palette, and type, has a plain-text part, and has a dark variant where the client supports one. BF-81 renders each template in Gmail, Outlook, and Apple Mail, light and dark.
+- Mail stays off every core path, as "Stack" requires. The cost is the design's existing "Email Sending" line, a product already in "Stack", so this adds no new paid product.
+
 ## Four Cloudflare questions still carry the run's defaults
 
 The run asked these on 2026-10-26 and adopted a default for each. The operator's numbered answers match the agent-layer list in content, so these four stay unanswered [inference]. Each default is the run's choice, not the operator's. `decisions/DECISIONS.md` and `design/DESIGN.md`, "Open questions and risks", track them.

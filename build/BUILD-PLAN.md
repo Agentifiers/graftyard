@@ -2021,11 +2021,43 @@ Its oracle is also the `rest:migrations` export and import round trip in `design
 
 **Acceptance.** No gate row of its own. It carries BM-7's two restores.
 
+### M7-WP9. Email: notifications, reply-by-email, and account email
+
+Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional email in Milestone 7"). `design/DESIGN.md`, "Stack", has listed Email Sending and Email Routing from the start, but no milestone built them, and M4 closed with notifications in the `Inbox` only.
+
+**Build.**
+- **Outbound mail.** An `Email` consumer on the same chain cursors as `Notify`. It sends pull request, review, issue, and comment notifications to each watcher whose settings ask for email, through Email Sending (beta).
+  - Mail stays off every core path ("Stack"). A send that fails or is throttled waits on the cursor and never delays a commit, a push, or a merge.
+  - Every message carries `List-Unsubscribe` and a per-thread `Message-ID` and `In-Reply-To`, so mail clients thread it as GitHub's do.
+  - The account's notification settings choose web, email, or both.
+- **Reply-by-email.** Through Email Routing (GA): a reply to a notification becomes a comment by the replying user on that issue or pull request.
+  - The reply address carries a signed per-user, per-thread token. A reply without a valid token, or from an address the account has not verified, is dropped and becomes no comment.
+- **Account email.** Signup verification, password reset, new-sign-in and new-key notices, and org invitations by email (`Invitee::Email`).
+  - This includes the edge's signup route, which M3-WP3 left unbuilt (seeds still create accounts by hand).
+  - Plaintext addresses stay on the owner's `Identity` chain in the residency domain (`design/SHARED.md`, "Identity and tokens").
+- **Templates.** Every message is a [React Email](https://react.email) component in `web/emails/`, on brand with graftyard.com:
+  - the logo from `site/src/components/Logo.astro`;
+  - the site's palette (`site/src/layouts/Page.astro`: `#0f2a1d` ground, `#f6f7f3` ink, `#9cc253` accent) and Geist, with system-font fallbacks;
+  - a plain-text part for every message;
+  - a dark-mode variant where the client supports it.
+  - Templates render to HTML and text at build time, and the consumer fills them in. No React runs on the send path.
+  - Templates take the GHES 3.22 notification fields, so a later change of wording changes no data.
+- **Cost.** The design's "Email Sending" line ($2, $10, $64 a month at the three sizes; 3,000 a month included, then $0.35 per 1,000). It is a product already in "Stack", so not a new paid product.
+
+**Depends on.** M4-WP2 (the `Notify` cursors and the watcher index); M3-WP3 (the `Identity` chain).
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-80 | On a test install, a review, a comment, and a merge on a watched pull request, and a comment on a watched issue. Then a reply by email to each notification, one reply from an unverified address, and one with a forged token. Then Email Sending blocked for 10 minutes during 100 pushes and 20 merges | Each watcher who asked for email gets one message per event within 60 s, threaded per issue or PR, with `List-Unsubscribe`. Each valid reply posts one comment as its sender. The unverified and forged replies post nothing. During the block, no push or merge waits on mail, and every queued message is sent within 10 minutes of the unblock, none twice | A missing, duplicate, or unthreaded message, a forged or unverified reply posted, or any push or merge delayed by mail |
+| BF-81 | Signup with email verification, a password reset, a new-sign-in notice, and an org invitation by email; then every template rendered in Gmail, Outlook, and Apple Mail, light and dark | The account is usable only after verification. The reset link works once and expires. The invitation is accepted by the user who verifies that address. Every template renders on brand in every client, with no broken layout or missing image, and its plain-text part carries the same links | A step that works without verification, a reusable reset link, or a template off brand or broken in any client |
+
 ### M7-WP8. Milestone 7 gate
 
 **Build.** Nothing new.
 
-**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, and M7-WP2 if B0-17 passed.
+**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9, and M7-WP2 if B0-17 passed.
 
 **Acceptance.**
 
@@ -2050,8 +2082,8 @@ It also carries L0-10 from LM-3 (AM3-WP5; `decisions/DECISIONS.md`, "`l010-at-bm
 | AM3 | AM3-WP1 to AM3-WP5, and AM3-WP2a | 6 |
 | M6 | M6-WP1 to M6-WP4 | 4 |
 | AM4 | AM4-WP1 to AM4-WP4 | 4 |
-| M7 | M7-WP1 to M7-WP8 | 8 |
-| Total | | 81 |
+| M7 | M7-WP1 to M7-WP9 | 9 |
+| Total | | 82 |
 
 ## Coverage table
 
@@ -2185,6 +2217,8 @@ Every gate row in `design/DESIGN.md`, "Build order from zero", and `design/AGENT
 | BF-77 | M4-WP3, GitHub Actions parity (FRAME, operator decision 2026-11-25) | A repository delete drops its cache, and `GITHUB_TOKEN` permissions hosted | M4-WP3 |
 | BF-78 | M4-WP3, GitHub Actions parity (FRAME, operator decision 2026-11-25; added by the lead) | `on: push` with branch, tag, and path filters, and the pusher as actor | M4-WP3 |
 | BF-79 | DECISIONS, "`forks-before-workspace`" (2026-11-26; added by the lead) | `gh repo fork`, journey 2 from a fork, a stopped fork create, and a cross-network pull request | AM3-WP2a |
+| BF-80 | FRAME, operator decision 2026-12-03 (transactional email) | Notification email, reply-by-email, and mail off the core path | M7-WP9 |
+| BF-81 | FRAME, operator decision 2026-12-03 (transactional email) | Signup verification, reset, notices, invitations, and on-brand React Email templates in three clients | M7-WP9 |
 | L0-01 | AGENT-LAYER, Milestone 0 rows | Gray enam during the A1 replay | M0-WP12 |
 | L0-02 | AGENT-LAYER, Milestone 0 rows | Sandbox containment | M0-WP14 |
 | L0-03 | AGENT-LAYER, Milestone 0 rows | Token ceilings with raw tokens | M0-WP13 |
