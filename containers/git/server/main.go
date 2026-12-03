@@ -3325,6 +3325,10 @@ func upload(w http.ResponseWriter, r *http.Request, advertise bool) {
 		return
 	}
 	mark(rp, markFetch)
+	// F182: the answer's length, SHA-256 and first write sizes as they left this process, one line at its end.
+	al := newAnswerLog(net)
+	defer al.end()
+	w = al.response(w)
 	// The client's Git-Protocol header, which the object forwards; git 2.26 and later ask for version 2.
 	proto := r.Header.Get("git-protocol")
 	// The body is read before the network's lock, as /validate's is.

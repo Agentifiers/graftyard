@@ -223,8 +223,9 @@ export async function status(o) {
   return out;
 }
 
-// `SshOutbound`'s fetch: `props.host` is the intercept it serves.
-export async function outbound(props, env, request) {
+// `SshOutbound`'s fetch: `props.host` is the intercept it serves. `ctx` keeps an upload-pack answer's log line alive
+// past the response (`answerLogged`).
+export async function outbound(props, env, request, ctx) {
   const url = new URL(request.url);
   if (props?.host === "keys") {
     if (url.pathname !== "/slots" || request.method !== "GET") return new Response("Not Found", { status: 404 });
@@ -241,7 +242,62 @@ export async function outbound(props, env, request) {
   }
   if (props?.host === "git") {
     if (!env.EDGE) return new Response("this site has no EDGE binding", { status: 503 });
-    return env.EDGE.fetch(new Request(`https://git.graft${url.pathname}${url.search}`, request), { redirect: "manual" });
+    const r = await env.EDGE.fetch(new Request(`https://git.graft${url.pathname}${url.search}`, request), { redirect: "manual" });
+    return url.pathname.endsWith("/git-upload-pack") && r.body ? answerLogged(r, url.pathname, ctx) : r;
   }
   return new Response("Forbidden", { status: 403 });
+}
+
+// F182 (`decisions/OPEN-QUESTIONS.md`): an upload-pack answer as the edge gave it to this front, passed on untouched,
+// with its length, SHA-256 and first chunk sizes logged once it ends, is cancelled or fails: `{"answer":"outbound",
+// "path","status","bytes","sha256","chunks","ms","end"}`. The shard's container logs the same for what it sent and
+// graft-sshd for what it relayed, so a changed answer names its hop. Each chunk is read only when graft-sshd asks for
+// the next (no read-ahead), so a slow reader holds no answer in this isolate, which a `tee` would (B0-34's clones are
+// 270 MB).
+const ANSWER_CHUNKS = 16;
+export function answerLogged(r, path, ctx) {
+  const t0 = Date.now();
+  const src = r.body.getReader();
+  const digest = new crypto.DigestStream("SHA-256");
+  const w = digest.getWriter();
+  const chunks = [];
+  let bytes = 0;
+  let logged = false;
+  const finish = (end) => {
+    if (logged) return;
+    logged = true;
+    const done = (async () => {
+      await w.close();
+      const sha256 = [...new Uint8Array(await digest.digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      console.log(JSON.stringify({ answer: "outbound", path, status: r.status, bytes, sha256, chunks, ms: Date.now() - t0, end }));
+    })();
+    ctx?.waitUntil?.(done);
+    return done;
+  };
+  const body = new ReadableStream({
+    async pull(c) {
+      let got;
+      try {
+        got = await src.read();
+      } catch (e) {
+        finish(String(e?.message ?? e).slice(0, 120));
+        c.error(e);
+        return;
+      }
+      if (got.done) {
+        c.close();
+        finish("ok");
+        return;
+      }
+      bytes += got.value.byteLength;
+      if (chunks.length < ANSWER_CHUNKS) chunks.push(got.value.byteLength);
+      w.write(got.value.slice());
+      c.enqueue(got.value);
+    },
+    cancel(reason) {
+      finish("cancelled");
+      return src.cancel(reason);
+    },
+  }, { highWaterMark: 0 });
+  return new Response(body, r);
 }
