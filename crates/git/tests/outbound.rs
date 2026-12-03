@@ -307,3 +307,52 @@ fn the_router_counts_model_usage_from_json_and_streamed_replies() {
     // 2000 * 3 + 400 * 15 + 80 * 3.75 + 6000 * 0.3 = 6000 + 6000 + 300 + 1800 micro-dollars.
     assert_eq!(t.sonnet_micro_usd(), 14_100);
 }
+
+/// F182: a Graftyard-host answer reaches the Sandbox as one body when it ends within the bound, so the intercept has
+/// no chunks to reorder; past the bound the head is one piece and the rest streams, in order and unread until asked.
+#[test]
+fn an_answer_within_the_bound_is_one_body_and_a_longer_one_streams_after_its_head() {
+    use futures_util::StreamExt;
+    use graftyard_git::outbound::{Answer, read_answer};
+    // #3781's chunks: 3,562 bytes in nine pieces.
+    let sizes = [80usize, 27, 1045, 27, 1045, 27, 1045, 25, 241];
+    let mut whole = Vec::new();
+    let pieces: Vec<Vec<u8>> = sizes
+        .iter()
+        .enumerate()
+        .map(|(k, &n)| {
+            let p: Vec<u8> = (0..n).map(|i| (k * 31 + i) as u8).collect();
+            whole.extend_from_slice(&p);
+            p
+        })
+        .collect();
+    let chunks = || futures_util::stream::iter(pieces.clone().into_iter().map(Ok::<_, ()>));
+    match futures_executor::block_on(read_answer(chunks(), 3_562)).unwrap() {
+        Answer::Whole(b) => assert_eq!(b, whole, "exactly at the bound is whole"),
+        Answer::Head(..) => panic!("a 3,562-byte answer at a 3,562-byte bound streamed"),
+    }
+    // One byte under the answer: the head is the first chunks that reach the bound, and nothing past them was read.
+    let pulled = std::cell::Cell::new(0);
+    let counted = chunks().inspect(|_| pulled.set(pulled.get() + 1));
+    match futures_executor::block_on(read_answer(counted, 3_561)).unwrap() {
+        Answer::Whole(_) => panic!("an answer over the bound was read whole"),
+        Answer::Head(head, rest) => {
+            assert_eq!(head, whole, "the head is every chunk read up to the bound, joined");
+            assert_eq!(pulled.get(), 9);
+            let rest: Vec<_> = futures_executor::block_on(rest.collect::<Vec<_>>());
+            assert!(rest.is_empty());
+        }
+    }
+    match futures_executor::block_on(read_answer(chunks(), 1_200)).unwrap() {
+        Answer::Whole(_) => panic!("streamed answer read whole"),
+        Answer::Head(head, rest) => {
+            assert_eq!(head, whole[..2_224], "four chunks reach 1,179 bytes, under 1,200, so a fifth is read: 2,224");
+            let tail: Vec<u8> =
+                futures_executor::block_on(rest.collect::<Vec<_>>()).into_iter().flat_map(|c| c.unwrap()).collect();
+            assert_eq!([head, tail].concat(), whole, "the rest follows in order");
+        }
+    }
+    // An upstream error is returned, not a short answer.
+    let failing = futures_util::stream::iter(vec![Ok(vec![1u8; 10]), Err("reset")]);
+    assert!(matches!(futures_executor::block_on(read_answer(failing, 1 << 20)), Err("reset")));
+}

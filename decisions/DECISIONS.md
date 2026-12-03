@@ -13104,3 +13104,47 @@ Path case and empty segments are ignored, so a path the router serves is never j
 **Flip.**
 - A hosted GC run whose `Collect` is refused for moves on most tries, on a hot repository: then the leader resubmits the same packs at the new count when no object it would drop became reachable, as G6's cheap rerun did.
 - A network chain built for forks: then `Collect` moves there (F229).
+
+### `answer-whole`: an answer crosses an outbound intercept into a container as one body, up to 16 MiB, 2026-12-03
+
+**Status.** Built and tested at $0 on the lead's GO of 2026-12-03, on branch `f182-buffer`. It ships through a site day
+after it merges, then one hosted row of row f182's shape (no kills, six clone workers and one pusher) at a $3 stop for
+2 to 3 h, about 10,000 clones; 0 F182 cases is the pass (the lead, 2026-12-03).
+
+**Decision.**
+- `SshOutbound` (`workers/site/ssh.mjs`, `answerLogged`) reads the edge's upload-pack answer into one buffer until it
+  ends or passes ANSWER_WHOLE (16 MiB [guess]), and answers graft-sshd with that buffer as one body.
+- A longer answer sends what was read as one piece and streams the rest as graft-sshd asks, with no read-ahead. It is
+  not refused: a retry would get the same answer, so a clone over the bound could never succeed over SSH.
+- The task box's Graftyard-host path (`workers/controller/src/taskbox.rs`, the Sandbox's smart HTTP and REST
+  answers, which streamed) does the same through `graftyard_git::outbound::read_answer` with the same bound. Its model
+  and push answers were already read whole.
+- The answer log stays, with `sent: "whole"` or `"stream"`, so the fix's row reads the hops as row f182 did.
+
+**Why.** F182's #3781 (`decisions/OPEN-QUESTIONS.md`, F182) left `SshOutbound` in nine chunks with the shard's digest
+and reached graft-sshd with its last 241-byte chunk ahead of four others, the length unchanged [measured, row f182].
+The hop is the outbound intercept's path back into the container. A body of one piece has no chunks to reorder
+[inference: the hosted fix row measures it]. Row f182's 9,370 `SshOutbound` answers were 4,165 bytes at p50, 16,591
+at p99 and 17,635 at most [measured], so every ls-refs answer, where 4 of the 5 earlier cases fell, crosses whole.
+
+**What it beat.**
+- **Refusing an answer over the bound and retrying.** The same clone would fail on every retry.
+- **Streaming as before with a framing check in graft-sshd that drops the session.** It turns a refused clone into
+  another refused clone; the answer would still arrive reordered.
+- **Waiting for a workerd or Containers fix.** The local workerd bed did not reorder 20,000 answers, and the real
+  intercept does not run on the orb (`proxy-everything` needs `xt_socket`), so there is no repro to file yet. A hosted
+  repro is held until after the fix's row (the lead, 2026-12-03).
+
+**Cost.** Up to 16 MiB of isolate memory per answer in flight on a front or a task box, and the answer's first byte
+waits for its last up to the bound: under 20 KB for every answer row f182 saw.
+
+**Evidence.** `workers/site/tests/ssh.test.mjs`, "F182: an upload-pack answer under the bound crosses the intercept as
+one piece, so a chunk reorder cannot change it": a stand-in intercept moves chunk 9 after chunk 4, as #3781's transport
+did, and the answer must still arrive byte for byte; it fails on the code before this change. The same file's answer-log
+test covers the stream past the bound (the head as one piece, then the rest in order, at most one chunk read ahead).
+`crates/git/tests/outbound.rs`, `an_answer_within_the_bound_is_one_body_and_a_longer_one_streams_after_its_head`.
+`tests/m0carried/plant315.py`: 7 of 7 planted bugs caught.
+
+**Flip.** An F182 case on the fix's row with `sent: "whole"` on its outbound line: then one body is not enough, and
+the next step is the hosted intercept repro. Or a front or task box over its memory under answers near the bound: then
+lower ANSWER_WHOLE toward row f182's measured sizes.

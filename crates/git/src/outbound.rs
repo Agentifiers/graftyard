@@ -494,3 +494,35 @@ impl ModelUsage {
         (self.input * 300 + self.output * 1_500 + self.cache_write * 375 + self.cache_read * 30) / 100
     }
 }
+
+/// The most of one Graftyard-host answer the task box reads before it answers the Sandbox [guess]: an answer at most
+/// this long crosses the intercept into the Sandbox as one body. F182's #3781 reached graft-sshd through the same kind
+/// of intercept with one chunk delivered ahead of four (row f182, `decisions/OPEN-QUESTIONS.md`), and a body sent as
+/// one piece has no chunks to reorder. `workers/site/ssh.mjs`'s `ANSWER_WHOLE` is SshOutbound's same bound.
+pub const ANSWER_WHOLE: usize = 16 << 20;
+
+/// An upstream answer's body as the host passes it into a container: `Whole` when it ended within `bound` bytes, else
+/// `Head`, the first chunks joined into one piece of more than `bound` bytes, followed by the rest of `chunks` as it
+/// comes. A longer answer is not refused: a retry would get the same answer, and a reorder inside a pack still fails
+/// git's own checks rather than serve wrong refs.
+pub enum Answer<S> {
+    Whole(Vec<u8>),
+    Head(Vec<u8>, S),
+}
+
+/// Reads `chunks` into one buffer until it ends or holds more than `bound` bytes (see `Answer`). An error from `chunks` stops
+/// the read and is returned.
+pub async fn read_answer<S, E>(mut chunks: S, bound: usize) -> Result<Answer<S>, E>
+where
+    S: futures_util::Stream<Item = Result<Vec<u8>, E>> + Unpin,
+{
+    use futures_util::StreamExt;
+    let mut head = Vec::new();
+    while head.len() <= bound {
+        match chunks.next().await {
+            Some(c) => head.extend_from_slice(&c?),
+            None => return Ok(Answer::Whole(head)),
+        }
+    }
+    Ok(Answer::Head(head, chunks))
+}

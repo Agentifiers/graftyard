@@ -243,25 +243,36 @@ export async function outbound(props, env, request, ctx) {
   if (props?.host === "git") {
     if (!env.EDGE) return new Response("this site has no EDGE binding", { status: 503 });
     const r = await env.EDGE.fetch(new Request(`https://git.graft${url.pathname}${url.search}`, request), { redirect: "manual" });
-    return url.pathname.endsWith("/git-upload-pack") && r.body ? answerLogged(r, url.pathname, ctx) : r;
+    return url.pathname.endsWith("/git-upload-pack") && r.body ? await answerLogged(r, url.pathname, ctx) : r;
   }
   return new Response("Forbidden", { status: 403 });
 }
 
-// F182 (`decisions/OPEN-QUESTIONS.md`): an upload-pack answer as the edge gave it to this front, passed on untouched,
-// with its length, SHA-256 and first chunk sizes logged once it ends, is cancelled or fails: `{"answer":"outbound",
-// "path","status","bytes","sha256","chunks","ms","end"}`. The shard's container logs the same for what it sent and
-// graft-sshd for what it relayed, so a changed answer names its hop. Each chunk is read only when graft-sshd asks for
-// the next (no read-ahead), so a slow reader holds no answer in this isolate, which a `tee` would (B0-34's clones are
-// 270 MB).
+// F182 (`decisions/OPEN-QUESTIONS.md`): an upload-pack answer as the edge gave it to this front, with its length,
+// SHA-256 and first chunk sizes logged once it ends, is cancelled or fails: `{"answer":"outbound","path","status",
+// "bytes","sha256","chunks","sent","ms","end"}`. The shard's container logs the same for what it sent and graft-sshd
+// for what it relayed, so a changed answer names its hop.
+//
+// The answer crosses the intercept into graft-sshd as one body when it is at most ANSWER_WHOLE (`sent: "whole"`):
+// B0-24a's #3781 left this function in nine chunks with the shard's digest and reached graft-sshd with its last chunk
+// ahead of four others [measured, row f182], and an answer sent as one piece has no chunks to reorder. A longer answer
+// sends those first bytes as one chunk and streams the rest as graft-sshd asks for it, with no read-ahead
+// (`sent: "stream"`), so a slow reader holds at most ANSWER_WHOLE of it in this isolate; a reorder inside a pack still
+// fails git's own checks (object hashes and the trailer), as #13533 and #4830 did, rather than serve wrong refs.
+// Refusing a long answer instead would refuse the same clone on every retry.
 const ANSWER_CHUNKS = 16;
-export function answerLogged(r, path, ctx) {
+// The most of one answer read before it is sent [guess]: row f182's 9,370 answers were 4,165 bytes at p50 and 17,635
+// at most [measured], and 16 MiB leaves an isolate room for several at once. `graftyard_git::outbound::ANSWER_WHOLE`
+// is the task box's same bound.
+export const ANSWER_WHOLE = 16 << 20;
+export async function answerLogged(r, path, ctx, whole = ANSWER_WHOLE) {
   const t0 = Date.now();
   const src = r.body.getReader();
   const digest = new crypto.DigestStream("SHA-256");
   const w = digest.getWriter();
   const chunks = [];
   let bytes = 0;
+  let sent = "whole";
   let logged = false;
   const finish = (end) => {
     if (logged) return;
@@ -269,13 +280,53 @@ export function answerLogged(r, path, ctx) {
     const done = (async () => {
       await w.close();
       const sha256 = [...new Uint8Array(await digest.digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-      console.log(JSON.stringify({ answer: "outbound", path, status: r.status, bytes, sha256, chunks, ms: Date.now() - t0, end }));
+      console.log(JSON.stringify({ answer: "outbound", path, status: r.status, bytes, sha256, chunks, sent, ms: Date.now() - t0, end }));
     })();
     ctx?.waitUntil?.(done);
     return done;
   };
+  // The head: whole chunks until the answer ends or passes ANSWER_WHOLE.
+  const head = [];
+  let headBytes = 0;
+  let ended = false;
+  while (headBytes <= whole) {
+    let got;
+    try {
+      got = await src.read();
+    } catch (e) {
+      const why = String(e?.message ?? e).slice(0, 120);
+      finish(why);
+      return new Response(`the edge's answer failed: ${why}`, { status: 502 });
+    }
+    if (got.done) {
+      ended = true;
+      break;
+    }
+    bytes += got.value.byteLength;
+    if (chunks.length < ANSWER_CHUNKS) chunks.push(got.value.byteLength);
+    w.write(got.value.slice());
+    head.push(got.value);
+    headBytes += got.value.byteLength;
+  }
+  const one = new Uint8Array(headBytes);
+  let at = 0;
+  for (const h of head) {
+    one.set(h, at);
+    at += h.byteLength;
+  }
+  if (ended) {
+    finish("ok");
+    return new Response(one, r);
+  }
+  sent = "stream";
+  let first = true;
   const body = new ReadableStream({
     async pull(c) {
+      if (first) {
+        first = false;
+        c.enqueue(one);
+        return;
+      }
       let got;
       try {
         got = await src.read();
