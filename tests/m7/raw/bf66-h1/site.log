@@ -1,0 +1,28 @@
+2026-12-03T14:46:55Z
+c8edd6eb
+graft-m4a today $3.69; the row $0.0 since $3.69 (stop $2)
+kept as live: GRAFTYARD_ACTIONS_CACHE GRAFTYARD_ACTIVITY GRAFTYARD_AGENT_CI GRAFTYARD_APP_HOOKS GRAFTYARD_ARTIFACTS_V4 GRAFTYARD_AUDIT GRAFTYARD_HOST GRAFTYARD_JOB_TOKENS GRAFTYARD_OIDC_CLAIMS GRAFTYARD_OIDC_HEAD_REF GRAFTYARD_PR_TRIGGER GRAFTYARD_REUSABLE GRAFTYARD_SECRETS_BRANCH GRAFTYARD_SECRETS_WAIT SHARD_INSTANCE 
+image kept: sha256:6f644c54a3d233d8c76bcafccb16f1b5da8f8fbd6e856ac6c700c7d5f7b5330b
+before {"script":"graft-m4a-site-a","created_on":"2026-12-03T11:58:58.145902Z","versions":["a294a246 100"]}
+before {"script":"graft-m4a-site-b","created_on":"2026-12-03T11:59:07.613166Z","versions":["2cf1a27e 100"]}
+before {"script":"graft-m4a-site-c","created_on":"2026-12-03T11:59:17.491863Z","versions":["a9eaf331 100"]}
+deploy exit 1
+node:internal/errors:999
+  const err = new Error(message);
+Error: Command failed: npx --prefix /tmp/m4a-tree/tests/m0 wrangler deploy -c graft-m4a-site-a.jsonc
+    at genericNodeError (node:internal/errors:999:15)
+    at wrappedFn (node:internal/errors:544:14)
+    at checkExecSyncError (node:child_process:990:11)
+{"graft-m4a-site-a":[]}
+after {"script":"graft-m4a-site-a","created_on":"2026-12-03T11:58:58.145902Z","versions":["a294a246 100"]} tag=v5
+  vars same as before: yes
+  RATE bindings: []
+{"graft-m4a-site-b":[]}
+after {"script":"graft-m4a-site-b","created_on":"2026-12-03T11:59:07.613166Z","versions":["2cf1a27e 100"]} tag=v5
+  vars same as before: yes
+  RATE bindings: []
+{"graft-m4a-site-c":[]}
+after {"script":"graft-m4a-site-c","created_on":"2026-12-03T11:59:17.491863Z","versions":["a9eaf331 100"]} tag=v5
+  vars same as before: yes
+  RATE bindings: []
+graft-m4a today $3.7; the row $0.01 since $3.69 (stop $2)

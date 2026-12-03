@@ -13281,7 +13281,7 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - One counter call per request: an object round trip on every API call, which the bound exists to avoid.
 - Windows aligned to the clock hour: every key's window would reset at once.
 
-**Evidence.** `cargo test -p graftyard-wire rate`: `bf66_twenty_isolates_overshoot_by_at_most_rate_flush_each_and_a_kill_refunds_at_most_one_window` drives 20 isolates over 40 seeds with answers delayed up to 1,500 steps and the counter killed mid-window, with and without its storage. `tests/ratebed/run.sh` runs the same in local workerd on the site's and the edge's own builds.
+**Evidence.** `cargo test -p graftyard-wire rate`: `bf66_twenty_isolates_overshoot_by_at_most_rate_flush_each_and_a_kill_refunds_at_most_one_window` drives 20 isolates over 40 seeds with answers delayed up to 1,500 steps and the counter killed mid-window, with and without its storage. `tests/ratebed/run.sh` runs the same in local workerd on the site's and the edge's own builds. Hosted on graft-m4a (`tests/m7/results/m7-wp3-bf66.md`): 138 of 400 admitted against 260 across the 10 isolates that admitted requests (14 served the key), no refund after a kill that kept storage and 11 after one that deleted it, and a counter wait of p50 20 ms and p99 43 ms from LAX.
 
 **Flip.** If a hosted BF-66 run shows the edge's added latency on a key's first request (one counter round trip) is over 50 ms at p50, the first request admits against the full limit and asks in the background instead, and the bound gains one `RATE_FLUSH` per cold isolate. If GraphQL point costs are computed, `Resource::Graphql` counts the cost instead of 1.
 

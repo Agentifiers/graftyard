@@ -211,6 +211,8 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
     }
     let rate_limit = matches!(e, Endpoint::Rest(p) if p.trim_end_matches('/') == "/rate_limit");
     let mut m = Meta { rid: c.rid, version, rate: RateLimits::Off };
+    // Started before the count, so a counter wait shows as stage `rate` and in `total`.
+    c.timing.start();
     if limits && rate_limit {
         let who = crate::authenticate_only(c, req).await.ok().flatten();
         m.rate = crate::rate::windows(c, who.as_ref(), req).await;
@@ -226,7 +228,6 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
     // The colo this edge ran in, so a latency gate can show where the client entered (BM-2's home-site clause).
     #[cfg(feature = "test-faults")]
     let colo = crate::colo(req);
-    c.timing.start();
     let kind = match &e {
         Endpoint::Graphql => "graphql",
         Endpoint::Rest(p) if p.starts_with("/repos/") => "rest-repo",
@@ -263,7 +264,8 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
         .with("server-timing", c.timing.header())
         .with("x-graft-trace", Value::from(c.timing.trace.take()).to_string())
         .with("x-graft-shard-timing", c.timing.shard.take())
-        .with("x-graft-colo", colo);
+        .with("x-graft-colo", colo)
+        .with("x-graft-rate-isolate", crate::rate::isolate());
     frame(&i, r, s, &m)
 }
 
