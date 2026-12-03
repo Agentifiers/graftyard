@@ -548,3 +548,48 @@ func TestUIMissingCommitWording(t *testing.T) {
 		}
 	}
 }
+
+// /ui/raw: a file's bytes as stored, its blob id, the binary flag git's own test gives, a symlink's target, and 404
+// for a directory, a submodule, or a path that is not there.
+func TestUIRaw(t *testing.T) {
+	s, wt, push := uiRepo(t)
+	c := commitMsg(t, wt, map[string]string{"index.html": "<script>alert(1)</script>\n", "logo.bin": "\x89PNG\x00\x01",
+		"src/a.rs": "fn a() {}\n", ".gitattributes": "*.dat binary\n", "x.dat": "plain text\n"}, "one")
+	run(t, wt, "", "update-index", "--add", "--cacheinfo", "160000,"+c+",mod")
+	if err := os.Symlink("src/a.rs", filepath.Join(wt, "link")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, wt, "", "add", "link")
+	run(t, wt, "", "commit", "-qm", "two")
+	c = run(t, wt, "", "rev-parse", "HEAD")
+	push()
+	get := func(p string) (int, string, http.Header) {
+		r, err := http.Get(s.URL + "/ui/raw?net=7&commit=" + c + "&path=" + url.QueryEscape(p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r.StatusCode, string(b), r.Header
+	}
+	for p, want := range map[string]struct {
+		body   string
+		binary bool
+	}{"index.html": {"<script>alert(1)</script>\n", false}, "logo.bin": {"\x89PNG\x00\x01", true},
+		"x.dat": {"plain text\n", true}, "link": {"src/a.rs", false}} {
+		code, body, h := get(p)
+		if code != 200 || body != want.body || (h.Get("x-graft-binary") == "1") != want.binary ||
+			h.Get("x-graft-oid") != run(t, wt, "", "rev-parse", c+":"+p) {
+			t.Fatalf("%s: %d %q %v, want %q binary %v", p, code, body, h, want.body, want.binary)
+		}
+	}
+	for p, code := range map[string]int{"src": 404, "mod": 404, "nope": 404, "-x": 400, "": 400, "src/../a": 400} {
+		if got, body, _ := get(p); got != code {
+			t.Fatalf("raw %q: %d %s, want %d", p, got, body, code)
+		}
+	}
+	if code, body := uiGet(t, s, "/ui/raw?net=7&commit="+strings.Repeat("e", 40)+"&path=src/a.rs", nil); code != 404 ||
+		!strings.HasPrefix(body, "no commit ") {
+		t.Fatalf("absent commit: %d %q", code, body)
+	}
+}

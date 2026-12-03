@@ -3361,3 +3361,43 @@ fn the_web_apps_chrome_reads_render_ghes_shapes() {
     assert_eq!(list_reactions(&r, &["issues", "9"], "").status, 404);
     assert_eq!(list_reactions(&r, &["issues", "comments", "424242"], "").status, 404);
 }
+
+/// `raw-content`'s plan: the longest ref that names a commit wins (a branch `a/b` over a branch `a` holding `b/x`),
+/// `HEAD` is the default branch, a full commit id and a tag resolve, and a ref with no path or no ref at all is no
+/// file. Every answer, the 404 too, carries the sandbox CSP and `nosniff`, and text is never served as HTML.
+#[test]
+fn raw_resolves_the_longest_ref_and_every_answer_is_sandboxed_text() {
+    use graftyard_api::raw::{self, RawAsk};
+    let mut c = Chain::new(1);
+    c.commit(OWNER, IssueOp::Settings(settings())).unwrap();
+    c.push("refs/heads/main", oid(1));
+    c.push("refs/heads/a", oid(2));
+    c.push("refs/heads/a/b", oid(3));
+    c.push("refs/tags/v1", oid(4));
+    let (h, dir) = (host(), Dir::new(OWNER));
+    let r = c.repo(0, &h, &dir);
+    let ask = |commit, path: &str| Some(RawAsk { commit, path: path.into() });
+    assert_eq!(raw::plan(&r, "a/b/x"), ask(oid(3), "x"));
+    assert_eq!(raw::plan(&r, "a/c/x"), ask(oid(2), "c/x"));
+    assert_eq!(raw::plan(&r, "HEAD/README.md"), ask(oid(1), "README.md"));
+    assert_eq!(raw::plan(&r, "refs/heads/main/docs/a.md"), ask(oid(1), "docs/a.md"));
+    assert_eq!(raw::plan(&r, "v1/x"), ask(oid(4), "x"));
+    assert_eq!(raw::plan(&r, &format!("{}/x", oid(9).hex())), ask(oid(9), "x"));
+    for none in ["main", "main/", "nope/x", ""] {
+        assert_eq!(raw::plan(&r, none), None, "{none:?}");
+    }
+    for (reply, status, ty) in [
+        (raw::file(b"<script>alert(1)</script>".to_vec(), "ab", false), 200, "text/plain; charset=utf-8"),
+        (raw::file(vec![0x89, b'P', 0], "cd", true), 200, "application/octet-stream"),
+        (raw::not_found(), 404, "text/plain; charset=utf-8"),
+    ] {
+        assert_eq!(reply.status, status);
+        assert_eq!(reply.header("content-type"), Some(ty));
+        assert_eq!(
+            reply.header("content-security-policy"),
+            Some("default-src 'none'; style-src 'unsafe-inline'; sandbox")
+        );
+        assert_eq!(reply.header("x-content-type-options"), Some("nosniff"));
+    }
+    assert_eq!(raw::file(Vec::new(), "ab", false).header("etag"), Some("\"ab\""));
+}

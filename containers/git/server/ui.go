@@ -990,3 +990,56 @@ func handleUIBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, map[string]any{"path": p, "sha": e.oid, "size": e.size, "text": string(content)})
 }
+
+// rawMaxBytes: the largest file /ui/raw serves [guess]. The edge holds a file's bytes once in its 128 MB isolate, as it
+// holds an archive, so a larger one answers 422 and is read through `rest:repos` contents or a clone.
+const rawMaxBytes = 25 << 20
+
+// handleUIRaw is `raw-content`'s read (design/SHARED.md, "Surfaces, tiers, and oracles"): the bytes of the file at
+// path at commit, with its blob id in x-graft-oid and x-graft-binary 1 when git's own test calls it binary
+// (isBinary), which the edge's content type follows. A symlink answers its target, as its blob holds it; a directory
+// or a submodule is not a file and answers 404.
+func handleUIRaw(w http.ResponseWriter, r *http.Request) {
+	net, rp, ok := netParam(w, r, true)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	c, p := q.Get("commit"), q.Get("path")
+	if !hexRe.MatchString(c) || p == "" || !uiPath(p) {
+		fail(w, 400, "bad commit or path")
+		return
+	}
+	l := lock(net)
+	l.RLock()
+	defer l.RUnlock()
+	if commitOf(rp, c) == "" {
+		fail(w, 404, "no commit %s", c)
+		return
+	}
+	e, ok, err := entryAt(rp, c, p)
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	if !ok || e.typ != "blob" {
+		fail(w, 404, "%s is not a file at %s", p, c)
+		return
+	}
+	if e.size > rawMaxBytes {
+		fail(w, 422, "%s is over %d bytes", p, rawMaxBytes)
+		return
+	}
+	content, err := git(rp, nil, nil, "cat-file", "blob", e.oid)
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	w.Header().Set("content-type", "application/octet-stream")
+	w.Header().Set("content-length", strconv.Itoa(len(content)))
+	w.Header().Set("x-graft-oid", e.oid)
+	if isBinary(rp, c, p, content) {
+		w.Header().Set("x-graft-binary", "1")
+	}
+	w.Write(content)
+}

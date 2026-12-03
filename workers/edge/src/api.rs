@@ -1006,7 +1006,10 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
         Endpoint::Lfs { owner, repo, rest } => lfs_route(c, req, host, owner, repo, rest, &query, method).await,
         Endpoint::Objects(p) => transfer(c, req, host, p, method).await,
         Endpoint::Codeload { owner, repo, rest } => codeload(c, req, host, owner, repo, rest).await,
-        Endpoint::Raw { .. } => Ok(Reply::not_found()),
+        Endpoint::Raw { owner, repo, rest } if matches!(method, Method::Get | Method::Head) => {
+            raw(c, req, host, owner, repo, rest).await
+        }
+        Endpoint::Raw { .. } => Ok(graftyard_api::raw::not_found()),
         Endpoint::OAuth(p) => match (method, p) {
             (Method::Post, "/login/device/code") => crate::ident::device_code(c, req).await,
             (Method::Post, "/login/oauth/access_token") => crate::ident::access_token(c, req).await,
@@ -3166,6 +3169,40 @@ async fn peeled_tags(
 
 /// Read-gated like the API: the redirect from `/repos/{o}/{r}/tarball` lands on the same host, so the client sends
 /// its credential again, and a private repository's archive is served only to a caller who may read it.
+/// `raw-content` (`graftyard_api::raw`): the ref resolved on the core tier behind the read gate, then the file's bytes
+/// from the network's git cache (`/ui/raw`, disk first). A repository the caller may not read answers the same 404 as
+/// one that is not there.
+async fn raw(c: &Ctx<'_>, req: &Request, host: &Host, owner: &str, name: &str, rest: &str) -> Result<Reply> {
+    use graftyard_api::raw;
+    let who = authenticate(c, req).await?;
+    let rd = match read_core(c, owner, name, who.as_ref()).await? {
+        Ok(r) => r,
+        Err(x) if x.status == 404 => return Ok(raw::not_found()),
+        Err(x) => return Ok(x),
+    };
+    let Some(ask) = raw::plan(&rd.view(host), &crate::ui::decode(rest)) else { return Ok(raw::not_found()) };
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("repo", &rd.repo.id.0.0.to_string());
+    if rd.repo.network().root() != rd.repo.id {
+        s.append_pair("net", &rd.repo.network().0.0.to_string());
+    }
+    s.append_pair("commit", &ask.commit.hex()).append_pair("path", &ask.path);
+    let url = format!("https://shard/ui/raw?{}", s.finish());
+    let mut r = match crate::shard_read(c, &rd.repo, &url, Method::Get, "version=2", None).await {
+        Ok(r) => r,
+        Err(e) => return Ok(read_failed("the git cache did not answer; retry", &e.to_string())),
+    };
+    Ok(match r.status_code() {
+        200 => {
+            let oid = r.headers().get("x-graft-oid")?.unwrap_or_default();
+            let binary = r.headers().get("x-graft-binary")?.as_deref() == Some("1");
+            raw::file(r.bytes().await?, &oid, binary)
+        }
+        400 | 404 | 422 => raw::not_found(),
+        s => read_failed("the git cache did not answer; retry", &format!("{s} {}", r.text().await.unwrap_or_default())),
+    })
+}
+
 async fn codeload(c: &Ctx<'_>, req: &Request, host: &Host, owner: &str, name: &str, rest: &str) -> Result<Reply> {
     let who = authenticate(c, req).await?;
     let rd = match read(c, owner, name, who.as_ref()).await? {
