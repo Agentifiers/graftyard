@@ -470,6 +470,17 @@ pub enum StatusState {
     Success,
 }
 
+impl StatusState {
+    /// The conclusion a required status counts as: none while pending.
+    pub fn conclusion(self) -> Option<CheckConclusion> {
+        match self {
+            StatusState::Success => Some(CheckConclusion::Success),
+            StatusState::Error | StatusState::Failure => Some(CheckConclusion::Failure),
+            StatusState::Pending => None,
+        }
+    }
+}
+
 /// The latest status per (sha, context) is that context's state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusUpdate {

@@ -22,10 +22,10 @@ use smallvec::{SmallVec, smallvec};
 use crate::blob::DurableBlob;
 use crate::issues::{AssetId, AssetRecord, LfsLockEvent, LockId, MilestoneEvent, ReleaseRecord, RepoReleaseId};
 use crate::issues::{
-    BODY_MAX, BranchRule, CHECK_RETENTION_MAX, CheckConclusion, CheckRunUpdate, CheckSource, CheckStatus, CommentEvent,
-    CommentId, CommentTarget, Grantee, HeadSpec, IssueCapture, IssueChange, IssueNumber, LABEL_MAX, LabelEvent,
-    LabelId, LabelName, PrCapture, PrState, Protection, RepoSettings, ReviewEvent, ReviewId, ReviewState, StatusId,
-    StatusState, StatusUpdate, TITLE_MAX, Visibility,
+    BODY_MAX, BranchRule, CHECK_RETENTION_MAX, CheckRunUpdate, CheckSource, CheckStatus, CommentEvent, CommentId,
+    CommentTarget, Grantee, HeadSpec, IssueCapture, IssueChange, IssueNumber, LABEL_MAX, LabelEvent, LabelId,
+    LabelName, PrCapture, PrState, Protection, RepoSettings, ReviewEvent, ReviewId, ReviewState, StatusId,
+    StatusUpdate, TITLE_MAX, Visibility,
 };
 use crate::refs::{ObjectId, RefName, RefUpdate};
 use crate::repo::RepoEvent;
@@ -531,6 +531,20 @@ impl<B> IssueOp<B> {
     }
 }
 
+/// A pull request whose head is another repository's branch also reads the `Names` shard of that repository's
+/// `RepoOwner` row, whose network `decide` compares with the base's. A same-repository command's deps are unchanged.
+/// Both `IssueCmd::deps` and the member's `IssueCall::deps` add it (F202).
+pub(crate) fn with_head_names<B>(d: &mut SmallVec<[ChainId; 3]>, op: &IssueOp<B>, repo: graftyard_types::RepoId) {
+    if let IssueOp::OpenPr { head, .. } = op
+        && head.repo != repo
+    {
+        let names = ChainId::Names(graftyard_identity::name_shard(&graftyard_identity::NameKey::Repo(head.repo)));
+        if !d.contains(&names) {
+            d.push(names);
+        }
+    }
+}
+
 /// A command on the repository chain. `request` is the edge's id for the client request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueCmd {
@@ -651,17 +665,7 @@ impl IssueCmd {
         {
             d.push(install);
         }
-        // A pull request whose head is another repository's branch also reads the `Names` shard of that repository's
-        // `RepoOwner` row, whose network `decide` compares with the base's. A same-repository command's deps are
-        // unchanged.
-        if let IssueOp::OpenPr { head, .. } = &self.op
-            && head.repo != view.repo()
-        {
-            let names = ChainId::Names(graftyard_identity::name_shard(&graftyard_identity::NameKey::Repo(head.repo)));
-            if !d.contains(&names) {
-                d.push(names);
-            }
-        }
+        with_head_names(&mut d, &self.op, view.repo());
         d
     }
 
@@ -1484,11 +1488,7 @@ impl IssueCmd {
                 let st = StatusUpdate { id: StatusId(DbId(id)), ..st.clone() };
                 let mut evs = one(RepoEvent::Status(st.clone()));
                 if required(v, st.sha, &st.context, None) {
-                    let conclusion = match st.state {
-                        StatusState::Success => Some(CheckConclusion::Success),
-                        StatusState::Error | StatusState::Failure => Some(CheckConclusion::Failure),
-                        StatusState::Pending => None,
-                    };
+                    let conclusion = st.state.conclusion();
                     evs.push(RepoEvent::RequiredCheck {
                         sha: st.sha,
                         name: st.context.clone(),
