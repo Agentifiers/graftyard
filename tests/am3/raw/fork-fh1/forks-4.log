@@ -1,0 +1,27 @@
+2026-12-03T12:02:36Z
+dc80cd0c3
+row since 2026-12-03T11:17:00Z: graft-m4a $0.64, graft-agents-m4a- $0, graft-runners $0.0, total $0.64 (stop $3.50)
+2026-12-03T12:02:46.773Z {"i":0,"status":202,"full_name":"m3-fork/fork-fh1-g0","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:48.211Z {"i":1,"status":202,"full_name":"m3-fork/fork-fh1-g1","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:49.521Z {"i":2,"status":202,"full_name":"m3-fork/fork-fh1-g2","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:50.819Z {"i":3,"status":202,"full_name":"m3-fork/fork-fh1-g3","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:52.133Z {"i":4,"status":202,"full_name":"m3-fork/fork-fh1-g4","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:53.544Z {"i":5,"status":202,"full_name":"m3-fork/fork-fh1-g5","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:55.014Z {"i":6,"status":202,"full_name":"m3-fork/fork-fh1-g6","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:56.287Z {"i":7,"status":202,"full_name":"m3-fork/fork-fh1-g7","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:57.493Z {"i":8,"status":202,"full_name":"m3-fork/fork-fh1-g8","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:58.961Z {"i":9,"status":202,"full_name":"m3-fork/fork-fh1-g9","fork":true,"parent":"m3org/fork-fh1","ok":true}
+2026-12-03T12:02:58.961Z {"check":"10 of 10 forks answer 202 with fork: true and parent m3org/fork-fh1","ok":true}
+2026-12-03T12:07:04.608Z {"check":"every fork holds the base's branches after its finish","ok":true}
+2026-12-03T12:07:21.877Z {"forks_list":200,"listed":21}
+2026-12-03T12:07:21.878Z {"check":"GET m3org/fork-fh1/forks lists all 10","ok":true}
+2026-12-03T12:07:22.533Z {"fork_get":{"fork":false,"parent":null}}
+2026-12-03T12:07:24.374Z {"forks_count":{"before":0,"after":0}}
+2026-12-03T12:07:24.374Z {"check":"forks_count counts each (0 -> 0) [F201]","ok":false}
+2026-12-03T12:07:24.375Z {"check":"a fork's GET reads fork: true and parent m3org/fork-fh1 [F201]","ok":false}
+2026-12-03T12:07:40.495Z {"base_network_packs":30,"fork_prefix_packs":[{"id":5701643,"packs":0},{"id":5701644,"packs":0},{"id":5701645,"packs":0},{"id":5701646,"packs":0},{"id":5701647,"packs":0},{"id":5701648,"packs":0},{"id":5701649,"packs":0},{"id":5701650,"packs":0},{"id":5701651,"packs":0},{"id":5701652,"packs":0}]}
+2026-12-03T12:07:40.496Z {"check":"no fork has a pack under its own network prefix (none copied)","ok":true}
+2026-12-03T12:07:58.788Z {"clones_match_base":{"false":10}}
+2026-12-03T12:07:58.788Z {"check":"10 fork clones read the base's main and are complete","ok":false}
+VERDICT forks FAIL forks_count counts each (0 -> 0) [F201]; a fork's GET reads fork: true and parent m3org/fork-fh1 [F201]; 10 fork clones read the base's main and are complete
+forks exit 1

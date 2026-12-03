@@ -94,8 +94,9 @@ site)
   { sed -e "s#GRAFTYARD_HOST=graft-m4a-edge.\$CF_WORKERS_SUBDOMAIN.workers.dev#GRAFTYARD_HOST=${HOSTV:-$CUSTOM}#" \
       -e "s#^REPO=.*#REPO=$REPO#" -e "s#^O=\$REPO/tests/m4/raw/wp3/[^;]*#O=$O#" \
       -e "s#--var GRAFTYARD_JOB_TOKENS=1#--var GRAFTYARD_JOB_TOKENS=1${CLAIMS:+ --var GRAFTYARD_OIDC_HEAD_REF=1 --var GRAFTYARD_OIDC_CLAIMS=1}${PUSH:+ --var GRAFTYARD_PUSH_TRIGGER=1}${EXTRA:+ $EXTRA}#" \
-      -e 's#(GRAFTYARD_(JOB|ACTIONS#(GRAFTYARD_(REUSABLE|PUSH|OIDC|JOB|ACTIONS#' "$REPO/tests/m4/wp3/bf71/days.sh" >"$K/days.sh"
-    diff "$REPO/tests/m4/wp3/bf71/days.sh" "$K/days.sh" | grep -c '^>'   # 5 with CLAIMS=1 or PUSH=1, else 4: host, flags, REPO, O, vars()
+      -e 's#(GRAFTYARD_(JOB|ACTIONS#(GRAFTYARD_(REUSABLE|PUSH|OIDC|JOB|ACTIONS#' \
+      ${IMGV:+-e "s#^IMG=.*#IMG=$IMGV#"} "$REPO/tests/m4/wp3/bf71/days.sh" >"$K/days.sh"
+    diff "$REPO/tests/m4/wp3/bf71/days.sh" "$K/days.sh" | grep -c '^>'   # 5 with CLAIMS=1 or PUSH=1, else 4: host, flags, REPO, O, vars(); one more with IMGV (the shard image)
     grep -c "GRAFTYARD_HOST=${HOSTV:-$CUSTOM}" "$K/days.sh"
     bash "$K/days.sh" "${TREE:?TREE, the worktree at the main of the row}" site
   } 2>&1 | log ;;

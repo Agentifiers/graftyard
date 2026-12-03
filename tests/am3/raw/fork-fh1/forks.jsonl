@@ -1,0 +1,39 @@
+{"t":1796297814278,"i":0,"status":202,"full_name":"m3-fork/fork-fh1-f0","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297815714,"i":1,"status":202,"full_name":"m3-fork/fork-fh1-f1","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297817223,"i":2,"status":202,"full_name":"m3-fork/fork-fh1-f2","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297818570,"i":3,"status":202,"full_name":"m3-fork/fork-fh1-f3","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297820007,"i":4,"status":202,"full_name":"m3-fork/fork-fh1-f4","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297821386,"i":5,"status":202,"full_name":"m3-fork/fork-fh1-f5","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297822748,"i":6,"status":202,"full_name":"m3-fork/fork-fh1-f6","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297824064,"i":7,"status":202,"full_name":"m3-fork/fork-fh1-f7","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297825424,"i":8,"status":202,"full_name":"m3-fork/fork-fh1-f8","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297826973,"i":9,"status":202,"full_name":"m3-fork/fork-fh1-f9","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796297826974,"check":"10 of 10 forks answer 202 with fork: true and parent m3org/fork-fh1","ok":true}
+{"t":1796298018180,"check":"every fork reads 200 after its finish","ok":true}
+{"t":1796298019667,"forks_count":{"before":0,"after":0}}
+{"t":1796298019667,"check":"forks_count counts each (0 -> 0)","ok":false}
+{"t":1796298036143,"base_network_packs":26,"fork_prefix_packs":[{"id":5701632,"packs":0},{"id":5701633,"packs":0},{"id":5701634,"packs":0},{"id":5701635,"packs":0},{"id":5701636,"packs":0},{"id":5701637,"packs":0},{"id":5701638,"packs":0},{"id":5701639,"packs":0},{"id":5701640,"packs":0},{"id":5701641,"packs":0}]}
+{"t":1796298036143,"check":"no fork has a pack under its own network prefix (none copied)","ok":true}
+{"t":1796299366773,"i":0,"status":202,"full_name":"m3-fork/fork-fh1-g0","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299368211,"i":1,"status":202,"full_name":"m3-fork/fork-fh1-g1","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299369521,"i":2,"status":202,"full_name":"m3-fork/fork-fh1-g2","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299370819,"i":3,"status":202,"full_name":"m3-fork/fork-fh1-g3","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299372133,"i":4,"status":202,"full_name":"m3-fork/fork-fh1-g4","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299373544,"i":5,"status":202,"full_name":"m3-fork/fork-fh1-g5","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299375013,"i":6,"status":202,"full_name":"m3-fork/fork-fh1-g6","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299376287,"i":7,"status":202,"full_name":"m3-fork/fork-fh1-g7","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299377493,"i":8,"status":202,"full_name":"m3-fork/fork-fh1-g8","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299378961,"i":9,"status":202,"full_name":"m3-fork/fork-fh1-g9","fork":true,"parent":"m3org/fork-fh1","ok":true}
+{"t":1796299378961,"check":"10 of 10 forks answer 202 with fork: true and parent m3org/fork-fh1","ok":true}
+{"t":1796299624608,"check":"every fork holds the base's branches after its finish","ok":true}
+{"t":1796299641877,"forks_list":200,"listed":21}
+{"t":1796299641877,"check":"GET m3org/fork-fh1/forks lists all 10","ok":true}
+{"t":1796299642533,"fork_get":{"fork":false,"parent":null}}
+{"t":1796299644374,"forks_count":{"before":0,"after":0}}
+{"t":1796299644374,"check":"forks_count counts each (0 -> 0) [F201]","ok":false}
+{"t":1796299644375,"check":"a fork's GET reads fork: true and parent m3org/fork-fh1 [F201]","ok":false}
+{"t":1796299660495,"base_network_packs":30,"fork_prefix_packs":[{"id":5701643,"packs":0},{"id":5701644,"packs":0},{"id":5701645,"packs":0},{"id":5701646,"packs":0},{"id":5701647,"packs":0},{"id":5701648,"packs":0},{"id":5701649,"packs":0},{"id":5701650,"packs":0},{"id":5701651,"packs":0},{"id":5701652,"packs":0}]}
+{"t":1796299660496,"check":"no fork has a pack under its own network prefix (none copied)","ok":true}
+{"t":1796299678788,"clones_match_base":{"false":10}}
+{"t":1796299678788,"check":"10 fork clones read the base's main and are complete","ok":false}
+{"t":1796299759416,"recheck":"clones of g0..g9 after the fsck switch fix","clones_match_base":{"true":10}}
