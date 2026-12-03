@@ -13394,6 +13394,60 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - If a verdict should reach a poll whose `paths` overlap the other ref of the pair rather than its own, the event carries the union of both refs' paths.
 - If the feed's verdict rate on one group makes filtered pollers wake more than `FEED_EARLY` prices, the event carries only the conflicting files.
 
+### `leave-evaluation`: `LeaveEvaluation`'s body rules arrive at `LEAVE_RULES_FROM`, and graft-ops runs it as five Workflow steps, 2026-12-03
+
+**Status.** M7-WP5, branch `m7-solo`. Not run hosted.
+
+**Decision.**
+- **Rules.** From `LEAVE_RULES_FROM` (2026-12-04T00:00Z, `crates/release/src/group.rs`), the `Release` group refuses a `LeaveEvaluation` that carries an undo, adds no site, leaves a site table genesis would refuse, places any system chain or the default `Solo` (each record must pass genesis's record rules without the flag), or gives a system record a generation at or below the one it replaces. The flag and signer rules are unchanged: only the customer key signs it, and only while the flag is set.
+- **Steps.** `LEAVE_STEPS` is `Release`, `Ids`, `Names`, `Tokens`, then the owners. Each is one Workflow instance named `<intent>-<step>` and one `IntentStep`. A system chain's `IntentStep` clears that chain's `moving_from` in the view. The owners' step writes `default` over each owner record still `Solo` with `MovePlacement`, moves every other group from the evaluation site's registry, and then commits each owner's `FinishMove`. `IntentDone` follows the last step.
+- **Group move.** `group_move::next_step` plans `Grow { add }` while the config has fewer voters than the target: a member on `add` beside every voter in a one-site `Joint`, then `Leave`. A `Solo` group reaches `Tri` in two changes, keeps its home, and moves no leader. A one-voter group commits its bootstrap entry and campaigns at once (`crates/raft`, `check_boot`), since no `Proposed` ever comes.
+
+**Why.** Before this, `decide` checked only the flag, so a customer-signed body could clear the flag and leave a system chain `Solo`. After that, no rule could move it (`Placement::solo` refuses without the flag). A system record at the old generation would let a create holding the `Solo` record claim the new record's generation (BF-10's claim). graft-ops had no steps for the intent, so one would have paged forever. A `Solo` group also could not form: `propose_bootstrap` waited for `Proposed` acks a one-voter group never sends. The planner could not grow a group either: Solo to Tri was `Unsupported`.
+
+**What it beat.**
+- **One Workflow for the whole intent.** One `IntentStep` per chain family is what the design says ("one `IntentStep` each"), and a failed family pages by name.
+- **Moving owners one at a time, each with its own `IntentStep`.** The step count would depend on the install, and `steps` is a pure function of the intent. One owners' step whose Workflow writes the records one owner at a time keeps the design's order [guess on the order's cost].
+- **Swapping the `Solo` site out.** A `Tri` record that leaves out the evaluation site still works (the planner grows to three and then swaps), but each swap moves the leader once more.
+
+**Evidence.**
+- `crates/release/src/tests/group/leave.rs` (6 tests): only the customer key signs it (vendor, executor, drain and release keys refused `WrongSigner`); its commit adds the sites, swaps every record with the old one in `moving_from`, clears the flag, and `Placement::solo` then refuses; each body refusal; a body that leaves `Solo`, committed before `LEAVE_RULES_FROM`, replays through `Replica::extend` to the same fold; each system step clears only its own chain's `moving_from`; and graft-ops starts five step instances in order, pages on a failed one, and commits `IntentDone` with every `moving_from` clear.
+- `crates/identity/tests/group_move.rs`: a `Solo` group grows to `Tri` as Grow, Leave, Grow, Leave with every committed write on all three members, and one that leaves its site out ends on the target with every write kept.
+- `workers/workflows/tests/move.test.mjs`: a system step moves only its family's `Solo` groups; the owners' step writes both records before any group moves and finishes both after, and does nothing twice on a replay; a leave group asks `/move` with the record and starts no expiry; `accountShard` matches `graftyard_identity::account_shard` on three ids.
+- `tests/solobed/run.sh`: the site's own build in local workerd moves a register group from `Solo` to `Tri` under a steady writer, 125 writes acked during the move and all 146 on all three members (`tests/m7/results/m7-wp5-solobed.md`).
+
+**Activation.** The time is set because a committed `LeaveEvaluation` would replay under the new rules [inference: none exists]. Nothing in the repository signs one: no CLI command builds the intent, and no test row posts one. One needs the flag, and every hosted install recorded here was made without `--evaluation` (the one genesis printout kept, `tests/m5/results/raw/bf41.log`, reads `evaluation false`). The `IntentStep` clearing changes `apply` only under a running `LeaveEvaluation`, so it replays the same on any history that holds none.
+
+**Flip.** If an evaluation install commits a `LeaveEvaluation` before its members run a release with the rules, the time moves past that install's upgrade. If the owners' single step is too slow at scale, it splits by account shard.
+
+### `solo-feed`: a `Solo` group's leader serves the activity feed, 2026-12-03
+
+**Status.** M7-WP5, branch `m7-solo`.
+
+**Decision.** A member whose committed config has one voter and no learner serves feed polls as a follower would, though it leads (`workers/site/src/feed.rs`, `feed_role`). The edge's `feed_members` sends polls there. Every other leader still answers `notServing`.
+
+**Why.** `design/AGENT-LAYER.md`, "Deployment modes", puts leases and the feed on the one site of an evaluation install. Under the "never the leader" rule, a `Solo` group has no member that may serve, so every poll got 429.
+
+**What it beat.** A learner on the same site for the feed: it is a second object holding the log on the one site, to serve a load an evaluation install does not have.
+
+**Evidence.** `only_a_solo_groups_leader_serves_the_feed` (`workers/site/src/feed.rs`).
+
+**Flip.** If an evaluation install's feed load ever slows its leader's commits, it adds a learner on the one site.
+
+### `eval-no-codemode`: graft-mcp answers `/codemode` 404 on an evaluation install, 2026-12-03
+
+**Status.** M7-WP5, branch `m7-solo`.
+
+**Decision.** graft-mcp reads the install's signed `evaluation` flag from its cached `Release` view. While the flag is set, `/codemode` answers 404 before the door, reads no org policy and runs no Dynamic Worker. `/` serves the static tools as before.
+
+**Why.** `design/AGENT-LAYER.md`, "Deployment modes": Code Mode is "Not offered" on evaluation and graft-mcp runs "static tools only". Before this, only the org's `code_mode` gated it.
+
+**What it beat.** Leaving `LOADER` unbound on evaluation installs: the gate would then depend on a deploy setting no signed entry records.
+
+**Evidence.** `an_evaluation_install_offers_static_tools_and_no_code_mode` (`workers/mcp/tests/wp2a.rs`).
+
+**Flip.** If evaluation installs should offer Code Mode, which needs workerd's `workerLoader` binding, the check goes.
+
 ### `restore-new-install`: a whole-install restore mints a new `InstallId` and a fresh `Release` group, 2026-12-03
 
 **Status.** M7-WP7, decided by the lead (T-01a17bda) on 2026-12-03.
