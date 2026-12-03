@@ -647,6 +647,12 @@ fn repo_read(fold: &git::repo::RepoFold, q: &Value) -> Value {
             "created": git::tiers::created(&*fold.core).is_some(),
             "deleted": git::tiers::deleted(&*fold.core).is_some() });
     }
+    // M7-WP13: the site-admin audit (`site_admin_log`), and the unlock `siteAdmin` names, for the admin console.
+    if let Some(admin) = q.get("siteAdmin") {
+        let unlock = admin.as_i64().and_then(|a| git::tiers::site_unlock(&*fold.core, AccountId(DbId(a))));
+        return json!({ "log": git::tiers::site_admin_log(&*fold.core), "unlock": unlock,
+            "deleted": git::tiers::deleted(&*fold.core).map(|(t, _)| t) });
+    }
     // The `Webhooks` consumer's committed cursor and the applied index, for BF-57's cursor lag.
     if q.get("hookCursor").is_some() {
         return json!({ "cursor": git::hooks::hook_cursor(&*fold.core),
@@ -859,6 +865,8 @@ impl Family for Repo {
             git::repo::REPO_FORMAT_FORK_MODE,
             git::watch::REPO_FORMAT_EMAIL,
             git::repo::REPO_FORMAT_OBJECTS,
+            // M7-WP13: a site admin's unlock, bypass and undelete (`RepoEvent::SiteAdmin`).
+            git::repo::REPO_FORMAT_SITE_ADMIN,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1254,6 +1262,7 @@ impl Family for Repo {
             git::repo::RepoOut::Lifecycle(o) => json!({ "Lifecycle": o }),
             git::repo::RepoOut::Counts(o) => json!({ "Counts": o }),
             git::repo::RepoOut::RunChecks(o) => json!({ "RunChecks": o }),
+            git::repo::RepoOut::SiteAdmin => json!({ "SiteAdmin": true }),
             git::repo::RepoOut::Issue(o) => {
                 let m0 = crate::split::mark();
                 // `leader-render`: a first send's render carries no owner `Authz`; the entry's dependency fills it.
@@ -1305,6 +1314,15 @@ impl Family for Repo {
             }
             RepoErr::Transfer(e) => json!({ "err": format!("{e:?}"), "status": 409 }),
             RepoErr::Lifecycle(e) => json!({ "err": format!("{e:?}"), "status": 409 }),
+            RepoErr::SiteAdmin(e) => {
+                let status = match e {
+                    git::site_admin::SiteAdminErr::Unauthorized(_) => 401,
+                    git::site_admin::SiteAdminErr::Forbidden => 404,
+                    git::site_admin::SiteAdminErr::Invalid => 422,
+                    git::site_admin::SiteAdminErr::Gone => 409,
+                };
+                json!({ "err": format!("{e:?}"), "status": status })
+            }
             RepoErr::Issue { err, render } => {
                 let reply = serde_json::from_value::<graftyard_api::hosted::Render>(render.clone())
                     .map(|r| graftyard_api::hosted::render_err(&r, err))
@@ -1949,6 +1967,9 @@ impl Family for Authz {
             id::AUTHZ_FORMAT_V15,
             id::AUTHZ_FORMAT_V16,
             id::AUTHZ_FORMAT_V17,
+            // M7-WP13's account delete and undelete and repository undelete, which the edge sends only once
+            // `FormatsEnable` enabled it.
+            id::AUTHZ_FORMAT_V18,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's

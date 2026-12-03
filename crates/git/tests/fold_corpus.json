@@ -63,6 +63,7 @@
     {"TaskResumed": {"session": "00000000-0000-0000-0000-000000000031", "snapshot": 9}},
     {"Genesis": {"owner": 5, "network": 3, "name": "fork", "fork_of": [3, 9]}},
     {"Milestones": {"Defined": {"n": 1, "id": 1401, "title": "v1", "description": "first", "open": true, "due_on": 1500, "actor": 5}}},
-    {"Gc": "Start"}
+    {"Gc": "Start"},
+    {"SiteAdmin": {"admin": 5, "action": "Unlock", "reason": "INC-1", "until": 9000}}
   ]
 }

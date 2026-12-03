@@ -54,7 +54,7 @@ pub enum Actor {
     /// SHARED's `SiteAdmin(UserId)`: a user acting as a site admin, which bypasses org and repository permissions
     /// (`crate::access::permission`). Only an admin of the install's own org, `Authz(Genesis.account)`, read as a
     /// dependency of the same entry, is one; otherwise the actor is the plain user. Only a repository issue command of
-    /// format 32.45 carries it, and its entry carries the audit event naming the admin (M7-WP13).
+    /// format 32.46 carries it, and its entry carries the audit event naming the admin (M7-WP13).
     SiteAdmin(UserId),
 }
 

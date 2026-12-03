@@ -103,6 +103,12 @@ pub const REPO_FORMAT_OBJECTS: Format = Format { family: 0x20, version: 44 };
 /// release reads (`Push::test_format`). Only a test-faults edge sends it (`FORCE_FORMAT`), and only a site built with
 /// the `test-format` feature reads it, so a site day onto such a build writes entries the other sites refuse.
 pub const REPO_FORMAT_TEST: Format = Format { family: 0x20, version: 0xfff0 };
+/// M7-WP13 (`decisions/DECISIONS.md`, "`site-admin`"): `RepoEvent::SiteAdmin` (tag 53), a site admin's issue command
+/// (`Actor::SiteAdmin`, `IssueOp::UnlockRepo`, and any write under an unlock), and the finisher's `Lifecycle` undelete.
+/// Its tag and version are the next after main's newest when it merged (32.46, `crate::gc::REPO_FORMAT_GC`, tag 52), so no
+/// entry of an older format can carry it. A member that cannot read it refuses it before it commits, and the edge sends it only
+/// once `FormatsEnable` enabled it.
+pub const REPO_FORMAT_SITE_ADMIN: Format = Format { family: 0x20, version: 46 };
 /// The format a scratch view (`RepoScratch`, `crate::issue_ops::RepoView`) writes events at: the newest. `decide`
 /// sees the entry's format only once its last command is in, and `verify` writes stored entries above `applied` at the
 /// checked entry's time, not theirs. Only `promoted_log` depends on the format (F88), and only `check_compacted`
@@ -475,6 +481,17 @@ pub enum RepoEvent {
     /// Core. GC's start on this chain, which turns on `ref_log`, or one GC run (`crate::gc`), committed by the leader in
     /// an entry of its own.
     Gc(crate::gc::GcEvent),
+    // M7-WP13, format 32.46 (`REPO_FORMAT_SITE_ADMIN`): tag 53, in merge order (the next after main's last).
+    /// Core. A site admin's audited action on the repository, naming the admin and why (`design/SHARED.md`, "Identity
+    /// and tokens", `SiteAdmin`): an `Unlock` until `until`, a `Bypass` write under it, in the same entry as the write,
+    /// with the unlock's reason and `until`, or an `Undelete`, which clears the chain's `Deleted` tombstone. Each is a
+    /// row of `site_admin_log`, and an `Unlock` the admin's `site_unlock` row.
+    SiteAdmin {
+        admin: AccountId,
+        action: crate::issues::SiteAdminAction,
+        reason: Box<str>,
+        until: Option<Timestamp>,
+    },
 }
 
 impl RepoEvent {
@@ -1171,7 +1188,8 @@ pub(crate) fn authz_folds(deps: &[(ChainId, IdentityDep)]) -> SmallVec<[&dyn Aut
 /// An App's command also reads the install's own `Authz(Genesis.account)` chain, which holds the `AgentApp` rows.
 pub(crate) fn with_install(d: &mut SmallVec<[ChainId; 3]>, actor: &Principal) {
     let install = ChainId::Authz(graftyard_identity::install_account());
-    if matches!(actor.actor, Actor::App { .. }) && !d.contains(&install) {
+    // A site admin's command reads it too, where the admin role is (`graftyard_identity::site_admin`).
+    if matches!(actor.actor, Actor::App { .. } | Actor::SiteAdmin(_)) && !d.contains(&install) {
         d.push(install);
     }
 }
@@ -1470,10 +1488,7 @@ impl Push {
         let mut events = SmallVec::new();
         // A 32.44 object write moves no ref: its `Refs` carries only the pack, so every shard's catch-up ingests it.
         if self.objects_only() {
-            let account = match self.actor.actor {
-                Actor::User(u) => Some(u.0),
-                Actor::App { .. } | Actor::Anonymous => None,
-            };
+            let account = self.actor.actor.user().map(|u| u.0);
             events.push(RepoEvent::Refs {
                 push: self.request,
                 actor: account,
@@ -1482,10 +1497,7 @@ impl Push {
             });
         }
         if !applied.is_empty() {
-            let account = match self.actor.actor {
-                Actor::User(u) => Some(u.0),
-                Actor::App { .. } | Actor::Anonymous => None,
-            };
+            let account = self.actor.actor.user().map(|u| u.0);
             // A pack with zero objects names nothing, and a push of deletes alone has none.
             let pack = if applied.iter().all(|u| u.new.is_none()) { None } else { self.pack.clone() };
             // Provenance of the refs the push moved, as `validate` gave it. A `Session` is kept only when the pusher is
@@ -1806,7 +1818,8 @@ fn decode_validated(d: &mut Dec) -> Result<Validated, WireError> {
 
 fn encode_principal(e: &mut Enc, p: &Principal) {
     match p.actor {
-        Actor::User(u) => {
+        // Only a 32.46 issue command carries a site admin, in its JSON form; in this form it is its user, with no bypass.
+        Actor::User(u) | Actor::SiteAdmin(u) => {
             e.u8(0);
             e.u64(u.0.0.0 as u64);
         }
@@ -2216,6 +2229,10 @@ impl Record for RepoEvent {
             RepoEvent::Milestones(m) => return tagged(out, 51, m),
             // M7-WP12, `REPO_FORMAT_GC`: tag 52.
             RepoEvent::Gc(g) => return tagged(out, 52, g),
+            // M7-WP13, 32.46: tag 53.
+            RepoEvent::SiteAdmin { admin, action, reason, until } => {
+                return tagged(out, 53, &(admin, action, reason, until));
+            }
         };
         e.u8(0);
         e.u128(push.0.0);
@@ -2443,6 +2460,8 @@ pub enum RepoCmd {
     /// `RunOwner`'s check suite, check runs, and required checks (`crate::run_checks`), `{"runChecks": ..}`,
     /// format 32.21.
     RunChecks(crate::run_checks::RunChecksCmd),
+    /// A site admin's unlock (`crate::site_admin`), `{"siteAdmin": ..}`, format 32.46.
+    SiteAdmin(crate::site_admin::SiteAdminCmd),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2456,6 +2475,8 @@ pub enum RepoOut {
     Lifecycle(crate::lifecycle::LifecycleOut),
     Counts(crate::watch::CountsOut),
     RunChecks(crate::run_checks::RunChecksOut),
+    /// A site admin's unlock committed.
+    SiteAdmin,
 }
 
 /// An issue command's refusal carries its render request too, so the member renders the client's error reply.
@@ -2466,6 +2487,7 @@ pub enum RepoErr {
     Merge { n: crate::issues::IssueNumber, err: crate::merge::MergeError, render: serde_json::Value },
     Transfer(crate::transfer::TransferErr),
     Lifecycle(crate::lifecycle::LifecycleErr),
+    SiteAdmin(crate::site_admin::SiteAdminErr),
 }
 
 impl crate::smart::PushOutOf for RepoOut {
@@ -2479,7 +2501,8 @@ impl crate::smart::PushOutOf for RepoOut {
             | RepoOut::HookCursor(_)
             | RepoOut::Lifecycle(_)
             | RepoOut::Counts(_)
-            | RepoOut::RunChecks(_) => None,
+            | RepoOut::RunChecks(_)
+            | RepoOut::SiteAdmin => None,
         }
     }
 }
@@ -2498,6 +2521,7 @@ impl Serialize for RepoCmd {
             Counts(&'a crate::watch::CountsCmd),
             ConsumerCursor(&'a crate::watch::ConsumerCursorCmd),
             RunChecks(&'a crate::run_checks::RunChecksCmd),
+            SiteAdmin(&'a crate::site_admin::SiteAdminCmd),
         }
         match self {
             RepoCmd::Push(p) => p.serialize(s),
@@ -2510,6 +2534,7 @@ impl Serialize for RepoCmd {
             RepoCmd::Counts(c) => Tagged::Counts(c).serialize(s),
             RepoCmd::ConsumerCursor(c) => Tagged::ConsumerCursor(c).serialize(s),
             RepoCmd::RunChecks(c) => Tagged::RunChecks(c).serialize(s),
+            RepoCmd::SiteAdmin(c) => Tagged::SiteAdmin(c).serialize(s),
         }
     }
 }
@@ -2540,6 +2565,8 @@ impl<'de> Deserialize<'de> for RepoCmd {
             serde_json::from_value(c).map(RepoCmd::ConsumerCursor).map_err(D::Error::custom)
         } else if let Some(c) = one("runChecks") {
             serde_json::from_value(c).map(RepoCmd::RunChecks).map_err(D::Error::custom)
+        } else if let Some(c) = one("siteAdmin") {
+            serde_json::from_value(c).map(RepoCmd::SiteAdmin).map_err(D::Error::custom)
         } else {
             Err(D::Error::custom("not a repository command"))
         }
@@ -2559,6 +2586,7 @@ impl Record for RepoCmd {
             RepoCmd::Counts(c) => c.encode(out),
             RepoCmd::ConsumerCursor(c) => c.encode(out),
             RepoCmd::RunChecks(c) => c.encode(out),
+            RepoCmd::SiteAdmin(c) => c.encode(out),
         }
     }
 }
@@ -2602,6 +2630,7 @@ impl Command for RepoCmd {
             RepoCmd::Counts(_) => crate::watch::REPO_FORMAT_WATCH,
             RepoCmd::ConsumerCursor(c) => c.format(),
             RepoCmd::RunChecks(c) => c.format(),
+            RepoCmd::SiteAdmin(c) => c.format(),
         }
     }
     fn tiers(&self) -> TierSet {
@@ -2616,6 +2645,7 @@ impl Command for RepoCmd {
             RepoCmd::Counts(c) => c.tiers(),
             RepoCmd::ConsumerCursor(_) => TierSet::CORE,
             RepoCmd::RunChecks(c) => c.tiers(),
+            RepoCmd::SiteAdmin(c) => c.tiers(),
         }
     }
     /// A Graftyard-run create reads its user's committed writes: a demoted actor may not create one.
@@ -2635,6 +2665,7 @@ impl Command for RepoCmd {
             RepoCmd::HookCursor(_) => SmallVec::new(),
             RepoCmd::Lifecycle(c) => c.deps(fold),
             RepoCmd::Counts(_) | RepoCmd::ConsumerCursor(_) | RepoCmd::RunChecks(_) => SmallVec::new(),
+            RepoCmd::SiteAdmin(c) => c.deps(),
         }
     }
     fn decide(
@@ -2679,6 +2710,9 @@ impl Command for RepoCmd {
                 let (e, o) = c.decide(s);
                 Ok((e, RepoOut::RunChecks(o)))
             }
+            RepoCmd::SiteAdmin(c) => {
+                c.decide(s, deps).map(|(e, ())| (e, RepoOut::SiteAdmin)).map_err(RepoErr::SiteAdmin)
+            }
         }
     }
     fn replay(&self, events: &[RepoEvent]) -> RepoOut {
@@ -2695,6 +2729,7 @@ impl Command for RepoCmd {
             RepoCmd::Counts(c) => RepoOut::Counts(c.replay(events)),
             RepoCmd::ConsumerCursor(c) => RepoOut::Counts(c.replay(events)),
             RepoCmd::RunChecks(c) => RepoOut::RunChecks(c.replay(events)),
+            RepoCmd::SiteAdmin(_) => RepoOut::SiteAdmin,
         }
     }
     /// An issue command without its `render`, the reply the leader renders from its `&Acked`, which no event stores:

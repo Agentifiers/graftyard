@@ -366,6 +366,8 @@ fn current() -> (Vec<String>, Vec<String>) {
         git::issues::MilestoneEvent,
         // M7-WP12 (`REPO_FORMAT_GC`): inside `RepoEvent::Gc`.
         git::gc::GcEvent,
+        // M7-WP13 (32.46): inside `RepoEvent::SiteAdmin`, and the site admin's unlock command's refusal.
+        git::issues::SiteAdminAction, git::site_admin::SiteAdminErr,
     }
 }
 

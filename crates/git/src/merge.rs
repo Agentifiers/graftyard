@@ -602,10 +602,7 @@ pub enum MergeCmdOut {
 /// The canonical form of a principal, for `Record::encode`: a stored token's is Milestone 2's four fields, and a web
 /// session's adds its id.
 fn principal_key(p: &Principal) -> PrincipalKey {
-    let actor = match p.actor {
-        Actor::User(u) => Some(u.0.0.0),
-        Actor::App { .. } | Actor::Anonymous => None,
-    };
+    let actor = p.actor.user().map(|u| u.0.0.0);
     let (h, session) = p.credential.wire();
     let app = matches!(p.actor, Actor::App { .. }).then(|| crate::repo::principal_bytes(p));
     PrincipalKey { base: (actor, p.scopes.0, h, p.sso_orgs.iter().map(|o| o.0.0.0).collect()), session, app }

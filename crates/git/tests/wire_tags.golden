@@ -54,6 +54,8 @@ git::repo::RepoEvent 49 TaskResumed 31000101
 git::repo::RepoEvent 50 Genesis 320202016100
 git::repo::RepoEvent 51 Milestones 33000102016100000000
 git::repo::RepoEvent 52 Gc 3400
+# M7-WP13 (32.46): tag 53, the next after main's last when it merges.
+git::repo::RepoEvent 53 SiteAdmin 350200016100
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -133,6 +135,9 @@ id::AuthzEvent 20 ActionsSubstitution 140000
 id::AuthzEvent 21 ForkCreate 15016101610201610202
 # AM4-WP3: an org's Code Mode switch (0x12.17).
 id::AuthzEvent 22 CodeMode 1600
+# M7-WP13: an account tombstone and its undelete, site admins only (0x12.18).
+id::AuthzEvent 23 Deleted 170102000161
+id::AuthzEvent 24 Undeleted 180200000161
 id::AuthzOp 0 Open 000000
 id::AuthzOp 1 SetMember 010200
 id::AuthzOp 2 SetGrant 02020200
@@ -175,6 +180,9 @@ id::AuthzOp 38 SetAppHook 26020000
 id::AuthzOp 39 SetActionsSubstitution 270000
 id::AuthzOp 40 CreateFork 28016101610202
 id::AuthzOp 41 SetCodeMode 2900
+id::AuthzOp 42 DeleteAccount 2a01000161
+id::AuthzOp 43 UndeleteAccount 2b0161
+id::AuthzOp 44 UndeleteRepo 2c0161020161
 id::IdentityEvent 0 Created 0001610001
 id::IdentityEvent 1 Credential 0100000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityEvent 2 Sso 0200020101010101010101010101010101010101010101010101010101010101010101
@@ -354,6 +362,8 @@ id::audit::Owed 4 Enterprise 0402
 id::audit::Owed 5 Create 0502016102016101
 id::audit::Owed 6 Delete 06020201
 id::audit::Owed 7 Fork 070201610161020161020201
+id::audit::Owed 8 Undelete 080202020161
+id::audit::Owed 9 Account 09020000
 id::AccountKind 0 User 00
 id::AccountKind 1 Org 01
 id::AccountKind 2 Enterprise 02
@@ -394,6 +404,9 @@ id::AuthzErr 17 NotInstall 11
 id::AuthzErr 18 NoInstallation 12
 id::AuthzErr 19 NotOwnApp 13
 id::AuthzErr 20 NoRecord 14
+id::AuthzErr 21 RetentionEnded 1501
+id::AuthzErr 22 NotDeleted 16
+id::AuthzErr 23 AlreadyDeleted 17
 id::IdentityOut 0 Done 00
 id::IdentityOut 1 Grant 010201610001000000
 id::IdentityDep 0 Names 00000000000000010100000000000000000101
@@ -757,6 +770,7 @@ git::sequencer::Outcome 2 TimedOut 02
 git::lifecycle::LifecycleOp 0 Init 0002000000000000000000000000000001
 git::lifecycle::LifecycleOp 1 Delete 0101
 git::lifecycle::LifecycleOp 2 Fork 0202000000000000000000000000000001016102020100
+git::lifecycle::LifecycleOp 3 Undelete 03020161
 git::lifecycle::LifecycleErr 0 NotLive 00
 git::lifecycle::LifecycleErr 1 NotDeleted 01
 git::lifecycle::LifecycleErr 2 WrongOwner 02
@@ -936,3 +950,11 @@ git::issues::MilestoneEvent 1 Deleted 0101
 git::issues::MilestoneEvent 2 Set 02010000
 git::gc::GcEvent 0 Start 00
 git::gc::GcEvent 1 Collect 01010100000c726566732f68656164732f610000
+# M7-WP13 (32.46): inside `RepoEvent::SiteAdmin`, and the unlock command's refusal.
+git::issues::SiteAdminAction 0 Unlock 00
+git::issues::SiteAdminAction 1 Bypass 01
+git::issues::SiteAdminAction 2 Undelete 02
+git::site_admin::SiteAdminErr 0 Unauthorized 000002
+git::site_admin::SiteAdminErr 1 Forbidden 01
+git::site_admin::SiteAdminErr 2 Invalid 02
+git::site_admin::SiteAdminErr 3 Gone 03

@@ -90,7 +90,7 @@ pub enum RepoStep {
         network: NetworkId,
         parent: RepoId,
     },
-    /// M7-WP13: a site admin's undelete of the chain (32.45), after its name went `Live` again on the owner's chain.
+    /// M7-WP13: a site admin's undelete of the chain (32.46), after its name went `Live` again on the owner's chain.
     Undelete { admin: AccountId, reason: Box<str> },
 }
 

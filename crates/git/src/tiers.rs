@@ -95,6 +95,7 @@ pub fn tier_of(e: &RepoEvent) -> TierSet {
         RepoEvent::ActionsSecret { .. } | RepoEvent::ActionsVariable { .. } => TierSet::CORE,
         RepoEvent::WorkflowJob(_) | RepoEvent::Assigned { .. } | RepoEvent::Milestones(_) => TierSet::METADATA,
         RepoEvent::Gc(_) => TierSet::CORE,
+        RepoEvent::SiteAdmin { .. } => TierSet::CORE,
     }
 }
 
@@ -185,6 +186,10 @@ pub const CORE: Schema = Schema {
         t("gc_last", &[]),
         t("gc_expired", &[]),
         t("gc_index", &[]),
+        // M7-WP13, 32.46: each site admin's unlock (`SiteUnlock`), and every site-admin action by time, admin and action
+        // (`RepoEvent::SiteAdmin`).
+        t("site_unlock", &["admin"]),
+        t("site_admin_log", &["at", "admin", "action"]),
     ],
 };
 
@@ -294,6 +299,39 @@ pub fn fork(core: &(impl Read + ?Sized)) -> Option<ForkRow> {
 /// The repository's `Deleted` tombstone: kept until this time, and who deleted it.
 pub fn deleted(core: &(impl Read + ?Sized)) -> Option<(Timestamp, Option<AccountId>)> {
     get_rec(core, "deleted", &[])
+}
+
+/// A site admin's unlock of the repository (`IssueOp::UnlockRepo`, format 32.46): until when, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteUnlock {
+    pub until: Timestamp,
+    pub reason: Box<str>,
+}
+
+/// `admin`'s unlock of the repository, at any age; `until` says whether it still holds.
+pub fn site_unlock(core: &(impl Read + ?Sized), admin: AccountId) -> Option<SiteUnlock> {
+    get_rec(core, "site_unlock", &[int(admin.0.0)])
+}
+
+/// One row of a repository's site-admin audit (`site_admin_log`), oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteAdminRow {
+    pub at: Timestamp,
+    pub admin: AccountId,
+    pub action: crate::issues::SiteAdminAction,
+    pub reason: Box<str>,
+    pub until: Option<Timestamp>,
+}
+
+/// Every site-admin action on the repository, oldest first.
+pub fn site_admin_log(core: &(impl Read + ?Sized)) -> Vec<SiteAdminRow> {
+    core.prefix("site_admin_log", &[])
+        .into_iter()
+        .filter_map(|(_, cols)| match cols.first() {
+            Some(Val::Blob(b)) => postcard::from_bytes(b).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The repository's default branch: the `settings` row's, else `refs/heads/main`, which is how every read of a
@@ -1038,6 +1076,21 @@ impl RepoTiers {
             RepoEvent::Split(x) => crate::split::write_core(w, x, at),
             RepoEvent::ActionsSecret { .. } | RepoEvent::ActionsVariable { .. } => crate::secrets::write_core(w, ev),
             RepoEvent::WorkflowJob(_) | RepoEvent::Assigned { .. } | RepoEvent::Milestones(_) => {}
+            RepoEvent::SiteAdmin { admin, action, reason, until } => {
+                use crate::issues::SiteAdminAction as A;
+                match (action, until) {
+                    (A::Unlock, Some(u)) => put_rec(
+                        w,
+                        "site_unlock",
+                        vec![int(admin.0.0)],
+                        &SiteUnlock { until: *u, reason: reason.clone() },
+                    ),
+                    (A::Undelete, _) => w.delete("deleted", &[]),
+                    _ => {}
+                }
+                let row = SiteAdminRow { at, admin: *admin, action: *action, reason: reason.clone(), until: *until };
+                put_rec(w, "site_admin_log", vec![int(at.0 as i64), int(admin.0.0), int(*action as i64)], &row);
+            }
         }
     }
 
