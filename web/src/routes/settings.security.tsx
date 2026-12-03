@@ -464,7 +464,7 @@ const DEVICE_ICON = { web: ComputerIcon, mobile: SmartPhone01Icon, cli: CommandL
 
 function Sessions() {
   const { data } = useSuspenseQuery(sessionsQuery());
-  const revoke = useOptimistic<Session[], number, void>({
+  const revoke = useOptimistic<Session[], string, void>({
     queryKey: sessionsQuery().queryKey,
     what: "Revoking the session",
     mutationFn: (id) => call(ui.DELETE("/settings/sessions/{id}", { params: { path: { id } } })),
@@ -491,8 +491,14 @@ function Sessions() {
                 {s.current && <Badge variant="success-light">This session</Badge>}
               </p>
               <p className="text-muted-foreground text-xs">
-                {s.location} · {s.ip} · Signed in {formatDate(s.signed_in_at)} · Last active{" "}
-                <Ago at={s.last_active_at} />
+                {[s.location, s.ip].filter(Boolean).map((x) => `${x} · `)}
+                Signed in {formatDate(s.signed_in_at)}
+                {s.last_active_at && (
+                  <>
+                    {" "}
+                    · Last active <Ago at={s.last_active_at} />
+                  </>
+                )}
               </p>
             </div>
             {!s.current && (

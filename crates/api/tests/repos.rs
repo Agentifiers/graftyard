@@ -126,3 +126,25 @@ fn gh_create_repository_gets_its_payload() {
         std::fs::write(format!("{dir}/RepositoryCreate.json"), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
     }
 }
+
+/// `GET /orgs/{org}` from an org's `Authz` fold: a member sees the policy GitHub shows inside the org, an outsider
+/// does not; both bodies are `organization-full`.
+#[test]
+fn an_org_renders_its_policy_to_members_only() {
+    use graftyard_identity::{AccountKind, AuthzEvent, AuthzFold, OrgPolicy, RepoPermission};
+    use graftyard_raft::Fold as _;
+    let mut a = AuthzFold::new(AccountId(DbId(7)));
+    a.apply(&AuthzEvent::Opened { kind: AccountKind::Org, enterprise: None });
+    a.apply(&AuthzEvent::Policy(OrgPolicy { base_permission: Some(RepoPermission::Maintain), ..OrgPolicy::default() }));
+    a.apply(&AuthzEvent::TwoFactorRequired { on: true });
+    let path = "/orgs/{org}";
+    let member = graftyard_api::rest::org_full(&host(), "acme", &a, true);
+    assert_eq!((member["id"].as_u64(), member["login"].as_str()), (Some(7), Some("acme")));
+    assert_eq!(member["two_factor_requirement_enabled"], true);
+    assert_eq!(member["default_repository_permission"], "write");
+    keep("org-member", "GET", path, &graftyard_api::wire::Reply::json(200, member));
+    let outsider = graftyard_api::rest::org_full(&host(), "acme", &a, false);
+    assert!(outsider.get("two_factor_requirement_enabled").is_none());
+    assert!(outsider.get("default_repository_permission").is_none());
+    keep("org-outsider", "GET", path, &graftyard_api::wire::Reply::json(200, outsider));
+}

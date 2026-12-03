@@ -16,6 +16,8 @@ pub const PREFIX: &str = "/_t/ui/";
 pub(crate) const COOKIE: &str = "__Host-gy_session";
 /// The cookie's lifetime [guess, GitHub's `user_session` lasts about two weeks].
 const SESSION_DAYS: u64 = 14;
+/// The cookie's lifetime in ms: a session older than this has no cookie left to send.
+pub(crate) const SESSION_MS: u64 = SESSION_DAYS * 86_400_000;
 /// The header a cookie-authenticated request must carry, which a cross-site form cannot send without a CORS preflight
 /// the edge never grants.
 const WEB_HEADER: &str = "x-graftyard-web";
@@ -244,7 +246,10 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, rest: &str) -> R
         (Method::Put, ["settings", "password"]) => return set_password(c, req).await,
         (
             _,
-            ["login", "two-factor"] | ["login", "device", ..] | ["oauth", "authorize"] | ["settings", "security", ..],
+            ["login", "two-factor"]
+            | ["login", "device", ..]
+            | ["oauth", "authorize"]
+            | ["settings", "security" | "sessions", ..],
         )
         | (_, ["orgs", _, "two-factor"]) => {
             let r = crate::signin::serve(c, req, &method, &segs).await?;

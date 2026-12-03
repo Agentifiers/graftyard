@@ -330,6 +330,59 @@ async fn me(c: &Ctx<'_>, req: &Request) -> Result<std::result::Result<(Principal
     })
 }
 
+/// `GET /settings/sessions`: the web sessions `SignIn` and `UseFactor` started and no `SignOut` ended, less those the
+/// account's `sessions_not_before` or the cookie's lifetime already ended. The fold keeps no device, address, or
+/// last use, so a row names its sign-in method and start. `DELETE /settings/sessions/{id}` commits `SignOut` for
+/// another of the caller's sessions (422 for the one in use, as signing out is the way to end that).
+async fn sessions(c: &Ctx<'_>, req: &Request, revoke: Option<&str>) -> Result<Reply> {
+    let (who, me, fold) = match me(c, req).await? {
+        Ok(x) => x,
+        Err(r) => return Ok(r),
+    };
+    let current = session_of(&who);
+    if let Some(id) = revoke {
+        let Some(id) = id.parse::<Ulid>().ok().map(WebSessionId).filter(|s| fold.sessions.contains_key(s)) else {
+            return Ok(invalid("That session has already ended."));
+        };
+        if Some(id) == current {
+            return Ok(invalid("You cannot revoke the session you are using. Sign out instead."));
+        }
+        // `SignOut` is the base format's, so this commits without `identity`'s 0x14.7 check.
+        let cmd = serde_json::to_value(IdentityCmd { cred: who.credential_shard(), op: IdentityOp::SignOut { id } })?;
+        return Ok(match commit_owner(c, ChainId::Identity(me), me, cmd).await {
+            Err(x) => x,
+            Ok(d) => match refused(&d) {
+                None if d.get("ok").is_some() => Reply::empty(204),
+                e => unavailable(&format!("the sign-out did not commit: {e:?} {d}")),
+            },
+        });
+    }
+    let row =
+        crate::system_read(c, ChainId::Names(graftyard_identity::account_shard(me)), json!({ "account": me.0.0 }))
+            .await
+            .map_err(Error::RustError)?;
+    let row: Option<graftyard_identity::AccountRow> = serde_json::from_value(row["account"].clone()).unwrap_or(None);
+    let floor = row.map_or(0, |r| r.sessions_not_before.0).max(crate::now().0.saturating_sub(crate::ui::SESSION_MS));
+    let list: Vec<Value> = fold
+        .sessions
+        .iter()
+        .rev()
+        .filter(|(id, _)| id.0.time().0 >= floor)
+        .map(|(id, method)| {
+            let how = match method {
+                graftyard_identity::SignInMethod::Password => "Browser, password sign-in",
+                graftyard_identity::SignInMethod::Saml => "Browser, SAML sign-in",
+                graftyard_identity::SignInMethod::Oidc => "Browser, OpenID Connect sign-in",
+                graftyard_identity::SignInMethod::Ldap => "Browser, LDAP sign-in",
+                graftyard_identity::SignInMethod::Link => "Browser, bootstrap link sign-in",
+            };
+            let at = graftyard_wire::iso(id.0.time());
+            json!({ "id": id.0.to_string(), "kind": "web", "device": how, "signed_in_at": at, "current": Some(*id) == current })
+        })
+        .collect();
+    Ok(Reply::json(200, Value::Array(list)))
+}
+
 fn session_of(who: &Principal) -> Option<WebSessionId> {
     match who.credential {
         graftyard_identity::Credential::Session(s) => Some(s),
@@ -871,6 +924,9 @@ pub(crate) async fn serve(c: &Ctx<'_>, req: &mut Request, method: &Method, segs:
         (Method::Post, ["login", "device", rest @ ..]) => device(c, req, rest).await,
         (Method::Get | Method::Post, ["oauth", "authorize"]) => authorize(c, req, method).await,
         (_, ["settings", "security", rest @ ..]) => settings(c, req, method, rest).await,
+        (Method::Get, ["settings", "sessions"]) | (Method::Delete, ["settings", "sessions", _]) => {
+            sessions(c, req, segs.get(2).copied()).await
+        }
         (Method::Get | Method::Put, ["orgs", org, "two-factor"]) => org_two_factor(c, req, method, org).await,
         _ => Ok(Reply::not_found()),
     }

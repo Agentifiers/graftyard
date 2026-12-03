@@ -1068,6 +1068,23 @@ pub async fn get_named_user(c: &Ctx<'_>, login: &str) -> Result<Reply> {
     }
 }
 
+/// `GET /orgs/{org}`: the org's `organization-full` from its `Authz` fold (`graftyard_api::rest::org_full`). A user
+/// account, or an org without a fold, is 404, as GHES answers; a member also sees the org's policy.
+pub async fn get_org(c: &Ctx<'_>, req: &Request, org: &str) -> Result<Reply> {
+    let doc = "rest/orgs/orgs#get-an-organization";
+    let Some((o, graftyard_identity::AccountKind::Org)) = account_of(c, org).await.map_err(Error::RustError)? else {
+        return Ok(Reply::error(404, "Not Found", doc));
+    };
+    let Some(a) = authz_of(c, o).await.map_err(Error::RustError)? else {
+        return Ok(Reply::error(404, "Not Found", doc));
+    };
+    let who = crate::authenticate(c, req).await?;
+    let member = matches!(who.map(|w| w.actor), Some(graftyard_identity::Actor::User(u)) if a.role(u).is_some());
+    let shown = login_of(c, o).await.unwrap_or_else(|| org.to_owned());
+    let host = graftyard_wire::Host::new(&c.cfg.host, false).map_err(|e| Error::RustError(e.to_string()))?;
+    Ok(Reply::json(200, graftyard_api::rest::org_full(&host, &shown, &a, member)))
+}
+
 /// The org and the user an `/orgs/{org}/...{username}` path names, with the caller, or the reply to send.
 async fn org_and_user(
     c: &Ctx<'_>,

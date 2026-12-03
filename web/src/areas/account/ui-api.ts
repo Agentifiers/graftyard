@@ -96,14 +96,16 @@ export type OrgTwoFactor = {
   removed_collaborators?: { repository: string; login: string; status: number }[];
 };
 
+// The edge keeps each session's id (a ULID), how it signed in, and when; where it was used
+// from and when it was last active are not recorded, so those are absent.
 export type Session = {
-  id: number;
+  id: string;
   kind: "web" | "mobile" | "cli";
   device: string;
-  location: string;
-  ip: string;
+  location?: string;
+  ip?: string;
   signed_in_at: string;
-  last_active_at: string;
+  last_active_at?: string;
   current: boolean;
 };
 
@@ -362,8 +364,8 @@ export type UiPaths = {
     get: { parameters: NoParams; responses: { 200: Json<Session[]> } };
   };
   "/settings/sessions/{id}": {
-    parameters: PathOf<{ id: number }>;
-    delete: { parameters: PathOf<{ id: number }>; responses: { 204: Empty; 422: Invalid } };
+    parameters: PathOf<{ id: string }>;
+    delete: { parameters: PathOf<{ id: string }>; responses: { 204: Empty; 422: Invalid } };
   };
   "/settings/security-log": {
     parameters: QueryOf<{ q?: string }>;
