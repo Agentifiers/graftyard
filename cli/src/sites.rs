@@ -566,7 +566,9 @@ fn measure(
 
 /// Checks the specs against the install before anything is created.
 fn plan(t: &InstallToml, specs: &[SiteSpec]) -> Res<Vec<Site>> {
-    if t.genesis.is_some() {
+    // An evaluation install adds the sites its `LeaveEvaluation` moves to after its genesis; the existing site binds
+    // them only on its next site day (`add`, step 5).
+    if t.genesis.is_some() && !t.evaluation {
         return Err(
             "the install has a genesis: a new site binding changes every site script, which only a site day may \
                     ship (AGENTS.md invariants), and site days are Milestone 5"
@@ -687,9 +689,14 @@ pub fn add(config: &Path, bundle_dir: &Path, image: &str, specs: Vec<SiteSpec>) 
                     .join("; "));
             }
         }
-        // 5. Phase two for the existing sites, then pairs between them.
+        // 5. Phase two for the existing sites, then pairs between them. After a genesis (an evaluation install leaving
+        // `Solo`), a new version of a running site is a site day's, so it is left to one.
         committed.set(true);
         for s in all.iter().filter(|s| !new_ids.contains(&s.id)) {
+            if t.genesis.is_some() {
+                println!("  {} binds the new sites on its next site day, before the LeaveEvaluation", s.script);
+                continue;
+            }
             d.deploy(&t, s, &refs, 2)?;
         }
         match &probe {
@@ -847,6 +854,12 @@ mod tests {
         assert!(plan(&t, &[spec("s0", Region::Weur, false)]).is_err_and(|e| e.contains("does not change")));
         assert!(plan(&t, &[spec("s0", Region::Enam, false)]).unwrap().is_empty(), "a rerun plans nothing new");
         assert!(plan(&t, &[spec("Bad_Name", Region::Weur, false)]).is_err());
+        // After a genesis only an evaluation install adds sites: the ones its `LeaveEvaluation` moves to.
+        let mut t = t;
+        t.genesis = Some("ab".into());
+        assert!(plan(&t, &[spec("x", Region::Weur, false)]).is_err_and(|e| e.contains("has a genesis")));
+        t.evaluation = true;
+        assert_eq!(plan(&t, &[spec("x", Region::Weur, false)]).unwrap()[0].id, SiteId(1));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # M7-WP5's group move in local workerd, on the site script's own build (workers/site, test-faults): three site scripts
 # bound to each other's classes as f113bed binds them. `driver.mjs` builds a test-register group as `Solo` on site 0,
-# keeps a writer appending to one key while it asks the leader's `/move` with a `Tri` record until `Done` (two
+# keeps a writer appending to one key while it asks the leader's `/move` with the `Tri` record `graftyard
+# leave-evaluation` signed as the intent's `default` (F249) until `Done` (two
 # `Grow`s, each a one-site `Joint`, and their `Leave`s), then reads every voter's register. A member's `/ping` waits
 # 40 ms (`PING_MS`), so a new voter passes MIN_PAIR_RTT. Exits 1 unless the Solo member led on its own, the move ends
 # on three voters in `Normal`, no write failed, and every acknowledged write is in every voter's value and on its
@@ -18,9 +19,41 @@ if [ ! -f "$B/out/index.js" ]; then
   (cd "$root/workers/site" && worker-build --release --out-dir "$B/out" --features test-faults) >"$B/build.log" 2>&1 \
     || { tail -20 "$B/build.log"; exit 1; }
 fi
-python3 - "$B" "$root" <<'PY'
+# The target record is what `graftyard leave-evaluation` signs (F249): an evaluation install on site 0 alone with a
+# vendor key, its genesis signed and committed, then sites 1 and 2 and their latency rows recorded as `sites add`
+# records them. The vendor key must be refused and the customer's intent must be one the group accepts.
+G=${GRAFTYARD:-$root/target/debug/graftyard}
+[ -x "$G" ] || (cd "$root" && cargo build -q -p graftyard) || exit 1
+L="$B/leave"; rm -rf "$L"; mkdir -p "$L"
+for k in customer vendor release; do
+  openssl genpkey -algorithm ed25519 -out "$L/$k.pem" 2>/dev/null && openssl pkey -in "$L/$k.pem" -pubout -out "$L/$k.pub"
+done
+"$G" --config "$L/install.toml" init --account acct --zone solobed.example --customer-key "$L/customer.pub" --evaluation
+site() { printf '\n[[sites]]\nid = %s\nscript = "solobed-%s"\naccount = "acct"\nregion = "%s"\nbucket = "solobed-%s"\nspare = false\n[sites.link.binding]\nmember_class = "Member"\n' "$1" "$1" "$2" "$1"; }
+grep -v '^sites = \[\]$' "$L/install.toml" | grep -v '^rtt = \[\]$' >"$L/t" && mv "$L/t" "$L/install.toml"
+site 0 enam >>"$L/install.toml"
+"$G" --config "$L/install.toml" genesis --out "$L/genesis.unsigned" --release-key "$L/release.pub" \
+  --vendor-key "$L/vendor.pub" --offline-keys >/dev/null || exit 1
+"$G" sign "$L/genesis.unsigned" --out "$L/genesis.signed" --key "$L/customer.pem" >/dev/null || exit 1
+python3 - "$L" <<'PY'
+import json, sys, time
+L = sys.argv[1]
+g = open(f"{L}/genesis.signed", "rb").read().hex()
+json.dump({"count": 1, "entries": [[g, int(time.time() * 1000) - 60000]], "pending": []}, open(f"{L}/view.json", "w"))
+PY
+site 1 weur >>"$L/install.toml"; site 2 apac >>"$L/install.toml"
+for r in "0 1 98" "0 2 194" "1 2 187"; do set -- $r; printf '\n[[rtt]]\nfrom = %s\npeer = %s\nmedian_ms = %s\nat = 1\n' "$@" >>"$L/install.toml"; done
+leave() { "$G" --config "$L/install.toml" leave-evaluation --entries "$L/view.json" --key "$L/$1.pem" --out "$L/leave.signed"; }
+if leave vendor >"$L/vendor.out" 2>&1 || ! grep -q "vendor key" "$L/vendor.out"; then
+  echo "FAIL: leave-evaluation signed with the vendor key: $(cat "$L/vendor.out")"; exit 1
+fi
+leave customer >"$L/leave.json" 2>"$L/leave.err" || { echo "FAIL: leave-evaluation: $(cat "$L/leave.err")"; exit 1; }
+cat "$L/leave.err"
+python3 - "$B" "$root" "$L" <<'PY'
 import json, sys
-b, root = sys.argv[1], sys.argv[2]
+b, root, L = sys.argv[1], sys.argv[2], sys.argv[3]
+target = json.load(open(f"{L}/leave.json"))["record"]
+print("target record from leave-evaluation:", json.dumps(target))
 sites = json.load(open(f"{root}/tests/m3/finish/sites4.json"))[:3]
 for s in sites:
     s["script"] = f"solobed-{s['id']}"
@@ -30,7 +63,7 @@ for s in sites:
     me = s["id"]
     json.dump({
         "name": s["script"], "main": f"{b}/driver.mjs", "compatibility_date": "2026-10-01",
-        "vars": {"SITE_ID": str(me), "GRAFTYARD_SITES": json.dumps(sites), "PING_MS": "40"},
+        "vars": {"SITE_ID": str(me), "GRAFTYARD_SITES": json.dumps(sites), "PING_MS": "40", "TARGET": json.dumps(target)},
         "durable_objects": {"bindings": [
             {"name": f"{n}_{t['id']}", "class_name": c, **({} if t["id"] == me else {"script_name": t["script"]})}
             for n, c in classes for t in sites]},
