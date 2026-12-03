@@ -1,0 +1,4 @@
+{"row":"day1-repo","pass":true,"delete":204,"gone":404,"other":404,"undelete":200,"back":200,"history":[{"status":200,"labels":["bf85-history-r1"]},{"status":200,"labels":["bf85-history-r1"]}]}
+{"row":"day1-bfuser","pass":true,"other":404,"delete":204,"deleted_by":7850001,"while_deleted":403,"cut_ms":2623,"profile_while_deleted":{"users":200,"user":200},"undelete":200,"after":{"deleted":null,"id":7850005,"kind":"user","login":"bf85-bfuser","suspended":false},"restored_ms":13391,"own":"bf85-bfuser","while_deleted_body":"You do not have permission to create repositories on this account"}
+{"row":"day1-bforg","pass":true,"other":404,"delete":204,"deleted_by":7850001,"while_deleted":404,"cut_ms":747,"undelete":200,"after":{"deleted":null,"id":7850004,"kind":"organization","login":"bf85-bforg","suspended":false},"restored_ms":15869,"own":["bf85-history-o1"],"while_deleted_body":"Not Found"}
+{"bf85":"PASS","rows":["day1-repo pass","day1-bfuser pass","day1-bforg pass"]}

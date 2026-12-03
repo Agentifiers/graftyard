@@ -1,0 +1,13 @@
+2026-12-03T14:08:58Z
+4df767fd
+FORMATS_ENABLED adds: ,18.11,32.17,32.45,32.46,18.18
+carried: EDGE_CAP_BYTES,FORMATS_ENABLED,HOST,LOGINS,OPS_SCRIPT,PART_BYTES,PLAN,SSH_OPTION
+before {"script":"graft-m2b-edge","created_on":"2026-11-24T11:52:09.576652Z","versions":["31854782 100"]}
+deploy exit 0
+Current Version ID: d0e4363f-69af-440d-bfd8-1d1a498f3f17
+binding diff (plain text; only FORMATS_ENABLED may change):
+<   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,32.18,18.3",
+>   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,32.18,18.3,18.11,32.17,32.45,32.46,18.18",
+after {"script":"graft-m2b-edge","created_on":"2026-12-03T14:12:50.924082Z","versions":["d0e4363f 100"]}
+edge: graft-m2b-edge serves d0e4363f at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/workspace/repo/tests/m7/raw/bf85/edge-deploy.raw deployed
+edgever exit 0
