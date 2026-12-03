@@ -29,6 +29,7 @@ pub mod group_move;
 mod identity;
 mod ids;
 pub mod lifeboat;
+pub mod manifest;
 mod names;
 pub mod oidc;
 mod org;
@@ -66,6 +67,7 @@ pub use identity::{
     McpRows, RecordAt, SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
 };
 pub use ids::{IdBlock, IdCursor, IdsCmd, IdsErr, IdsEvent, IdsFold, IdsScratch};
+pub use manifest::{ManifestCode, ManifestRows};
 pub use names::{
     AccountRow, ClientRoute, CursorPart, ForkRows, Login, LoginKey, LoginRow, NAME_SHARDS, NameError, NameKey,
     NamesCmd, NamesErr, NamesEvent, NamesFold, NamesMore, NamesOp, NamesOut, NamesRead, NamesScratch, RESERVED,
@@ -134,6 +136,9 @@ pub const AUTHZ_FORMAT_V17: Format = Format { family: 0x12, version: 17 };
 /// for them). Read and enabled on the same terms as version 2. No entry before it holds an account tombstone, so the
 /// refusals it adds bind only entries after its first `Deleted` (`decisions/DECISIONS.md`, "`site-admin`").
 pub const AUTHZ_FORMAT_V18: Format = Format { family: 0x12, version: 18 };
+/// AM3-WP6: the GitHub App manifest flow (`crate::manifest`), `AuthzOp::PutManifestApp` and `ConvertManifest` and the
+/// one-hour code's row, `AuthzEvent::ManifestCode`. Read and enabled on the same terms as version 2.
+pub const AUTHZ_FORMAT_V21: Format = Format { family: 0x12, version: 21 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.
 pub const NAMES_FORMAT_V3: Format = Format { family: 0x10, version: 3 };

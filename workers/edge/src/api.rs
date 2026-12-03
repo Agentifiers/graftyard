@@ -1001,6 +1001,9 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
                 crate::ident::app_hook_config(c, req, m.clone()).await
             }
             (Method::Delete, ["installation", "token"]) => crate::ident::delete_installation_token(c, req).await,
+            (Method::Post, ["app-manifests", code, "conversions"]) if crate::manifest::on(c) => {
+                crate::manifest::convert(c, code).await
+            }
             (Method::Get, ["repos", owner, repo, "installation"]) => {
                 crate::ident::repo_installation(c, req, owner, repo).await
             }

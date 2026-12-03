@@ -33,6 +33,7 @@ use crate::tokens::RepoScope;
 use crate::{
     AUTHZ_FORMAT, AUTHZ_FORMAT_V2, AUTHZ_FORMAT_V3, AUTHZ_FORMAT_V4, AUTHZ_FORMAT_V11, AUTHZ_FORMAT_V12,
     AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17, AUTHZ_FORMAT_V18,
+    AUTHZ_FORMAT_V21,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -220,6 +221,13 @@ pub enum AuthzEvent {
         repo: Option<RepoId>,
         suspended: bool,
         reason: Box<str>,
+    },
+    // ---- AM3-WP6, format 21 ----
+    /// A manifest flow's one-time code (`crate::manifest`), by its hash: written with the App's record, removed when
+    /// the conversion spends it.
+    ManifestCode {
+        code: [u8; 32],
+        row: Option<crate::manifest::ManifestCode>,
     },
 }
 
@@ -431,6 +439,16 @@ impl Record for AuthzEvent {
                 e.u8(12);
                 graftyard_fold::canon::write(e.0, &(actor, repo, suspended, reason));
             }
+            AuthzEvent::ManifestCode { code, row } => {
+                e.u8(25);
+                e.0.extend_from_slice(code);
+                e.option(row.as_ref(), |e, r| {
+                    apps::app_id(e, r.app);
+                    enc::at(e, r.expires);
+                    apps::url(e, &r.url);
+                    e.option(r.description.as_ref(), |e, d| e.str(d));
+                });
+            }
         }
     }
 }
@@ -589,11 +607,17 @@ tail_serde!(CodeModeRows {
     code_mode: bool,
 } more: TombstoneRows);
 
-/// The account's own tombstone (`AuthzEvent::Deleted`, format 0x12.18), `None` while it is not deleted.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The account's own tombstone (`AuthzEvent::Deleted`, format 0x12.18), `None` while it is not deleted, then AM3-WP6's
+/// manifest codes (format 0x12.21) as a trailing part, so a fold that never held one keeps M7-WP13's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TombstoneRows {
     pub account: Option<AccountTombstone>,
+    pub more: crate::manifest::ManifestRows,
 }
+
+tail_serde!(TombstoneRows {
+    account: Option<AccountTombstone>,
+} more: crate::manifest::ManifestRows);
 
 impl ActionsRows {
     fn write(&mut self, ev: &AuthzEvent) {
@@ -623,6 +647,12 @@ impl ActionsRows {
                     Some(AccountTombstone { retain_until: *retain_until, actor: *actor, suspended: *suspended });
             }
             AuthzEvent::Undeleted { repo: None, .. } => self.more.more.more.account = None,
+            AuthzEvent::ManifestCode { code, row: Some(r) } => {
+                self.more.more.more.more.codes.insert(*code, r.clone());
+            }
+            AuthzEvent::ManifestCode { code, row: None } => {
+                self.more.more.more.more.codes.remove(code);
+            }
             _ => {}
         }
     }
@@ -1018,7 +1048,8 @@ where
         | AuthzEvent::ActionsSubstitution(_)
         | AuthzEvent::CodeMode { .. }
         | AuthzEvent::Deleted { .. }
-        | AuthzEvent::Undeleted { .. } => {}
+        | AuthzEvent::Undeleted { .. }
+        | AuthzEvent::ManifestCode { .. } => {}
         AuthzEvent::Team(TeamEvent::Created { team, .. }) => t.ids.apply_assigned(team.0),
         AuthzEvent::Invitation(InvitationEvent::Sent { id, .. }) => t.ids.apply_assigned(id.0),
         // `OrgRows::write`'s.
@@ -1151,6 +1182,7 @@ impl Scratch for AuthzScratch<'_> {
                 | AuthzEvent::CodeMode { .. }
                 | AuthzEvent::Deleted { .. }
                 | AuthzEvent::Undeleted { .. }
+                | AuthzEvent::ManifestCode { .. }
         ) {
             self.actions.to_mut().write(ev);
         }
@@ -1555,6 +1587,25 @@ pub enum AuthzOp {
         repo: RepoId,
         reason: Box<str>,
     },
+    // ---- AM3-WP6, format 21 ----
+    /// The manifest flow's create (`crate::manifest`), an owner admin's after the slug's `ClaimSlug` committed for
+    /// this App and owner: `PutApp`'s record, which holds no key and no secret yet, and the code's row, expiring
+    /// `MANIFEST_CODE_TTL` after the entry. The same entry drops the owner's lapsed codes.
+    PutManifestApp {
+        record: Box<AppRecord>,
+        code: [u8; 32],
+        url: crate::apps::Url,
+        description: Option<Box<str>>,
+    },
+    /// The conversion: spends the code's row while it is unexpired at the entry's time and, in the same entry, gives
+    /// the App its first key (id 1, created then), its client secret's hash, and its wrapped webhook secret (the
+    /// raft-codec bytes of a `Wrapped`). The edge's, under the operator's credential, since the code is the check.
+    ConvertManifest {
+        code: [u8; 32],
+        public: crate::apps::RsaPublic,
+        client_secret: crate::apps::SecretHash,
+        webhook_secret: Box<[u8]>,
+    },
 }
 
 /// `SetActionsSubstitution.pin_map` in a text format: `null` keeps, a digest approves, and `"withdraw"` withdraws.
@@ -1847,6 +1898,20 @@ impl Record for AuthzCmd {
                 e.u8(43);
                 graftyard_fold::canon::write(e.0, &(key, repo, reason));
             }
+            AuthzOp::PutManifestApp { record, code, url, description } => {
+                e.u8(45);
+                apps::app_record(&mut e, record);
+                e.0.extend_from_slice(code);
+                apps::url(&mut e, url);
+                e.option(description.as_ref(), |e, d| e.str(d));
+            }
+            AuthzOp::ConvertManifest { code, public, client_secret, webhook_secret } => {
+                e.u8(46);
+                e.0.extend_from_slice(code);
+                e.bytes(&public.0);
+                e.0.extend_from_slice(&client_secret.0);
+                e.bytes(webhook_secret);
+            }
         }
     }
 }
@@ -1855,7 +1920,9 @@ impl AuthzCmd {
     /// The `Names` shard of the claim a registration's record follows: the App's slug, or the OAuth app's client id.
     fn claim_chain(&self) -> Option<ChainId> {
         let key = match &self.op {
-            AuthzOp::PutApp { record } => NameKey::AppSlug(record.slug.clone()),
+            AuthzOp::PutApp { record } | AuthzOp::PutManifestApp { record, .. } => {
+                NameKey::AppSlug(record.slug.clone())
+            }
             AuthzOp::PutOAuthApp { record } => NameKey::Client(record.client),
             _ => return None,
         };
@@ -1873,7 +1940,9 @@ impl AuthzCmd {
         };
         let owner = s.owner().ok_or(AuthzErr::NotOpened)?;
         let claimed = match &self.op {
-            AuthzOp::PutApp { record } => names.slug(&record.slug) == Some(SlugRow { app: record.id, owner }),
+            AuthzOp::PutApp { record } | AuthzOp::PutManifestApp { record, .. } => {
+                names.slug(&record.slug) == Some(SlugRow { app: record.id, owner })
+            }
             AuthzOp::PutOAuthApp { record } => names.client(&record.client) == Some(ClientRoute { owner, app: None }),
             _ => true,
         };
@@ -2459,6 +2528,63 @@ impl AuthzCmd {
                 }
                 Ok((smallvec![AuthzEvent::App { app: *app, record: Some(Box::new(record)) }], AuthzOut::Done))
             }
+            AuthzOp::PutManifestApp { record, code, url, description } => {
+                let fresh = record.client == ClientId::for_app(record.id)
+                    && record.keys.is_empty()
+                    && record.client_secrets.is_empty()
+                    && record.webhook_secret.is_none();
+                if !fresh {
+                    return Err(AuthzErr::BadRecord);
+                }
+                if s.app_closed(record.id) {
+                    return Err(AuthzErr::Closed);
+                }
+                // A re-send of a create that committed writes nothing: never a second code, never a record that undoes
+                // a conversion's keys.
+                if s.app(record.id).is_some() {
+                    return Ok((SmallVec::new(), AuthzOut::Done));
+                }
+                let mut evs: SmallVec<[AuthzEvent; 4]> = s
+                    .actions
+                    .more
+                    .more
+                    .more
+                    .more
+                    .codes
+                    .iter()
+                    .filter(|(_, c)| c.expires <= s.at)
+                    .map(|(k, _)| AuthzEvent::ManifestCode { code: *k, row: None })
+                    .collect();
+                let expires = Timestamp(s.at.0.saturating_add(crate::manifest::MANIFEST_CODE_TTL.as_millis() as u64));
+                let row = crate::manifest::ManifestCode {
+                    app: record.id,
+                    expires,
+                    url: url.clone(),
+                    description: description.clone(),
+                };
+                evs.push(AuthzEvent::App { app: record.id, record: Some(record.clone()) });
+                evs.push(AuthzEvent::ManifestCode { code: *code, row: Some(row) });
+                Ok((evs, AuthzOut::Done))
+            }
+            AuthzOp::ConvertManifest { code, public, client_secret, webhook_secret } => {
+                if !self.cred.is_operator() {
+                    return Err(AuthzErr::Forbidden);
+                }
+                let row = s.actions.more.more.more.more.codes.get(code).filter(|c| c.expires > s.at);
+                let Some(have) = row.and_then(|c| s.app(c.app)) else { return Err(AuthzErr::NoRecord) };
+                let key = apps::AppKey { id: graftyard_types::DbId(1), public: public.clone(), created: s.at };
+                let record = AppRecord {
+                    keys: smallvec![key],
+                    client_secrets: smallvec![*client_secret],
+                    webhook_secret: Some(webhook_secret.clone()),
+                    ..have.clone()
+                };
+                let evs = smallvec![
+                    AuthzEvent::ManifestCode { code: *code, row: None },
+                    AuthzEvent::App { app: record.id, record: Some(Box::new(record)) },
+                ];
+                Ok((evs, AuthzOut::Done))
+            }
         }
     }
 
@@ -2570,6 +2696,7 @@ impl Command for AuthzCmd {
             AuthzOp::DeleteAccount { .. } | AuthzOp::UndeleteAccount { .. } | AuthzOp::UndeleteRepo { .. } => {
                 AUTHZ_FORMAT_V18
             }
+            AuthzOp::PutManifestApp { .. } | AuthzOp::ConvertManifest { .. } => AUTHZ_FORMAT_V21,
             AuthzOp::Install { ref row, .. } if row.app == crate::stateless::ACTIONS_APP => AUTHZ_FORMAT_V14,
             AuthzOp::PutAgentApp(_) | AuthzOp::DeleteAgentApp { .. } | AuthzOp::SetOrgAgents { .. } => AUTHZ_FORMAT_V3,
             AuthzOp::PutApp { .. }

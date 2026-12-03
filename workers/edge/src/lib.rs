@@ -68,6 +68,7 @@ mod ident;
 mod keys;
 mod lifeboat;
 mod mail;
+mod manifest;
 mod mcp;
 mod oidc;
 mod precreate;
@@ -5304,6 +5305,13 @@ async fn serve(
     if let Some(host) = &host {
         if let Some(rest) = path.strip_prefix(ui::PREFIX) {
             return ui::serve(&c, &mut req, host, rest).await;
+        }
+        // The App manifest flow's confirm page (`manifest`), a form post the shell never answers.
+        if req.method() == Method::Post
+            && manifest::on(&c)
+            && let Some(org) = manifest::page_route(&path)
+        {
+            return manifest::page_post(&c, &mut req, org).await;
         }
         if (path.starts_with("/assets/") || path == "/favicon.ico") && req.method() == Method::Get {
             return match ui::asset(&c, req.clone()?).await? {

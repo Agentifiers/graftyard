@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -9,16 +9,18 @@ import { AppForm, emptyApp, type AppFormValues } from "@/areas/account/app-form"
 import { CopyButton, download, Section } from "@/areas/account/kit";
 import { call, devAppsQuery } from "@/areas/account/queries";
 import { ui, type AppManifest } from "@/areas/account/ui-api";
+import { MOCK_API } from "@/mocks/browser";
 import { PageHeader } from "@/components/panel";
 import { Region } from "@/components/region";
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert";
 import { Button } from "@/components/ui/button";
 
 // The manifest flow's page (`design/AGENT-LAYER.md`, "GHES compatibility"). A vendor's
-// setup page sends people here with a manifest; GitHub takes it as a form POST, which a
-// static app cannot receive, so this page also reads it from `?manifest=` (URL-encoded
-// JSON) and `?state=`. Registering returns a one-time code; the page shows the redirect it
-// would make to the manifest's redirect_url, then trades the code itself at
+// setup page sends people here with a manifest; GitHub takes it as a form POST, which the
+// edge answers with its own confirm page (workers/edge/src/manifest.rs), so this page reads
+// it from `?manifest=` (URL-encoded JSON) and `?state=`. Registering returns a one-time
+// code. On the edge the page then goes to the manifest's redirect_url with the code and
+// state, as GitHub does; the mock shows that redirect and trades the code itself at
 // POST /app-manifests/{code}/conversions to show the credentials once.
 type Search = { manifest?: string; state?: string };
 
@@ -163,12 +165,21 @@ function Credentials({ created, state }: { created: Created; state?: string }) {
     if (state) redirect.searchParams.set("state", state);
   }
   const creds = convert.data;
+  const leave = !MOCK_API && redirect ? redirect.toString() : undefined;
+  useEffect(() => {
+    if (leave) window.location.assign(leave);
+  }, [leave]);
   return (
     <div className="flex flex-col gap-4" data-testid="app-created">
       <Alert variant="success">
         <AlertTitle>Registered {created.slug}</AlertTitle>
         <AlertDescription>
-          {redirect ? (
+          {leave ? (
+            <>
+              Returning to{" "}
+              <code className="font-mono text-xs break-all">{redirect?.toString()}</code>…
+            </>
+          ) : redirect ? (
             <>
               The manifest flow would now send you to{" "}
               <code className="font-mono text-xs break-all">{redirect.toString()}</code>. The mock
