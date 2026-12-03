@@ -364,19 +364,31 @@ pub fn event_json(e: &feed::ActivityEvent) -> Value {
 
 /// The member route: this member's role for the feed, the owner's `Authz` once (read through the owner's leader as a
 /// `dep`, then refreshed each minute so a lease whose holder lost access expires), then `poll`.
+/// How a member serves the feed: a learner as a learner, a leader or a witness not at all, any other voter as a
+/// follower. A `Solo` group's one member (`alone`: one voter, no learner) leads and is the only member there is, so
+/// it serves as a follower would (`design/AGENT-LAYER.md`, "Deployment modes", evaluation: "Leases and the feed run on
+/// the one site").
+fn feed_role(leading: bool, kind: graftyard_types::MemberKind, alone: bool) -> FeedRole {
+    use graftyard_types::MemberKind::{Learner, Witness};
+    match (leading, kind) {
+        (_, Learner) => FeedRole::Learner,
+        (true, _) if alone => FeedRole::Follower,
+        (true, _) => FeedRole::Leader,
+        (_, Witness) => FeedRole::Witness,
+        _ => FeedRole::Follower,
+    }
+}
+
 pub async fn route(host: &Rc<crate::host::Host<crate::family::Repo>>, body: Value) -> worker::Result<Value> {
     let p: Poll = serde_json::from_value(body).map_err(|e| crate::host::err(e.to_string()))?;
     let (repo, role, owner, record, committed, feed) = {
         let core = host.core.borrow();
         let c = core.as_ref().ok_or_else(|| crate::host::err("member not joined"))?;
         let Some(repo) = c.m.group_fold().fold.repo else { return Ok(json!({ "admit": "notServing" })) };
-        let me = c.join.me.kind;
-        let role = match (c.m.role(), me) {
-            (_, graftyard_types::MemberKind::Learner) => FeedRole::Learner,
-            (graftyard_raft::Role::Leader, _) => FeedRole::Leader,
-            (_, graftyard_types::MemberKind::Witness) => FeedRole::Witness,
-            _ => FeedRole::Follower,
-        };
+        let alone = c.m.committed_config().is_some_and(|(_, g)| {
+            graftyard_raft::quorums::voters(g).len() == 1 && graftyard_raft::quorums::learners(g).is_empty()
+        });
+        let role = feed_role(c.m.role() == graftyard_raft::Role::Leader, c.join.me.kind, alone);
         // What this member has applied and heard of, for `Following` before any input since boot fed it.
         let feed = of(&c.join.me.do_name, c.m.boot());
         let mut f = feed.borrow_mut();
@@ -435,11 +447,24 @@ pub async fn route(host: &Rc<crate::host::Host<crate::family::Repo>>, body: Valu
 
 #[cfg(test)]
 mod tests {
-    use super::{Feed, Refresh, Refreshed};
+    use super::{Feed, Refresh, Refreshed, feed_role};
     use graftyard_git::feed::{Admit, FeedRole, Following};
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
+
+    /// M7-WP5: a `Solo` group's leader serves the feed, since it has no follower or learner; a leader with others
+    /// never does, nor a witness.
+    #[test]
+    fn only_a_solo_groups_leader_serves_the_feed() {
+        use graftyard_types::MemberKind::{Full, Learner, Witness};
+        assert_eq!(feed_role(true, Full, true), FeedRole::Follower);
+        assert_eq!(feed_role(true, Full, false), FeedRole::Leader);
+        assert_eq!(feed_role(false, Full, false), FeedRole::Follower);
+        assert_eq!(feed_role(false, Witness, false), FeedRole::Witness);
+        assert_eq!(feed_role(true, Witness, false), FeedRole::Leader);
+        assert_eq!(feed_role(false, Learner, false), FeedRole::Learner);
+    }
 
     /// LF-13: a held poll is woken by every fed entry and waits again, so between two of its waits it holds no waiter.
     /// A follower that begins an `InstallSnapshot` catch-up in that moment drains no waiter of it, and the poll must

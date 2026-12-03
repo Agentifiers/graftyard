@@ -185,6 +185,26 @@ pub struct MoveSpec {
     pub home: Option<SiteId>,
 }
 
+/// One step of a `LeaveEvaluation` (`group::LEAVE_STEPS`; `design/DESIGN.md`, Shape, `Intent::LeaveEvaluation`): every
+/// group of the system chain `chain` moved to `to`, or with `None` every owner record named `Solo` written as `to` (the
+/// intent's `default`) and every owner group still on `from` alone moved to it, then each owner's `FinishMove`. Each
+/// group moves through its leader's `/move {"to"}`, one voter site per config change. `from` is the evaluation site.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LeaveSpec {
+    pub chain: Option<graftyard_types::SystemChain>,
+    pub from: SiteId,
+    pub to: graftyard_types::PlacementRecord,
+}
+
+/// The Workflow instance a move step runs as: the intent's id for a `ReplaceMember` or `RestorePlacement`, which have
+/// one step, and `<id>-<step>` for each of a `LeaveEvaluation`'s, so no step reads the one before it as its own.
+pub fn move_instance(c: &Current) -> String {
+    match c.intent.intent {
+        Intent::LeaveEvaluation(_) => format!("{}-{}", c.intent.id.0, c.next),
+        _ => c.intent.id.0.to_string(),
+    }
+}
+
 /// How long a `ReplaceMember` graft-ops signs stays valid: one hour, so a run that met 409 signs a new one [guess].
 pub const REPLACE_TTL: u64 = 3_600_000;
 /// How often a run looks at a running move again [guess]: the cron's own period.
@@ -217,6 +237,8 @@ pub enum Action {
     /// Start the coordinator Workflow instance named by `intent` (idempotent: an instance of that name that exists is
     /// left as it is).
     StartMove { intent: IntentId, spec: MoveSpec },
+    /// Start step `step`'s Workflow instance of the current `LeaveEvaluation` (`move_instance`), idempotent the same way.
+    StartLeave { intent: IntentId, step: u8, spec: LeaveSpec },
 }
 
 /// How long a new installation-token signing key's `VerifyingKey` row is published before `graft-ops` signs with it:
@@ -289,6 +311,8 @@ pub enum Step {
     /// A `ReplaceMember`'s or `RestorePlacement`'s one step: its coordinator Workflow, started and run to `Done`.
     /// `None` for a restore of a site no `ReplaceMember` moved, which moves nothing.
     Move(Option<MoveSpec>),
+    /// One of a `LeaveEvaluation`'s steps: its Workflow instance, started and run to `Done`.
+    Leave(LeaveSpec),
 }
 
 pub(crate) fn version(fold: &ReleaseFold, r: &ReleaseId, s: Script) -> Option<VersionId> {
@@ -457,6 +481,27 @@ pub fn steps(fold: &ReleaseFold, c: &Current, dwell: Dwell) -> Result<Vec<Step>,
             let spare = fold.replaced.get(&site.0).map(|s| SiteId(*s));
             Ok(vec![Step::Move(spare.map(|from| MoveSpec { from, to: *site, dead: false, home: Some(*site) }))])
         }
+        IntentState::Running { .. } | IntentState::Halted { .. } if let Intent::LeaveEvaluation(l) = i => {
+            // The evaluation site: the install's active site the intent did not add.
+            let g = fold.genesis.as_ref().ok_or("no genesis")?;
+            let from = g
+                .sites
+                .iter()
+                .find(|s| !s.spare && !l.sites.iter().any(|n| n.id == s.id))
+                .map(|s| s.id)
+                .ok_or("no evaluation site")?;
+            crate::group::LEAVE_STEPS
+                .iter()
+                .map(|chain| {
+                    let to = match chain {
+                        Some(c) => l.placements.iter().find(|(x, _)| x == c).map(|(_, r)| r.clone()),
+                        None => Some(l.default.clone()),
+                    };
+                    let to = to.ok_or_else(|| format!("the LeaveEvaluation places no {chain:?}"))?;
+                    Ok(Step::Leave(LeaveSpec { chain: *chain, from, to }))
+                })
+                .collect()
+        }
         IntentState::Running { .. } | IntentState::Halted { .. } if matches!(i, Intent::ContainerDay { .. }) => {
             let ps = roll_steps(i).expect("a ContainerDay has roll steps");
             Ok(ps.iter().map(|p| Step::Shards { pct: *p, dwell: if *p < 100 { dwell.step } else { 0 } }).collect())
@@ -617,6 +662,17 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
             },
             MoveRun::Done => done,
             MoveRun::Failed(why) => Action::Page(format!("intent {}: the move Workflow failed: {why}", id.0).into()),
+        },
+        Step::Leave(spec) => match &w.moves {
+            MoveRun::Absent => Action::StartLeave { intent: id, step: c.next, spec: spec.clone() },
+            MoveRun::Running => Action::Wait {
+                until: Some(Timestamp(w.now.0.saturating_add(MOVE_POLL))),
+                why: format!("intent {}: step {} moves {:?} off site {}", id.0, c.next, spec.chain, spec.from.0).into(),
+            },
+            MoveRun::Done => done,
+            MoveRun::Failed(why) => {
+                Action::Page(format!("intent {}: step {}'s move Workflow failed: {why}", id.0, c.next).into())
+            }
         },
         Step::Shards { pct, dwell } => {
             if let Gate::Breach(why) = &w.gate {
@@ -1216,10 +1272,12 @@ pub trait Exec {
         slot: u8,
         step: RotateStep,
     ) -> Result<(), String>;
-    /// The coordinator Workflow instance named by `intent`, as the Workflow binding reports it.
-    async fn move_run(&mut self, intent: IntentId) -> MoveRun;
+    /// The coordinator Workflow instance named `instance` (`move_instance`), as the Workflow binding reports it.
+    async fn move_run(&mut self, instance: &str) -> MoveRun;
     /// Creates the coordinator Workflow instance named by `intent`; one that exists already is left as it is.
     async fn start_move(&mut self, intent: IntentId, spec: MoveSpec) -> Result<(), String>;
+    /// Creates a `LeaveEvaluation` step's Workflow instance named `instance`; one that exists is left as it is.
+    async fn start_leave(&mut self, instance: &str, spec: &LeaveSpec) -> Result<(), String>;
 }
 
 /// What a run did, one line per action.
@@ -1307,8 +1365,13 @@ pub async fn run<E: Exec>(e: &mut E, dwell: Dwell) -> Vec<Ran> {
         let gate = if fold.current.is_some() { e.gate(&fold).await } else { Gate::Pending };
         let health = e.health(&fold).await;
         let moves = match fold.current.as_deref() {
-            Some(c) if matches!(c.intent.intent, Intent::ReplaceMember { .. } | Intent::RestorePlacement { .. }) => {
-                e.move_run(c.intent.id).await
+            Some(c)
+                if matches!(
+                    c.intent.intent,
+                    Intent::ReplaceMember { .. } | Intent::RestorePlacement { .. } | Intent::LeaveEvaluation(_)
+                ) =>
+            {
+                e.move_run(&move_instance(c)).await
             }
             _ => MoveRun::Absent,
         };
@@ -1356,6 +1419,17 @@ pub async fn run<E: Exec>(e: &mut E, dwell: Dwell) -> Vec<Ran> {
                     Ok(()) => log.push(Ran::Moving(intent)),
                     Err(x) => {
                         log.push(Ran::Error(format!("start move {}: {x}", intent.0).into()));
+                        break;
+                    }
+                }
+                continue;
+            }
+            Action::StartLeave { intent, step, spec } => {
+                let name = format!("{}-{step}", intent.0);
+                match e.start_leave(&name, &spec).await {
+                    Ok(()) => log.push(Ran::Moving(intent)),
+                    Err(x) => {
+                        log.push(Ran::Error(format!("start move {name}: {x}").into()));
                         break;
                     }
                 }

@@ -394,47 +394,75 @@ fn check_body(g: &Genesis) -> Result<(), Refusal> {
             return Err(bad_genesis("a restore names its source and a cutoff"));
         }
     }
-    for (i, s) in g.sites.iter().enumerate() {
+    check_sites(&g.sites).map_err(bad_genesis)?;
+    check_system_records(&g.placements, &g.sites, g.evaluation).map_err(bad_genesis)
+}
+
+/// A site table a genesis or a `LeaveEvaluation` leaves: ids below 64, no id, script, or bucket twice, and an active
+/// site.
+pub(crate) fn check_sites(sites: &[graftyard_types::Site]) -> Result<(), String> {
+    for (i, s) in sites.iter().enumerate() {
         if s.id.0 >= 64 {
-            return Err(bad_genesis(format!("site id {} is not below 64", s.id.0)));
+            return Err(format!("site id {} is not below 64", s.id.0));
         }
-        if g.sites[i + 1..].iter().any(|t| t.id == s.id || t.script == s.script || t.bucket == s.bucket) {
-            return Err(bad_genesis(format!("site {:?} ({}) is listed twice", s.id, s.script)));
+        if sites[i + 1..].iter().any(|t| t.id == s.id || t.script == s.script || t.bucket == s.bucket) {
+            return Err(format!("site {:?} ({}) is listed twice", s.id, s.script));
         }
     }
-    if !g.sites.iter().any(|s| !s.spare) {
-        return Err(bad_genesis("no active site"));
+    if !sites.iter().any(|s| !s.spare) {
+        return Err("no active site".into());
     }
+    Ok(())
+}
+
+/// One record per system chain, none moving, each one `Placement::from_record` builds, on active sites of `sites` in
+/// distinct regions, with two Full voters unless it is `Solo`, and `Solo` only under `evaluation`.
+pub(crate) fn check_system_records(
+    placements: &[(SystemChain, graftyard_types::PlacementRecord)],
+    sites: &[graftyard_types::Site],
+    evaluation: bool,
+) -> Result<(), String> {
     for c in [SystemChain::Release, SystemChain::Names, SystemChain::Tokens, SystemChain::Ids] {
-        let n = g.placements.iter().filter(|(p, _)| *p == c).count();
+        let n = placements.iter().filter(|(p, _)| *p == c).count();
         if n != 1 {
-            return Err(bad_genesis(format!("{c:?} has {n} placement records, not 1")));
+            return Err(format!("{c:?} has {n} placement records, not 1"));
         }
     }
-    for (c, r) in &g.placements {
-        if r.moving_from.is_some() {
-            return Err(bad_genesis(format!("{c:?}'s record is moving")));
+    for (c, r) in placements {
+        check_record(&format!("{c:?}"), r, sites, evaluation)?;
+    }
+    Ok(())
+}
+
+/// `check_system_records`' rules for one record, named `what` in the refusal.
+pub(crate) fn check_record(
+    what: &str,
+    r: &graftyard_types::PlacementRecord,
+    sites: &[graftyard_types::Site],
+    evaluation: bool,
+) -> Result<(), String> {
+    if r.moving_from.is_some() {
+        return Err(format!("{what}'s record is moving"));
+    }
+    if r.name == PlacementName::Solo && !evaluation {
+        return Err(format!("{what} is Solo without the evaluation flag"));
+    }
+    // The chain only names the members; every `Names` and `Tokens` shard takes the same record.
+    let p = Placement::from_record(ChainId::Release, r).map_err(|e| format!("{what}'s record: {e}"))?;
+    let site = |id: SiteId| sites.iter().find(|s| s.id == id);
+    for (i, m) in p.voters().iter().enumerate() {
+        let s = site(m.site).ok_or_else(|| format!("{what} names unknown site {:?}", m.site))?;
+        if s.spare {
+            return Err(format!("{what} places a voter on spare site {:?}", m.site));
         }
-        if r.name == PlacementName::Solo && !g.evaluation {
-            return Err(bad_genesis(format!("{c:?} is Solo without the evaluation flag")));
-        }
-        // The chain only names the members; every `Names` and `Tokens` shard takes the same record.
-        let p = Placement::from_record(ChainId::Release, r).map_err(|e| bad_genesis(format!("{c:?}'s record: {e}")))?;
-        let site = |id: SiteId| g.sites.iter().find(|s| s.id == id);
-        for (i, m) in p.voters().iter().enumerate() {
-            let s = site(m.site).ok_or_else(|| bad_genesis(format!("{c:?} names unknown site {:?}", m.site)))?;
-            if s.spare {
-                return Err(bad_genesis(format!("{c:?} places a voter on spare site {:?}", m.site)));
+        for n in &p.voters()[i + 1..] {
+            if site(n.site).is_some_and(|t| t.region == s.region) {
+                return Err(format!("{what} puts {:?} and {:?} in one region", m.site, n.site));
             }
-            for n in &p.voters()[i + 1..] {
-                if site(n.site).is_some_and(|t| t.region == s.region) {
-                    return Err(bad_genesis(format!("{c:?} puts {:?} and {:?} in one region", m.site, n.site)));
-                }
-            }
         }
-        if r.name != PlacementName::Solo && p.voters().iter().filter(|m| m.kind == MemberKind::Full).count() < 2 {
-            return Err(bad_genesis(format!("{c:?} has fewer than two Full voters")));
-        }
+    }
+    if r.name != PlacementName::Solo && p.voters().iter().filter(|m| m.kind == MemberKind::Full).count() < 2 {
+        return Err(format!("{what} has fewer than two Full voters"));
     }
     Ok(())
 }

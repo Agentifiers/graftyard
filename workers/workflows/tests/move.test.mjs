@@ -489,3 +489,107 @@ test("replace and restore carry a metadata child's registry row", async () => {
     assert.equal(child.params.dead, dead);
   }
 });
+
+// ---- M7-WP5: `LeaveEvaluation` steps ----
+
+test("accountShard is graftyard_identity::account_shard", async () => {
+  const { accountShard } = await import("../move.mjs");
+  assert.deepEqual(await Promise.all([1, 7100001, 123456789].map(accountShard)), [24, 708, 35]);
+});
+
+const TRI = { name: "Tri", sites: [0, 1, 2], home: 0, generation: 2, moving_from: null, at: 5 };
+
+// The evaluation site 0's registry: the four system families, two owners' chains, and a repository, every row placed
+// `Solo` on site 0; and one row on site 0 already moved (sites [0, 1, 2]), which no step moves again.
+function leaveEnv(log) {
+  const row = (chain, g = 1, sites = [0]) => ({ chain, do_name: `${chain}#${g}#f0`, generation: g, sites });
+  const rows = {
+    1: [row("release")],
+    2: [row("ids"), row("names:24"), row("names:708")],
+    3: [row("tokens:4"), row("authz:1"), row("authz:7100001"), row("repo:9")],
+    4: [row("repo:10", 2, [0, 1, 2])],
+  };
+  const env = { sites: SITES, GROUP: workflow(log) };
+  env.REGISTRY_0 = ns(async (name) => ok(rows[Number(name.split("#")[1])] ?? []));
+  return env;
+}
+
+test("a system step moves only its family's Solo groups to the step's record", async () => {
+  const log = [];
+  const env = leaveEnv(log);
+  env.GROUP.get = async (id) => ({ status: async () => ({ status: "complete", id }) });
+  const event = { instanceId: "01JC0000000000000000000010-2", payload: { leave: { chain: "Names", from: 0, to: TRI } } };
+  assert.deepEqual(await coordinate(env, event, new Step()), { chain: "Names", groups: 2 });
+  const started = [...env.GROUP.status.entries()].map(([id, v]) => [id, v.params.chain, v.params.target]);
+  assert.deepEqual(started, [
+    ["01JC0000000000000000000010-2-names_24", "names:24", TRI],
+    ["01JC0000000000000000000010-2-names_708", "names:708", TRI],
+  ]);
+});
+
+test("the owners' step writes each Solo owner record, moves the other groups, then finishes each owner", async () => {
+  const log = [];
+  const env = leaveEnv(log);
+  const solo = { name: "Solo", sites: [0], home: 0, generation: 1, moving_from: null, at: 1 };
+  const records = new Map([[1, { ...solo }], [7100001, { ...solo }]]);
+  const commits = [];
+  // Each owner's `Names` member answers its leader's reads and commits.
+  env.MEMBER_0 = ns(async (name, url, init) => {
+    const b = JSON.parse(init.body);
+    const owner = b.q?.placement ?? b.cmd?.op?.MovePlacement?.owner ?? b.cmd?.op?.FinishMove?.owner;
+    assert.equal(name, `names:${owner === 1 ? 24 : 708}#1#f0`);
+    if (url.endsWith("/read")) return ok({ value: { placement: records.get(owner) } });
+    const op = b.cmd.op;
+    assert.deepEqual(b.cmd.cred, { account: null, key: null });
+    commits.push(Object.keys(op)[0] + " " + owner);
+    const r = records.get(owner);
+    if (op.MovePlacement) {
+      // Every group moves only after every record is written.
+      assert.equal(env.GROUP.status.size, 0);
+      records.set(owner, { ...op.MovePlacement, generation: r.generation + 1, moving_from: r });
+    } else {
+      assert.equal(op.FinishMove.generation, r.generation);
+      records.set(owner, { ...r, moving_from: null });
+    }
+    return ok({ done: { ok: { index: 3 } } });
+  });
+  env.GROUP.get = async (id) => ({ status: async () => ({ status: "complete", id }) });
+  const event = { instanceId: "01JC0000000000000000000010-4", payload: { leave: { chain: null, from: 0, to: TRI } } };
+  const step = new Step();
+  assert.deepEqual(await coordinate(env, event, step), { owners: 2, groups: 3 });
+  assert.deepEqual(commits, ["MovePlacement 1", "MovePlacement 7100001", "FinishMove 1", "FinishMove 7100001"]);
+  assert.deepEqual([...env.GROUP.status.values()].map((v) => v.params.chain), ["authz:1", "authz:7100001", "repo:9"]);
+  for (const r of records.values()) assert.deepEqual([r.name, r.generation, r.moving_from], ["Tri", 2, null]);
+  // A replay from the start writes nothing again: each record step reads first.
+  const again = new Step();
+  await coordinate(env, event, again);
+  assert.equal(commits.length, 4);
+});
+
+test("a leave group asks /move with the target record and starts no expiry", async () => {
+  const before = { normal: P([V(0)], 0) };
+  const after = { normal: P([V(0), V(1, 2), V(2, 3)], 0) };
+  let n = 0;
+  const env = { sites: SITES, EXPIRE: workflow([]) };
+  env.MEMBER_0 = ns(async (_name, _url, init) => {
+    assert.deepEqual(JSON.parse(init.body), { to: TRI });
+    n++;
+    if (n < 5) return ok({ step: n % 2 ? "Grow" : "Leave", ok: { configIndex: n + 1 }, config: [n + 1, before] });
+    return ok({ step: "Done", ok: { step: "Done" }, config: [6, after] });
+  });
+  const event = {
+    instanceId: "01JC0000000000000000000010-0-release",
+    payload: { from: 0, to: 0, dead: false, target: TRI, chain: "release", row: { site: 0, do_name: "repo:7#1#f0" } },
+  };
+  assert.deepEqual(await group(env, event, new Step()), { chain: "release", asks: 5, removed: null });
+  assert.equal(env.EXPIRE.status.size, 0);
+});
+
+test("graft-ops' handler takes a LeaveEvaluation step's instance name", async () => {
+  const env = { MOVE: workflow([]) };
+  const url = "https://workflows/move/01JC0000000000000000000010-3";
+  const spec = { leave: { chain: "Tokens", from: 0, to: TRI } };
+  assert.equal((await handle(new Request(url, { method: "POST", body: JSON.stringify(spec) }), env)).status, 200);
+  assert.deepEqual(env.MOVE.status.get("01JC0000000000000000000010-3").params, spec);
+  assert.equal((await handle(new Request("https://workflows/move/01JC0000000000000000000010-x"), env)).status, 404);
+});

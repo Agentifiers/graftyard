@@ -37,7 +37,7 @@ use graftyard_release::agents::{
 };
 use graftyard_release::gate::{self, Verdict};
 use graftyard_release::ops::{
-    self, Account, Deployment, Exec, Gate, MoveRun, MoveSpec, Ran, RawBundle, Signer, Split, Submit,
+    self, Account, Deployment, Exec, Gate, LeaveSpec, MoveRun, MoveSpec, Ran, RawBundle, Signer, Split, Submit,
 };
 use graftyard_release::view::VIEW_CALL_MS;
 use graftyard_release::{Anchor, IntentId, ReleaseFold, RotateStep, Script, SecretName, SignedEntry, VersionId};
@@ -369,11 +369,15 @@ impl Exec for AgentsLive<'_> {
         Err(format!("the agents graft-ops does not rotate {secret:?} yet"))
     }
 
-    async fn move_run(&mut self, _intent: IntentId) -> MoveRun {
+    async fn move_run(&mut self, _instance: &str) -> MoveRun {
         MoveRun::Absent
     }
 
     async fn start_move(&mut self, _intent: IntentId, _spec: MoveSpec) -> std::result::Result<(), String> {
+        Err("the agents graft-ops moves no group".into())
+    }
+
+    async fn start_leave(&mut self, _instance: &str, _spec: &LeaveSpec) -> std::result::Result<(), String> {
         Err("the agents graft-ops moves no group".into())
     }
 }

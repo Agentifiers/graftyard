@@ -184,6 +184,11 @@ impl<C: Command> Member<C> {
         }
         self.boot_acks = Some((BTreeSet::from([self.cfg.me]), self.now, self.now));
         self.send_proposals();
+        // A `Solo` group's one voter is its own quorum: no `Proposed` will come.
+        self.check_boot();
+        if self.boot_acks.is_none() {
+            return Verdict::Started;
+        }
         Verdict::Bootstrapping
     }
 
@@ -215,6 +220,12 @@ impl<C: Command> Member<C> {
             return;
         }
         acks.insert(from);
+        self.check_boot();
+    }
+
+    /// Once a quorum of the bootstrap config stores the entry, commits it and campaigns for term 2.
+    fn check_boot(&mut self) {
+        let Some((acks, _, _)) = self.boot_acks.as_ref() else { return };
         let acks = acks.clone();
         if quorum::commit(self.boot_config(), &acks) {
             self.boot_acks = None;

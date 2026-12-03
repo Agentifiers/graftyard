@@ -12,7 +12,8 @@
 //! GET  /settings, POST /settings/revoke          the user's grants, signed in through the host's OAuth
 //! POST /             MCP: the sealed McpToken, audience https://mcp.<host>/, or 401 naming the RFC 9728 metadata;
 //!                    then `rpc` (both protocol lanes) and `tools`. GET and DELETE / answer 405
-//! *    /codemode     the same door, then the org's code_mode (403 while off, and for a user's repositories), then
+//! *    /codemode     404 on an evaluation install; else the same door, then the org's code_mode (403 while off, and for
+//!                    a user's repositories), then
 //!                    `rpc` with Code Mode's `search` and `execute` (`codemode`)
 //! ```
 //!
@@ -155,6 +156,9 @@ pub trait Env {
     fn policy_keep(&self, org: &str, p: crate::codemode::Policy, until: u64);
     /// Runs Code Mode's model code in a new Dynamic Worker: `{ok: true, result}` or `{ok: false, error}`.
     async fn run_code(&self, run: &crate::codemode::Run) -> Result<Value, String>;
+    /// The install's signed `evaluation` flag, from the cached `Release` view's genesis: an evaluation install offers
+    /// no Code Mode (`design/AGENT-LAYER.md`, "Deployment modes").
+    fn evaluation(&self) -> bool;
 
     /// `edge_answer`'s status and body.
     async fn edge(
@@ -721,6 +725,13 @@ fn door<E: Env>(e: &E, req: &Req) -> Result<McpToken, Resp> {
 /// `/codemode` (`crate::codemode`): the same door, then the org gate, then `rpc` on both lanes with `search` and
 /// `execute` in place of the static toolsets.
 async fn code_mode<E: Env>(e: &E, req: &Req) -> Resp {
+    // Not offered on an evaluation install: no route, whatever an org's `code_mode` says, and no edge read.
+    if e.evaluation() {
+        return Resp::json(
+            404,
+            &json!({ "error": "not_found", "error_description": "this install offers no Code Mode" }),
+        );
+    }
     let t = match door(e, req) {
         Ok(t) => t,
         Err(r) => return r,

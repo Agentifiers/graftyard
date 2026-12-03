@@ -70,6 +70,8 @@ pub struct Bed {
     pub policy: RefCell<BTreeMap<String, (graftyard_mcp::codemode::Policy, u64)>>,
     pub runs: RefCell<Vec<graftyard_mcp::codemode::Run>>,
     pub run_out: RefCell<Option<Box<RunHook>>>,
+    /// The install's signed `evaluation` flag, as the `Release` view holds it.
+    pub evaluation: Cell<bool>,
     rng: Cell<u64>,
     sealer: Sealer,
     deny: Vec<String>,
@@ -158,6 +160,7 @@ impl Bed {
             policy: RefCell::new(BTreeMap::new()),
             runs: RefCell::new(Vec::new()),
             run_out: RefCell::new(None),
+            evaluation: Cell::new(false),
             rng: Cell::new(0x9e37_79b9_7f4a_7c15),
             sealer: Sealer::new(vec![[0x5a; 32]]).unwrap(),
             deny: vec!["git.acme.test".into(), "acme.test".into()],
@@ -385,6 +388,9 @@ impl flow::Env for Bed {
     }
     fn policy_cached(&self, org: &str, now: u64) -> Option<graftyard_mcp::codemode::Policy> {
         self.policy.borrow().get(org).filter(|(_, until)| *until > now).map(|(p, _)| *p)
+    }
+    fn evaluation(&self) -> bool {
+        self.evaluation.get()
     }
     fn policy_keep(&self, org: &str, p: graftyard_mcp::codemode::Policy, until: u64) {
         self.policy.borrow_mut().insert(org.into(), (p, until));

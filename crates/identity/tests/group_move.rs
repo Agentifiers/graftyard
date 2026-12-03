@@ -5,7 +5,7 @@
 //! is not in.
 
 use graftyard_identity::group_move::{
-    MoveStep, TransferGate, WARM_BEFORE_TRANSFER, WarmWait, holds, next_step, replace_plan, replace_step,
+    MoveStep, TransferGate, WARM_BEFORE_TRANSFER, WarmWait, grow_member, holds, next_step, replace_plan, replace_step,
     transfer_gate, warm_site,
 };
 use graftyard_identity::{NAMES_FORMAT, NamesCmd, NamesFold, NamesOp, NamesRead};
@@ -265,6 +265,14 @@ impl G {
                 self.start(add);
                 self.change(GroupConfig::Joint { old: p.clone(), new: Box::new(np) }).expect("one-site joint");
             }
+            (MoveStep::Grow { add }, GroupConfig::Normal(p)) => {
+                let new = grow_member(&p, CHAIN, add, to);
+                let mut voters: arrayvec::ArrayVec<MemberRef, 3> = p.voters().iter().cloned().collect();
+                voters.push(new);
+                let np = Placement::new(voters, Default::default(), p.home(), &checks).expect("placement");
+                self.start(add);
+                self.change(GroupConfig::Joint { old: p.clone(), new: Box::new(np) }).expect("one-site joint");
+            }
             (MoveStep::Degrade { lost }, GroupConfig::Normal(p)) => {
                 self.change(GroupConfig::Degraded { placement: p, lost }).expect("degraded");
             }
@@ -409,15 +417,54 @@ fn a_leader_on_the_site_a_joint_drops_transfers_before_it_leaves() {
     g.assert_all_kept(&[1, 2, 3]);
 }
 
-/// A move that changes the voter count has no one-site path: the planner says so instead of panicking.
+fn solo(site: u8) -> PlacementRecord {
+    PlacementRecord {
+        name: PlacementName::Solo,
+        sites: [SiteId(site)].into_iter().collect(),
+        ..record([0, 1, 2], site)
+    }
+}
+
+/// A move that shrinks the voter count has no one-site path: the planner says so instead of panicking.
 #[test]
-fn a_move_between_solo_and_three_sites_is_unsupported() {
-    let solo =
-        PlacementRecord { name: PlacementName::Solo, sites: [SiteId(0)].into_iter().collect(), ..record([0, 1, 2], 0) };
+fn a_move_from_three_sites_to_solo_is_unsupported() {
     let tri = record([0, 1, 2], 0);
-    let normal = |r: &PlacementRecord| GroupConfig::Normal(Box::new(Placement::from_record(CHAIN, r).unwrap()));
-    assert_eq!(next_step(&normal(&solo), SiteId(0), &tri), MoveStep::Unsupported, "Solo to Tri");
-    assert_eq!(next_step(&normal(&tri), SiteId(0), &solo), MoveStep::Unsupported, "Tri to Solo");
+    let normal = GroupConfig::Normal(Box::new(Placement::from_record(CHAIN, &tri).unwrap()));
+    assert_eq!(next_step(&normal, SiteId(0), &solo(0)), MoveStep::Unsupported, "Tri to Solo");
+}
+
+/// BF-64's group half in memory (`LeaveEvaluation`): a `Solo` group grows to `Tri` one voter site per config change,
+/// a one-site `Joint` then `Normal` each, with a command committed after every step, and every committed command is
+/// on all three members at the end. The `Solo` site stays the home, so no leadership moves.
+#[test]
+fn a_solo_group_grows_to_tri_one_site_per_change_and_keeps_every_write() {
+    let mut g = G::on_record(solo(0));
+    g.write(-1);
+    let tri = record([0, 1, 2], 0);
+    let steps = g.move_to(&tri, next_step);
+    let grow = |s| MoveStep::Grow { add: SiteId(s) };
+    assert_eq!(steps, vec![grow(1), MoveStep::Leave, grow(2), MoveStep::Leave]);
+    assert_eq!(voters(&g.cfg()), vec![0, 1, 2]);
+    assert!(matches!(g.cfg(), GroupConfig::Normal(_)));
+    assert_eq!(g.leader(), SiteId(0));
+    g.assert_all_kept(&[0, 1, 2]);
+}
+
+/// A `Tri` target that leaves out the `Solo` site: the group grows to three first, then leadership goes to the new
+/// home before the `Solo` site is swapped out, and every write survives.
+#[test]
+fn a_solo_group_moves_to_a_tri_without_its_site() {
+    let mut g = G::on_record(solo(0));
+    g.write(-1);
+    let to = record([1, 2, 3], 1);
+    let steps = g.move_to(&to, next_step);
+    assert_eq!(
+        &steps[..4],
+        &[MoveStep::Grow { add: SiteId(1) }, MoveStep::Leave, MoveStep::Grow { add: SiteId(2) }, MoveStep::Leave]
+    );
+    assert_eq!(voters(&g.cfg()), vec![1, 2, 3]);
+    assert_eq!(g.leader(), SiteId(1));
+    g.assert_all_kept(&[1, 2, 3]);
 }
 
 /// The target site's git cache shard, as `move_step`'s `shard_warm` sees it: warm from `warm_at` (ms) on, or never.
