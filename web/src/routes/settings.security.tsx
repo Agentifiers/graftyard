@@ -13,6 +13,7 @@ import {
   Search01Icon,
   SecurityCheckIcon,
   SmartPhone01Icon,
+  UsbMemory01Icon,
 } from "@hugeicons/core-free-icons";
 import { REGEXP_ONLY_DIGITS } from "input-otp";
 import { userQuery } from "@/areas/core/queries";
@@ -32,7 +33,17 @@ import {
   sessionsQuery,
   ValidationError,
 } from "@/areas/account/queries";
-import { ui, type Security, type SecurityEvent, type Session } from "@/areas/account/ui-api";
+import { FactorEntry } from "@/areas/account/factor-entry";
+import {
+  ui,
+  type FactorChange,
+  type Proof,
+  type Security,
+  type SecurityEvent,
+  type Session,
+} from "@/areas/account/ui-api";
+import { createKey, webauthnAvailable } from "@/areas/account/webauthn";
+import { MOCK_API } from "@/mocks/browser";
 import { Ago } from "@/components/github";
 import { PageHeader, Panel } from "@/components/panel";
 import { Region } from "@/components/region";
@@ -42,6 +53,13 @@ import { DataGrid, dataGridFeatures } from "@/components/reui/data-grid/data-gri
 import { DataGridPagination } from "@/components/reui/data-grid/data-grid-pagination";
 import { DataGridTable } from "@/components/reui/data-grid/data-grid-table";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   InputOTP,
@@ -81,6 +99,10 @@ function SecurityPage() {
   );
 }
 
+// A change to an account with a second factor spends a current one first (a stolen session
+// alone changes nothing), so each such change opens this step-up dialog.
+type StepUp = { title: string; run: (proof: Proof) => Promise<FactorChange> };
+
 function TwoFactor() {
   const queryClient = useQueryClient();
   const { data: security } = useSuspenseQuery(securityQuery());
@@ -88,99 +110,216 @@ function TwoFactor() {
   const [codes, setCodes] = useState<string[]>();
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState<string>();
+  const [stepUp, setStepUp] = useState<StepUp & { error?: string; pending?: boolean }>();
+  const tfa = security.two_factor;
+
+  const applied = (r: FactorChange, message: string) => {
+    queryClient.setQueryData<Security>(securityQuery().queryKey, r.security);
+    void queryClient.invalidateQueries({ queryKey: userQuery().queryKey });
+    if (r.recovery_codes) setCodes(r.recovery_codes);
+    toast.success(message);
+  };
+  // Runs `change` now on an account without a factor, else after the step-up.
+  const guarded = (
+    title: string,
+    change: (proof?: Proof) => Promise<FactorChange>,
+    done: string,
+  ) => {
+    if (!tfa.enabled) return change().then((r) => applied(r, done));
+    setStepUp({ title, run: (p) => change(p).then((r) => (applied(r, done), r)) });
+    return Promise.resolve();
+  };
+  const step = async (p: Proof) => {
+    if (!stepUp) return;
+    setStepUp({ ...stepUp, pending: true, error: undefined });
+    try {
+      await stepUp.run(p);
+      setStepUp(undefined);
+    } catch (e) {
+      if (e instanceof ValidationError) setStepUp({ ...stepUp, pending: false, error: e.message });
+      else {
+        setStepUp(undefined);
+        failed(stepUp.title, e);
+      }
+    }
+  };
 
   const begin = useMutation({
     mutationFn: () => call(ui.POST("/settings/security/two-factor/setup")),
     onError: (e) => failed("Starting two-factor setup", e),
     onSuccess: setSetup,
   });
-  const enable = useMutation({
-    mutationFn: (c: string) =>
-      call(ui.POST("/settings/security/two-factor", { body: { code: c } })),
-    onSuccess: (r) => {
-      queryClient.setQueryData<Security>(securityQuery().queryKey, r.security);
-      void queryClient.invalidateQueries({ queryKey: userQuery().queryKey });
-      setSetup(undefined);
-      setCodes(r.recovery_codes);
-      setCode("");
-      toast.success("Two-factor authentication is on");
+  const enable = (c: string) => {
+    if (!setup) return;
+    const body = (proof?: Proof) => ({ secret: setup.secret, code: c, ...(proof && { proof }) });
+    void guarded(
+      "Confirm adding an authenticator app",
+      (proof) => call(ui.POST("/settings/security/two-factor", { body: body(proof) })),
+      "Authenticator app added",
+    )
+      .then(() => {
+        setSetup(undefined);
+        setCode("");
+      })
+      .catch((e) => {
+        if (e instanceof ValidationError) setCodeError(e.message);
+        else failed("Adding the authenticator app", e);
+      });
+  };
+  const addKey = useMutation({
+    mutationFn: async () => {
+      const o = await call(ui.POST("/settings/security/webauthn/options"));
+      const k = await createKey(o);
+      const name = `Security key ${tfa.keys.length + 1}`;
+      return guarded(
+        "Confirm adding a security key",
+        (proof) =>
+          call(
+            ui.POST("/settings/security/webauthn", {
+              body: { name, ...k, ...(proof && { proof }) },
+            }),
+          ),
+        "Security key added",
+      );
     },
-    onError: (e) => {
-      if (e instanceof ValidationError) setCodeError(e.message);
-      else failed("Turning on two-factor authentication", e);
-    },
+    onError: (e) => failed("Adding a security key", e),
   });
-  const disable = useOptimistic<Security, void, Security>({
-    queryKey: securityQuery().queryKey,
-    what: "Turning off two-factor authentication",
-    mutationFn: () => call(ui.DELETE("/settings/security/two-factor")),
-    apply: (old) => ({ ...old, two_factor: { ...old.two_factor, enabled: false } }),
-    invalidate: [userQuery().queryKey],
-    onSuccess: () => toast.success("Two-factor authentication is off"),
-  });
-  const regenerate = useMutation({
-    mutationFn: () => call(ui.POST("/settings/security/recovery-codes")),
-    onError: (e) => failed("Generating recovery codes", e),
-    onSuccess: (r) => {
-      setCodes(r.recovery_codes);
-      void queryClient.invalidateQueries({ queryKey: securityQuery().queryKey });
-    },
-  });
+  const removeApp = () =>
+    void guarded(
+      "Confirm removing the authenticator app",
+      (proof) => call(ui.DELETE("/settings/security/two-factor", { body: { proof: proof! } })),
+      "Authenticator app removed",
+    );
+  const removeKey = (id: number, name: string) =>
+    void guarded(
+      `Confirm removing ${name}`,
+      (proof) =>
+        call(
+          ui.DELETE("/settings/security/keys/{id}", {
+            params: { path: { id } },
+            body: { proof: proof! },
+          }),
+        ),
+      "Security key removed",
+    );
+  const regenerate = () =>
+    void guarded(
+      "Confirm new recovery codes",
+      (proof) => call(ui.POST("/settings/security/recovery-codes", { body: { proof: proof! } })),
+      "New recovery codes generated",
+    );
 
-  const tfa = security.two_factor;
   return (
     <Section
       title="Two-factor authentication"
-      description="A second step at sign-in, from an authenticator app."
+      description="A second step at sign-in: an authenticator app, a security key, or a recovery code."
     >
-      <div className="flex flex-col gap-3" data-testid="two-factor">
-        <div className="flex flex-wrap items-center gap-3 border p-3">
-          <HugeiconsIcon icon={SecurityCheckIcon} strokeWidth={2} className="size-6" />
-          <div className="min-w-0 flex-1 text-sm">
-            <p className="flex items-center gap-2 font-medium">
-              Authenticator app
-              {tfa.enabled ? (
-                <Badge variant="success-light">Enabled</Badge>
+      <div className="flex flex-col gap-3" data-testid="two-factor" data-enabled={tfa.enabled}>
+        {!tfa.enabled && (
+          <Alert variant="warning" data-testid="two-factor-off">
+            <AlertTitle>Two-factor authentication is off</AlertTitle>
+            <AlertDescription>
+              Anyone with your password can sign in. Organizations that require two-factor
+              authentication refuse your access until you add a factor.
+            </AlertDescription>
+          </Alert>
+        )}
+        <Panel flush>
+          <ul className="divide-y">
+            <li className="flex flex-wrap items-center gap-3 px-4 py-3" data-factor="app">
+              <HugeiconsIcon icon={SmartPhone01Icon} strokeWidth={2} className="size-5" />
+              <div className="min-w-0 flex-1 text-sm">
+                <p className="flex items-center gap-2 font-medium">
+                  Authenticator app
+                  {tfa.totp ? (
+                    <Badge variant="success-light">Configured</Badge>
+                  ) : (
+                    <Badge variant="outline">Not set up</Badge>
+                  )}
+                </p>
+                <p className="text-muted-foreground text-xs">
+                  Codes from an app such as 1Password, Authy, or Google Authenticator.
+                </p>
+              </div>
+              {tfa.totp ? (
+                <Button size="sm" variant="outline" onClick={removeApp}>
+                  Remove
+                </Button>
               ) : (
-                <Badge variant="warning-light">Disabled</Badge>
-              )}
-            </p>
-            <p className="text-muted-foreground text-xs">
-              {tfa.enabled
-                ? `On since ${formatDate(tfa.enabled_at)}. Recovery codes generated ${formatDate(tfa.recovery_codes_generated_at)}.`
-                : "Your organization graftyard requires two-factor authentication for members."}
-            </p>
-          </div>
-          {tfa.enabled ? (
-            <div className="flex gap-1">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => regenerate.mutate()}
-                disabled={regenerate.isPending}
-              >
-                Regenerate recovery codes
-              </Button>
-              <Confirm
-                trigger={
-                  <Button size="sm" variant="destructive">
-                    Disable
+                !setup && (
+                  <Button size="sm" onClick={() => begin.mutate()} disabled={begin.isPending}>
+                    Set up
                   </Button>
-                }
-                title="Turn off two-factor authentication?"
-                description="Your account will be protected by your password alone, and you may lose access to graftyard, which requires two-factor authentication."
-                action="Disable"
-                onConfirm={() => disable.mutate()}
-              />
-            </div>
-          ) : (
-            !setup && (
-              <Button size="sm" onClick={() => begin.mutate()} disabled={begin.isPending}>
-                Enable two-factor authentication
-              </Button>
-            )
-          )}
-        </div>
+                )
+              )}
+            </li>
+            <li className="flex flex-col gap-2 px-4 py-3" data-factor="keys">
+              <div className="flex flex-wrap items-center gap-3">
+                <HugeiconsIcon icon={UsbMemory01Icon} strokeWidth={2} className="size-5" />
+                <div className="min-w-0 flex-1 text-sm">
+                  <p className="flex items-center gap-2 font-medium">
+                    Security keys
+                    {tfa.keys.length > 0 && (
+                      <Badge variant="success-light">{tfa.keys.length} registered</Badge>
+                    )}
+                  </p>
+                  <p className="text-muted-foreground text-xs">
+                    A hardware key or a passkey on this device, through WebAuthn.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant={tfa.enabled ? "outline" : "default"}
+                  onClick={() => addKey.mutate()}
+                  disabled={addKey.isPending || !webauthnAvailable()}
+                >
+                  {addKey.isPending ? "Touch your key…" : "Add a key"}
+                </Button>
+              </div>
+              {tfa.keys.length > 0 && (
+                <ul className="flex flex-col gap-1 pl-8" data-testid="security-keys">
+                  {tfa.keys.map((k) => (
+                    <li key={k.id} className="flex items-center gap-2 text-sm">
+                      <span className="min-w-0 flex-1">
+                        {k.name}{" "}
+                        <span className="text-muted-foreground text-xs">
+                          added {formatDate(k.added_at)}
+                        </span>
+                      </span>
+                      <Button size="xs" variant="ghost" onClick={() => removeKey(k.id, k.name)}>
+                        Remove
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+            <li className="flex flex-wrap items-center gap-3 px-4 py-3" data-factor="recovery">
+              <HugeiconsIcon icon={SecurityCheckIcon} strokeWidth={2} className="size-5" />
+              <div className="min-w-0 flex-1 text-sm">
+                <p className="flex items-center gap-2 font-medium">
+                  Recovery codes
+                  {tfa.enabled &&
+                    (tfa.recovery_codes_left > 3 ? (
+                      <Badge variant="outline">{tfa.recovery_codes_left} left</Badge>
+                    ) : (
+                      <Badge variant="warning-light">{tfa.recovery_codes_left} left</Badge>
+                    ))}
+                </p>
+                <p className="text-muted-foreground text-xs">
+                  {tfa.enabled
+                    ? `Generated ${formatDate(tfa.recovery_codes_generated_at)}. Each signs you in once if you lose your other factors.`
+                    : "You get 16 when you add your first factor."}
+                </p>
+              </div>
+              {tfa.enabled && (
+                <Button size="sm" variant="outline" onClick={regenerate}>
+                  Generate new codes
+                </Button>
+              )}
+            </li>
+          </ul>
+        </Panel>
 
         {setup && (
           <Panel title="Set up an authenticator app">
@@ -204,7 +343,7 @@ function TwoFactor() {
                 className="flex flex-col gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (code.length === 6) enable.mutate(code);
+                  if (code.length === 6) enable(code);
                 }}
               >
                 <label className="text-sm font-medium" htmlFor="totp">
@@ -238,12 +377,14 @@ function TwoFactor() {
                     {codeError}
                   </p>
                 )}
-                <p className="text-muted-foreground text-xs">
-                  In this mock any six digits work except 000000.
-                </p>
+                {MOCK_API && (
+                  <p className="text-muted-foreground text-xs">
+                    In this mock any six digits work except 000000.
+                  </p>
+                )}
                 <div className="flex gap-2">
-                  <Button type="submit" size="sm" disabled={code.length !== 6 || enable.isPending}>
-                    {enable.isPending ? "Verifying…" : "Verify and enable"}
+                  <Button type="submit" size="sm" disabled={code.length !== 6}>
+                    Verify and add
                   </Button>
                   <Button
                     type="button"
@@ -261,6 +402,26 @@ function TwoFactor() {
 
         {codes && <RecoveryCodes codes={codes} onDone={() => setCodes(undefined)} />}
       </div>
+      <Dialog open={Boolean(stepUp)} onOpenChange={(open) => !open && setStepUp(undefined)}>
+        <DialogContent className="rounded-sm sm:max-w-sm" data-testid="step-up">
+          <DialogHeader>
+            <DialogTitle>{stepUp?.title}</DialogTitle>
+            <DialogDescription>
+              Confirm it is you with one of your current factors.
+            </DialogDescription>
+          </DialogHeader>
+          {stepUp && (
+            <FactorEntry
+              methods={tfa.methods}
+              pending={Boolean(stepUp.pending)}
+              error={stepUp.error}
+              submitLabel="Confirm"
+              onEdit={() => stepUp.error && setStepUp({ ...stepUp, error: undefined })}
+              onProof={(p) => void step(p)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </Section>
   );
 }
@@ -272,7 +433,7 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
       <AlertTitle>Save your recovery codes</AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
         <span>
-          Each code signs you in once if you lose your authenticator. They are shown only now; any
+          Each code signs you in once if you lose your other factors. They are shown only now; any
           older codes no longer work.
         </span>
         <ol className="bg-background text-foreground grid grid-cols-2 gap-x-6 gap-y-0.5 border p-3 font-mono text-xs sm:grid-cols-4">

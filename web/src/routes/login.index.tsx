@@ -3,24 +3,24 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useForm } from "@tanstack/react-form";
 import { CheckmarkCircle02Icon, Login01Icon, SmartPhone01Icon } from "@hugeicons/core-free-icons";
-import { REGEXP_ONLY_DIGITS } from "input-otp";
 import { AuthCard } from "@/areas/account/auth-shell";
 import { failed, TextField } from "@/areas/account/kit";
 import { call, ValidationError } from "@/areas/account/queries";
-import { ui } from "@/areas/account/ui-api";
+import { FactorEntry } from "@/areas/account/factor-entry";
+import { ui, type FactorMethods, type Proof } from "@/areas/account/ui-api";
 import { ApiError } from "@/api/client";
 import { MOCK_API } from "@/mocks/browser";
 import { Alert, AlertTitle } from "@/components/reui/alert";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 
-// Sign-in: password, then the two-factor step. The mock takes any password except
-// "wrong", and any six digits except 000000; a recovery code also works for mira. A
-// `return_to` inside this app is where Continue goes once signed in.
+// Sign-in: password, then the two-factor step (a security key, an authenticator code, or a
+// recovery code). The mock takes any password except "wrong", and any six digits except
+// 000000; a recovery code and the mock security key also work for mira. A `return_to`
+// inside this app, such as the consent or device page that sent the person here, is where
+// they go once signed in.
 type Step =
   | { kind: "password" }
-  | { kind: "two-factor"; attempt: string; login: string }
+  | { kind: "two-factor"; attempt: string; login: string; methods: FactorMethods }
   | { kind: "done"; login: string };
 
 export const Route = createFileRoute("/login/")({
@@ -43,7 +43,10 @@ function LoginPage() {
       <TwoFactorStep
         attempt={step.attempt}
         login={step.login}
-        onDone={(login) => setStep({ kind: "done", login })}
+        methods={step.methods}
+        onDone={(login) =>
+          return_to ? window.location.assign(return_to) : setStep({ kind: "done", login })
+        }
         onRestart={() => setStep({ kind: "password" })}
       />
     );
@@ -61,10 +64,10 @@ function LoginPage() {
       </AuthCard>
     );
   }
-  return <PasswordStep onNext={setStep} />;
+  return <PasswordStep onNext={setStep} return_to={return_to} />;
 }
 
-function PasswordStep({ onNext }: { onNext: (s: Step) => void }) {
+function PasswordStep({ onNext, return_to }: { onNext: (s: Step) => void; return_to?: string }) {
   const [error, setError] = useState<string>();
   const signIn = useMutation({
     mutationFn: (v: { login: string; password: string }) =>
@@ -76,11 +79,15 @@ function PasswordStep({ onNext }: { onNext: (s: Step) => void }) {
       setError(undefined);
       try {
         const r = await signIn.mutateAsync({ login: value.login.trim(), password: value.password });
-        onNext(
-          r.two_factor
-            ? { kind: "two-factor", attempt: r.attempt, login: r.login }
-            : { kind: "done", login: r.login },
-        );
+        if (r.two_factor) {
+          onNext({
+            kind: "two-factor",
+            attempt: r.attempt,
+            login: r.login,
+            methods: r.methods ?? { totp: true, recovery: true, webauthn: null },
+          });
+        } else if (return_to) window.location.assign(return_to);
+        else onNext({ kind: "done", login: r.login });
       } catch (e) {
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setError(e.message);
         else failed("Signing in", e);
@@ -91,6 +98,7 @@ function PasswordStep({ onNext }: { onNext: (s: Step) => void }) {
     <AuthCard
       icon={Login01Icon}
       title="Sign in to Graftyard"
+      subtitle={return_to ? "Sign in to continue to the page that sent you here." : undefined}
       footer={
         <div className="flex flex-col gap-1">
           <span>
@@ -167,9 +175,11 @@ function PasswordStep({ onNext }: { onNext: (s: Step) => void }) {
             </Button>
           )}
         </form.Subscribe>
-        <p className="text-muted-foreground text-center text-xs">
-          Mock: any password works except “wrong”.
-        </p>
+        {MOCK_API && (
+          <p className="text-muted-foreground text-center text-xs">
+            Mock: any password works except “wrong”.
+          </p>
+        )}
       </form>
     </AuthCard>
   );
@@ -178,31 +188,26 @@ function PasswordStep({ onNext }: { onNext: (s: Step) => void }) {
 function TwoFactorStep({
   attempt,
   login,
+  methods,
   onDone,
   onRestart,
 }: {
   attempt: string;
   login: string;
+  methods: FactorMethods;
   onDone: (login: string) => void;
   onRestart: () => void;
 }) {
-  const [code, setCode] = useState("");
-  const [recovery, setRecovery] = useState(false);
   const [error, setError] = useState<string>();
   const verify = useMutation({
-    mutationFn: (c: string) => call(ui.POST("/login/two-factor", { body: { attempt, code: c } })),
+    mutationFn: (p: Proof) =>
+      call(ui.POST("/login/two-factor", { body: { login, attempt, ...p } })),
     onSuccess: (r) => onDone(r.login),
     onError: (e) => {
-      if (e instanceof ValidationError) {
-        setError(e.message);
-        setCode("");
-      } else failed("Verifying the code", e);
+      if (e instanceof ValidationError) setError(e.message);
+      else failed("Verifying the code", e);
     },
   });
-  const submit = (c: string) => {
-    setError(undefined);
-    verify.mutate(c);
-  };
   return (
     <AuthCard
       icon={SmartPhone01Icon}
@@ -214,86 +219,23 @@ function TwoFactorStep({
         </button>
       }
     >
-      <form
-        noValidate
-        className="flex flex-col items-center gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit(code);
-        }}
-        data-testid="two-factor-form"
-      >
-        {recovery ? (
-          <>
-            <label htmlFor="recovery" className="self-start text-sm font-medium">
-              Recovery code
-            </label>
-            <Input
-              id="recovery"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              placeholder="xxxxx-xxxxx"
-              autoComplete="one-time-code"
-            />
-          </>
-        ) : (
-          <>
-            <label htmlFor="otp" className="self-start text-sm font-medium">
-              Authentication code
-            </label>
-            <InputOTP
-              id="otp"
-              maxLength={6}
-              pattern={REGEXP_ONLY_DIGITS}
-              value={code}
-              autoFocus
-              onChange={(v) => {
-                setCode(v);
-                setError(undefined);
-              }}
-              onComplete={submit}
-              aria-invalid={error ? true : undefined}
-            >
-              <InputOTPGroup>
-                {[0, 1, 2, 3, 4, 5].map((i) => (
-                  <InputOTPSlot
-                    key={i}
-                    index={i}
-                    className="size-10 text-base"
-                    aria-invalid={error ? true : undefined}
-                  />
-                ))}
-              </InputOTPGroup>
-            </InputOTP>
-            <p className="text-muted-foreground text-xs">
-              Open your authenticator app for the code. Mock: 000000 fails.
-            </p>
-          </>
-        )}
-        {error && (
-          <p className="text-destructive text-sm" role="alert" data-testid="otp-error">
-            {error}
+      <div data-testid="two-factor-form">
+        <FactorEntry
+          methods={methods}
+          pending={verify.isPending}
+          error={error}
+          onEdit={() => setError(undefined)}
+          onProof={(p) => {
+            setError(undefined);
+            verify.mutate(p);
+          }}
+        />
+        {MOCK_API && (
+          <p className="text-muted-foreground mt-3 text-center text-xs">
+            Mock: 000000 fails; any other six digits work.
           </p>
         )}
-        <Button
-          type="submit"
-          className="w-full"
-          disabled={verify.isPending || (!recovery && code.length !== 6) || !code}
-        >
-          {verify.isPending ? "Verifying…" : "Verify"}
-        </Button>
-        <button
-          type="button"
-          className="text-primary text-xs hover:underline"
-          onClick={() => {
-            setRecovery(!recovery);
-            setCode("");
-            setError(undefined);
-          }}
-        >
-          {recovery ? "Use your authenticator app" : "Use a recovery code"}
-        </button>
-      </form>
+      </div>
     </AuthCard>
   );
 }

@@ -11,7 +11,8 @@
 // ~/.graft-m4a/kill/probe.token), which signs the App JWT inside the Worker.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Git, OP, accountShard, api, ghs, log, loginShard, must, pat, secret, sleep, state, tokens } from "../../am1/hosted/lib.mjs";
+import { BED, EDGE as HOST_EDGE, Git, OP, accountShard, api, ghs, log, loginShard, must, pat, secret, sleep, state, tokens } from "../../am1/hosted/lib.mjs";
+import { authorizeApp, webSession } from "../../m3/websession.mjs";
 
 const [line, out, name] = process.argv.slice(2);
 mkdirSync(out, { recursive: true });
@@ -508,9 +509,8 @@ if (line === "repo") {
   await api("PUT", `/api/graftyard/v1/agents/apps/${state.app}`, admin, { kind: "third_party", confine: "refs/heads/claude/**" });
   const ghu = await (async () => {
     const SECRET = secret(readFileSync(`${process.env.M3_STATE}/app.secret`, "utf8").trim());
-    const q = new URLSearchParams({ client_id: state.client, redirect_uri: "http://localhost/cb", state: "s" });
-    const r = await fetch(`${EDGE}/login/oauth/authorize?${q}`, { redirect: "manual", headers: { authorization: `token ${member}` }, signal: AbortSignal.timeout(60_000) });
-    const code = new URL(r.headers.get("location") ?? "http://x/").searchParams.get("code");
+    const r = await authorizeApp(HOST_EDGE, await webSession(HOST_EDGE, BED, state.member), { client_id: state.client, redirect_uri: "http://localhost/cb", state: "s" });
+    const code = new URL(r.location ?? "http://x/").searchParams.get("code");
     if (!code) return ev({ ghu: `authorize ${r.status}` });
     const t = await fetch(`${EDGE}/login/oauth/access_token`, { method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ client_id: state.client, client_secret: SECRET, code }).toString(), signal: AbortSignal.timeout(60_000) });

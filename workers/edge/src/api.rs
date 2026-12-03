@@ -46,7 +46,9 @@ use crate::{Ctx, Repo, authenticate, ensure_group, resolve};
 
 /// Whether `endpoint` is one this module serves; `Repo` and `Web` are git's or nobody's.
 pub fn serves(e: &Endpoint<'_>) -> bool {
-    !matches!(e, Endpoint::Repo { .. } | Endpoint::Web(_))
+    // The consent page is the web app's (M7-WP10): its browser `GET` gets the shell, and its decision is posted to
+    // `/_t/ui/oauth/authorize` (`crate::signin`).
+    !matches!(e, Endpoint::Repo { .. } | Endpoint::Web(_) | Endpoint::OAuth("/login/oauth/authorize"))
 }
 
 fn surface(e: &Endpoint<'_>) -> Surface {
@@ -557,6 +559,18 @@ pub(crate) async fn read_repo(
             }
             _ => return Ok(Err(Reply::not_found())),
         }
+        // M7-WP10: a member or collaborator without a second factor, in an org that requires one (`crate::signin`).
+        if !c.site_admin.get()
+            && let Some(a) = authz.as_ref()
+        {
+            let public = may_read(c, &repo, &core, Some(a), None) == graftyard_identity::Decision::Allow;
+            let root = graftyard_git::tiers::fork(&core).map(|f| f.network.root());
+            match crate::signin::barred(c, viewer, public, repo.owner, crate::signin::requires(a), root).await {
+                Ok(false) => {}
+                Ok(true) => return Ok(Err(Reply::not_found())),
+                Err(e) => return Ok(Err(read_failed("the two-factor check's read failed; retry", &e))),
+            }
+        }
     }
     let picks = graftyard_api::narrow::Picks::of(rows.picks.clone());
     let mut dir = HostedDir { home: Some(at.clone()), authz, viewer: None, picks, ..HostedDir::default() };
@@ -1022,8 +1036,6 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
         Endpoint::OAuth(p) => match (method, p) {
             (Method::Post, "/login/device/code") => crate::ident::device_code(c, req).await,
             (Method::Post, "/login/oauth/access_token") => crate::ident::access_token(c, req).await,
-            (Method::Get | Method::Post, "/login/oauth/authorize") => crate::ident::authorize(c, req).await,
-            (Method::Post, "/login/oauth/device/approve") => crate::ident::device_approve(c, req).await,
             (Method::Post, "/login/oauth/link") => crate::ident::sign_in_link(c, req).await,
             _ => Ok(Reply::not_found()),
         },

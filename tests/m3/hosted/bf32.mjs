@@ -11,6 +11,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { App } from "@octokit/app";
 import { Octokit } from "@octokit/core";
+import { authorizeApp, webSession } from "../websession.mjs";
 
 const [stateDir, out] = process.argv.slice(2);
 const EDGE = process.env.GRAFT_EDGE ?? `https://graft-m1-edge.${process.env.CF_WORKERS_SUBDOMAIN}.workers.dev`;
@@ -109,11 +110,12 @@ if (token) {
 }
 
 // 7. The OAuth web flow with the App's client: a code for m3-admin, then a wrong secret (401) and the right one.
-const admin = readFileSync(`${stateDir}/m3-tokens.txt`, "utf8").split("\n").find((l) => l.startsWith("admin "))?.split(" ")[1];
-const authorize = await fetch(`${EDGE}/login/oauth/authorize?client_id=${state.client}&redirect_uri=http%3A%2F%2Flocalhost%2Fcb&state=s1`, { headers: { authorization: `token ${admin}` }, redirect: "manual" });
-const loc = authorize.headers.get("location") ?? "";
+// m3-admin's browser on the consent page (`tests/m3/websession.mjs`).
+const BED = readFileSync(process.env.BED_TOKEN_FILE ?? `${process.env.HOME}/.graft-wp6/bed.token`, "utf8").trim();
+const authorize = await authorizeApp(EDGE, await webSession(EDGE, BED, state.admin), { client_id: state.client, redirect_uri: "http://localhost/cb", state: "s1" });
+const loc = authorize.location ?? "";
 const code = new URL(loc || "http://x/").searchParams.get("code");
-record("authorize", authorize.status, { state: new URL(loc || "http://x/").searchParams.get("state"), code: code ? "<code>" : null }, authorize.status === 302 && !!code);
+record("authorize", authorize.status, { state: new URL(loc || "http://x/").searchParams.get("state"), code: code ? "<code>" : null }, authorize.status === 200 && !!code);
 const exchange = async (s) => {
   const r = await fetch(`${EDGE}/login/oauth/access_token`, {
     method: "POST", headers: { accept: "application/json", "content-type": "application/json" },

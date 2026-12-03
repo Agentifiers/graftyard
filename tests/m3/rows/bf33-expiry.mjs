@@ -4,12 +4,14 @@
 // every expired code gets no token. Device codes stay in this process's memory; nothing secret is printed.
 //   node tests/m3/rows/bf33-expiry.mjs <state dir> <runs>
 import { readFileSync } from "node:fs";
+import { approveDevice, webSession } from "../websession.mjs";
 const [dir, runsArg] = process.argv.slice(2);
 const runs = Number(runsArg ?? 100);
 const EDGE = process.env.GRAFT_EDGE ?? `https://graft-m1-edge.${process.env.CF_WORKERS_SUBDOMAIN}.workers.dev`;
 const GH = "178c6fc778ccc68e1d6a";
 const TTL_MS = 900_000;
-const member = readFileSync(`${dir}/m3-tokens.txt`, "utf8").split("\n").find((l) => l.startsWith("member "))?.split(" ")[1];
+const BED = readFileSync(process.env.BED_TOKEN_FILE ?? `${process.env.HOME}/.graft-wp6/bed.token`, "utf8").trim();
+const session = await webSession(EDGE, BED, JSON.parse(readFileSync(`${dir}/m3.json`, "utf8")).member);
 const form = (o) => new URLSearchParams(o).toString();
 const post = async (path, body, auth) => {
   for (let i = 0; ; i++) {
@@ -30,14 +32,13 @@ const c = { runs, approved: 0, firstToken: 0, replayRefused: 0, replayOther: [],
 const aged = [];
 for (let i = 0; i < runs; i++) {
   const d = (await post("/login/device/code", { client_id: GH, scope: "repo" })).body;
-  const a = await post("/login/oauth/device/approve", { user_code: d.user_code }, member);
-  if (a.status === 200) c.approved++;
+  if ((await approveDevice(EDGE, session, d.user_code)) === 200) c.approved++;
   aged.push({ device: d.device_code, at: Date.now() });
 }
 log({ phase: "aging", codes: aged.length, approved: c.approved });
 for (let i = 0; i < runs; i++) {
   const d = (await post("/login/device/code", { client_id: GH, scope: "repo" })).body;
-  await post("/login/oauth/device/approve", { user_code: d.user_code }, member);
+  await approveDevice(EDGE, session, d.user_code);
   const one = await exchange(d.device_code);
   if (/^gho_/.test(one.body?.access_token ?? "")) c.firstToken++;
   const two = await exchange(d.device_code);

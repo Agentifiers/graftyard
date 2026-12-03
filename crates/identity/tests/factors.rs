@@ -183,6 +183,27 @@ fn a_code_and_an_attempt_sign_in_once() {
     );
     assert!(out[0].is_ok());
     assert_eq!(out[1].as_ref().unwrap_err(), &IdentityErr::Replayed);
+
+    // A security key: one that keeps no counter (0) signs in each time; one that counts only signs in forward.
+    let key = |n: u8| FactorKind::WebAuthn {
+        credential: vec![n; 16].into_boxed_slice(),
+        public: [&[4u8][..], &[n; 64][..]].concat().into_boxed_slice(),
+        name: "key".into(),
+    };
+    let proof = Some((id, step(NOW + 120_000)));
+    w.identity_cmd(u, add(u, key(1), proof)).unwrap();
+    let k = factors(&mut w, u).factors().key(&[1; 16]).unwrap().0;
+    for (n, h) in [(10u8, [10u8; 32]), (11, [11; 32])] {
+        attempt(&mut w, u, h);
+        w.identity_cmd(u, use_factor(u, n, h, k, Spend::Counter(0))).unwrap();
+    }
+    attempt(&mut w, u, [12; 32]);
+    attempt(&mut w, u, [13; 32]);
+    attempt(&mut w, u, [14; 32]);
+    w.identity_cmd(u, use_factor(u, 12, [12; 32], k, Spend::Counter(7))).unwrap();
+    assert_eq!(refused(w.identity_cmd(u, use_factor(u, 13, [13; 32], k, Spend::Counter(7)))), IdentityErr::Replayed);
+    assert_eq!(refused(w.identity_cmd(u, use_factor(u, 13, [13; 32], k, Spend::Counter(6)))), IdentityErr::Replayed);
+    w.identity_cmd(u, use_factor(u, 14, [14; 32], k, Spend::Counter(8))).unwrap();
 }
 
 /// A recovery code is spent once; a set needs a factor to recover, a new set replaces the old, and a change to the
