@@ -825,7 +825,7 @@ impl Family for Repo {
     /// M7-WP11's `rest:git` object write and, as `REPO_FORMAT_RULES`, its merge rules' plan, sent once `FormatsEnable`
     /// enabled each, and `PrSync`'s `LastPush`, recorded only where a site day set `GRAFTYARD_LAST_PUSH`
     /// (`crate::prsync`). 32.45 is `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a
-    /// site day set `GRAFTYARD_GC`. 32.51 is a push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`,
+    /// site day set `GRAFTYARD_GC`. 32.53 is a push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`,
     /// sent once `FormatsEnable` enabled it. `tests::the_site_reads_every_repository_format_on_main` fails for a format
     /// left out here. A `test-format` build also reads BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {

@@ -89,7 +89,7 @@ pub const REPO_FORMAT_FORK_MODE: Format = Format { family: 0x20, version: 39 };
 /// (`format-order`): 32.47 is `crate::merge::REPO_FORMAT_RULES`, and 32.48 to 32.50 are held by AM4-WP2
 /// (`crate::insights::REPO_FORMAT_INSIGHTS`), M7-WP12 and M7-WP6. An edge sends it only once `FormatsEnable` has
 /// enabled it, so every push without the mark keeps its bytes.
-pub const REPO_FORMAT_AUDIT: Format = Format { family: 0x20, version: 51 };
+pub const REPO_FORMAT_AUDIT: Format = Format { family: 0x20, version: 53 };
 /// `fanout` (`design/DESIGN.md`, Shape, `NetworkLoad` and `fanout`): `RepoEvent::Fanout`, tag 39, which a network
 /// group's leader records itself when k changes. No client command carries it, so every earlier form keeps its bytes.
 pub const REPO_FORMAT_FANOUT: Format = Format { family: 0x20, version: 15 };
@@ -156,12 +156,12 @@ pub struct Push {
     /// token with a `task` claim, as the edge read it from the fork's `fork` row and the base's `RepoOwner`.
     /// `decide` checks it against the base's own `settings` row.
     pub base_owner: Option<AccountId>,
-    /// Format 32.51 (`REPO_FORMAT_AUDIT`): the edge enabled it, so the push's entry carries `RepoEvent::Audit`. Not
-    /// encoded but through 32.51's wrapper, which carries it around the inner form.
+    /// Format 32.53 (`REPO_FORMAT_AUDIT`): the edge enabled it, so the push's entry carries `RepoEvent::Audit`. Not
+    /// encoded but through 32.53's wrapper, which carries it around the inner form.
     pub audit: Option<AuditMark>,
 }
 
-/// What a 32.51 push carries beyond its inner form: whether the request sent `X-Graftyard-Agent-Session`, which
+/// What a 32.53 push carries beyond its inner form: whether the request sent `X-Graftyard-Agent-Session`, which
 /// marks the actor an agent for audit and grants nothing (`crate::agent::admit_class`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditMark {
@@ -522,7 +522,7 @@ pub enum RepoEvent {
     // AM4-WP2, format `crate::insights::REPO_FORMAT_INSIGHTS`: tag `crate::insights::INSIGHT_TAG`.
     /// Core. One ref's `InsightVerdict` row; its check runs and labels ride the same entry as their own events.
     InsightVerdict(crate::insights::InsightVerdict),
-    // AM3-WP6, format 32.51 (`REPO_FORMAT_AUDIT`): tag 56, in merge order.
+    // AM3-WP6, format 32.53 (`REPO_FORMAT_AUDIT`): tag 56, in merge order.
     /// Core, log-only: the fold writes no row. Who a marked push's `Refs` was, as GHES 3.22's audit log names it
     /// (`crate::audit`), right after that `Refs` in the same entry.
     Audit(crate::audit::AuditActor),
@@ -1319,7 +1319,7 @@ impl Push {
         }
     }
 
-    /// The one form the push takes without the audit mark: what `format()` is unmarked, and what 32.51 wraps.
+    /// The one form the push takes without the audit mark: what `format()` is unmarked, and what 32.53 wraps.
     pub fn inner_format(&self) -> Format {
         let stateless =
             matches!(self.actor.credential, Credential::Stateless(_)) || matches!(self.actor.actor, Actor::App { .. });
@@ -1613,7 +1613,7 @@ impl Push {
 
     fn encode_with(&self, out: &mut Vec<u8>, pack: Option<&PackRef>) {
         let mut e = Enc(out);
-        // 32.51's wrapper: the inner form's format and the flags, then the inner form's bytes as they are unmarked.
+        // 32.53's wrapper: the inner form's format and the flags, then the inner form's bytes as they are unmarked.
         if let Some(m) = self.audit {
             let inner = self.inner_format();
             e.u16(inner.family);
@@ -1663,7 +1663,7 @@ impl Push {
     }
 
     /// Decodes `to_wire` bytes in any format this release reads. `Err(Some(format))` names a format it does not.
-    /// 32.51 wraps one other form: its inner format and flags, then that form's bytes, decoded as they are alone.
+    /// 32.53 wraps one other form: its inner format and flags, then that form's bytes, decoded as they are alone.
     pub fn from_wire(b: &[u8]) -> Result<Push, WireError> {
         let mut d = Dec(b);
         let format = Format { family: d.u16()?, version: d.u16()? };
@@ -1672,7 +1672,7 @@ impl Push {
         }
         let inner = Format { family: d.u16()?, version: d.u16()? };
         if inner == REPO_FORMAT_AUDIT {
-            return Err(WireError::Malformed("32.51 wraps 32.51"));
+            return Err(WireError::Malformed("32.53 wraps 32.53"));
         }
         let session_header = match d.u8()? {
             0 => false,
@@ -2341,7 +2341,7 @@ impl Record for RepoEvent {
             RepoEvent::LastPush { n, head, pusher } => return tagged(out, 54, &(n, head, pusher)),
             // AM4-WP2.
             RepoEvent::InsightVerdict(v) => return tagged(out, crate::insights::INSIGHT_TAG, v),
-            // AM3-WP6, 32.51: tag 56.
+            // AM3-WP6, 32.53: tag 56.
             RepoEvent::Audit(a) => return tagged(out, 56, a),
         };
         e.u8(0);
@@ -2369,7 +2369,7 @@ impl Command for Push {
     type Out = PushOut;
     type Err = PushErr;
 
-    /// 32.51 whenever the push carries the audit mark, else its one unmarked form (`Push::inner_format`).
+    /// 32.53 whenever the push carries the audit mark, else its one unmarked form (`Push::inner_format`).
     fn format(&self) -> Format {
         if self.audit.is_some() { REPO_FORMAT_AUDIT } else { self.inner_format() }
     }
@@ -2382,7 +2382,7 @@ impl Command for Push {
     /// The actor's `Account` and token rows, and the owner's and enterprise's `Authz`, named by the fold's
     /// `RepoSettings`.
     /// A fork push in format 32.39 also reads the base's chain (the fork's `fork_of`) and the base owner's `Authz`
-    /// (`fork-mode`). A 32.51 push under a stored token reads the install's `Authz` too, whose `AgentApp` rows say
+    /// (`fork-mode`). A 32.53 push under a stored token reads the install's `Authz` too, whose `AgentApp` rows say
     /// whether a user-to-server token's App makes the push an agent's (`crate::audit::actor`).
     fn deps(&self, fold: &RepoFold) -> SmallVec<[ChainId; 3]> {
         let mut d = credential_chains(&self.actor.credential_shard(), None);
@@ -2456,7 +2456,7 @@ impl Command for Push {
             _ => (None, self.decide_refs(s, rows, None, None, view.as_ref())),
         };
         let (mut events, out) = decided?;
-        // 32.51: who the push was, right after its `Refs`, from this command and the folds this entry read.
+        // 32.53: who the push was, right after its `Refs`, from this command and the folds this entry read.
         if let Some(mark) = self.audit
             && let Some(i) = events.iter().position(|e| matches!(e, RepoEvent::Refs { .. }))
         {

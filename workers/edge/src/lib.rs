@@ -1435,7 +1435,7 @@ pub(crate) async fn admission(
         .map(|a| graftyard_git::group::AdmitWire { placement_ok: !placement_failing(c), ..a })
 }
 
-/// AM3-WP6's audit mark (format 32.51, `graftyard_git::repo::REPO_FORMAT_AUDIT`), once `FormatsEnable` enabled it, with
+/// AM3-WP6's audit mark (format 32.53, `graftyard_git::repo::REPO_FORMAT_AUDIT`), once `FormatsEnable` enabled it, with
 /// whether the request sent `X-Graftyard-Agent-Session`: the push's entry then carries `RepoEvent::Audit`. Until then
 /// `None`, so every push keeps its bytes.
 pub(crate) fn audit_mark(c: &Ctx<'_>) -> Option<graftyard_git::repo::AuditMark> {

@@ -15,16 +15,15 @@ use graftyard_raft::{EntryBody, Fold, Format, LogEntry, PREV_ZERO, Term, digest}
 use graftyard_types::{AccountId, DbId, Index, RepoId, Tier, Timestamp};
 use serde_json::Value;
 
-/// The newest repository format: F264's REST pull request create
-/// (`graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE`, 32.52, no new event), after AM3-WP6's audit mark
-/// (`graftyard_git::repo::REPO_FORMAT_AUDIT`, 32.51, `Audit` tag 56, the lead's reserved number), AM4-WP2's
-/// `InsightVerdict` (`graftyard_git::insights::REPO_FORMAT_INSIGHTS`, tag 55), M7-WP11's merge rules
-/// (`graftyard_git::merge::REPO_FORMAT_RULES`, `LastPush` tag 54), M7-WP13's site admin
+/// The newest repository format: AM3-WP6's audit mark (`graftyard_git::repo::REPO_FORMAT_AUDIT`, 32.53, `Audit`
+/// tag 56), after F264's REST pull request create (`graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE`, 32.52,
+/// no new event), AM4-WP2's `InsightVerdict` (`graftyard_git::insights::REPO_FORMAT_INSIGHTS`, tag 55), M7-WP11's
+/// merge rules (`graftyard_git::merge::REPO_FORMAT_RULES`, `LastPush` tag 54), M7-WP13's site admin
 /// (`graftyard_git::repo::REPO_FORMAT_SITE_ADMIN`, tag 53) and M7-WP12's object GC
 /// (`graftyard_git::gc::REPO_FORMAT_GC`, tag 52). Each takes main's newest plus one when it merges, so this,
 /// `first_version` and the golden rows move with it. 32.40 and 32.42 were retired unused; 32.49 and 32.50 are held by
 /// M7-WP12 and M7-WP6.
-const NEWEST: u16 = graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE.version;
+const NEWEST: u16 = graftyard_git::repo::REPO_FORMAT_AUDIT.version;
 
 /// The first format version a kind can be committed at, by wire tag: the version that introduced it
 /// (`crate::repo::RepoEvent`'s comments). Tags 0 to 26, Milestones 1 and 2, from version 1.

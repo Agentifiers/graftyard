@@ -13417,7 +13417,7 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
   from their views and drop a cached key on a change, and `graft-controller` takes it from the front's pointer answer
   (`keySlots`), kept per `TaskBox`. Minted installation tokens are signed by the install's `MintWrapKey`, so a running
   task keeps its token across the switch.
-- **Audit fields.** Repository format 32.51 wraps any push form with a flags byte; its `decide` writes
+- **Audit fields.** Repository format 32.53 wraps any push form with a flags byte; its `decide` writes
   `RepoEvent::Audit` (tag 56) after `Refs` from the install's rows, the session header, the token's kind, and the
   verified task. The repository `Audit` consumer streams `git.push` and `pull_request.create` rows from its own cursor,
   gated by `GRAFTYARD_REPO_AUDIT`.
