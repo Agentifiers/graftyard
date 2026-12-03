@@ -2197,6 +2197,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **Depends on.** M3-WP3, M4-WP5.
 
+**Built so far (2026-12-03), code and native tests at $0, not deployed** (branch `m7-admin`; `decisions/DECISIONS.md`, "`site-admin`"). `Actor::SiteAdmin`, checked fresh against the install's `Authz` chain; a repository unlock (`SiteAdminCmd`, at most 2 hours, with a reason) that lets the admin read through the API and fetch with git, and every issue-call write under it audited as `RepoEvent::SiteAdmin` in the same entry, on repository format 32.46 (never a push, F235); an account's delete and undelete, and a repository's undelete with its `LifecycleOp::Undelete` and finisher step, on Authz format 0x12.18, refused after 90 days. The edge's `/api/graftyard/v1/admin/*` routes (404 for anyone else, 503 until the format is enabled), `graftyard admin undelete`, and `/stafftools` in `web/` with undelete, unlock and audit. Native: `crates/identity/tests/site_admin.rs` and `crates/git/tests/lifecycle.rs`, with day 1, 89 and 91; plant363 (9 of 9 caught). **Left:** Cloudflare Access in front of the console (`decisions/OPEN-QUESTIONS.md`, F233) and hosted BF-85 (F236) on graft-m2b after merge, with the lead's GO (2026-12-03, $3 stop).
+
 **Acceptance.**
 
 | Row | Measurement | Pass | Fail |
