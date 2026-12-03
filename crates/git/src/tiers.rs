@@ -187,6 +187,11 @@ pub const CORE: Schema = Schema {
         t("gc_last", &[]),
         t("gc_expired", &[]),
         t("gc_index", &[]),
+        // `REPO_FORMAT_GC_GUARD`: the test-faults window hook's windows (`crate::gc::Windows`); a product install has none.
+        t("gc_windows", &[]),
+        // Each kept `Collect` for the sweeper and a rehydrate (`crate::gc::GcRun`), pruned to the newest past
+        // `CONSUMED_KEEP` and those after it.
+        t("gc_runs", &["index"]),
         // M7-WP13, 32.46: each site admin's unlock (`SiteUnlock`), and every site-admin action by time, admin and action
         // (`RepoEvent::SiteAdmin`).
         t("site_unlock", &["admin"]),
@@ -903,7 +908,7 @@ impl RepoTiers {
                 }
             }
             RepoEvent::Compacted(c) => put_rec(w, "compacted", vec![Val::Int(c.from.0 as i64)], c),
-            RepoEvent::Gc(g) => crate::gc::write(w, g, at),
+            RepoEvent::Gc(g) => crate::gc::write(w, g, at, format),
             RepoEvent::Archived(a) => match &a.key {
                 crate::key::R2Key::Snapshot { tier, to, .. } => snapshot_committed(w, *tier, *to, a),
                 _ => put_rec(w, "archived", Vec::new(), a),

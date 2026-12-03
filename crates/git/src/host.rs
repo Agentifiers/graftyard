@@ -1240,6 +1240,14 @@ impl ShardHost<'_> {
         self.ok(Method::Post, &format!("/roll?net={}", network.0.0), Some(body.into_bytes())).await
     }
 
+    /// One part of a GC run (`crate::gc`): the container's `/gc`, `live` (every object the roots reach) or `cruft`
+    /// (every other object on the disk that no kept or expiring generation holds), streamed on as `promote`'s is.
+    /// `None` for a cruft part with no object (204). `body` is `gc::RunInputs::shard_body`'s.
+    pub async fn gc(&self, network: NetworkId, part: &str, body: String) -> Result<Option<Response>, StoreError> {
+        let r = self.ok(Method::Post, &format!("/gc?net={}&part={part}", network.0.0), Some(body.into_bytes())).await?;
+        Ok((r.status_code() != 204).then_some(r))
+    }
+
     /// The test merge of `head` into `base` (`GitCacheShard::merge` without the plan): the container's `/merge`, which
     /// runs merge-tree, commit-tree, and the tree-diff check in a quarantine and leaves the repository unchanged. With
     /// the answer, the CPU ms of the merge's own git processes (`cpuMs`), which TEST_MERGE_BUDGET is charged. `None`

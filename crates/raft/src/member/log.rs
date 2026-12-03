@@ -81,6 +81,7 @@ pub fn verify<F: Fold>(e: &LogEntry<F::Event>, view: &FoldView<F>) -> Result<(),
             EntryBody::Config(_) | EntryBody::Noop => {}
         }
     }
+    s.set_format(e.format);
     for (i, ev) in events.iter().enumerate() {
         if let Err(why) = s.check(ev) {
             return refuse(format!("event {i}: {why}"));

@@ -605,8 +605,19 @@ pub enum Resolution<C: Command> {
     /// still commit under the next one; recording them again under the same id cannot apply them twice.
     Recorded {
         id: RequestId,
-        result: Result<Index, NotLeader>,
+        result: Result<Index, RecordError>,
     },
+}
+
+/// Why `Member::record`'s events did not commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordError {
+    /// The leadership that held them ended.
+    NotLeader(NotLeader),
+    /// The fold refused them when the leader came to append them, as each follower's `verify` would have: an entry
+    /// committed after the host checked them changed what they rest on, such as a GC run's ref-move count. Nothing was
+    /// appended; the host reads the fold again.
+    Refused(Box<str>),
 }
 
 /// Why `Member::reconfigure` did not append a config.

@@ -7,11 +7,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -169,9 +171,28 @@ func maintStats() map[string]any {
 // under a temporary name and renames it in whole, so a stop at any point leaves the repository whole
 // (`tests/maintyield/stop.sh`, 100 of 100).
 func gitMaint(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
+	return runGit(maintCmd(ctx, args), nil, dir, env, stdin, args...)
+}
+
+func maintCmd(ctx context.Context, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "nice", append([]string{"-n", "19", "git"}, args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
-	return runGit(cmd, nil, dir, env, stdin, args...)
+	return cmd
+}
+
+// gitMaintTo is gitMaint with stdout written to out rather than held in memory: GC's live pack is the whole reachable
+// repository. Its CPU counts as derived work.
+func gitMaintTo(ctx context.Context, dir string, out io.Writer, stdin io.Reader, args ...string) error {
+	cmd := maintCmd(ctx, args)
+	cmd.Dir = dir
+	cmd.Env = append(append(os.Environ(), ident...), derivedEnv)
+	cmd.Stdin, cmd.Stdout = stdin, out
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(errb.String()))
+	}
+	return nil
 }

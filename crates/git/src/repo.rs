@@ -844,6 +844,8 @@ pub struct RepoScratch<'a> {
     /// The leader's count of the deciding command's actor's committed writes in the last `DEMOTE_WINDOW`
     /// (`Scratch::set_actor_writes`), for a Graftyard-run create's demoted-actor rule; 0 when none was set.
     actor_writes: u32,
+    /// The entry's format (`Scratch::set_format`): `None` until `verify` or a recording host sets it.
+    format: Option<graftyard_raft::Format>,
     core: Overlay<'a, dyn Read + 'a>,
     meta: Option<Overlay<'a, dyn Read + 'a>>,
 }
@@ -948,6 +950,10 @@ impl Scratch for RepoScratch<'_> {
         self.actor_writes = n;
     }
 
+    fn set_format(&mut self, format: graftyard_raft::Format) {
+        self.format = Some(format);
+    }
+
     /// `ExtendLeases` on the core tier, as `RepoTiers::on_extend` applies it.
     fn extend(&mut self, x: graftyard_raft::ExtendLeases) {
         if has(self.tag, Tier::Core) {
@@ -983,7 +989,7 @@ impl Scratch for RepoScratch<'_> {
             RepoEvent::Refs { .. } | RepoEvent::Merged { .. } | RepoEvent::Queue(_) => ev.updates(),
             RepoEvent::Promoted(p) => return check_promoted(promoted.as_ref(), p),
             RepoEvent::Compacted(c) => return check_compacted(&self.core, c),
-            RepoEvent::Gc(g) => return crate::gc::check(&self.core, g, self.at, &gc_packs(&self.core)),
+            RepoEvent::Gc(g) => return crate::gc::check(&self.core, g, self.at, self.format, &gc_packs(&self.core)),
             RepoEvent::Archived(a) => {
                 let prev: Option<Archived> = get_rec(&self.core, "archived", &[]);
                 return check_archived(self.base.repo, prev.as_ref(), promoted.as_ref(), a);
@@ -1027,6 +1033,7 @@ impl Fold for RepoFold {
             tag: tiers,
             at,
             actor_writes: 0,
+            format: None,
             core: Overlay::new(&self.core as &dyn Read),
             meta: self.meta.loaded().then(|| Overlay::new(&self.meta as &dyn Read)),
         }
@@ -2438,6 +2445,9 @@ pub fn stored_packs(events: &[Ev<Push>]) -> Vec<(crate::pack::PackId, graftyard_
         match ev {
             RepoEvent::Promoted(p) => all.push(p.pack.clone()),
             RepoEvent::Compacted(c) => all.push(c.produced.clone()),
+            RepoEvent::Gc(crate::gc::GcEvent::Collect(c)) => {
+                all.extend(std::iter::once(c.live.clone()).chain(c.cruft.clone()))
+            }
             _ => {}
         }
     }
