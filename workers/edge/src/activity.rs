@@ -163,7 +163,7 @@ pub async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, segs: &[&str], q
     }
     let who = crate::authenticate(c, req).await?;
     if who.is_none() && crate::token_of(req)?.is_some() {
-        return Ok(Some(Reply::error(401, "Bad credentials", "rest")));
+        return Ok(Some(crate::refused(c)));
     }
     if segs == ["search", "issues"] {
         return Ok(Some(search_issues(c, host, who.as_ref(), query).await?));

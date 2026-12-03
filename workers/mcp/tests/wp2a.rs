@@ -762,3 +762,47 @@ fn codemode_request_applies_calls_deny_list_and_the_trust_view() {
         futures_executor::block_on(request(&b, "gymcp_forged", &r("GET", "/api/v3/repos/acme/mono/issues", None)));
     assert_eq!(got["status"], 401);
 }
+
+/// The host's own `WriteScope` check (`graftyard_identity::scope_allows`, which the edge runs on every request a scoped
+/// token sends) never refuses a tool its token may run: each tool, on a token of exactly its `needs`, makes edge calls
+/// that all pass at that scope. A tool that needs `WriteApproveMerge` makes one call that a `Write` token could not.
+#[test]
+fn the_hosts_write_scope_check_passes_every_call_a_tool_makes_within_its_scope() {
+    use graftyard_identity::{TokenFields, WriteScope as W, scope_allows};
+    let b = Bed::new();
+    let seen = edge(&b);
+    for t in TOOLS {
+        let tok = token(t.needs, &all());
+        let mut args = json!({ "owner": "acme", "repo": "mono", "number": 2, "id": "L1", "title": "t", "body": "b",
+            "ref": "main", "head": "agent/x", "base": "main", "sha": "abc", "paths": ["a/**"], "path": "a", "line": 1 });
+        if t.name == "get_check_run" {
+            args["id"] = json!(3);
+        }
+        let before = seen.borrow().len();
+        modern(&b, &tok, "tools/call", json!({ "name": t.name, "arguments": args }));
+        let s = seen.borrow();
+        let calls = &s[before..];
+        assert!(!calls.is_empty(), "{} made no edge call", t.name);
+        // A GraphQL request's need is its root field's, as the edge computes it from the parsed request.
+        let need = |m: &str, p: &str, body: &Value, at: W| {
+            let q = body["query"].as_str().unwrap_or_default();
+            let gql = graftyard_api::exec::Request::parse(q, body["variables"].as_object().cloned(), None)
+                .ok()
+                .and_then(|r| {
+                    let mutation = r.is_mutation().ok()?;
+                    r.roots()
+                        .ok()?
+                        .iter()
+                        .try_fold(W::Read, |most, (f, a)| Some(most.max(W::graphql_need(mutation, f, a.get("input"))?)))
+                });
+            let f = TokenFields { write: Some(at), ..TokenFields::default() };
+            scope_allows(Some(&f), m, p, gql)
+        };
+        for (m, p, _, body) in calls {
+            assert!(need(m, p, body, t.needs), "{}: {m} {p} refused at {:?}", t.name, t.needs);
+        }
+        if t.needs == W::WriteApproveMerge {
+            assert!(calls.iter().any(|(m, p, _, body)| !need(m, p, body, W::Write)), "{} passes at Write", t.name);
+        }
+    }
+}
