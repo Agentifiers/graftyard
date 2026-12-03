@@ -77,6 +77,7 @@ mod rate;
 mod rcache;
 mod release;
 mod repos;
+mod restore;
 mod rules;
 mod secrets;
 mod signin;
@@ -5223,6 +5224,9 @@ async fn serve(
     }
     if path == precreate::TOKENS_PATH {
         return precreate::tokens(&c, &mut req).await;
+    }
+    if path == restore::RESTORE_PATH {
+        return restore::restore(&c, &mut req).await;
     }
     #[cfg(feature = "test-faults")]
     if path == precreate::BED_PATH {

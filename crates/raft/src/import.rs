@@ -189,6 +189,45 @@ pub fn record_of<E: serde::de::DeserializeOwned + crate::fold::Record>(
     })
 }
 
+/// The event type a restore decodes rows with when it needs only their headers and configs: it has no value, so a row
+/// with an event fails to decode and is read as no config.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+enum Opaque {}
+
+impl crate::fold::Record for Opaque {
+    fn encode(&self, _: &mut Vec<u8>) {
+        match *self {}
+    }
+}
+
+/// A whole-install restore's members for `chain` (`design/DESIGN.md`, "Install operations", Whole-install restore,
+/// step 2): the record entry 1 was bootstrapped from, which every member's config needs to rebuild entry 1, and the
+/// voters of the last committed config among `rows`, which the restored group must have, at their own object names. The
+/// importer then feeds `rows` to each of them as it feeds a lifeboat learner, and once its promise lapses they elect
+/// among themselves. `rows` are committed rows from entry 1. A chain under a joint config is not restored this way.
+pub fn restore_voters(
+    chain: ChainId,
+    rows: &[Vec<u8>],
+) -> Result<(PlacementRecord, Vec<graftyard_types::Member>), String> {
+    let first = rows.first().ok_or("no rows")?;
+    let record = record_of::<Opaque>(chain, first).ok_or("entry 1 rebuilds no placement record")?;
+    let last = rows
+        .iter()
+        .rev()
+        .find_map(|r| match codec::from_bytes::<LogEntry<Opaque>>(r).ok()?.body {
+            EntryBody::Config(c) => Some(c),
+            _ => None,
+        })
+        .ok_or("no config among the rows")?;
+    let voters = match last {
+        GroupConfig::Normal(p) => p.voters().to_vec(),
+        // The lost site's voter is not restored: its group already committed without it (`quorum::voters`).
+        GroupConfig::Degraded { placement: p, lost } => p.voters().iter().filter(|m| m.site != lost).cloned().collect(),
+        GroupConfig::Joint { .. } => return Err(format!("{chain} is under a joint config")),
+    };
+    Ok((record, voters))
+}
+
 impl Default for Importer {
     fn default() -> Self {
         Importer::new()

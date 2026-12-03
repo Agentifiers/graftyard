@@ -1,0 +1,145 @@
+//! `POST /api/graftyard/v1/release/restore` (`design/DESIGN.md`, "Install operations", Whole-install restore, step 2;
+//! `decisions/DECISIONS.md`, "`restore-manifest`"): one restored chain's committed rows from entry 1, as stored, and the
+//! restore manifest the customer signed, with no token, because the manifest's signature is the credential, as a
+//! signed entry's is on the entries endpoint.
+//!
+//! The body is JSON: `{"chain", "manifest": hex, "rows": [hex], "owner"?}`. The edge checks the manifest against its
+//! anchor and the held restore genesis's cutoff (`crate::lifeboat`'s site half checks the same before it stores), then
+//! sends the body to each voter the rows' last config names, at its own object name, each of which joins from entry 1's
+//! record and takes the rows through the importer. With every voter fed, it waits out the importer's promise and asks
+//! the record's home voter to campaign, as `create` asks a new group's. A rerun is idempotent: a member that holds the
+//! rows skips them, and a group that leads answers the probe.
+//!
+//! Answers 200 `{"chain", "index", "voters": [..], "leader"}` once a voter leads; 202 with the same and no leader when
+//! every voter holds the rows but no election finished inside the call (run it again); 422 for a manifest or rows the
+//! check refuses; 503 when a voter did not take the rows.
+
+use graftyard_lookup::{Bindings, post_within};
+use graftyard_release::restore::RestoreManifest;
+use graftyard_types::{AccountId, ChainId};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use worker::*;
+
+use crate::Ctx;
+
+pub const RESTORE_PATH: &str = "/api/graftyard/v1/release/restore";
+/// How long one voter's `/restore` may take: one join and up to a few thousand rows through the importer [guess].
+const FEED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn answer(status: u16, v: Value) -> Result<Response> {
+    Ok(Response::from_json(&v)?.with_status(status))
+}
+
+#[derive(Deserialize)]
+struct Body {
+    chain: ChainId,
+    manifest: String,
+    rows: Vec<String>,
+    #[serde(default)]
+    owner: Option<AccountId>,
+}
+
+pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
+    if req.method() != Method::Post {
+        return answer(405, json!({ "message": "POST a chain's rows and the restore manifest" }));
+    }
+    let Some(anchor) = c.anchor else { return answer(422, json!({ "message": "this edge has no trust anchor" })) };
+    let bytes = req.bytes().await?;
+    let body: Body = match serde_json::from_slice(&bytes) {
+        Ok(b) => b,
+        Err(e) => return answer(422, json!({ "message": format!("body: {e}") })),
+    };
+    let b = c.bindings();
+    let cutoff = match graftyard_lookup::genesis(&b, &anchor).await {
+        Ok(g) => match g.restore {
+            Some(r) => r.cutoff,
+            None => return answer(422, json!({ "message": "this install's genesis is no restore genesis" })),
+        },
+        Err(e) => return answer(503, json!({ "message": e })),
+    };
+    let manifest = match graftyard_lookup::unhex(&body.manifest)
+        .ok_or_else(|| "the manifest is not hex".to_string())
+        .and_then(|m| RestoreManifest::verify(&m, &anchor.customer))
+    {
+        Ok(m) if m.install == anchor.install && m.cutoff == cutoff => m,
+        Ok(_) => return answer(422, json!({ "message": "the manifest is for another install or cutoff" })),
+        Err(e) => return answer(422, json!({ "message": e })),
+    };
+    // A repository's family needs its owner, which the CLI reads from the restored `Names` rows (`RepoOwner`).
+    if matches!(body.chain, ChainId::Repo(_) | ChainId::RepoMeta(_) | ChainId::Network(_)) && body.owner.is_none() {
+        return answer(422, json!({ "message": format!("{} is restored with its owner", body.chain) }));
+    }
+    let Some((index, _)) = manifest.chain(body.chain) else {
+        return answer(422, json!({ "message": format!("the manifest names no {}", body.chain) }));
+    };
+    let rows: Option<Vec<Vec<u8>>> = body.rows.iter().map(|r| graftyard_lookup::unhex(r)).collect();
+    let Some(rows) = rows else { return answer(422, json!({ "message": "a row is not hex" })) };
+    let (record, voters) = match graftyard_raft::import::restore_voters(body.chain, &rows) {
+        Ok(v) => v,
+        Err(e) => return answer(422, json!({ "message": e })),
+    };
+    let fed = feed(&b, &voters, &bytes).await;
+    let names: Vec<Value> = voters.iter().map(|m| json!({ "site": m.site.0, "member": m.do_name })).collect();
+    let failed: Vec<&Value> = fed.iter().filter(|v| v["held"].as_u64() != Some(index.0)).collect();
+    if !failed.is_empty() {
+        let status = if fed.iter().any(|v| v["status"] == json!(422)) { 422 } else { 503 };
+        return answer(status, json!({ "chain": body.chain, "index": index.0, "voters": names, "fed": fed }));
+    }
+    let leader = elect(&b, &record, &voters).await;
+    let status = if leader.is_some() { 200 } else { 202 };
+    answer(status, json!({ "chain": body.chain, "index": index.0, "voters": names, "leader": leader }))
+}
+
+/// Sends the body to every voter at once. Each answer is the member's `{"held", "halt"}`, or the status and text it
+/// answered.
+async fn feed(b: &Bindings<'_>, voters: &[graftyard_types::Member], body: &[u8]) -> Vec<Value> {
+    let calls = voters.iter().map(|m| async move {
+        match post_within(b, m.site, &m.do_name, "/restore", body, FEED_FOR).await {
+            Some((200, v)) => json!({ "site": m.site.0, "held": v["held"], "halt": v["halt"] }),
+            Some((s, v)) => json!({ "site": m.site.0, "status": s, "answer": v }),
+            None => json!({ "site": m.site.0, "status": null, "answer": "no answer" }),
+        }
+    });
+    futures_util::future::join_all(calls).await
+}
+
+/// Asks the home voter, then each other, to campaign once the importer's promise lapsed, until one of them answers
+/// `leader` or `ELECT_FOR` passes. The leader's site, if one leads.
+async fn elect(
+    b: &Bindings<'_>,
+    record: &graftyard_types::PlacementRecord,
+    voters: &[graftyard_types::Member],
+) -> Option<u8> {
+    let order: Vec<&graftyard_types::Member> = voters
+        .iter()
+        .filter(|m| m.site == record.home)
+        .chain(voters.iter().filter(|m| m.site != record.home))
+        .collect();
+    let end = graftyard_lookup::now_ms() + ELECT_FOR_MS;
+    while graftyard_lookup::now_ms() < end {
+        // Each voter's own `/status`, not a lookup: a lookup's cached config may name none of the fed voters yet.
+        for m in &order {
+            if role(b, m).await.as_deref() == Some("leader") {
+                return Some(m.site.0);
+            }
+        }
+        for m in &order {
+            let _ = post_within(b, m.site, &m.do_name, "/campaign", b"{}", std::time::Duration::from_secs(2)).await;
+        }
+        Delay::from(std::time::Duration::from_millis(500)).await;
+    }
+    None
+}
+
+/// A voter's role from its `/status`, or `None` when it did not answer within the lookup's `CALL`.
+async fn role(b: &Bindings<'_>, m: &graftyard_types::Member) -> Option<String> {
+    let call = async {
+        let mut r = b.member(m.site, &m.do_name).ok()?.fetch_with_str("https://member/status").await.ok()?;
+        r.json::<Value>().await.ok()?.get("role").and_then(Value::as_str).map(String::from)
+    };
+    graftyard_lookup::within(graftyard_lookup::CALL, call).await.flatten()
+}
+
+/// How long one call waits for its election: the importer's promise (`ELECTION_AFTER`) and a vote [inference].
+const ELECT_FOR_MS: u64 = graftyard_raft::ELECTION_AFTER.as_millis() as u64 + 10_000;
