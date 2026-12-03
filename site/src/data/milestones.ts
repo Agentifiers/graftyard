@@ -5,7 +5,7 @@
 // tests/m5/results/m5-wp1.md to m5-wp6.md, tests/am1/results/b033-closing.md, b034-mt19.md, b029-m3fmf.md,
 // tests/am2/results/am2-wp1.md, am2-wp3.md, am2-wp4.md, tests/am3/results/lm3-gate.md, lm3-kill.md, lm3-kill-real.md,
 // lm3-inrepo.md, lf7.md, lf8.md, and tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md. The plan wins wherever this file is shorter or older.
-export const asOf = '1 December 2026';
+export const asOf = '3 December 2026';
 const row = (id: string) => ` <span class="rid">${id}</span>`;
 
 export type State = 'done' | 'now' | 'next';
@@ -159,7 +159,7 @@ export const milestones: Milestone[] = [
     ],
   },
   {
-    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Drill passed 1 December',
+    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Drill passed 1 December, SSH row 3 December',
     lead: 'Replacing a lost region\'s members with every account API token revoked, opt-in native SSH on port 22 through Cloudflare Spectrum, and the lifeboat: a read-only copy on the customer\'s own hosts that serves clones and reads when Cloudflare is down.',
     groups: [
       { title: 'Started early', items: [
@@ -174,8 +174,8 @@ export const milestones: Milestone[] = [
         'Groups return home: 3,169 of 3,169 back on their own sites after the fault lifted' + row('BM-6'),
         'With the main edge blocked, enrolled <code>gh pr list</code> worked against the lifeboat 5 of 5 times' + row('BM-6'),
       ] },
-      { title: 'Still to pass', items: [
-        'SSH sessions through a day of front kills, at 99.9%: the last run reached 99.79%, and a fix to how the edge closes a session after a front is killed comes before the rerun' + row('B0-24a'),
+      { title: 'SSH through a day of front kills on a hosted test install (passed)', items: [
+        '28,675 SSH sessions over 24 hours with a front killed every 10 minutes: 99.951% succeeded with the kills counted apart, and all 9,535 acknowledged pushes in the log' + row('B0-24a'),
       ] },
     ],
   },
