@@ -2199,7 +2199,7 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 | Row | Measurement | Pass | Fail |
 | --- | --- | --- | --- |
-| BF-84 | On a test install: force-push away 1,000 objects and delete a 50 MB blob, then wait out the windows; fail one site's bucket for 30 minutes; trip a `PAGE` from the executor; drive one group past `LEARNER_AT` | Objects and the blob are deleted after their windows and none inside them; the probe marks the bucket failed within 2 minutes and ready within 2 minutes of recovery; the page reaches the operator's channel within 5 minutes; `place_learners` adds a learner from the Analytics Engine counts; SLO points for the window are queryable in Basin SQL | An object deleted inside its window or kept past it, a missed or late page, no learner placed, or missing SLO points |
+| BF-84 | On a test install: force-push away 1,000 objects that arrived in a stored pack (over 1 MiB; an inline push's objects stay in `archive/` and the vault, `decisions/OPEN-QUESTIONS.md`, F230) and delete a 50 MB blob, then wait out the windows; fail one site's bucket for 30 minutes; trip a `PAGE` from the executor; drive one group past `LEARNER_AT` | Objects and the blob are deleted after their windows and none inside them; the probe marks the bucket failed within 2 minutes and ready within 2 minutes of recovery; the page reaches the operator's channel within 5 minutes; `place_learners` adds a learner from the Analytics Engine counts; SLO points for the window are queryable in Basin SQL | An object deleted inside its window or kept past it, a missed or late page, no learner placed, or missing SLO points |
 
 ### M7-WP13. Admin console, site-admin bypass, and undelete
 
@@ -2238,11 +2238,26 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 | --- | --- | --- | --- |
 | BF-86 | An Okta SAML org with SCIM, a managed user created and deprovisioned by SCIM, and LDAP sign-in on a self-hosted install; a resident org's fork PR and a cross-boundary transfer; one account pushing at 10 times its byte cap while another pushes normally; a deployment to an environment with a required reviewer; `docker push` and `pull` of a 500 MB image | SSO and SCIM create and remove the managed user, and LDAP signs in. The residency cases follow SHARED's rows. The capped account is throttled while the other's push p99 stays within 20% of baseline. The job waits for approval. The image round-trips byte for byte | A managed user left after deprovision, a residency rule broken, the other account slowed past 20%, an unapproved deployment job, or a corrupted image |
 
+### M7-WP15. Retention for inline objects
+
+Added by the lead (T-01a17bda, 2026-12-03) for `decisions/OPEN-QUESTIONS.md`, F230: GC deletes stored packs and blobs, but an inline push's pack (under `INLINE_MAX`, 1 MiB) is kept inside its entry, in the write-once `archive/` objects and in the vault's `entries/`, so `design/SHARED.md`'s Retention row ("14 days, then GC deletes them") does not hold for it.
+
+**Build.**
+- An inline push's objects get SHARED's Retention promise: once they are outside every member chain's refs and `ref_log` for the GC window, they are gone from the live log's archive path, from `archive/`, and from the vault's `entries/`.
+
+**Depends on.** M7-WP12 (GC step 3, the push guard and the sweeper's deletion of consumed packs).
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-87 | On a test install: force-push away 100 objects that arrived inline, then wait out the window | Each of them is unreadable from every bucket's `archive/` and from the vault after the window, and every fold still rebuilds from genesis with the same digests | Any of them still readable after the window, any deleted inside it, or any fold digest change |
+
 ### M7-WP8. Milestone 7 gate
 
 **Build.** Nothing new.
 
-**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9 to M7-WP14, and M7-WP2 if B0-17 passed.
+**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9 to M7-WP15, and M7-WP2 if B0-17 passed.
 
 **Acceptance.**
 
@@ -2267,8 +2282,8 @@ It also carries L0-10 from LM-3 (AM3-WP5; `decisions/DECISIONS.md`, "`l010-at-bm
 | AM3 | AM3-WP1 to AM3-WP6, and AM3-WP2a | 7 |
 | M6 | M6-WP1 to M6-WP4 | 4 |
 | AM4 | AM4-WP1 to AM4-WP4 | 4 |
-| M7 | M7-WP1 to M7-WP14 | 14 |
-| Total | | 88 |
+| M7 | M7-WP1 to M7-WP15 | 15 |
+| Total | | 89 |
 
 ## Coverage table
 
@@ -2409,6 +2424,7 @@ Every gate row in `design/DESIGN.md`, "Build order from zero", and `design/AGENT
 | BF-84 | FRAME, operator decision 2026-12-03 (the plan's gaps) | Object GC, the bucket probe, paging, learner placement, and SLO points | M7-WP12 |
 | BF-85 | FRAME, operator decision 2026-12-03 (the plan's gaps) | The site-admin bypass and undelete within 90 days | M7-WP13 |
 | BF-86 | FRAME, operator decision 2026-12-03 (the plan's gaps) | SAML, SCIM, LDAP, residency rules, tenant caps, deployments, and the container registry | M7-WP14 |
+| BF-87 | `decisions/OPEN-QUESTIONS.md`, F230 (the lead, 2026-12-03) | Inline objects deleted from `archive/` and the vault after the GC window | M7-WP15 |
 | L0-01 | AGENT-LAYER, Milestone 0 rows | Gray enam during the A1 replay | M0-WP12 |
 | L0-02 | AGENT-LAYER, Milestone 0 rows | Sandbox containment | M0-WP14 |
 | L0-03 | AGENT-LAYER, Milestone 0 rows | Token ceilings with raw tokens | M0-WP13 |
