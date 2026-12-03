@@ -135,27 +135,49 @@ impl TierStore for MemStore {
     }
 }
 
-/// The in-memory store tests use.
+/// The in-memory store tests use. One made by `MemStore::of` holds only its schema's tables.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MemStore(pub BTreeMap<String, BTreeMap<Key, Stored>>);
+pub struct MemStore(pub BTreeMap<String, BTreeMap<Key, Stored>>, Option<Schema>);
+
+impl MemStore {
+    /// A store of one tier: any table outside `schema`, its undo tables, `META` and `DIGESTS` panics, as a site
+    /// member's `TierSql` does. A store that answered such a read with no rows hid F203 natively: a base's `dep` read
+    /// listed a metadata table in its core tier and panicked only hosted (`decisions/OPEN-QUESTIONS.md`, F203).
+    pub fn of(schema: Schema) -> MemStore {
+        MemStore(BTreeMap::new(), Some(schema))
+    }
+
+    fn check(&self, table: &str) {
+        let Some(s) = &self.1 else { return };
+        let base = table.strip_suffix("~undo").unwrap_or(table);
+        if table != META && table != crate::tier::DIGESTS && !s.tables.iter().any(|t| t.name == base) {
+            panic!("table {table} is not in the {:?} tier", s.tier);
+        }
+    }
+}
 
 impl Store for MemStore {
     fn get(&self, table: &str, key: &[Val]) -> Option<Stored> {
+        self.check(table);
         self.0.get(table)?.get(key).cloned()
     }
     fn put(&mut self, table: &str, key: Key, row: Stored) {
+        self.check(table);
         self.0.entry(table.to_owned()).or_default().insert(key, row);
     }
     fn delete(&mut self, table: &str, key: &[Val]) {
+        self.check(table);
         if let Some(t) = self.0.get_mut(table) {
             t.remove(key);
         }
     }
     fn scan(&self, table: &str, from: &[Val], limit: usize) -> Vec<(Key, Stored)> {
+        self.check(table);
         let Some(t) = self.0.get(table) else { return Vec::new() };
         t.range(from.to_vec()..).take(limit).map(|(k, v)| (k.clone(), v.clone())).collect()
     }
     fn prefix(&self, table: &str, prefix: &[Val]) -> Vec<(Key, Stored)> {
+        self.check(table);
         let Some(t) = self.0.get(table) else { return Vec::new() };
         t.range(prefix.to_vec()..)
             .take_while(|(k, _)| k.starts_with(prefix))
@@ -294,6 +316,25 @@ impl<R: Read + ?Sized> Rows for Overlay<'_, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A schema store serves its tables, their undo tables and the tier's bookkeeping, and panics on any other table,
+    /// as a site member's `TierSql` does (F203).
+    #[test]
+    fn a_schema_store_refuses_a_table_outside_its_tier() {
+        const S: Schema = Schema { tier: graftyard_types::Tier::Core, tables: &[TableDef { name: "t", key: &["k"] }] };
+        let mut s = MemStore::of(S);
+        let row = Stored { written: Index(1), cols: vec![] };
+        for t in ["t", "t~undo", META, crate::tier::DIGESTS] {
+            s.put(t, vec![Val::Int(1)], row.clone());
+            assert_eq!(Store::prefix(&s, t, &[]).len(), 1, "{t}");
+        }
+        let other = std::panic::catch_unwind(|| Store::prefix(&MemStore::of(S), "other", &[]));
+        assert!(other.is_err(), "a table outside the tier answered");
+        assert!(
+            Store::prefix(&MemStore::default(), "other", &[]).is_empty(),
+            "a store with no schema answers any table"
+        );
+    }
 
     /// An overlay's scan is the base with the overlay's writes merged in, from `from`, cut at `limit`, whatever mix of
     /// puts and deletes either side holds.
