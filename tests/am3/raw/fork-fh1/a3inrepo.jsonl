@@ -1,0 +1,12 @@
+{"t":1796303803672,"mode":"in_repo","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}}
+{"t":1796303803681,"wait_for_dir_ms":45000}
+{"t":1796303886630,"task":"01a23c0d-c700-8e2d-9d79-17cc7e504ed0","lease":{"mode":"shared","actor":{"id":3866624,"type":"App"},"app_id":3866624}}
+{"t":1796303886630,"check":"the task's Shared lease on the base, held by graftyard-workspace","ok":true}
+{"t":1796303887805,"workspace_fork":200}
+{"t":1796303917967,"workspace_listed":true}
+{"t":1796303971886,"draft":{"number":4,"draft":true,"head_repo":"m3org/fork-fh1"}}
+{"t":1796303971886,"check":"the draft PR on the base from m3org/fork-fh1","ok":true}
+{"t":1796303988399,"end":"completed","lease_after":false}
+{"t":1796303988399,"check":"the task completes (completed)","ok":true}
+{"t":1796303988399,"check":"no lease of the task after its end","ok":true}
+{"t":1796303988399,"check":"no workspace fork in in-repo mode (200)","ok":false}

@@ -1,0 +1,8 @@
+2026-12-03T13:28:51Z
+cfb403e4
+{"script":"graft-m4a-edge","created_on":"2026-12-03T11:28:11.249181Z","versions":["319b8833 100"],"error":null}
+{"formats":55,"18.17":true,"20.4":true,"17.4":true}
+{"script":"graft-m4a-mcp","created_on":null,"versions":[],"error":"This Worker does not exist on your account."}
+{"script":"graft-m4a-mcp-aux","created_on":null,"versions":[],"error":"This Worker does not exist on your account."}
+{"org_agents":200,"body":{"agents_enabled":false,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}}
+graft-m4a today: {"prefix_usd":3.31}

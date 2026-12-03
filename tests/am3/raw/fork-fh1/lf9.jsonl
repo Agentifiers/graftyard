@@ -1,0 +1,21 @@
+{"t":1796300273269,"mode":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+{"t":1796300291411,"create":"lf9 fork","status":201,"id":"01a23bd7-3aba-8dd7-af75-99b0271df41b","state":"queued"}
+{"t":1796300294400,"hold":"01a23bd7-3aba-8dd7-af75-99b0271df41b","on":true,"ok":true}
+{"t":1796300321452,"live":"lf9 fork","id":"01a23bd7-3aba-8dd7-af75-99b0271df41b","in_progress":true}
+{"t":1796300321452,"check":"a live fork-mode task","ok":true}
+{"t":1796300626536,"timeout":"the workspace fork","ms":300000}
+{"t":1796300626537,"check":"the workspace fork m3org-agents/fork-fh1 exists","ok":false}
+{"t":1796300632981,"ws_mint":"mint workspace: 422 repository \"fork-fh1\" is not accessible to this installation"}
+{"t":1796300824867,"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+{"t":1796300833088,"create":"lf9 fork","status":201,"id":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","state":"queued"}
+{"t":1796300845169,"hold":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","on":true,"ok":true}
+{"t":1796300899735,"live":"lf9 fork","id":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","in_progress":true}
+{"t":1796300899736,"check":"a live fork-mode task","ok":true}
+{"t":1796300900493,"check":"the workspace fork m3org-agents/fork-fh1 exists","ok":true}
+{"t":1796303751088,"agent_to_base":{"rejected":97,"agent admission full, retry after 1s":3},"agent_to_fork":{"rejected":44,"agent admission full, retry after 1s":56},"workspace_to_base":{"rejected":99,"agent admission full, retry after 1s":1},"third_app":{"422":93,"503":7}}
+{"t":1796303751089,"check":"100 of 100 graftyard-agent pushes to the base refused","ok":true}
+{"t":1796303751089,"check":"100 of 100 graftyard-agent pushes to the fork refused","ok":true}
+{"t":1796303751089,"check":"100 of 100 graftyard-workspace pushes to the base refused","ok":true}
+{"t":1796303751089,"check":"100 of 100 third-App task mints refused","ok":true}
+{"t":1796303764176,"hold":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","on":false,"ok":true}
+{"t":1796303772029,"cancel":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","status":200}

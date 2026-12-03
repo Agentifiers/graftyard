@@ -1976,7 +1976,7 @@ LM-4 enables it only if it serves 2026-07-28.
 - `org_agents.code_mode`: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode` in Authz format 0x12.17, org admin only, and the `PATCH` that commits it.
 - Checks: LF-18's rows natively (`workers/mcp/tests/wp2a.rs`), the switch on real members (`crates/identity/tests/agents.rs`), and `bash tests/codemodebed/run.sh` (graft-mcp's own build in local workerd, 14 checks, about 4 minutes). Plant 340 (`tests/m0carried/plant340.py`).
 - The host's own `WriteScope` check (FX-24), which nothing enforced before: the edge's `authenticate` refuses an MCP-scoped token outside its scope on every route, 403 (`graftyard_identity::scope_allows`; `decisions/DECISIONS.md`, "`mcp-scope-at-edge`"). Checks: `crates/identity/tests/access.rs`, `an_mcp_scoped_token_acts_only_within_its_write_scope`; `workers/mcp/tests/wp2a.rs`, `the_hosts_write_scope_check_passes_every_call_a_tool_makes_within_its_scope`; both edgeboot builds. Plant 341 (`tests/m0carried/plant341.py`).
-- Left: LF-18 hosted on graft-m4a (the lead's GO, $3 stop), once this check is on main and in an edge day there. Step 7b sends step 7's 100 approve and merge calls straight to the edge with the `Write`-scoped token; pass is 0 of 100 served.
+- LF-18 hosted on graft-m4a, 2026-12-03: **PASS, 8 of 8**, including step 7b (0 of 400 approve and merge calls served straight to the edge with a `Write`-scoped token), $0.11 (`tests/am4/results/lf18.md`).
 
 ### AM4-WP4. AM4 gate
 
@@ -2022,6 +2022,8 @@ A self-hosted smoke on the test account passed on 2026-12-03 (`tests/m7/results/
 
 **Acceptance.** No gate row of its own. B0-17 decides whether it is built.
 
+**Carried by M7-WP3 (2026-12-03, the lead).** B0-17 passed, and a managed cell reaches the front account's `Names` and `Tokens` the same way, so M7-WP3 builds `SiteLink::Https`, ring keys in `Keys.ring`, the key-before-switch rule, and `sites add --link https` as this package describes. A cell's use of it is the first.
+
 ### M7-WP3. Managed front and cell accounts
 
 **Build.** A front account with the zone, `graft-front`, the edge, and the global `Names` and `Tokens` groups on its own three sites. The front edge resolves an owner's cell from `Names`, or from the cell bits of a `DbId`, and calls the cell's edge over Ed25519-signed HTTPS, and it reads each cell's pointers the same way (`design/DESIGN.md`, Shape, "Managed cells" and "Chains", `DbId`). The Data Localization Suite for EU cells. The managed public service rules: anonymous access, rate limits, abuse, takedowns, and public content behind a CDN (`design/SHARED.md`, "Public service concerns"). The rate limits count in `RateCounter` objects, one per `RateKey`, which isolates update every `RATE_FLUSH` requests or 1 s. An isolate that cannot reach its counter counts locally against the full limit (`design/DESIGN.md`, Shape, "Identity"; `design/SHARED.md`, `rest:rate-limit`). BYOC and self-hosted installs that turn GHES rate limits on use the same class ("Deployment modes", `derived stores`).
@@ -2035,6 +2037,10 @@ A self-hosted smoke on the test account passed on 2026-12-03 (`tests/m7/results/
 | BF-66 | 20 isolates hit one key at the limit, then the counter object is killed | `x-ratelimit-remaining` and enforcement overshoot by at most 20 requests times the number of isolates. The kill refunds at most one window | An overshoot above that bound, or more than one window refunded |
 
 It also carries the managed-cell half of BF-9.
+
+It also carries M7-WP2's build (above).
+
+**Status (2026-12-03).** In progress on branch `m7-managed`, at $0. Built: `RateCounter` (`crates/wire/src/rate.rs`, `workers/site/src/rate.rs`, `workers/edge/src/rate.rs`; `decisions/DECISIONS.md`, "`rate-counter`"), off unless the edge's `RATE_LIMITS` is `on`. BF-66 passes in memory over 40 seeds and in local workerd (`tests/ratebed/run.sh`): 20 edge isolates on one address admitted 226 of 400 against a bound of 460, and after a kill 242 and after a kill with its storage deleted 294 in the window, against 520. Its hosted run waits for the lead's GO. Decided: an id with the front's own cell bits routes through its owner's `Placement` ("`front-ids`"). Not yet built: `SiteLink::Https`, the front and cell accounts, the managed-cell half of BF-9, and the managed agents account.
 
 It also builds managed mode's agents account per cell with per-tenant App keys (`design/AGENT-LAYER.md`, "Deployment modes"; the operator, 2026-12-03, `FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes").
 

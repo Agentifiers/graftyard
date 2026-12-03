@@ -1,0 +1,43 @@
+2026-12-03T11:20:47Z
+dc80cd0c3
+row since 2026-12-03T11:17:00Z: graft-m4a $0, graft-agents-m4a- $0, graft-runners $0, total $0 (stop $3.50)
+edge from TREE dc80cd0c3
+cp: cannot stat '/tmp/bf71web': No such file or directory
+2026-12-03T11:20:53Z
+dc80cd0c3
+18.16 graft-m4a-site-a build dc80cd0c3: reader 41475c941 ok
+18.16 graft-m4a-site-b build dc80cd0c3: reader 41475c941 ok
+18.16 graft-m4a-site-c build dc80cd0c3: reader 41475c941 ok
+16.4 graft-m4a-site-a build dc80cd0c3: reader 25b0bcac0 ok
+16.4 graft-m4a-site-b build dc80cd0c3: reader 25b0bcac0 ok
+16.4 graft-m4a-site-c build dc80cd0c3: reader 25b0bcac0 ok
+33.1 graft-m4a-site-a build dc80cd0c3: reader 41475c941 ok
+33.1 graft-m4a-site-b build dc80cd0c3: reader 41475c941 ok
+33.1 graft-m4a-site-c build dc80cd0c3: reader 41475c941 ok
+32.34 graft-m4a-site-a build dc80cd0c3: reader 38016495c ok
+32.34 graft-m4a-site-b build dc80cd0c3: reader 38016495c ok
+32.34 graft-m4a-site-c build dc80cd0c3: reader 38016495c ok
+32.39 graft-m4a-site-a build dc80cd0c3: reader ace757655 ok
+32.39 graft-m4a-site-b build dc80cd0c3: reader ace757655 ok
+32.39 graft-m4a-site-c build dc80cd0c3: reader ace757655 ok
+18.17 graft-m4a-site-a build dc80cd0c3: reader 24aca66e4 ok
+18.17 graft-m4a-site-b build dc80cd0c3: reader 24aca66e4 ok
+18.17 graft-m4a-site-c build dc80cd0c3: reader 24aca66e4 ok
+20.4 graft-m4a-site-a build dc80cd0c3: reader 61d1bf7df ok
+20.4 graft-m4a-site-b build dc80cd0c3: reader 61d1bf7df ok
+20.4 graft-m4a-site-c build dc80cd0c3: reader 61d1bf7df ok
+17.4 graft-m4a-site-a build dc80cd0c3: reader 61d1bf7df ok
+17.4 graft-m4a-site-b build dc80cd0c3: reader 61d1bf7df ok
+17.4 graft-m4a-site-c build dc80cd0c3: reader 61d1bf7df ok
+readers ok
+before {"script":"graft-m4a-edge","created_on":"2026-11-30T09:30:56.780872Z","versions":["14e8b9b9 100"]}
+deploy exit 1
+Error: Command failed: npx --prefix ~/wt-forkrow/tests/m0 wrangler deploy -c graft-m4a-edge.jsonc
+    at genericNodeError (node:internal/errors:999:15)
+    at wrappedFn (node:internal/errors:544:14)
+    at checkExecSyncError (node:child_process:990:11)
+binding diff (plain text; only HOST and FORMATS_ENABLED by ADDFMT may change):
+after {"script":"graft-m4a-edge","created_on":"2026-11-30T09:30:56.780872Z","versions":["14e8b9b9 100"]}
+edge: ~/wt-forkrow/tests/m4/raw/wp3/fork/fh1/edge-deploy.raw names no deployed version (rev [INFO]: 🌀  Compiling to Wasm...); the site day's edge deploy did not finish
+edgever exit 3
+FORMATS_ENABLED now 47 formats; missing of ADDFMT: 18.16 16.4 33.1 32.34 32.39 18.17 20.4 17.4 

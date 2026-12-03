@@ -13267,3 +13267,39 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Activation.** The rule changes refuse nothing that was allowed before: with no facts and no pusher row, the three rules refuse as every committed entry saw them refuse. Facts exist only in a `REPO_FORMAT_RULES` `Merge`, and a pusher row only after a `LastPush` entry, so no committed entry can meet the new allow paths.
 
 **Flip.** If GHES counts a code owner's approval only from a reviewer GHES asked for, the edge filters reviewers too. If BF-83 shows an install where verified addresses are not unique to one account, the signature rule needs keys by account rather than by address.
+
+### `rate-counter`: an isolate awaits its key's counter on the key's first request and before `RATE_FLUSH` unanswered requests, and a flush carries cumulative counts per isolate, 2026-12-03
+
+**Status.** M7-WP3, built at $0 on branch `m7-managed` for the lead (T-01a17bda). BF-66 runs in memory (`crates/wire/src/rate.rs`, `bf66_...`) and in local workerd (`tests/ratebed/run.sh`). plant373.
+
+**Decision.**
+- **The pure half** is `graftyard_wire::rate`. `RateKey` names the object (`rate:user:<id>`, `rate:installation:<id>`, `rate:job:<repo>`, `rate:token:<hash>`, `rate:ip:<addr or /64>`) and its limits are GitHub's: anonymous 60 an hour and 10 searches a minute; a user, installation or minted token 5,000 an hour, 30 searches a minute and 5,000 GraphQL requests an hour, one point each [inference: point costs are not computed]; a job's `GITHUB_TOKEN` 1,000 an hour per repository. Each window starts at an offset hashed from the key's name, so every isolate names the same window with no call.
+- **The counter** keeps one SQLite row per (resource, window, isolate) holding that isolate's cumulative count, and the total is their sum. A flush raises each row to the larger of the stored and the sent count, so a resent or reordered flush adds nothing. A counter that lost its storage rebuilds each window from the next flush of every isolate still serving the key. Only the counts of isolates that died with it are refunded, so the refund is at most one window. Windows older than the previous one are deleted.
+- **The isolate** admits against its view: the counter's newest total plus what it admitted since. It awaits the counter on a key's first request in a window and before it would hold `RATE_FLUSH` unanswered requests, and flushes beside a request once a second or at `RATE_FLUSH / 2` unsent. So each isolate admits at most `RATE_FLUSH` past what the counter last told it. A flush with no answer within 1.5 s [guess] makes the isolate count alone against the full limit for `DOWN_FOR_MS` (5 s [guess]).
+- **At the edge** the check runs inside `authenticate`, so every REST and GraphQL handler counts its caller once, and a spent window stops the handler there and answers GitHub's 403 with `x-ratelimit-remaining: 0` and `retry-after`. An anonymous request counts by its source address before any handler. `/rate_limit` reads the windows after one flush and counts nothing, and a `304` gives its count back. It is off unless the edge's `RATE_LIMITS` is `on`.
+- **The object** is `RateCounter`, defined by every site script and reached on the first active site's `RATE_<n>` binding with no location hint.
+
+**Why.** `design/SHARED.md`, "Public service concerns": "Limits do not multiply with the number of serving processes", with the stated error bound. Counting only every `RATE_FLUSH` requests in the background, as first written, lets an isolate that never hears back admit without bound: a slow counter answer is the case the bound must survive. Cumulative counts make the flush idempotent, which a delta flush is not under a retry or a kill.
+
+**What it beat.**
+- Delta flushes: a flush retried after a lost answer counts twice, and a counter that lost its storage forgets every earlier delta, refunding more than a window only if isolates resend nothing, and double counting if they resend.
+- One counter call per request: an object round trip on every API call, which the bound exists to avoid.
+- Windows aligned to the clock hour: every key's window would reset at once.
+
+**Evidence.** `cargo test -p graftyard-wire rate`: `bf66_twenty_isolates_overshoot_by_at_most_rate_flush_each_and_a_kill_refunds_at_most_one_window` drives 20 isolates over 40 seeds with answers delayed up to 1,500 steps and the counter killed mid-window, with and without its storage. `tests/ratebed/run.sh` runs the same in local workerd on the site's and the edge's own builds.
+
+**Flip.** If a hosted BF-66 run shows the edge's added latency on a key's first request (one counter round trip) is over 50 ms at p50, the first request admits against the full limit and asks in the background instead, and the bound gains one `RATE_FLUSH` per cold isolate. If GraphQL point costs are computed, `Resource::Graphql` counts the cost instead of 1.
+
+### `front-ids`: a managed id with the front's own cell bits routes through its owner's `Placement` on the front's `Names`, 2026-12-03
+
+**Status.** M7-WP3, decided by the lead (T-01a17bda) on 2026-12-03.
+
+**Decision.** In managed mode the front edge routes an id whose cell bits name a cell by those bits. An id whose cell bits are the front account's own routes through its owner's `Placement` row on the front's `Names`, whose sites name the cell: account ids, App ids, and installation ids, which the front's `Names` groups assign from blocks the front's `Ids` group leases.
+
+**Why.** `design/DESIGN.md`, Shape, "Managed cells", said every id routes by its cell bits. Account, App and installation ids are assigned by `Names` groups (`NamesOp::ClaimLogin`, `ClaimSlug`, `RegisterInstallation`), which live on the front, so their cell bits are the front's and name no cell.
+
+**What it beat.** Leasing each owner's id from its cell's `Ids` group at signup: the claim would need a cross-account call to a cell before its commit, and the cell is not known until the owner's placement is chosen, which happens after the claim. A table of id ranges per cell on the front: a second source of truth beside `Placement`.
+
+**Evidence.** `crates/identity/src/names.rs`, `NamesOp::ClaimLogin` ("the account takes the next id of the group's block"); `crates/identity/src/ids.rs`, `IdsFold { cell }`.
+
+**Flip.** If the front's `Names` becomes a bottleneck for `/user/{id}` or installation routes, an id route cache per edge isolate (`READ_CACHE`) is the first step, and per-cell id leasing at signup the second.
