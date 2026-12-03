@@ -1,0 +1,131 @@
+# F215: the sites' Workers Logs during m7f-ann's signup (POST /_t/ui/signup at 15:02:37.1, 201 at 15:03:39.0, 61.9 s).
+# Each line: time, site, Durable Object id prefix, event, class, wall ms, message. Pings, view and raft traffic, and
+# release, export and prsync lines are left out; the counts per group are in decisions/OPEN-QUESTIONS.md, F215.
+15:02:39.635 a fa89be61 fetch Registry 39 GET https://registry/row?chain=names%3A12
+15:02:39.735 c 09de8088 fetch Registry 56 GET https://registry/row?chain=names%3A12
+15:02:39.781 b 3222bb7b fetch Registry 8 GET https://registry/row?chain=names%3A12
+15:02:42.196 a d59eae46 fetch Registry 33 GET https://registry/row?chain=names%3A882
+15:02:42.210 c 914dd2b7 fetch Registry 21 GET https://registry/row?chain=names%3A882
+15:02:42.438 b 3c11f36b fetch Registry 10 GET https://registry/row?chain=names%3A882
+15:02:42.739 a d59eae46 fetch Registry 21 POST https://registry/claim
+15:02:42.850 a d59eae46 fetch Registry 1 GET https://registry/row?chain=names%3A882
+15:02:42.880 a d59eae46 fetch Registry 1 POST https://registry/claim
+15:02:42.965 b 3c11f36b fetch Registry 2 GET https://registry/row?chain=names%3A882
+15:02:43.135 a d59eae46 fetch Registry 2 POST https://registry/claim
+15:02:43.319 c 914dd2b7 fetch Registry 0 GET https://registry/row?chain=names%3A882
+15:02:48.558 a 80b5cead fetch Member 6001 POST https://member/join
+15:02:49.653 b 365cc17b fetch Member 7053 POST https://member/join
+15:02:51.764 c bc5209f7 fetch Member 9158 POST https://member/join
+15:02:51.959 a 80b5cead fetch Member 96 POST https://member/campaign
+15:02:52.367 a d59eae46 fetch Registry 1 GET https://registry/row?chain=names%3A882
+15:02:52.392 c 914dd2b7 fetch Registry 0 GET https://registry/row?chain=names%3A882
+15:02:52.413 b 3c11f36b fetch Registry 0 GET https://registry/row?chain=names%3A882
+15:02:52.909 a 80b5cead fetch Member 404 POST https://member/suspect
+15:02:53.079 a 80b5cead fetch Member None placement of names:882: {"placed":false,"rtt":[[1,100],[2,165]]}
+15:02:53.174 a 80b5cead fetch Member 95 POST https://member/place
+15:02:53.264 b 365cc17b fetch Member 699 POST https://member/suspect
+15:02:53.291 c bc5209f7 fetch Member 727 POST https://member/suspect
+15:02:54.438 a 80b5cead fetch Member 1261 POST https://member/commit
+15:02:54.892 a 80b5cead fetch Member 448 POST https://member/commit
+15:02:55.368 a 53992cc2 fetch Member 2000 POST https://member/commit
+15:02:57.289 a fa89be61 fetch Registry 2 GET https://registry/row?chain=names%3A524
+15:02:57.317 b 3222bb7b fetch Registry 1 GET https://registry/row?chain=names%3A524
+15:02:57.324 c 09de8088 fetch Registry 3 GET https://registry/row?chain=names%3A524
+15:02:57.683 a fa89be61 fetch Registry 20 POST https://registry/claim
+15:02:57.742 a fa89be61 fetch Registry 0 GET https://registry/row?chain=names%3A524
+15:02:57.808 a fa89be61 fetch Registry 2 POST https://registry/claim
+15:02:57.910 b 3222bb7b fetch Registry 1 GET https://registry/row?chain=names%3A524
+15:02:58.189 a fa89be61 fetch Registry 1 POST https://registry/claim
+15:02:58.383 c 09de8088 fetch Registry 3 GET https://registry/row?chain=names%3A524
+15:03:04.543 a 4716b318 fetch Member 7069 POST https://member/join
+15:03:04.568 b e3f01faf fetch Member 7051 POST https://member/join
+15:03:07.351 c 0c85e99f fetch Member 9790 POST https://member/join
+15:03:07.568 a 4716b318 fetch Member 82 POST https://member/campaign
+15:03:08.037 a fa89be61 fetch Registry 1 GET https://registry/row?chain=names%3A524
+15:03:08.075 b 3222bb7b fetch Registry 2 GET https://registry/row?chain=names%3A524
+15:03:08.077 c 09de8088 fetch Registry 0 GET https://registry/row?chain=names%3A524
+15:03:08.685 a 4716b318 fetch Member 485 POST https://member/suspect
+15:03:08.866 a 4716b318 fetch Member 82 POST https://member/place
+15:03:08.918 c 0c85e99f fetch Member 622 POST https://member/suspect
+15:03:09.070 b e3f01faf fetch Member 811 POST https://member/suspect
+15:03:09.296 a 4716b318 fetch Member 436 POST https://member/commit
+15:03:09.508 a 4716b318 fetch Member 210 POST https://member/commit
+15:03:09.667 b 3222bb7b fetch Registry 0 GET https://registry/row?chain=names%3A524
+15:03:09.721 a 4716b318 fetch Member 214 POST https://member/commit
+15:03:11.701 a 4d7df2cd fetch Registry 10 GET https://registry/row?chain=identity%3A327680
+15:03:11.720 b ff6a21c4 fetch Registry 11 GET https://registry/row?chain=identity%3A327680
+15:03:11.739 c 73d8789a fetch Registry 9 GET https://registry/row?chain=identity%3A327680
+15:03:11.905 a fa89be61 fetch Registry 1 GET https://registry/row?chain=names%3A524
+15:03:11.975 a fa89be61 fetch Registry 0 GET https://registry/row?chain=names%3A524
+15:03:12.044 a 4d7df2cd fetch Registry 17 POST https://registry/claim
+15:03:12.109 a 4d7df2cd fetch Registry 1 GET https://registry/row?chain=identity%3A327680
+15:03:12.126 a fa89be61 fetch Registry 0 GET https://registry/row?chain=names%3A524
+15:03:12.166 a 4d7df2cd fetch Registry 0 POST https://registry/claim
+15:03:12.266 b ff6a21c4 fetch Registry 1 GET https://registry/row?chain=identity%3A327680
+15:03:12.965 a 4d7df2cd fetch Registry 1 POST https://registry/claim
+15:03:13.174 c 73d8789a fetch Registry 2 GET https://registry/row?chain=identity%3A327680
+15:03:16.319 b 7d7470d8 fetch Member 6802 POST https://member/join
+15:03:18.409 b 4c9f3273 fetch Member 6500 POST https://member/join
+15:03:18.773 a ae7a2bcf fetch Member 6905 POST https://member/join
+15:03:19.085 a 4716b318 alarm Member None placement of names:524: {"configIndex":7,"ms":10063,"old":"names:524#1#f1","over":{"boundMs":100,"ms":113,"site":1},"tried":[{"member":"names:524#2#f1","result":null,"rtt":[[0,101],[2,204]]}]}
+15:03:21.962 c a5d490c9 fetch Member 10014 POST https://member/join
+15:03:22.199 a ae7a2bcf fetch Member 94 POST https://member/campaign
+15:03:22.650 a 4d7df2cd fetch Registry 0 GET https://registry/row?chain=identity%3A327680
+15:03:22.688 b ff6a21c4 fetch Registry 1 GET https://registry/row?chain=identity%3A327680
+15:03:22.757 c 73d8789a fetch Registry 0 GET https://registry/row?chain=identity%3A327680
+15:03:23.318 a ae7a2bcf fetch Member 442 POST https://member/suspect
+15:03:23.476 a ae7a2bcf fetch Member 92 POST https://member/place
+15:03:23.517 c a5d490c9 fetch Member 585 POST https://member/suspect
+15:03:23.554 b 4c9f3273 fetch Member 631 POST https://member/suspect
+15:03:23.610 a ae7a2bcf fetch Member 168 POST https://member/commit
+15:03:24.331 b ff6a21c4 fetch Registry 1 GET https://registry/row?chain=identity%3A327680
+15:03:25.983 c 915cf8a0 fetch Registry 25 GET https://registry/row?chain=authz%3A327680
+15:03:26.082 a a2ababb6 fetch Registry 10 GET https://registry/row?chain=authz%3A327680
+15:03:26.152 b 98422e64 fetch Registry 17 GET https://registry/row?chain=authz%3A327680
+15:03:26.346 a fa89be61 fetch Registry 2 GET https://registry/row?chain=names%3A524
+15:03:26.442 a fa89be61 fetch Registry 1 GET https://registry/row?chain=names%3A524
+15:03:26.504 a a2ababb6 fetch Registry 23 POST https://registry/claim
+15:03:26.541 a fa89be61 fetch Registry 1 GET https://registry/row?chain=names%3A524
+15:03:26.570 a a2ababb6 fetch Registry 1 GET https://registry/row?chain=authz%3A327680
+15:03:26.969 a a2ababb6 fetch Registry 0 POST https://registry/claim
+15:03:26.972 a a2ababb6 fetch Registry 0 POST https://registry/claim
+15:03:27.098 b 98422e64 fetch Registry 1 GET https://registry/row?chain=authz%3A327680
+15:03:27.212 c 915cf8a0 fetch Registry 2 GET https://registry/row?chain=authz%3A327680
+15:03:30.801 b 02b1e0d5 fetch Member 6717 POST https://member/join
+15:03:33.354 a 1b5d0612 fetch Member 7066 POST https://member/join
+15:03:33.708 b ff6a21c4 fetch Registry 1 GET https://registry/row?chain=identity%3A327680
+15:03:34.181 b 25e2e554 fetch Member 7848 POST https://member/join
+15:03:35.907 c f34373d8 fetch Member 9544 POST https://member/join
+15:03:36.137 a 1b5d0612 fetch Member 95 POST https://member/campaign
+15:03:36.590 a a2ababb6 fetch Registry 0 GET https://registry/row?chain=authz%3A327680
+15:03:36.614 c 915cf8a0 fetch Registry 1 GET https://registry/row?chain=authz%3A327680
+15:03:36.629 b 98422e64 fetch Registry 0 GET https://registry/row?chain=authz%3A327680
+15:03:37.202 a 1b5d0612 fetch Member 484 POST https://member/suspect
+15:03:37.456 a 1b5d0612 fetch Member 90 POST https://member/place
+15:03:37.497 c f34373d8 fetch Member 683 POST https://member/suspect
+15:03:37.551 b 25e2e554 fetch Member 774 POST https://member/suspect
+15:03:38.101 b 98422e64 fetch Registry 0 GET https://registry/row?chain=authz%3A327680
+15:03:38.411 a 1b5d0612 fetch Member 950 POST https://member/commit
+15:03:38.674 a ae7a2bcf fetch Member 688 POST https://member/commit
+15:03:38.847 a ae7a2bcf fetch Member 177 POST https://member/commit
+15:03:39.695 b 737836cb fetch Member 6204 POST https://member/join
+15:03:39.775 a ae7a2bcf fetch Member 786 POST https://member/commit
+15:03:40.727 a d59eae46 fetch Registry 2 GET https://registry/row?chain=names%3A701
+15:03:40.754 c 914dd2b7 fetch Registry 2 GET https://registry/row?chain=names%3A701
+15:03:40.767 b 3c11f36b fetch Registry 1 GET https://registry/row?chain=names%3A701
+# /ping counts per joining member (first, last, site, object, count):
+15:02:43.143 15:02:51.626 b 365cc17b 40
+15:02:43.367 15:02:48.558 a 80b5cead 40
+15:02:45.487 15:02:51.764 c bc5209f7 40
+15:02:58.095 15:03:07.208 b e3f01faf 40
+15:02:58.339 15:03:11.992 a 4716b318 60
+15:03:00.784 15:03:16.204 c 0c85e99f 60
+15:03:12.408 15:03:36.738 a ae7a2bcf 80
+15:03:12.430 15:03:21.822 b 4c9f3273 40
+15:03:14.690 15:03:39.904 c a5d490c9 80
+15:03:16.421 15:03:18.160 b 7d7470d8 20
+15:03:26.924 15:03:35.763 b 25e2e554 40
+15:03:27.650 15:03:41.195 a 1b5d0612 60
+15:03:29.737 15:03:41.939 c f34373d8 47
+15:03:30.920 15:03:32.888 b 02b1e0d5 20
+15:03:39.809 15:03:41.775 b 737836cb 20
