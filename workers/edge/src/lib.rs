@@ -64,6 +64,7 @@ mod hosted;
 mod ident;
 mod keys;
 mod lifeboat;
+mod mail;
 mod mcp;
 mod oidc;
 mod precreate;
@@ -88,7 +89,7 @@ pub(crate) fn now() -> Timestamp {
     Timestamp(Date::now().as_millis())
 }
 
-fn rand10() -> [u8; 10] {
+pub(crate) fn rand10() -> [u8; 10] {
     let mut b = [0u8; 10];
     let crypto: web_sys::Crypto = js_sys::Reflect::get(&js_sys::global(), &"crypto".into()).unwrap().into();
     crypto.get_random_values_with_u8_array(&mut b).unwrap();
@@ -1796,7 +1797,7 @@ async fn authz_fold(c: &Ctx<'_>, owner: AccountId, record: &PlacementRecord) -> 
 }
 
 /// The owner's `Placement` row on `account_shard(owner)`.
-async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<PlacementRecord>, String> {
+pub(crate) async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<PlacementRecord>, String> {
     let read = async {
         let v = system_read(c, ChainId::Names(account_shard(owner)), json!({ "placement": owner.0.0 })).await?;
         serde_json::from_value(v["placement"].clone()).map_err(|e| e.to_string())
@@ -1807,7 +1808,7 @@ async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<
 /// A `fresh` read of a system chain's group, found by its record in the `Release` view. A shard with no group holds
 /// no rows, so it reads as empty (`null`). A miss under the edge's genesis binding is retried once under the view's
 /// record when the view holds another genesis (`Ctx::rebind`).
-async fn system_read(
+pub(crate) async fn system_read(
     c: &Ctx<'_>,
     chain: ChainId,
     q: serde_json::Value,
@@ -1973,7 +1974,7 @@ struct TokenRow {
 /// The caller, or `None` for no credential or a refused one: a stored token's row read through `fresh` on its
 /// `Tokens` shard, never a cache, or a `ghs_` token verified offline (`ident::stateless`). The leader re-reads the
 /// row, or the `jti` row, at `decide` either way.
-async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
+pub(crate) async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
     if c.ssh_front {
         return ssh::principal(c, req).await;
     }
@@ -4768,6 +4769,32 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     }
 }
 
+/// Email Routing's `email()` event (M7-WP9): a reply to a notification, posted as a comment by `mail::inbound`. Only
+/// a failure to commit fails the event, which Email Routing answers with a temporary error so the sender retries.
+#[event(email)]
+async fn email(message: ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+    let cfg = Config::read(&env)?;
+    let sites: SiteTable = serde_json::from_str(&env.var("GRAFTYARD_SITES")?.to_string())?;
+    let anchor = match (env.var("GRAFTYARD_INSTALL"), env.var("GRAFTYARD_CUSTOMER_KEY")) {
+        (Ok(i), Ok(k)) => Anchor::from_vars(&i.to_string(), &k.to_string()).ok(),
+        _ => None,
+    };
+    if let Some(a) = &anchor
+        && let Err(e) =
+            graftyard_lookup::bind_genesis(a, || env.var("GRAFTYARD_GENESIS_SIGNED").ok().map(|v| v.to_string()))
+    {
+        console_error!("{e}");
+    }
+    // Larger than any reply worth posting: the comment keeps `MAX_REPLY` characters of the text above the quote.
+    if message.raw_size() > 1_048_576.0 {
+        console_log!("mail: reply dropped: {} bytes", message.raw_size());
+        return Ok(());
+    }
+    let raw = message.raw_bytes().await?;
+    let c = Ctx::background(&env, &ctx, &cfg, &sites, anchor, 0, None, false);
+    mail::inbound(&c, &message.to(), &raw).await.map_err(Error::RustError)
+}
+
 /// A git request's class, (read-class, write). A fetch, upload-pack's advertisement and its POSTs (a v2 `ls-refs`
 /// among them), is read-class (`Ctx::read_class`): its token, login, `Placement`, and `Authz` may come from `rcache`
 /// within `READ_CACHE`, as an API read's do (`design/DESIGN.md`, "Follower read"). Receive-pack is a write, which reads
@@ -4990,6 +5017,14 @@ async fn serve(
     }
     if let Some(rest) = path.strip_prefix(actions::SERVICES) {
         return actions::serve(&c, req, rest).await;
+    }
+    // RFC 8058's one-click unsubscribe from a notification's `List-Unsubscribe` (M7-WP9); 404 as before until email is
+    // set up. GHES serves no `/notifications/unsubscribe/` page path.
+    if let Some(token) = path.strip_prefix("/notifications/unsubscribe/").filter(|t| !t.contains('/'))
+        && matches!(req.method(), Method::Get | Method::Post)
+        && let Some(r) = mail::unsubscribe(&c, &req, token).await?
+    {
+        return Ok(r);
     }
     if let Some(rest) = path.strip_prefix(actions::VIEWER) {
         return actions::viewer(&c, req, rest).await;

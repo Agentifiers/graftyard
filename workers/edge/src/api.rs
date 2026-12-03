@@ -2993,7 +2993,7 @@ async fn rest_narrow(
 }
 
 /// A command planned over `DurableBlob`s, as it crosses the binding: its blob as the `BlobRef`.
-fn to_wire(op: IssueOp) -> IssueOp<BlobRef> {
+pub(crate) fn to_wire(op: IssueOp) -> IssueOp<BlobRef> {
     op.map_blob(|d| Ok::<_, ()>(d.blob())).expect("infallible")
 }
 
