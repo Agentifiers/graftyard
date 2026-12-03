@@ -319,15 +319,45 @@ const tokens: Token[] = [
 
 // ---- Two-factor, sessions ----
 
+// mira has an authenticator app and one security key. The mock's key credential is fixed:
+// it has no authenticator, so `assertKey` answers this id and the handlers accept it.
+export const MOCK_KEY = "bW9jay1rZXk";
 export const security: Security = {
   two_factor: {
     enabled: me.two_factor_authentication,
     method: me.two_factor_authentication ? "app" : null,
     enabled_at: ago(60 * 24 * 60),
     recovery_codes_generated_at: ago(60 * 24 * 60),
+    recovery_codes_left: 16,
+    totp: me.two_factor_authentication,
+    keys: [{ id: 3, name: "YubiKey 5C", added_at: ago(60 * 24 * 30) }],
+    methods: {
+      totp: true,
+      recovery: true,
+      webauthn: { challenge: "c3Vkbw", credentials: [MOCK_KEY] },
+    },
   },
   password_changed_at: ago(60 * 24 * 20),
 };
+// Recomputes what the second step offers from the factors the mock holds.
+export function refreshMethods() {
+  const t = security.two_factor;
+  t.enabled = t.totp || t.keys.length > 0;
+  t.method = t.totp ? "app" : t.keys.length ? "security_key" : null;
+  t.methods = {
+    totp: t.totp,
+    recovery: t.enabled && t.recovery_codes_left > 0,
+    webauthn: t.keys.length ? { challenge: "c3Vkbw", credentials: [MOCK_KEY] } : null,
+  };
+  if (!t.enabled) {
+    t.enabled_at = null;
+    t.recovery_codes_generated_at = null;
+    t.recovery_codes_left = 0;
+  }
+  me.two_factor_authentication = t.enabled;
+}
+// Orgs that require two factors, and their owners' view of it.
+export const orgTwoFactor = new Map<string, boolean>([["graftyard", true]]);
 export let recoveryCodes: string[] = makeRecoveryCodes();
 export function makeRecoveryCodes() {
   return Array.from({ length: 16 }, () => `${hexSecret(5)}-${hexSecret(5)}`);

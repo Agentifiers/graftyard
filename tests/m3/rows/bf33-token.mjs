@@ -8,7 +8,8 @@
 // Pass: every run either gets exactly one token from that poll, with one new listed token, or restarts cleanly
 // (`expired_token`, no token); the replay never yields one.
 //   node tests/m3/rows/bf33-token.mjs <runs> <out.jsonl>
-import { EDGE, log, read, row, secret, state, tokens } from "./lib.mjs";
+import { BED, EDGE, log, read, row, secret, state } from "./lib.mjs";
+import { approveDevice, webSession } from "../websession.mjs";
 
 const [runsArg, out] = process.argv.slice(2);
 const runs = Number(runsArg ?? 100);
@@ -25,13 +26,14 @@ async function post(path, body, headers = {}) {
   try { trace = JSON.parse(r.headers.get("x-graft-trace") ?? "[]"); } catch { /* none */ }
   return { status: r.status, body: b, trace };
 }
+const session = await webSession(EDGE, BED, state.member);
 const oauthTokens = async () => ((await read(`identity:${state.member}`, {}))?.credentials ?? []).filter((x) => x.kind === "OAuth").length;
 const c = { runs, fired: 0, completed: 0, restarted: 0, other: 0, oneNewToken: 0, replayRefused: 0, tokensFromReplay: 0, extraTokens: 0 };
 for (let i = 1; i <= runs; i++) {
   const mode = MODES[(i - 1) % MODES.length];
   const down = i % 5 === 0 ? 12_000 : 0;
   const d = (await post("/login/device/code", { client_id: GH, scope: "repo" })).body;
-  await post("/login/oauth/device/approve", { user_code: d.user_code }, { authorization: `token ${tokens.member}` });
+  await approveDevice(EDGE, session, d.user_code);
   const before = await oauthTokens();
   const t0 = Date.now();
   const one = await post("/login/oauth/access_token", { client_id: GH, device_code: d.device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" },

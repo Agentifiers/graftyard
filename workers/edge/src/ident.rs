@@ -127,7 +127,7 @@ pub async fn jti_revoked(
     .await
 }
 
-fn enabled(c: &Ctx<'_>, f: Format) -> std::result::Result<(), Reply> {
+pub(crate) fn enabled(c: &Ctx<'_>, f: Format) -> std::result::Result<(), Reply> {
     if c.cfg.enabled.contains(&f) {
         Ok(())
     } else {
@@ -182,7 +182,7 @@ fn level(a: Access) -> &'static str {
     }
 }
 
-fn permissions_json(p: &PermissionSet) -> Value {
+pub(crate) fn permissions_json(p: &PermissionSet) -> Value {
     Value::Object(p.0.iter().map(|(k, a)| (k.to_string(), json!(level(*a)))).collect())
 }
 
@@ -501,19 +501,29 @@ pub async fn revoke_jti(
 
 // ---- OAuth: the device flow and the web flow (`design/SHARED.md`, "Identity and tokens", OAuth) ----
 
-fn rand_u64() -> u64 {
+pub(crate) fn rand_u64() -> u64 {
     let b = crate::rand10();
     u64::from_le_bytes(b[..8].try_into().expect("8"))
 }
 
 /// The client an OAuth request names: a first-party client (public, its secret ignored) or an `OAuthAppRecord` or
-/// `AppRecord` found through its client id's `Names` route, with the secret hashes to check.
-enum Client {
+/// `AppRecord` found through its client id's `Names` route, with the secret hashes to check, and what the consent page
+/// shows: its name, its owner, and its registered callbacks.
+pub(crate) enum Client {
     FirstParty,
-    Registered { secrets: Vec<graftyard_identity::SecretHash>, device_flow: bool, app: Option<AppId> },
+    Registered {
+        secrets: Vec<graftyard_identity::SecretHash>,
+        device_flow: bool,
+        app: Option<AppId>,
+        name: String,
+        owner: AccountId,
+        callbacks: Vec<graftyard_identity::Url>,
+        /// A GitHub App's permissions, which its consent page lists instead of scopes.
+        permissions: Option<PermissionSet>,
+    },
 }
 
-async fn client_of(
+pub(crate) async fn client_of(
     c: &Ctx<'_>,
     id: &str,
 ) -> std::result::Result<Option<(graftyard_identity::ClientId, Client)>, String> {
@@ -533,11 +543,19 @@ async fn client_of(
             secrets: r.client_secrets.to_vec(),
             device_flow: true,
             app: Some(app),
+            name: r.name.to_string(),
+            owner: route.owner,
+            callbacks: r.callbacks.to_vec(),
+            permissions: Some(r.permissions.clone()),
         }),
         None => a.oauth_app(&client).map(|r| Client::Registered {
             secrets: r.client_secrets.to_vec(),
             device_flow: r.device_flow,
             app: None,
+            name: r.name.to_string(),
+            owner: route.owner,
+            callbacks: r.callbacks.to_vec(),
+            permissions: None,
         }),
     }
     .map(|k| (client, k)))
@@ -602,7 +620,7 @@ fn user_code() -> String {
     s
 }
 
-fn code_shard(code: &[u8]) -> ChainId {
+pub(crate) fn code_shard(code: &[u8]) -> ChainId {
     ChainId::Tokens(graftyard_identity::shard_of_hash(&graftyard_identity::code_hash(code)))
 }
 
@@ -657,28 +675,9 @@ pub async fn device_code(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
 
 /// The classic scope bits [inference: Milestone 1 stores scopes without naming bits]: `repo` is bit 0, so a token
 /// from the device flow carries what a `ghp_` from the seed does.
-fn scopes_of(s: Option<&String>) -> graftyard_identity::ScopeSet {
+pub(crate) fn scopes_of(s: Option<&String>) -> graftyard_identity::ScopeSet {
     let _ = s;
     graftyard_identity::ScopeSet(1)
-}
-
-/// `POST /login/device` with `user_code` (test installs' stand-in for the browser page, which is not built): the
-/// signed-in caller approves the code for itself. The caller authenticates with a stored token.
-pub async fn device_approve(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
-    let Some(who) = crate::authenticate(c, req).await? else { return Ok(bad_credentials()) };
-    let graftyard_identity::Actor::User(me) = who.actor else { return Ok(bad_credentials()) };
-    let f = form(req).await?;
-    let code = f.get("user_code").cloned().unwrap_or_default().to_ascii_uppercase();
-    let cmd = json!({ "cred": who.credential_shard(), "op": { "ApproveCode": {
-        "user": graftyard_identity::code_hash(code.as_bytes()), "account": me.0 } } });
-    let done = match commit_system(c, code_shard(code.as_bytes()), cmd).await {
-        Ok(d) => d,
-        Err(x) => return Ok(x),
-    };
-    Ok(match refused(&done) {
-        None => Reply::json(200, json!({ "approved": true })),
-        Some(e) => Reply::json(422, json!({ "message": e })),
-    })
 }
 
 /// A new stored token for `account` with `kind`, drawn onto the account's family's shard, committed after the code's
@@ -870,44 +869,6 @@ pub async fn access_token(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
         }
         Err(x) => Ok(x),
     }
-}
-
-/// `GET /login/oauth/authorize` stands in for the browser's consent page on a test install: the caller, signed in by
-/// a stored token, authorizes `client_id`, and is sent to `redirect_uri` with a code and the `state` it gave. The
-/// code is an `Authorization` row on its hash's shard for 10 minutes.
-pub async fn authorize(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
-    if let Err(x) = enabled(c, graftyard_identity::TOKENS_FORMAT_V2) {
-        return Ok(x);
-    }
-    let Some(who) = crate::authenticate(c, req).await? else { return Ok(bad_credentials()) };
-    let graftyard_identity::Actor::User(me) = who.actor else { return Ok(bad_credentials()) };
-    let f = form(req).await?;
-    let id = f.get("client_id").cloned().unwrap_or_default();
-    let Some((client, _)) = client_of(c, &id).await.map_err(Error::RustError)? else { return Ok(Reply::not_found()) };
-    let redirect = f.get("redirect_uri").cloned().unwrap_or_else(|| "http://localhost/".into());
-    let code = String::from_utf8(
-        graftyard_identity::draw_secret(rand_u64, graftyard_identity::Family::Na)
-            .map_err(|e| e.to_string())?
-            .0
-            .to_vec(),
-    )
-    .unwrap_or_default();
-    let hash = graftyard_identity::code_hash(code.as_bytes());
-    let cmd = json!({ "cred": who.credential_shard(), "op": { "PutCode": { "hash": hash,
-        "kind": { "Authorization": { "redirect": redirect, "pkce": null } }, "client": client, "scopes": 1, "account": me.0 } } });
-    let done = match commit_system(c, code_shard(code.as_bytes()), cmd).await {
-        Ok(d) => d,
-        Err(x) => return Ok(x),
-    };
-    if let Some(e) = refused(&done) {
-        return Ok(Reply::json(422, json!({ "message": e })));
-    }
-    let mut to = url::Url::parse(&redirect).map_err(|e| e.to_string())?;
-    to.query_pairs_mut().append_pair("code", &code);
-    if let Some(s) = f.get("state") {
-        to.query_pairs_mut().append_pair("state", s);
-    }
-    Ok(Reply::empty(302).with("location", to.to_string()))
 }
 
 /// `POST /login/oauth/link` with `link`, and `install` naming the install account: spends a `graftyard admin
@@ -1180,6 +1141,21 @@ pub async fn membership(c: &Ctx<'_>, req: &mut Request, method: Method, org: &st
                 Ok(d) => d,
                 Err(x) => return Ok(x),
             };
+            // M7-WP10 (F221): an admin added to an org that requires two factors holds it, as those holding it when
+            // the requirement turned on do, so they cannot drop their last factor while they are its only admin.
+            if refused(&done).is_none()
+                && role == Some(graftyard_identity::OrgRole::Admin)
+                && crate::signin::requires(&a)
+                && crate::signin::has_factor(c, u).await.unwrap_or(false)
+            {
+                let cmd = graftyard_identity::IdentityCmd {
+                    cred: graftyard_types::CredentialShard::NONE,
+                    op: graftyard_identity::IdentityOp::HoldForOrg { org: o, on: true },
+                };
+                if let Ok(v) = serde_json::to_value(&cmd) {
+                    let _ = commit_owner(c, ChainId::Identity(u), u, v).await;
+                }
+            }
             Ok(match (refused(&done).as_deref(), role) {
                 (None, Some(r)) => Reply::json(200, membership_json(c, org, o, user, u, r)),
                 (None, None) => Reply::empty(204),

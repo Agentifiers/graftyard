@@ -3,6 +3,7 @@ import {
   Home01Icon,
   ProfileIcon,
   RepositoryIcon,
+  SecurityCheckIcon,
   Settings01Icon,
   ShieldKeyIcon,
   Shield01Icon,
@@ -81,6 +82,14 @@ export const nav: NavEntry[] = [
     icon: Shield01Icon,
     order: 41,
     group: "Code, planning, and automation",
+  },
+  {
+    slot: "org-settings",
+    label: "Authentication security",
+    to: "/orgs/$org/settings/authentication-security",
+    icon: SecurityCheckIcon,
+    order: 55,
+    group: "Security",
   },
   {
     slot: "org-settings",

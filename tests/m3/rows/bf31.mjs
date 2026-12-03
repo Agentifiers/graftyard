@@ -2,7 +2,7 @@
 // - scope: m3-member mints a `github_pat_` for m3org/j4 with `contents: read` (`POST /api/graftyard/v1/user/tokens`).
 //   It reads j4 (200), is refused on m3org/j4b outside its scope (404), and is refused a push and an issue on j4
 //   (403: `contents: read` only). A `contents: write` one for j4 pushes there (control) and is refused on j4b.
-// - pair: m3-member authorizes the App m3-ci (`/login/oauth/authorize`), and the code gives a `ghu_` and a `ghr_`.
+// - pair: m3-member authorizes the App m3-ci on the consent page (`tests/m3/websession.mjs`), and the code gives a `ghu_` and a `ghr_`.
 //   The `ghu_` reads `/user`; a `ghr_` is no bearer (401). A refresh gives a new pair, after which the old `ghu_` is
 //   401 and the old `ghr_` is `bad_refresh_token`. Revoking the new `ghr_` with `DELETE /applications/{client}/token`
 //   makes its `ghu_` 401; on a third pair, revoking the `ghu_` makes its `ghr_` refresh fail.
@@ -12,12 +12,14 @@
 //   node tests/m3/rows/bf31.mjs <runs> <out.jsonl>
 import { readFileSync } from "node:fs";
 import { BED, EDGE, OP, STATE, api, log, must, read, repoShard, row, secret, state, tokens } from "./lib.mjs";
+import { authorizeApp, webSession } from "../websession.mjs";
 
 const [runsArg, out] = process.argv.slice(2);
 const runs = Number(runsArg ?? 10);
 const CLIENT = state.client;
 const SECRET = secret(readFileSync(`${STATE}/app.secret`, "utf8").trim());
 const member = tokens.member;
+const memberSession = webSession(EDGE, BED, state.member);
 
 // m3org/j4b, a second repository of the org outside the token's scope (idempotent).
 if (!state.repo2) {
@@ -48,9 +50,8 @@ async function oauth(body) {
   return v;
 }
 async function pair() {
-  const r = await fetch(`${EDGE}/login/oauth/authorize?${form({ client_id: CLIENT, redirect_uri: "http://localhost/cb", state: "s" })}`, {
-    redirect: "manual", headers: { authorization: `token ${member}` }, signal: AbortSignal.timeout(180_000) });
-  const code = new URL(r.headers.get("location") ?? "http://x/").searchParams.get("code");
+  const r = await authorizeApp(EDGE, await memberSession, { client_id: CLIENT, redirect_uri: "http://localhost/cb", state: "s" });
+  const code = new URL(r.location ?? "http://x/").searchParams.get("code");
   if (!code) return { error: `authorize ${r.status}` };
   secret(code);
   return oauth({ client_id: CLIENT, client_secret: SECRET, code });

@@ -2,6 +2,7 @@ import { HttpResponse } from "msw";
 import { createOpenApiHttp } from "openapi-msw";
 import { SCOPE_NAMES } from "@/areas/account/permissions";
 import { UI_BASE, type AppPermissions, type Token, type UiPaths } from "@/areas/account/ui-api";
+import { failing } from "../faults";
 import { gate, notFound } from "../http";
 import { API, HOST, id, me, users } from "../world";
 import {
@@ -21,6 +22,9 @@ import {
   loginAttempts,
   makeRecoveryCodes,
   manifestCodes,
+  MOCK_KEY,
+  orgTwoFactor,
+  refreshMethods,
   myAvatar,
   pendingTwoFactor,
   recoveryCodes,
@@ -29,7 +33,6 @@ import {
   setRecoveryCodes,
   storedToken,
   takenLogins,
-  userCode,
   wireInstallation,
   type AppRecord,
   type OAuthClient,
@@ -59,6 +62,33 @@ const now = () => new Date().toISOString();
 // Any six digits pass except 000000, which stands for a wrong code. The mock has no clock
 // shared with an authenticator app.
 const otpOk = (code: string) => SIX_DIGITS.test(code) && code !== "000000";
+
+// A proof of a current factor: an authenticator code, an unspent recovery code (spent
+// here), or the mock's security key.
+function proofOk(p: { code: string } | { webauthn: { credential: string } } | undefined) {
+  if (!security.two_factor.enabled) return true;
+  if (!p) return false;
+  if ("webauthn" in p)
+    return security.two_factor.keys.length > 0 && p.webauthn.credential === MOCK_KEY;
+  const i = recoveryCodes.indexOf(p.code.trim().toLowerCase());
+  if (i >= 0) {
+    setRecoveryCodes(recoveryCodes.filter((_, j) => j !== i));
+    security.two_factor.recovery_codes_left = recoveryCodes.length;
+    return true;
+  }
+  return security.two_factor.totp && otpOk(p.code);
+}
+const needProof = () =>
+  invalid(
+    "TwoFactor",
+    "proof",
+    "invalid",
+    "Confirm with your authenticator app, a security key, or a recovery code.",
+  );
+// The viewer is signed out while ?fail=signed-out is set, so the OAuth pages' sign-in-first
+// step renders.
+const signedOut = () => failing("signed-out");
+const requiresAuth = () => failed(401, "Requires authentication");
 
 function checkToken(t: { kind: string; expires_at: string | null } & Record<string, unknown>) {
   if (t.expires_at && new Date(t.expires_at).getTime() <= Date.now()) {
@@ -610,58 +640,117 @@ export const handlers = [
   http.post("/settings/security/two-factor", async ({ request, response }) => {
     const fault = await gate("account-2fa-enable");
     if (fault) return response.untyped(fault);
-    const { code } = await request.json();
-    if (!pendingTwoFactor.secret)
-      return response.untyped(invalid("TwoFactor", "code", "invalid", "Start setup again"));
+    const { secret, code, proof } = await request.json();
+    if (!pendingTwoFactor.secret || secret !== pendingTwoFactor.secret)
+      return response.untyped(invalid("TwoFactor", "code", "invalid", "Start setup again."));
     if (!otpOk(code))
       return response.untyped(
         invalid(
           "TwoFactor",
           "code",
           "invalid",
-          "Two-factor code verification failed. Try the next code.",
+          "Two-factor code verification failed. Please try again.",
         ),
       );
+    if (!proofOk(proof)) return response.untyped(needProof());
+    const first = !security.two_factor.enabled;
     pendingTwoFactor.secret = "";
-    security.two_factor = {
-      enabled: true,
-      method: "app",
-      enabled_at: now(),
-      recovery_codes_generated_at: now(),
-    };
-    me.two_factor_authentication = true;
-    setRecoveryCodes(makeRecoveryCodes());
-    audit("user.two_factor_enable", "Enabled two-factor authentication with an app");
-    return response(200).json({ security, recovery_codes: recoveryCodes });
+    security.two_factor.totp = true;
+    if (first) {
+      setRecoveryCodes(makeRecoveryCodes());
+      security.two_factor.enabled_at = now();
+      security.two_factor.recovery_codes_generated_at = now();
+      security.two_factor.recovery_codes_left = recoveryCodes.length;
+    }
+    refreshMethods();
+    audit("user.two_factor_enable", "Added an authenticator app");
+    return response(200).json({ security, recovery_codes: first ? recoveryCodes : null });
   }),
 
-  http.delete("/settings/security/two-factor", async ({ response }) => {
+  http.delete("/settings/security/two-factor", async ({ request, response }) => {
     const fault = await gate("account-2fa-disable");
     if (fault) return response.untyped(fault);
-    security.two_factor = {
-      enabled: false,
-      method: null,
-      enabled_at: null,
-      recovery_codes_generated_at: null,
-    };
-    me.two_factor_authentication = false;
-    setRecoveryCodes([]);
-    audit("user.two_factor_disable", "Disabled two-factor authentication");
-    return response(200).json(security);
+    const { proof } = await request.json();
+    if (orgTwoFactor.get("graftyard") && security.two_factor.keys.length === 0)
+      return response.untyped(
+        invalid(
+          "TwoFactor",
+          "factor",
+          "sole_admin",
+          "You are the only owner of an organization that requires two-factor authentication: add another owner first.",
+        ),
+      );
+    if (!proofOk(proof)) return response.untyped(needProof());
+    security.two_factor.totp = false;
+    refreshMethods();
+    if (!security.two_factor.enabled) setRecoveryCodes([]);
+    audit("user.two_factor_disable", "Removed the authenticator app");
+    return response(200).json({ security, recovery_codes: null });
   }),
 
-  http.post("/settings/security/recovery-codes", async ({ response }) => {
+  http.post("/settings/security/webauthn/options", async ({ response }) => {
+    const fault = await gate("account-webauthn-options");
+    if (fault) return response.untyped(fault);
+    return response(200).json({
+      challenge: "cmVnaXN0ZXI",
+      rp: { id: HOST, name: "Graftyard" },
+      user: { id: "bWlyYQ", name: me.login },
+      exclude: security.two_factor.keys.length ? [MOCK_KEY] : [],
+    });
+  }),
+
+  http.post("/settings/security/webauthn", async ({ request, response }) => {
+    const fault = await gate("account-webauthn");
+    if (fault) return response.untyped(fault);
+    const { name, proof } = await request.json();
+    if (!proofOk(proof)) return response.untyped(needProof());
+    const first = !security.two_factor.enabled;
+    security.two_factor.keys.push({
+      id: id(),
+      name: name.trim() || "Security key",
+      added_at: now(),
+    });
+    if (first) {
+      setRecoveryCodes(makeRecoveryCodes());
+      security.two_factor.enabled_at = now();
+      security.two_factor.recovery_codes_generated_at = now();
+      security.two_factor.recovery_codes_left = recoveryCodes.length;
+    }
+    refreshMethods();
+    audit("user.two_factor_enable", `Registered the security key ${name.trim() || "Security key"}`);
+    return response(200).json({ security, recovery_codes: first ? recoveryCodes : null });
+  }),
+
+  http.delete("/settings/security/keys/{id}", async ({ params, request, response }) => {
+    const fault = await gate("account-webauthn-delete");
+    if (fault) return response.untyped(fault);
+    const { proof } = await request.json();
+    const key = security.two_factor.keys.find((k) => k.id === Number(params.id));
+    if (!key) return response.untyped(notFound());
+    if (!proofOk(proof)) return response.untyped(needProof());
+    security.two_factor.keys = security.two_factor.keys.filter((k) => k !== key);
+    refreshMethods();
+    if (!security.two_factor.enabled) setRecoveryCodes([]);
+    audit("user.two_factor_disable", `Removed the security key ${key.name}`);
+    return response(200).json({ security, recovery_codes: null });
+  }),
+
+  http.post("/settings/security/recovery-codes", async ({ request, response }) => {
     const fault = await gate("account-recovery-codes");
     if (fault) return response.untyped(fault);
+    const { proof } = await request.json();
     if (!security.two_factor.enabled) {
       return response.untyped(
         invalid("TwoFactor", "recovery_codes", "invalid", "Enable two-factor authentication first"),
       );
     }
+    if (!proofOk(proof)) return response.untyped(needProof());
     setRecoveryCodes(makeRecoveryCodes());
     security.two_factor.recovery_codes_generated_at = now();
+    security.two_factor.recovery_codes_left = recoveryCodes.length;
+    refreshMethods();
     audit("user.two_factor_recovery_codes_regenerated", "Generated new recovery codes");
-    return response(200).json({ recovery_codes: recoveryCodes });
+    return response(200).json({ security, recovery_codes: recoveryCodes });
   }),
 
   http.get("/settings/sessions", async ({ response }) => {
@@ -1160,19 +1249,43 @@ export const handlers = [
     const attempt = hexSecret(16);
     loginAttempts.set(attempt, who);
     const twoFactor = who !== me.login || security.two_factor.enabled;
-    if (!twoFactor) audit("user.login", "Signed in with a password");
-    return response(200).json({ login: who, two_factor: twoFactor, attempt });
+    if (!twoFactor) {
+      audit("user.login", "Signed in with a password");
+      return response(200).json({ login: who, two_factor: false, attempt: "" });
+    }
+    // Other mock users have an authenticator app only.
+    const methods =
+      who === me.login
+        ? {
+            ...security.two_factor.methods,
+            webauthn: security.two_factor.methods.webauthn && {
+              ...security.two_factor.methods.webauthn,
+              challenge: "bG9naW4",
+            },
+          }
+        : { totp: true, recovery: false, webauthn: null };
+    return response(200).json({ login: who, two_factor: true, attempt, methods });
   }),
 
   http.post("/login/two-factor", async ({ request, response }) => {
     const fault = await gate("login-2fa");
     if (fault) return response.untyped(fault);
-    const { attempt, code } = await request.json();
-    const who = loginAttempts.get(attempt);
+    const body = await request.json();
+    const who = loginAttempts.get(body.attempt);
     if (!who)
       return response.untyped(
         invalid("Session", "attempt", "expired", "Your sign-in timed out. Start again."),
       );
+    if ("webauthn" in body) {
+      if (who !== me.login || body.webauthn.credential !== MOCK_KEY)
+        return response.untyped(
+          invalid("Session", "webauthn", "invalid", "Two-factor authentication failed."),
+        );
+      audit("user.login", "Signed in with a password and a security key");
+      loginAttempts.delete(body.attempt);
+      return response(200).json({ login: who });
+    }
+    const code = body.code;
     const recovery = recoveryCodes.indexOf(code.trim().toLowerCase());
     if (recovery >= 0 && who === me.login) {
       setRecoveryCodes(recoveryCodes.filter((_, i) => i !== recovery));
@@ -1184,32 +1297,16 @@ export const handlers = [
     } else if (who === me.login) {
       audit("user.login", "Signed in with a password and an authenticator app");
     }
-    loginAttempts.delete(attempt);
+    loginAttempts.delete(body.attempt);
     return response(200).json({ login: who });
   }),
 
   // ---- Device flow ----
 
-  http.post("/login/device/codes", async ({ request, response }) => {
-    const fault = await gate("oauth-device-code");
-    if (fault) return response.untyped(fault);
-    const { client_id, scope } = await request.json();
-    const client = db.oauthApps.find((a) => a.client_id === client_id && a.device_flow);
-    if (!client) return response.untyped(failed(404, "Not Found"));
-    const row = {
-      user_code: userCode(),
-      client_id,
-      scopes: scope.split(/[\s,]+/).filter(Boolean),
-      created_ms: Date.now(),
-      state: "pending" as const,
-    };
-    deviceCodes.unshift(row);
-    return response(201).json(deviceView(row));
-  }),
-
   http.post("/login/device", async ({ request, response }) => {
     const fault = await gate("oauth-device");
     if (fault) return response.untyped(fault);
+    if (signedOut()) return response.untyped(requiresAuth());
     const { user_code } = await request.json();
     const found = findDeviceCode(user_code);
     if ("error" in found) return response.untyped(found.error!);
@@ -1222,8 +1319,9 @@ export const handlers = [
     const { user_code, decision } = await request.json();
     const found = findDeviceCode(user_code);
     if ("error" in found) return response.untyped(found.error!);
-    // Spent before anything is granted, so one code never yields two tokens.
-    found.row.state = decision === "authorize" ? "authorized" : "denied";
+    // An approval spends the code; a denial leaves it to lapse, as the edge has no deny op.
+    if (decision !== "authorize") return response(200).json({ status: "denied" });
+    found.row.state = "authorized";
     const client = db.oauthApps.find((a) => a.client_id === found.row.client_id);
     if (decision === "authorize" && client) {
       grantFor(client, found.row.scopes);
@@ -1242,6 +1340,7 @@ export const handlers = [
   http.get("/oauth/authorize", async ({ query, response }) => {
     const fault = await gate("oauth-authorize");
     if (fault) return response.untyped(fault);
+    if (signedOut()) return response.untyped(requiresAuth());
     const clientId = query.get("client_id") ?? "";
     const client = findClient(clientId);
     if (!client)
@@ -1336,6 +1435,45 @@ export const handlers = [
     return response(200).json({
       redirect_to: target.toString(),
       expires_at: new Date(expires).toISOString(),
+    });
+  }),
+
+  // ---- An org's two-factor requirement ----
+
+  http.get("/orgs/{org}/two-factor", async ({ params, response }) => {
+    const fault = await gate("org-two-factor");
+    if (fault) return response.untyped(fault);
+    return response(200).json({
+      required: orgTwoFactor.get(params.org) ?? false,
+      viewer_has_two_factor: security.two_factor.enabled,
+      members_without: params.org === "graftyard" ? ["octo-intern"] : [],
+    });
+  }),
+
+  http.put("/orgs/{org}/two-factor", async ({ params, request, response }) => {
+    const fault = await gate("org-two-factor-save");
+    if (fault) return response.untyped(fault);
+    const { required } = await request.json();
+    if (required && !security.two_factor.enabled)
+      return response.untyped(
+        invalid(
+          "Organization",
+          "two_factor_requirement_enabled",
+          "invalid",
+          "Enable two-factor authentication on your own account first.",
+        ),
+      );
+    orgTwoFactor.set(params.org, required);
+    audit(
+      required ? "org.enable_two_factor_requirement" : "org.disable_two_factor_requirement",
+      `${required ? "Required" : "Stopped requiring"} two-factor authentication in ${params.org}`,
+    );
+    return response(200).json({
+      required,
+      viewer_has_two_factor: security.two_factor.enabled,
+      removed_collaborators: required
+        ? [{ repository: "infra", login: "pat-contractor", status: 204 }]
+        : [],
     });
   }),
 ];

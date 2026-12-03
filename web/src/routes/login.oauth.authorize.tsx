@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Alert02Icon,
@@ -9,7 +9,7 @@ import {
   Globe02Icon,
   ShieldKeyIcon,
 } from "@hugeicons/core-free-icons";
-import { AuthCard } from "@/areas/account/auth-shell";
+import { AuthCard, SignInFirst, signedOut } from "@/areas/account/auth-shell";
 import { CopyButton, failed } from "@/areas/account/kit";
 import { PERMISSIONS, scopeWords } from "@/areas/account/permissions";
 import { call, consentQuery } from "@/areas/account/queries";
@@ -19,10 +19,13 @@ import { Region } from "@/components/region";
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
+import { MOCK_API } from "@/mocks/browser";
 
 // The authorization-code consent page. It names the app, its owner, the scopes in plain
 // words, and the redirect host, and says the code lasts 10 minutes (`design/SHARED.md`,
-// OAuth). It never leaves the app: Authorize shows the redirect it would perform.
+// OAuth). A signed-out person signs in first and comes back with the same request. On a
+// real install Authorize and Cancel send the browser on to the app; the mock stays and
+// shows where it would go.
 export const Route = createFileRoute("/login/oauth/authorize")({
   validateSearch: (s: Record<string, unknown>): ConsentQuery => ({
     client_id: typeof s.client_id === "string" ? s.client_id : "",
@@ -77,6 +80,8 @@ const EXAMPLES: { label: string; search: ConsentQuery }[] = [
 
 function AuthorizePage() {
   const search = Route.useSearch();
+  const viewer = useQuery({ ...userQuery(), retry: false });
+  if (signedOut(viewer.error)) return <SignInFirst what="authorize this application" />;
   if (!search.client_id) {
     return (
       <AuthCard
@@ -85,8 +90,9 @@ function AuthorizePage() {
         subtitle="This page is opened by an app that wants to act as you."
       >
         <div className="flex flex-col gap-2 text-sm" data-testid="consent-examples">
-          <p>Mock: open one of these requests.</p>
-          {EXAMPLES.map((e) => (
+          {!MOCK_API && <p>Open this page from the app you are signing in to.</p>}
+          {MOCK_API && <p>Mock: open one of these requests.</p>}
+          {(MOCK_API ? EXAMPLES : []).map((e) => (
             <Link
               key={e.label}
               to="/login/oauth/authorize"
@@ -139,7 +145,10 @@ function ConsentForm({ q, consent }: { q: ConsentQuery; consent: Consent }) {
           body: { ...q, redirect_uri: consent.redirect_uri, decision },
         }),
       ),
-    onSuccess: (r, decision) => setDecided({ ...r, decision }),
+    onSuccess: (r, decision) => {
+      if (!MOCK_API) window.location.assign(r.redirect_to);
+      setDecided({ ...r, decision });
+    },
     onError: (e) => failed("Authorizing the app", e),
   });
 
@@ -152,7 +161,11 @@ function ConsentForm({ q, consent }: { q: ConsentQuery; consent: Consent }) {
         subtitle={`To ${url.host}`}
       >
         <div className="flex flex-col gap-3 text-sm" data-testid="consent-redirect">
-          <p>The mock stays here. A real install would now send your browser to:</p>
+          <p>
+            {MOCK_API
+              ? "The mock stays here. A real install would now send your browser to:"
+              : "Your browser is going to:"}
+          </p>
           <code
             className="bg-muted border p-2 font-mono text-xs break-all"
             data-testid="redirect-to"
@@ -258,16 +271,18 @@ function ConsentForm({ q, consent }: { q: ConsentQuery; consent: Consent }) {
           )}{" "}
           minutes and works once.
         </p>
-        <p className="text-muted-foreground text-xs">
-          <a
-            href={consent.app.homepage_url}
-            target="_blank"
-            rel="noreferrer"
-            className="hover:underline"
-          >
-            {consent.app.homepage_url}
-          </a>
-        </p>
+        {consent.app.homepage_url && (
+          <p className="text-muted-foreground text-xs">
+            <a
+              href={consent.app.homepage_url}
+              target="_blank"
+              rel="noreferrer"
+              className="hover:underline"
+            >
+              {consent.app.homepage_url}
+            </a>
+          </p>
+        )}
         <div className="flex gap-2">
           <Button
             variant="outline"

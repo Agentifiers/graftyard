@@ -22,6 +22,7 @@ pub mod edge;
 pub mod email;
 mod enc;
 pub mod export_token;
+pub mod factors;
 pub mod finish;
 pub mod glob;
 pub mod gpg;
@@ -38,6 +39,7 @@ mod placement;
 pub mod sealed;
 pub mod stateless;
 mod tokens;
+pub mod webauthn;
 
 pub use access::{
     Decision, ReadAction, RepoAccess, Visibility, WriteAction, app_permission, authorize, authorize_app,
@@ -46,13 +48,13 @@ pub use access::{
 pub use agents::{AgentApp, AgentKind, SessionId, WorkspaceMode, install_account};
 pub use apps::{
     Access, AppId, AppKey, AppRecord, CLIENT_SECRETS_MAX, ClientId, EventKind, InstallationId, OAuthAppRecord,
-    PermissionSet, RsaPublic, SecretHash, Slug, Url,
+    PermissionSet, RsaPublic, SecretHash, Slug, Url, redirect_allowed,
 };
 pub use authz::{
     AccountKind, AccountTombstone, ActionsRows, ActionsSubstitution, AgentRows, AuthzCmd, AuthzErr, AuthzEvent,
     AuthzFold, AuthzMore, AuthzOp, AuthzOut, AuthzRead, AuthzScratch, CREATE_INIT_MAX, CodeModeRows, CursorRows,
     InstallationRow, InstallationState, NameEpoch, OrgRole, OrgRows, RETAIN_DELETED_MS, RepoEntry, RepoPermission,
-    SITE_ADMIN_REASON_MAX, SubstitutionRows, TombstoneRows, actions_row,
+    SITE_ADMIN_REASON_MAX, SubstitutionRows, TombstoneRows, TwoFactorRows, actions_row, sole_admin_of_requiring,
 };
 pub use cache::{IDENTITY_BUDGET_PER_ISOLATE, IdentityCache, Lookup, READ_CACHE, RequestClass};
 pub use credential::{
@@ -61,9 +63,10 @@ pub use credential::{
 };
 pub use identity::{
     AUDIT_KEEP, AccountCapture, AuditEvent, CredentialEvent, CredentialRef, GrantRow, IDENTITY_FORMAT,
-    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V5, IDENTITY_FORMAT_V6, IdentityCmd,
-    IdentityErr, IdentityEvent, IdentityFold, IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant,
-    McpRows, RecordAt, SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
+    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V5, IDENTITY_FORMAT_V6,
+    IDENTITY_FORMAT_V7, IdentityCmd, IdentityErr, IdentityEvent, IdentityFold, IdentityMore, IdentityOp, IdentityOut,
+    IdentityScratch, McpGrant, McpRows, RecordAt, SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows,
+    WatchRow, key_fingerprint,
 };
 pub use ids::{IdBlock, IdCursor, IdsCmd, IdsErr, IdsEvent, IdsFold, IdsScratch};
 pub use names::{
@@ -134,6 +137,9 @@ pub const AUTHZ_FORMAT_V17: Format = Format { family: 0x12, version: 17 };
 /// for them). Read and enabled on the same terms as version 2. No entry before it holds an account tombstone, so the
 /// refusals it adds bind only entries after its first `Deleted` (`decisions/DECISIONS.md`, "`site-admin`").
 pub const AUTHZ_FORMAT_V18: Format = Format { family: 0x12, version: 18 };
+/// M7-WP10: `AuthzOp::SetTwoFactorRequired` and `AuthzEvent::TwoFactorRequired`, an org's
+/// `OrgPolicy.two_factor_required`. Read and enabled on the same terms as version 2.
+pub const AUTHZ_FORMAT_V19: Format = Format { family: 0x12, version: 19 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.
 pub const NAMES_FORMAT_V3: Format = Format { family: 0x10, version: 3 };

@@ -54,6 +54,11 @@ pub struct OrgPolicy {
     /// `AuthzEvent::CodeMode` (format 0x12.17) and stored in the fold's `CodeModeRows`, as `agents_enabled` is.
     #[serde(skip)]
     pub code_mode: bool,
+    /// M7-WP10: every member and outside collaborator needs a second factor (GHES's "Require two-factor
+    /// authentication"). Off by default. Written by `AuthzEvent::TwoFactorRequired` (format 0x12.19) and stored in the
+    /// fold's `TwoFactorRows`, as `code_mode` is.
+    #[serde(skip)]
+    pub two_factor_required: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

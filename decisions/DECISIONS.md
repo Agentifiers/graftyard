@@ -13342,3 +13342,33 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Evidence.** `check_body` accepts a restore genesis that names its source and a non-zero cutoff and refuses one that does not (`crates/release/src/tests.rs`, `genesis_body_rules`). Before this change it refused every restore genesis, and no committed history holds one, so nothing committed replays differently. `workers/vault/src/restore.rs`, `plan`, skips the source's `Release` chain (`a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds`, `workers/vault/tests/vault.rs`).
 
 **Flip.** If a restore never runs beside a live source, and keeping the source's id would remove real code (token re-minting, export cursor resets), then the restore takes the source's id and anchor instead.
+
+### `second-factors`: second factors are `Identity` rows whose spends start the session in one entry, the OAuth pages authorize under the web session, and an org's two-factor requirement is enforced at the edge, 2026-12-03
+
+**Status.** M7-WP10 on branch `m7-signin`, at $0, code and local beds only. Identity format 0x14.7 and Authz format 0x12.19 were assigned by the lead (T-01a17bda), who holds `FormatsEnable` of both on test installs until the branch merges. No repository format, R number or row id was taken. Nothing is set up on a zone.
+
+**Decision.**
+- **Factors** (`crates/identity/src/factors.rs`) are rows on the account's `Identity` chain in a trailing part after 0x14.5's email rows: a TOTP seed (RFC 6238, SHA-1, 30 s, six digits, one step of skew), WebAuthn P-256 keys (at most 10, ES256 only, `crates/identity/src/webauthn.rs`), and one set of 16 recovery codes kept as SHA-256 hashes. `AddFactor`, `RemoveFactor` and a new recovery set need proof of a current factor once one exists, and the first factor answers the recovery codes.
+- **Sign-in.** A password that checks on an account with a factor commits `StartAttempt` with the hash of a 20-byte secret the browser holds, never a session. `POST /_t/ui/login/two-factor` verifies the TOTP code, the assertion, or the recovery code on the edge, then commits `UseFactor`, whose `decide` refuses a TOTP step or WebAuthn counter at or behind the last (a counter of 0, a key that keeps none, always passes), and a spent recovery code, and starts the session in the same entry. A wrong factor commits `FailAttempt`; the fifth drops the attempt. From 0x14.7, `SignIn { Password }` refuses an account with a factor.
+- **Step-up.** A factor change and a new password spend a current factor (`Confirm` for the password). A WebAuthn challenge is SHA-256 of the session or the attempt with a purpose word, in 5-minute buckets (current or previous), so the edge keeps no state between a ceremony's two requests.
+- **OAuth pages.** `/login/oauth/authorize` and `/login/device` are the web app's pages. With no session they send the person to `/login?return_to=`. The consent page's `POST` commits `PutCode` under `Credential::Session` and answers the app's redirect with `code` and `state`, or `error=access_denied`; a `redirect_uri` outside the app's callbacks by GitHub's rule (scheme, host and port, a path at or under the callback's, any port on a loopback callback) is refused before the page shows. The device page commits `ApproveCode` under the session; a PAT is refused. The PAT-authenticated test routes are gone.
+- **The org requirement** (`AuthzOp::SetTwoFactorRequired`, 0x12.19, org admins only). GHES's four behaviours: (1) only an owner with a factor turns it on; (2) turning it on removes each outside collaborator without one, under the owner's session (at most 50 repositories); (3) a member without one keeps the membership and the edge refuses them the org's non-public repositories and their forks, 404 as for a stranger; (4) each admin with a factor gets `HoldForOrg`, and `RemoveFactor` reads each held org's `Authz` as a dependency and refuses the last factor of a requiring org's only admin. The membership `PUT` with role admin writes the hold too (F221).
+- **Notices.** A sign-in from a browser with no `__Host-gy_device` cookie sends M7-WP9's `sign-in` template through `crate::mail::send_account` to the first verified address. A factor change sends nothing yet (F218).
+
+**Why.** A spend that starts the session in the same entry cannot leave a used code without a session or a session from a code used twice, and every follower's `verify` refuses the same replays. Checking the code or the signature on the edge keeps `decide` pure: it sees only the step, the counter, or the hash. A session-only consent page is the one credential a browser holds; a PAT on it would let a script approve an app without the person. Enforcing the requirement at the edge from a read at most `READ_CACHE` old needs no change to every repository `decide`, which the lead ruled enough for launch (F220).
+
+**What it beat.**
+- **A `TwoFactor` dependency in every repository `decide`** (F220's follow-up (b)). It closes the 10 s gap for writes at the cost of one more `fresh` read per write.
+- **Removing members without a factor**, as GitHub.com once did. GHES keeps the membership and refuses access, so the member recovers by adding a factor.
+- **A server-held WebAuthn challenge.** It needs a store and a lookup per ceremony; a derived one needs neither.
+- **A deny op for device codes.** It needs a Tokens format for a wait gh already handles (F219).
+
+**Evidence.** `crates/identity/tests/factors.rs` on real members whose followers verify every entry: a TOTP step and a recovery code each spent once, a security key's counter only forward and 0 always, a password refused past a factor, a factor change without proof refused, the only admin of a requiring org refused the last factor. Unit tests for `webauthn` (signature, origin, RP id, user presence) and `redirect_allowed`. `tests/m0carried/plant348.py`, 10 of 10 caught. `tests/signinbed` runs the edge's own wasm in local workerd through both OAuth pages, the second step, and the four org behaviours. Screenshots of every page state come from the mock app.
+
+**Activation.** The new refusals bind only an account with a factor or an org with the requirement, which exist only from 0x14.7's and 0x12.19's own entries, so no committed entry can meet them.
+
+**Flip.**
+- **The gate's gap.** If an audit or BF-82 needs a member without a factor refused a write within the entry, build F220's (b).
+- **Collaborators.** If GHES 3.22 removes a collaborator who later drops their factor (F222), add a sweep.
+- **Algorithms.** If a security key BF-82 uses signs with anything but ES256, `webauthn::register` takes that algorithm too.
+
