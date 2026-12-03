@@ -63,5 +63,7 @@
     {"TaskResumed": {"session": "00000000-0000-0000-0000-000000000031", "snapshot": 9}},
     {"Genesis": {"owner": 5, "network": 3, "name": "fork", "fork_of": [3, 9]}},
     {"Milestones": {"Defined": {"n": 1, "id": 1401, "title": "v1", "description": "first", "open": true, "due_on": 1500, "actor": 5}}}
+    , {"Audit": {"push": "00000000000000000000000002", "actor_is_agent": true, "actor_is_bot": true, "app": 4,
+      "agent_session_id": "00000000-0000-0000-0000-000000000031", "access": "ServerToServer"}}
   ]
 }

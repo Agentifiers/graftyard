@@ -815,7 +815,8 @@ impl Family for Repo {
     /// (M6-WP2), whose principal is an SSH key, sent once `FormatsEnable` enabled it. 32.28 is a Graftyard-run create
     /// (AM3-WP3), sent once `FormatsEnable` enabled it. 32.29 is a REST issue create or an App's commit status
     /// (`bf77-routes`), sent once `FormatsEnable` enabled it. 32.33 is a title or body edit or an assignment change
-    /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. A
+    /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. 32.40 is a
+    /// push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`, sent once `FormatsEnable` enabled it. A
     /// `test-format` build also reads
     /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -856,6 +857,7 @@ impl Family for Repo {
             git::issue_ops::call::REPO_FORMAT_MILESTONES,
             git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
             git::repo::REPO_FORMAT_FORK_MODE,
+            git::repo::REPO_FORMAT_AUDIT,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1031,6 +1033,8 @@ impl Family for Repo {
         steps.mark("hookseq").await;
         crate::activity::on_alarm(host).await;
         steps.mark("activity").await;
+        crate::repo_audit::on_alarm(host).await;
+        steps.mark("repo_audit").await;
         crate::actions_trigger::on_alarm(host).await;
         steps.mark("actions_trigger").await;
         crate::snap::on_alarm(host).await;

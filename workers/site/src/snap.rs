@@ -864,6 +864,7 @@ pub async fn bench_load(h: &Rc<Host<Repo>>, body: &Value) -> Result<Value> {
             leases: false,
             test_format: false,
             base_owner: None,
+            audit: None,
         };
         let at = now_ms();
         match h.input(|m, t| m.commit(t, rid, git::repo::RepoCmd::Push(push))) {

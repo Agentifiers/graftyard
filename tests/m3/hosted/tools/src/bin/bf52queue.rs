@@ -69,6 +69,7 @@ fn main() {
                 leases: false,
                 test_format: false,
                 base_owner: None,
+                audit: None,
             };
             assert_eq!(push.format(), REPO_FORMAT_SSH);
             assert_eq!(Push::from_wire(&push.to_wire()).as_ref(), Ok(&push), "the push round-trips");

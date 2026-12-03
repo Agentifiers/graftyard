@@ -53,6 +53,7 @@ git::repo::RepoEvent 48 Assigned 3001000000
 git::repo::RepoEvent 49 TaskResumed 31000101
 git::repo::RepoEvent 50 Genesis 320202016100
 git::repo::RepoEvent 51 Milestones 33000102016100000000
+git::repo::RepoEvent 52 Audit 341a30303030303030303030303030303030303030303030303030310000000000
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -901,3 +902,9 @@ git::workflow_job::JobAction 2 Completed 02
 git::issues::MilestoneEvent 0 Defined 000102016100000000
 git::issues::MilestoneEvent 1 Deleted 0101
 git::issues::MilestoneEvent 2 Set 02010000
+# AM3-WP6 (32.40): inside RepoEvent::Audit.
+git::audit::AccessType 0 UserToServer 00
+git::audit::AccessType 1 ServerToServer 01
+git::audit::AccessType 2 PersonalAccessTokenClassic 02
+git::audit::AccessType 3 FineGrained 03
+git::audit::AccessType 4 OAuth 04

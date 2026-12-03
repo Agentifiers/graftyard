@@ -349,6 +349,7 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::issue_ops::call::REPO_FORMAT_MILESTONES,
         graftyard_git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
         graftyard_git::repo::REPO_FORMAT_FORK_MODE,
+        graftyard_git::repo::REPO_FORMAT_AUDIT,
     ]
 }
 
@@ -680,6 +681,7 @@ pub fn push(who: Principal, updates: Vec<RefUpdate>, paths: &[&str]) -> graftyar
         leases: false,
         test_format: false,
         base_owner: None,
+        audit: None,
     }
 }
 

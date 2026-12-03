@@ -89,6 +89,8 @@ pub fn tier_of(e: &RepoEvent) -> TierSet {
         RepoEvent::LeaseAcquire { .. } | RepoEvent::LeaseRenew { .. } | RepoEvent::LeaseRelease { .. } => TierSet::CORE,
         RepoEvent::PathSet(_) => TierSet::METADATA,
         RepoEvent::Fanout { .. } | RepoEvent::Genesis { .. } => TierSet::CORE,
+        // Log-only, in the tier of the `Refs` it rides with.
+        RepoEvent::Audit(_) => TierSet::CORE,
         RepoEvent::Hook { .. } | RepoEvent::HookCursor(_) => TierSet::CORE,
         RepoEvent::Watchers(_) => TierSet::METADATA,
         RepoEvent::Split(x) => crate::split::tiers(x),
@@ -1015,6 +1017,8 @@ impl RepoTiers {
             RepoEvent::Split(x) => crate::split::write_core(w, x, at),
             RepoEvent::ActionsSecret { .. } | RepoEvent::ActionsVariable { .. } => crate::secrets::write_core(w, ev),
             RepoEvent::WorkflowJob(_) | RepoEvent::Assigned { .. } | RepoEvent::Milestones(_) => {}
+            // Log-only: the audit stream reads it from the log (`crate::audit`).
+            RepoEvent::Audit(_) => {}
         }
     }
 

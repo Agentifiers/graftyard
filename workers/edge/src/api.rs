@@ -1743,7 +1743,7 @@ fn done_reply(done: &Value, ok: &str, refused: &str) -> Reply {
 
 /// A `Push` with one ref update, M1's write path: `DELETE /git/refs/{ref}`.
 async fn delete_ref(c: &Ctx<'_>, rd: &Read, who: &Principal, u: graftyard_git::refs::RefUpdate) -> Result<Reply> {
-    let push = Push {
+    let mut push = Push {
         updates: vec![u],
         atomicity: Atomicity::PerRef,
         pack: None,
@@ -1757,7 +1757,9 @@ async fn delete_ref(c: &Ctx<'_>, rd: &Read, who: &Principal, u: graftyard_git::r
         leases: false,
         test_format: false,
         base_owner: None,
+        audit: None,
     };
+    push.audit = crate::audit_mark(c);
     let admit = crate::admission(c, who, &[], true, 0).await;
     let mut body = serde_json::to_value(CommitReq { rid: c.rid.to_string(), cmd: push })?;
     if let Some(a) = admit {

@@ -81,6 +81,14 @@ pub const REPO_FORMAT_LEASES: Format = Format { family: 0x20, version: 14 };
 /// Graftyard-run create under `agents_workspace: Fork` takes it too (`IssueCall::fork_mode`). Main's highest
 /// repository format plus one (`format-order`). An edge sends it only once `FormatsEnable` has enabled it.
 pub const REPO_FORMAT_FORK_MODE: Format = Format { family: 0x20, version: 39 };
+/// AM3-WP6's audit mark (`Push::audit`): a wrapper around any other push form, laid out as this format, then the
+/// inner form's own format (family, version), then one flags byte (bit 0: the request sent
+/// `X-Graftyard-Agent-Session`), then the inner form's bytes unchanged. A marked push's entry carries
+/// `RepoEvent::Audit` (tag 52) after its `Refs`, which the repository `Audit` consumer streams with GHES 3.22's agent
+/// fields (`crate::audit`). Main's highest repository format plus one (`format-order`); a package built in parallel
+/// may also take 32.40, and the lead renumbers at merge. An edge sends it only once `FormatsEnable` has enabled it,
+/// so every push without the mark keeps its bytes.
+pub const REPO_FORMAT_AUDIT: Format = Format { family: 0x20, version: 40 };
 /// `fanout` (`design/DESIGN.md`, Shape, `NetworkLoad` and `fanout`): `RepoEvent::Fanout`, tag 39, which a network
 /// group's leader records itself when k changes. No client command carries it, so every earlier form keeps its bytes.
 pub const REPO_FORMAT_FANOUT: Format = Format { family: 0x20, version: 15 };
@@ -134,6 +142,16 @@ pub struct Push {
     /// token with a `task` claim, as the edge read it from the fork's `fork` row and the base's `RepoOwner`.
     /// `decide` checks it against the base's own `settings` row.
     pub base_owner: Option<AccountId>,
+    /// Format 32.40 (`REPO_FORMAT_AUDIT`): the edge enabled it, so the push's entry carries `RepoEvent::Audit`. Not
+    /// encoded but through 32.40's wrapper, which carries it around the inner form.
+    pub audit: Option<AuditMark>,
+}
+
+/// What a 32.40 push carries beyond its inner form: whether the request sent `X-Graftyard-Agent-Session`, which
+/// marks the actor an agent for audit and grants nothing (`crate::agent::admit_class`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditMark {
+    pub session_header: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,6 +482,10 @@ pub enum RepoEvent {
     /// Metadata. A milestone defined or deleted, or an issue's milestone set (`crate::tiers`, the `milestone`,
     /// `issue_milestone` and `milestone_issue` tables).
     Milestones(crate::issues::MilestoneEvent),
+    // AM3-WP6, format 32.40 (`REPO_FORMAT_AUDIT`): tag 52.
+    /// Core, log-only: the fold writes no row. Who a marked push's `Refs` was, as GHES 3.22's audit log names it
+    /// (`crate::audit`), right after that `Refs` in the same entry.
+    Audit(crate::audit::AuditActor),
 }
 
 impl RepoEvent {
@@ -1107,6 +1129,20 @@ pub(crate) fn stored_fields<'d>(
     })
 }
 
+/// A stored token's kind and App, from its `Tokens` row the leader read as a dependency of this entry.
+fn stored_token(actor: &Principal, deps: &[(ChainId, IdentityDep)]) -> Option<crate::audit::TokenSeen> {
+    let graftyard_identity::Credential::Stored(hash) = &actor.credential else { return None };
+    let shard = ChainId::Tokens(graftyard_identity::shard_of_hash(hash));
+    deps.iter().find_map(|(c, d)| match d {
+        IdentityDep::Tokens(t) if *c == shard => {
+            let row = graftyard_identity::TokensRead::token(t, hash)?;
+            let app = graftyard_identity::TokensRead::fields(t, hash).and_then(|f| f.app);
+            Some(crate::audit::TokenSeen { kind: row.kind, app })
+        }
+        _ => None,
+    })
+}
+
 /// Whether the update would need a branch rule's bypass: a deletion a rule forbids, or a push a rule restricts and
 /// allows only because it lists the App. The fold cannot see a non-fast-forward, which `validate` would report.
 fn needs_bypass(
@@ -1187,7 +1223,7 @@ pub fn base_rows(fold: &RepoFold) -> Option<graftyard_identity::BaseRows> {
 impl Push {
     /// Whether the push's entry may carry `PathSet` and store `Leased`: 32.14, and 32.39, its superset.
     fn lease_mark(&self) -> bool {
-        matches!(self.format(), REPO_FORMAT_LEASES | REPO_FORMAT_FORK_MODE)
+        matches!(self.inner_format(), REPO_FORMAT_LEASES | REPO_FORMAT_FORK_MODE)
     }
 
     /// For a fork push in 32.39 (`fork-mode`): the base's rows and its owner's `Authz`, both read once for this entry.
@@ -1215,6 +1251,31 @@ impl Push {
         match authz_folds(deps).into_iter().find(|a| a.owner() == Some(owner)) {
             Some(a) => Ok(Some((rows, a))),
             None => not_read(ChainId::Authz(owner)),
+        }
+    }
+
+    /// The one form the push takes without the audit mark: what `format()` is unmarked, and what 32.40 wraps.
+    pub fn inner_format(&self) -> Format {
+        let stateless =
+            matches!(self.actor.credential, Credential::Stateless(_)) || matches!(self.actor.actor, Actor::App { .. });
+        if matches!(self.actor.credential, Credential::Ssh(_)) {
+            REPO_FORMAT_SSH
+        } else if self.base_owner.is_some() {
+            REPO_FORMAT_FORK_MODE
+        } else if self.leases && self.validated() {
+            REPO_FORMAT_LEASES
+        } else if crate::task::claim(&self.actor).is_some() {
+            REPO_FORMAT_TASKS
+        } else if self.validated() {
+            REPO_FORMAT_AGENT
+        } else if stateless {
+            REPO_FORMAT_STATELESS
+        } else if self.test_format {
+            REPO_FORMAT_TEST
+        } else if self.agent.is_some() {
+            REPO_FORMAT_V2
+        } else {
+            REPO_FORMAT_V1
         }
     }
 
@@ -1276,7 +1337,7 @@ impl Push {
             let per_ref = match why.as_ref().map(|w| w.rule) {
                 Some(AgentRule::Leased) => self.lease_mark(),
                 Some(AgentRule::Reclass) | None => false,
-                Some(_) => per_ref_agent(self.format()),
+                Some(_) => per_ref_agent(self.inner_format()),
             };
             match why {
                 None => {}
@@ -1473,6 +1534,13 @@ impl Push {
 
     fn encode_with(&self, out: &mut Vec<u8>, pack: Option<&PackRef>) {
         let mut e = Enc(out);
+        // 32.40's wrapper: the inner form's format and the flags, then the inner form's bytes as they are unmarked.
+        if let Some(m) = self.audit {
+            let inner = self.inner_format();
+            e.u16(inner.family);
+            e.u16(inner.version);
+            e.u8(u8::from(m.session_header));
+        }
         e.u8(match self.atomicity {
             Atomicity::AllOrNothing => 0,
             Atomicity::PerRef => 1,
@@ -1485,7 +1553,7 @@ impl Push {
         }
         e.option(pack, encode_pack);
         encode_principal(&mut e, &self.actor);
-        if [REPO_FORMAT_TASKS, REPO_FORMAT_LEASES, REPO_FORMAT_FORK_MODE].contains(&self.format()) {
+        if [REPO_FORMAT_TASKS, REPO_FORMAT_LEASES, REPO_FORMAT_FORK_MODE].contains(&self.inner_format()) {
             encode_task_claim(&mut e, &self.actor);
         }
         if let Some(o) = self.base_owner {
@@ -1498,7 +1566,7 @@ impl Push {
         e.u128(self.request.0.0);
         // provenance, protected, changed: counts of zero below format 8, which `format()` picks when any is not empty.
         encode_validated(&mut e, self);
-        if self.format() != REPO_FORMAT_V1 {
+        if self.inner_format() != REPO_FORMAT_V1 {
             e.option(self.agent.as_ref(), |e, a| e.str(a));
         }
     }
@@ -1514,9 +1582,29 @@ impl Push {
     }
 
     /// Decodes `to_wire` bytes in any format this release reads. `Err(Some(format))` names a format it does not.
+    /// 32.40 wraps one other form: its inner format and flags, then that form's bytes, decoded as they are alone.
     pub fn from_wire(b: &[u8]) -> Result<Push, WireError> {
         let mut d = Dec(b);
         let format = Format { family: d.u16()?, version: d.u16()? };
+        if format != REPO_FORMAT_AUDIT {
+            return Push::decode_form(format, d);
+        }
+        let inner = Format { family: d.u16()?, version: d.u16()? };
+        if inner == REPO_FORMAT_AUDIT {
+            return Err(WireError::Malformed("32.40 wraps 32.40"));
+        }
+        let session_header = match d.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(WireError::Malformed("audit flags")),
+        };
+        let mut push = Push::decode_form(inner, d)?;
+        push.audit = Some(AuditMark { session_header });
+        Ok(push)
+    }
+
+    /// One unmarked form's bytes after its format.
+    fn decode_form(format: Format, mut d: Dec) -> Result<Push, WireError> {
         let reads = [
             REPO_FORMAT_V1,
             REPO_FORMAT_V2,
@@ -1596,6 +1684,7 @@ impl Push {
             leases,
             test_format,
             base_owner,
+            audit: None,
         };
         // One form per command, so its digest is one: a format that does not match the command is malformed.
         if push.format() != format {
@@ -2153,6 +2242,8 @@ impl Record for RepoEvent {
             }
             // Milestones, 32.37: tag 51.
             RepoEvent::Milestones(m) => return tagged(out, 51, m),
+            // AM3-WP6, 32.40: tag 52.
+            RepoEvent::Audit(a) => return tagged(out, 52, a),
         };
         e.u8(0);
         e.u128(push.0.0);
@@ -2179,28 +2270,9 @@ impl Command for Push {
     type Out = PushOut;
     type Err = PushErr;
 
+    /// 32.40 whenever the push carries the audit mark, else its one unmarked form (`Push::inner_format`).
     fn format(&self) -> Format {
-        let stateless =
-            matches!(self.actor.credential, Credential::Stateless(_)) || matches!(self.actor.actor, Actor::App { .. });
-        if matches!(self.actor.credential, Credential::Ssh(_)) {
-            REPO_FORMAT_SSH
-        } else if self.base_owner.is_some() {
-            REPO_FORMAT_FORK_MODE
-        } else if self.leases && self.validated() {
-            REPO_FORMAT_LEASES
-        } else if crate::task::claim(&self.actor).is_some() {
-            REPO_FORMAT_TASKS
-        } else if self.validated() {
-            REPO_FORMAT_AGENT
-        } else if stateless {
-            REPO_FORMAT_STATELESS
-        } else if self.test_format {
-            REPO_FORMAT_TEST
-        } else if self.agent.is_some() {
-            REPO_FORMAT_V2
-        } else {
-            REPO_FORMAT_V1
-        }
+        if self.audit.is_some() { REPO_FORMAT_AUDIT } else { self.inner_format() }
     }
     /// Core, and Metadata too when the push carries provenance, whose `Provenance` event is a Metadata row, or is
     /// 32.14 with `changed` paths, whose `PathSet` is.
@@ -2211,11 +2283,16 @@ impl Command for Push {
     /// The actor's `Account` and token rows, and the owner's and enterprise's `Authz`, named by the fold's
     /// `RepoSettings`.
     /// A fork push in format 32.39 also reads the base's chain (the fork's `fork_of`) and the base owner's `Authz`
-    /// (`fork-mode`).
+    /// (`fork-mode`). A 32.40 push under a stored token reads the install's `Authz` too, whose `AgentApp` rows say
+    /// whether a user-to-server token's App makes the push an agent's (`crate::audit::actor`).
     fn deps(&self, fold: &RepoFold) -> SmallVec<[ChainId; 3]> {
         let mut d = credential_chains(&self.actor.credential_shard(), None);
         d.extend(authz_chains(fold.authz_owner(), fold.authz_enterprise()));
         with_install(&mut d, &self.actor);
+        let install = ChainId::Authz(graftyard_identity::install_account());
+        if self.audit.is_some() && matches!(self.actor.credential, Credential::Stored(_)) && !d.contains(&install) {
+            d.push(install);
+        }
         if let (Some(owner), Some((base, _))) =
             (self.base_owner, crate::tiers::fork(&*fold.core).and_then(|f| f.fork_of))
         {
@@ -2258,7 +2335,7 @@ impl Command for Push {
             (Some(owner), Some(repo)) => Some(crate::lease::LeaseView { core: rows, owner, repo, at: s.at() }),
             _ => None,
         };
-        match crate::agent::actor_kind(&self.actor, install) {
+        let (verified, decided) = match crate::agent::actor_kind(&self.actor, install) {
             crate::agent::ActorKind::Agent(mut a) => {
                 // A token's `task` claim binds it to that task while the task reads live here (AM1-WP3): its prefix
                 // and its requester. A claim on a task that reads cancelled, timed out, or paused binds nothing.
@@ -2272,12 +2349,23 @@ impl Command for Push {
                 let session_ref = a.task.as_ref().filter(|_| crate::task::is_workspace(install, a.app)).and_then(|t| {
                     RefName::parse(format!("{}{}", crate::agent::SESSION_REFS, t.text()).as_bytes()).ok()
                 });
-                self.decide_refs(s, rows, Some((&a, install)), session_ref.as_ref(), view.as_ref())
+                let d = self.decide_refs(s, rows, Some((&a, install)), session_ref.as_ref(), view.as_ref());
+                (a.task, d)
             }
             // Humans, bots, `Graftyard MCP`, and user tokens are never refused by a lease, but their 32.14 pushes
             // still write `PathSet`.
-            _ => self.decide_refs(s, rows, None, None, view.as_ref()),
+            _ => (None, self.decide_refs(s, rows, None, None, view.as_ref())),
+        };
+        let (mut events, out) = decided?;
+        // 32.40: who the push was, right after its `Refs`, from this command and the folds this entry read.
+        if let Some(mark) = self.audit
+            && let Some(i) = events.iter().position(|e| matches!(e, RepoEvent::Refs { .. }))
+        {
+            let token = stored_token(&self.actor, deps);
+            let a = crate::audit::actor(self, mark, install, token, verified.as_ref());
+            events.insert(i + 1, RepoEvent::Audit(a));
         }
+        Ok((events, out))
     }
     /// Each ref as the first decide answered it: `Ok` if a stored `Refs` applied it, else the reason a stored
     /// `Refused` gives. A ref in neither (a row with no `Refused`) is reported `Stale`.

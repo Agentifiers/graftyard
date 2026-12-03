@@ -7,6 +7,7 @@
 //! script hosts.
 
 pub mod agent;
+pub mod audit;
 pub mod blob;
 pub mod bucket;
 pub mod catchup;
