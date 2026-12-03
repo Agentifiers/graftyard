@@ -1,15 +1,13 @@
 {
   "source": "https://mrshu.github.io/github-statuses/",
   "sourceAuthor": "Marek Šuppa",
-  "asOf": "2026-12-01",
-  "from": "2026-09-03",
-  "incidents": 69,
-  "uptime": "93.15",
-  "downtimeMinutes": 8873,
+  "asOf": "2026-12-03",
+  "from": "2026-09-05",
+  "incidents": 72,
+  "uptime": "92.93",
+  "downtimeMinutes": 9161,
   "daysWithIncident": 44,
   "days": [
-    "minor",
-    "major",
     "none",
     "none",
     "none",
@@ -97,6 +95,8 @@
     "none",
     "minor",
     "none",
+    "major",
+    "critical",
     "none"
   ],
   "services": [
@@ -107,8 +107,8 @@
     },
     {
       "name": "Webhooks",
-      "uptime": "99.32",
-      "downtimeMinutes": 879
+      "uptime": "99.12",
+      "downtimeMinutes": 1144
     },
     {
       "name": "API Requests",
@@ -117,18 +117,18 @@
     },
     {
       "name": "Issues",
-      "uptime": "98.77",
-      "downtimeMinutes": 1598
+      "uptime": "98.56",
+      "downtimeMinutes": 1863
     },
     {
       "name": "Pull Requests",
-      "uptime": "98.17",
-      "downtimeMinutes": 2371
+      "uptime": "97.97",
+      "downtimeMinutes": 2636
     },
     {
       "name": "Actions",
-      "uptime": "97.48",
-      "downtimeMinutes": 3264
+      "uptime": "97.28",
+      "downtimeMinutes": 3529
     }
   ],
   "longest": {

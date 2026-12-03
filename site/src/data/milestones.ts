@@ -4,8 +4,8 @@
 // narrow-reads-3.md (gates 17 to 19), tests/m4/results/m4-wp1-hosted.md, m4-wp2.md, m4-wp3.md, m4-wp5.md,
 // tests/m5/results/m5-wp1.md to m5-wp6.md, tests/am1/results/b033-closing.md, b034-mt19.md, b029-m3fmf.md,
 // tests/am2/results/am2-wp1.md, am2-wp3.md, am2-wp4.md, tests/am3/results/lm3-gate.md, lm3-kill.md, lm3-kill-real.md,
-// lm3-inrepo.md, lf7.md, lf8.md, tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md, tests/am4/results/am4-wp1.md and
-// lf18.md, and tests/m7/results/m7-wp1-smoke.md, m7-wp9-bf80.md, m7-wp10-bf82.md, m7-wp11-bf83.md, m7-wp11-f264.md,
+// lm3-inrepo.md, lf7.md, lf8.md, tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md, tests/am4/results/am4-wp1.md,
+// am4-wp2.md and lf18.md, and tests/m7/results/m7-wp1-smoke.md, m7-wp9-bf80.md, m7-wp10-bf82.md, m7-wp11-bf83.md, m7-wp11-f264.md,
 // bf85.md and m7-wp3-bf66.md. The plan wins wherever this file is shorter or older.
 export const asOf = '3 December 2026';
 const row = (id: string) => ` <span class="rid">${id}</span>`;
@@ -189,9 +189,11 @@ export const milestones: Milestone[] = [
         'The predictor found 66 of 66 textual conflicts on current tips with 0 false ones, push to verdict p95 26.2 s' + row('L0-05'),
         'The predictor\'s site stayed under half its CPU, worst minute 47.9%, and ran 0 predictions while that site led' + row('L0-06'),
         'Code Mode behind the org switch: 0 of 600 approvals and merges served through it or a token scoped to it' + row('LF-18'),
+        'The insights App with both keys in the install account and none in an agents account' + row('LF-11'),
+        'Overlap verdicts on a seeded repository: a check run on the second agent\'s head 3.1 s after its push, before any pull request, agent and overlap labels, and the verdict on a path-filtered feed poll' + row('LM-4 A5'),
       ] },
       { title: 'Still to pass', items: [
-        'Overlap verdicts and agent labels on a seeded repository, and the insights App with no agents account' + row('LM-4, LF-11'),
+        'Provenance on the commit read, the last clause of the session-log line' + row('LM-4 A6'),
         'Verdicts kept through a metadata child group split, built in Milestone 7' + row('LF-17'),
       ] },
     ],
