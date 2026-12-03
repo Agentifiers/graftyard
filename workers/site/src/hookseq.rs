@@ -666,7 +666,29 @@ pub(crate) async fn directory(
     }
     let login = logins.get(&owner.0.0).cloned().ok_or("the owner has no login row")?;
     let at = RepoRef { id: repo, owner: login, owner_id: owner, name };
-    Ok(HostedDir { home: Some(at), authz: Some(authz), logins, ..HostedDir::default() })
+    // M7-WP13: `site_admin` on each payload's users, from the install's own `Authz` through `fresh`; a read that fails
+    // renders them false, as before, rather than holding the batch.
+    let site_admins = match install_authz(env).await {
+        Ok(f) => {
+            use graftyard_identity::AuthzRead;
+            f.members.keys().filter(|u| f.is_admin(**u)).map(|u| u.0.0.0).collect()
+        }
+        Err(e) => {
+            console_warn!("hookseq: the install's Authz did not answer, so site_admin renders false: {e}");
+            Default::default()
+        }
+    };
+    Ok(HostedDir { home: Some(at), authz: Some(authz), logins, site_admins, ..HostedDir::default() })
+}
+
+/// The install's own `Authz` fold, through `fresh`.
+async fn install_authz(env: &Env) -> std::result::Result<graftyard_identity::AuthzFold, String> {
+    let install = graftyard_identity::install_account();
+    let record = crate::member::owner_record(env, install).await?;
+    let (v, _) =
+        crate::lookup::call(env, ChainId::Authz(install), &record, "/read", &json!({ "q": { "dep": true } })).await?;
+    let bytes = v.get("value").and_then(Value::as_str).and_then(crate::host::unhex).ok_or("no Authz fold")?;
+    codec::from_bytes(&bytes).map_err(|e| e.to_string())
 }
 
 /// A round's rendered rows, its hooks and the last entry rendered; or the metadata child's rows the render missed

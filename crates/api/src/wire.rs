@@ -16,9 +16,15 @@ pub fn simple_user(h: &Host, dir: &dyn Directory, id: Option<AccountId>) -> Valu
         return bot_user(h, dir, id, app);
     }
     let login = dir.login(id).unwrap_or_else(|| "ghost".into());
+    account_json(h, id, &login, dir.is_org(id), dir.site_admin(id))
+}
+
+/// GitHub's `simple-user` for an account whose login, kind and site-admin role the caller already knows.
+pub fn account_json(h: &Host, id: AccountId, login: &str, org: bool, site_admin: bool) -> Value {
     let (api, web) = (h.api(), h.web());
+    let ty = if org { NodeType::Organization } else { NodeType::User };
     json!({
-        "login": login, "id": id.0.0, "node_id": account_node(dir, id),
+        "login": login, "id": id.0.0, "node_id": NodeId::top(ty, id.0.0).encode(),
         "avatar_url": format!("{web}/identicons/{login}.png"), "gravatar_id": "",
         "url": format!("{api}/users/{login}"), "html_url": format!("{web}/{login}"),
         "followers_url": format!("{api}/users/{login}/followers"),
@@ -30,7 +36,7 @@ pub fn simple_user(h: &Host, dir: &dyn Directory, id: Option<AccountId>) -> Valu
         "repos_url": format!("{api}/users/{login}/repos"),
         "events_url": format!("{api}/users/{login}/events{{/privacy}}"),
         "received_events_url": format!("{api}/users/{login}/received_events"),
-        "type": if dir.is_org(id) { "Organization" } else { "User" }, "site_admin": false,
+        "type": if org { "Organization" } else { "User" }, "site_admin": site_admin,
     })
 }
 

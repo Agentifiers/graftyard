@@ -106,6 +106,17 @@ for i in "${!reqs[@]}"; do
       || { echo "  FAIL: no cold-guess path (resolve_guess 2 and beside_rows)"; ok=0; }
   fi
 done
+# M7-WP13's `rest:enterprise-admin`, on the install's host so the API serves it: 404 as before while Identity 0x14.9 is
+# not enabled (this install enables 32.1 only), never a 500 or a trap.
+for r in "PUT /users/o/suspended" "DELETE /users/o/suspended" "POST /admin/users" "PATCH /admin/users/o" \
+  "DELETE /admin/users/o" "POST /admin/users/o/authorizations" "DELETE /admin/users/o/authorizations" \
+  "POST /admin/organizations" "PATCH /admin/organizations/o"; do
+  m=${r%% *}; p=${r#* }
+  c=$(curl -s -m 30 -X $m -o "$B/body" -w '%{http_code}' -H 'host: edgeboot.example' -H 'accept: application/json' \
+    "http://127.0.0.1:$P/api/v3$p")
+  echo "$m /api/v3$p: $c $(head -c 100 "$B/body" | tr -d '\n')"
+  [ "$c" = 404 ] || { echo "  FAIL: want 404 before 0x14.9"; ok=0; }
+done
 # BF-85's retention hook: a product edge refuses `x-graft-test-retain-ms` with 400 before any read, so a driver pointed
 # at it never deletes for 90 days by mistake; a test-faults edge takes it with the bed token and goes on (401 here, no
 # token for the delete itself).

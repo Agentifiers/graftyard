@@ -10,9 +10,9 @@ use common::{A, acct};
 use graftyard_identity::audit::{self, AuditRead, Owed};
 use graftyard_identity::finish::{RepoLife, RepoStep, Step};
 use graftyard_identity::{
-    AccountKind, AuthzCmd, AuthzErr, AuthzEvent, AuthzFold, AuthzOp, AuthzOut, AuthzRead, IdBlock, NameKey, NamesCmd,
-    NamesFold, NamesOp, NamesRead, OrgRole, RETAIN_DELETED_MS, RepoEntry, RepoName, UserId, account_shard,
-    install_account, name_shard,
+    AccountCapture, AccountKind, AuthzCmd, AuthzErr, AuthzEvent, AuthzFold, AuthzOp, AuthzOut, AuthzRead, IdBlock,
+    IdentityCmd, IdentityErr, IdentityFold, IdentityOp, Login, NameKey, NamesCmd, NamesFold, NamesOp, NamesRead,
+    OrgRole, RETAIN_DELETED_MS, RepoEntry, RepoName, UserId, account_shard, install_account, name_shard,
 };
 use graftyard_raft::{CommitError, EntryBody};
 use graftyard_types::{AccountId, ChainId, CredentialShard, Timestamp};
@@ -393,4 +393,57 @@ fn committed_history_verifies_on_a_fresh_follower() {
     assert!(checked > 10);
     let f: AuthzFold = w.authz(org).fresh_leader();
     assert!(matches!(f.name(&RepoName::parse("c").unwrap().key()), Some(RepoEntry::Live { .. })));
+}
+
+fn audit(w: &mut World, who: AccountId, admin: AccountId, on: AccountId, action: &str) -> Result<(), IdentityErr> {
+    let op =
+        IdentityOp::AdminAudit { admin, admin_login: "root".into(), action: action.into(), reason: "INC-77".into() };
+    match w.identity_cmd(on, IdentityCmd { cred: as_user(who), op }) {
+        Ok(_) => Ok(()),
+        r => Err(refused(r)),
+    }
+}
+
+/// M7-WP13's `AdminAudit` (format 0x14.9, DECISIONS "`admin-audit`"): a site admin's line lands on another account's
+/// audit log under the admin's own credential and names the admin; an org's own admin, a plain member of the install's
+/// org, a credential that is not the named admin's, and an empty action are refused. Every entry of the chain then verifies on a fresh follower, the
+/// refusals included in the replay as nothing: they never committed, and no entry before 0x14.9 holds the op.
+#[test]
+fn a_site_admin_audits_another_account_and_the_chain_replays() {
+    let Install { mut w, site, org_admin, user, .. } = install();
+    let c = AccountCapture { login: Login::parse("u1").unwrap(), kind: AccountKind::User, created: Timestamp(1) };
+    w.identity_cmd(user, IdentityCmd { cred: OPS, op: IdentityOp::Create(c) }).unwrap();
+    audit(&mut w, site, site, user, "suspend").unwrap();
+    assert_eq!(audit(&mut w, org_admin, org_admin, user, "suspend"), Err(IdentityErr::Forbidden));
+    // A plain member of the install's own org is no site admin either.
+    let op = AuthzOp::SetMember { user: UserId(org_admin), role: Some(OrgRole::Member) };
+    w.authz_cmd(install_account(), AuthzCmd { cred: OPS, op }).unwrap();
+    assert_eq!(audit(&mut w, org_admin, org_admin, user, "suspend"), Err(IdentityErr::Forbidden), "a member");
+    assert_eq!(audit(&mut w, org_admin, site, user, "suspend"), Err(IdentityErr::Forbidden), "not the admin's cred");
+    assert_eq!(audit(&mut w, site, site, user, ""), Err(IdentityErr::Forbidden));
+    audit(&mut w, site, site, user, "unsuspend").unwrap();
+    let f: IdentityFold = w.identity(user).fresh_leader();
+    let lines: Vec<&str> = f.audit.iter().map(|a| &*a.action).collect();
+    let id = site.0.0;
+    assert_eq!(lines, [format!("suspend by root ({id}): INC-77"), format!("unsuspend by root ({id}): INC-77")]);
+    let g = w.identity(user);
+    let m = g.m(g.leader().unwrap());
+    let reads = g.reads.clone();
+    let mut fold = graftyard_raft::GroupFold::new(IdentityFold::new(user));
+    assert_eq!(m.log_base().index.0, 0, "the whole log is in memory");
+    for (i, e) in m.log().iter().enumerate() {
+        let view = graftyard_raft::FoldView {
+            fold: &fold.fold,
+            id_block: fold.id_block(),
+            unapplied: &[],
+            index: e.index,
+            prev: if i == 0 { graftyard_raft::PREV_ZERO } else { m.digests()[i - 1] },
+            boot: m.digests()[0],
+            reads: &reads,
+            release: g.config(common::B).release,
+        };
+        graftyard_raft::verify(e, &view).unwrap_or_else(|r| panic!("entry {:?}: {r:?}", e.index));
+        fold.apply(e);
+    }
+    assert_eq!(fold.fold.audit, f.audit);
 }

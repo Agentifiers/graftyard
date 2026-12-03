@@ -57,9 +57,10 @@ pub fn after_signup(
     steps
 }
 
-/// A rename from `old` to `new`, as the account itself: the commit point first, then its follow-ups.
-pub fn rename(account: AccountId, cred: CredentialShard, old: &Login, new: &Login) -> Vec<Step> {
-    let claim = NamesOp::ClaimLogin { login: new.clone(), kind: AccountKind::User, account: Some(account) };
+/// A rename from `old` to `new`, as the account itself or the operator: the commit point first, then its follow-ups.
+/// `kind` is the account's, which the new login row records (an org's rename by a site admin, M7-WP13).
+pub fn rename(account: AccountId, kind: AccountKind, cred: CredentialShard, old: &Login, new: &Login) -> Vec<Step> {
+    let claim = NamesOp::ClaimLogin { login: new.clone(), kind, account: Some(account) };
     vec![
         on_names(ChainId::Names(name_shard(&NameKey::Login(new.key()))), cred, claim),
         on_names(

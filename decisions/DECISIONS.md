@@ -13513,3 +13513,30 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Flip.**
 - **The tier outgrows its cap with the kept rows.** If a parent's `path_set` and `provenance` rows bring the slimmed tier near `CHILD_GROUP_AT`, prune `provenance` rows for heads no ref names, which insights never reads.
 - **Search wants the slimmed text without the child.** If a fetch per document round costs too much on a split repository, index on the child (G13's other option).
+
+### `admin-audit`: a site admin's `rest:enterprise-admin` write commits an audit line on the target's `Identity` chain before its op, and an impersonation token is a real `gho_` that says `repo`, 2026-12-03
+
+**Status.** M7-WP13's `rest:enterprise-admin` half on branch `m7-admin`, at $0, with no hosted run (the lead's ruling, T-01a17bda). Identity format 0x14.9 (`IdentityOp::AdminAudit`, wire tag 23) was assigned by the lead. It is enabled on no install until the branch merges and `FormatsEnable` enables it; before then every route answers 404 for everyone, as it did, so no client that has not opted in sees a reply change (as `gpg` does before 0x14.6).
+
+**Decision.**
+- **The routes.** `PUT` and `DELETE /users/{u}/suspended`, `POST /admin/users`, `PATCH` and `DELETE /admin/users/{u}`, `POST /admin/organizations`, `PATCH /admin/organizations/{org}`, and `POST` and `DELETE /admin/users/{u}/authorizations`, on GHES 3.22's paths and shapes (`workers/edge/src/enterprise_admin.rs`, replies in `crates/api/src/enterprise_admin.rs`). Each maps onto an op that already exists: `NamesOp::PutAccount` for a suspension, a signup's steps without an address or password for a created user (`mail::open_account`), `edge::rename` with the account's own kind, the console's `DeleteAccount` (so a deleted user stays undeletable for 90 days), `open_account` as an org then `SetMember`, and `TokensOp::StoreWith` and `Revoke` for the token. Only a site admin passes, through the same fresh install-`Authz` read as `/api/graftyard/v1/admin/`; anyone else gets 404.
+- **Audit first.** Each write commits `IdentityOp::AdminAudit { admin, admin_login, action, reason }` under the admin's own credential, then its op. Its `decide` reads the install's `Authz` as a dependency and refuses anyone but a site admin whose credential it is, or an empty or oversized field; it appends `IdentityEvent::Audit` with `"<action> by <login> (<id>): <reason>"`. A refused audit refuses the request, and no op is sent. The line goes on the target user's `Identity` chain, or the admin's own for an org and for a user not yet created. The finisher owes nothing.
+- **Impersonation.** A real `gho_` for the user, `fields.client` `impersonation`, listed as `impersonation by <admin> (<id>)`. `DELETE` revokes each one that admin listed and unlists it. The reply's `scopes` and `X-OAuth-Scopes` say `repo`, what a classic token can do on this install; the scopes asked for go only in the audit line (F265).
+- **`site_admin`.** Every `simple-user` renders `site_admin` from the install's `Authz` the request read: `HostedDir::site_admins` on repository reads and in the site's webhook directory, and the edge's own `user_json` from the request's `install_authz`. A directory that read none renders false, as before. A bot and the ghost stay false.
+
+**Why.** GHES logs each of these actions in the audit log with the site admin who did it. Committing the line first means no action happens without one, and the line sits on the chain of the account it is about, where `GET /user`'s owner and the vault see it. Every op already existed, so the routes add one op and no new failure domain.
+
+**What it beat.**
+- **The audit after the op.** An op whose audit failed would be unaudited.
+- **The audit in the op's own entry.** The ops are on `Names`, `Tokens` and `Authz` chains; putting an audit event on each would mean a new event and format per chain, for four chains.
+- **The audit on the install's `Authz` chain.** One busy chain for every admin action, and the account's own owners would not see it.
+- **A token that echoes the scopes asked for.** It would claim limits it does not have.
+
+**Evidence.** `crates/identity/tests/site_admin.rs`, `a_site_admin_audits_another_account_and_the_chain_replays`: a site admin's line commits on another user's chain and names the admin; an org's own admin, another account's credential and an empty line are refused; every entry of the chain then verifies on a fresh follower. `crates/api/tests/surfaces.rs`, `enterprise_admin_replies_render_ghes_shapes_and_site_admin`: ten replies validated against GHES 3.22 by `crates/api/gh/validate.py`, `site_admin` true only for a site admin, and the token's `scopes` `repo`. The edge's `enterprise_admin` tests cover the 404 gate. `wire_tags` pins tag 23 with no row moved. plant394.
+
+**Activation.** The new refusal is in `AdminAudit`'s own branch of `decide`, and no entry before 0x14.9 holds that op, so no committed entry can meet it and it needs no activation point. The replay test above verifies a chain with it on a fresh follower.
+
+**Flip.**
+- **The outcome.** If an audit must record whether the op committed, add a second line after the op, keeping the first.
+- **Scopes.** If classic tokens get named scope bits (F265), the token stores the scopes asked for and the reply says them.
+- **`PUT /users/{u}/site_admin`.** If promoting a site admin through the API is wanted, it is `SetMember` on the install's `Authz` under the same audit.
