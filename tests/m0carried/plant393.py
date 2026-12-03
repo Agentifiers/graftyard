@@ -4,8 +4,8 @@
 PEM signs for the record the conversion commits, for an App only its user or an org admin owns. The edge's routes are
 wiring whose proof is LF-19's hosted vendor run. Run from the repository root:
 
-    python3 tests/m0carried/plant325.py          # every mutant
-    python3 tests/m0carried/plant325.py 0 2      # by number
+    python3 tests/m0carried/plant393.py          # every mutant
+    python3 tests/m0carried/plant393.py 0 2      # by number
 """
 import os
 import sys

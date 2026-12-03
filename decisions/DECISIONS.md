@@ -13360,7 +13360,7 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
   (`keySlots`), kept per `TaskBox`. Minted installation tokens are signed by the install's `MintWrapKey`, so a running
   task keeps its token across the switch.
 - **Audit fields.** Repository format 32.51 wraps any push form with a flags byte; its `decide` writes
-  `RepoEvent::Audit` (tag 55) after `Refs` from the install's rows, the session header, the token's kind, and the
+  `RepoEvent::Audit` (tag 56) after `Refs` from the install's rows, the session header, the token's kind, and the
   verified task. The repository `Audit` consumer streams `git.push` and `pull_request.create` rows from its own cursor,
   gated by `GRAFTYARD_REPO_AUDIT`.
 - **Test gate and caps.** The test command is the `test:` line of `.github/agents/graftyard.yml` (a protected path) on
@@ -13386,7 +13386,7 @@ state across tasks, so it is the only new failure domain.
 - **Running the test command from the host**: the host has no Sandbox; only the agent's own Sandbox has the workspace.
 
 **Evidence.** Native only: plants 319 (GraphQL, 6 of 6), 320 (rotation, 6 of 6), 321 (test gate and caps, 7 of 7), 322
-(audit fields), 323 (media fields, 6 of 6) and 325 (manifest flow, 6 of 6); `tests/am3/results/am3-wp6.md`.
+(audit fields), 323 (media fields, 6 of 6) and 393 (manifest flow, 6 of 6); `tests/am3/results/am3-wp6.md`.
 
 **Flip.**
 - **Test gate.** If a hostile-Sandbox claim is needed (F193), the gate must move to CI.

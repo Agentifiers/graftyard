@@ -30,9 +30,9 @@ MUTANTS = [
      '        "session": m.session.map(|s| s.text()),\n', '        "session": Value::Null,\n', T),
     ("the provenance body keeps the blame fields", TR,
      '            o.remove("lines");\n', '', T),
-    ("graftyard_agent goes on every resource, not only pull requests", TR,
-     '        if kind == Resource::PullRequest\n            && let Some(n)',
-     '        if kind != Resource::PullRequest\n            && let Some(n)', T),
+    ("graftyard_agent leaves pull requests", TR,
+     '                m.insert("graftyard_agent".into(), agent_field(r, IssueNumber(n)));\n',
+     '                let _ = n;\n', T),
 ]
 
 if __name__ == '__main__':
