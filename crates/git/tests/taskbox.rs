@@ -37,11 +37,11 @@ fn sb(n: u32) -> SandboxId {
 }
 
 fn alarm(running: bool, version: &str) -> Input {
-    Input::Alarm { running, version: version.into(), pointer: Pointer::Clear }
+    Input::Alarm { running, version: version.into(), pointer: Pointer::Clear, slot: true }
 }
 
 fn pinned(running: bool, version: &str, pointer: &str) -> Input {
-    Input::Alarm { running, version: version.into(), pointer: Pointer::To(pointer.into()) }
+    Input::Alarm { running, version: version.into(), pointer: Pointer::To(pointer.into()), slot: true }
 }
 
 fn pushed(from: SandboxId, head: ObjectId) -> Input {
@@ -191,7 +191,10 @@ fn a_pointer_to_another_version_holds_the_box_until_its_object_runs_that_version
     assert_eq!(b.on(pinned(false, "n1", "n"), 40), Ok(Act::Keep));
     assert_eq!(b.hold, Some(("n".into(), 20)), "the hold keeps its first time");
     // A failed read of the view on N+1 releases nothing.
-    let unread = |running, version: &str| Input::Alarm { running, version: version.into(), pointer: Pointer::Unread };
+    let unread = |running, version: &str| {
+        let version = version.into();
+        Input::Alarm { running, version, pointer: Pointer::Unread, slot: true }
+    };
     assert_eq!(b.on(unread(false, "n1"), 45), Ok(Act::Keep));
     assert_eq!(b.hold, Some(("n".into(), 20)));
     // The ops deployed N: the first alarm there starts the next Sandbox from the acked push.
@@ -493,7 +496,7 @@ fn a_reported_session_log_holds_the_final_state_until_its_push_is_answered() {
 #[test]
 fn the_box_follows_the_base_s_pause_and_resume() {
     use graftyard_git::task::TaskApiState::{InProgress, Queued, WaitingForUser};
-    let base = |state| Input::Base { state, version: "v2".into() };
+    let base = |state| Input::Base { state };
     let mut b = started();
     b.on(pushed(sb(1), ObjectId([1; 20])), 10).unwrap();
     b.answered(InProgress, 200);
@@ -505,7 +508,10 @@ fn the_box_follows_the_base_s_pause_and_resume() {
     assert_eq!(b.on(pushed(sb(1), ObjectId([2; 20])), 40), Err(Report::Late { from: sb(1) }));
     assert_eq!(b.on(alarm(false, "v1"), HEARTBEAT.as_millis() as u64), Ok(Act::Keep), "a paused box starts nothing");
     assert_eq!(b.on(base(WaitingForUser), 50), Ok(Act::Keep), "a second edit changes nothing");
-    assert_eq!(b.on(base(Queued), 60), Ok(Act::Start { sandbox: sb(2), from: Resume::Base }));
+    // A resume waits queued for its alarm, which starts it once the org grants a slot.
+    assert_eq!(b.on(base(Queued), 60), Ok(Act::Keep));
+    assert!(b.start_due());
+    assert_eq!(b.start("v2", 60), Ok(Act::Start { sandbox: sb(2), from: Resume::Base }));
     assert_eq!(b.task.state, TaskState::Running { sandbox: sb(2), last_push: None });
     assert_eq!(b.version.as_deref(), Some("v2"));
     assert_eq!(b.unreported(), Some(InProgress));
@@ -525,7 +531,7 @@ fn a_paused_and_resumed_task_gets_one_log_before_its_final_state() {
     use graftyard_git::session_log::Pushed;
     use graftyard_git::task::TaskApiState::{Completed, InProgress, Queued, WaitingForUser};
     use graftyard_git::taskbox::LogState;
-    let base = |state| Input::Base { state, version: "v1".into() };
+    let base = |state| Input::Base { state };
     let finish = |b: &mut TaskBox, n| b.on(Input::Report { from: sb(n), event: TaskEvent::Finished }, 9);
 
     // Reported, its push unanswered, then paused: dropped; the resumed Sandbox's log is the one pushed.
@@ -536,7 +542,8 @@ fn a_paused_and_resumed_task_gets_one_log_before_its_final_state() {
     assert_eq!(b.on(base(WaitingForUser), 10), Ok(Act::Stop));
     assert_eq!(b.log, LogState::Unreported, "nothing is pushed while paused");
     assert!(!b.log_due());
-    assert!(matches!(b.on(base(Queued), 20), Ok(Act::Start { .. })));
+    assert_eq!(b.on(base(Queued), 20), Ok(Act::Keep));
+    assert!(matches!(b.start("v1", 20), Ok(Act::Start { .. })));
     b.answered(InProgress, 200);
     assert!(b.log_reported(), "the resumed Sandbox's log is taken");
     assert_eq!(finish(&mut b, 2), Ok(Act::Stop));
@@ -551,6 +558,7 @@ fn a_paused_and_resumed_task_gets_one_log_before_its_final_state() {
     b.log_answered(Pushed::Ok);
     b.on(base(WaitingForUser), 10).unwrap();
     b.on(base(Queued), 20).unwrap();
+    b.start("v1", 20).unwrap();
     b.answered(InProgress, 200);
     assert!(!b.log_reported(), "a second log is refused");
     finish(&mut b, 2).unwrap();
@@ -560,6 +568,7 @@ fn a_paused_and_resumed_task_gets_one_log_before_its_final_state() {
     let mut b = started();
     b.on(base(WaitingForUser), 10).unwrap();
     b.on(base(Queued), 20).unwrap();
+    b.start("v1", 20).unwrap();
     b.answered(InProgress, 200);
     b.log_reported();
     finish(&mut b, 2).unwrap();
@@ -621,7 +630,7 @@ fn a_first_start_that_keeps_failing_fails_the_task_and_tells_the_base() {
     assert_eq!(s.start_tries, 0);
     // A box paused before its first start waits for it again on resume, rather than starting without its inputs.
     use graftyard_git::task::TaskApiState::{Queued, WaitingForUser};
-    let base = |state| Input::Base { state, version: "v1".into() };
+    let base = |state| Input::Base { state };
     let mut p = TaskBox::queued(task(), false);
     assert_eq!(p.on(base(WaitingForUser), 0), Ok(Act::Stop));
     assert_eq!(p.on(base(Queued), 10), Ok(Act::Keep));
@@ -660,4 +669,291 @@ fn a_cancel_inside_the_heartbeat_stops_the_box_at_the_cancels_alarm_not_a_heartb
     assert!(arms(Some(3_000 + beat + 1), 3_000, HEARTBEAT));
     assert!(!arms(Some(3_000 + beat), 3_000, HEARTBEAT));
     assert!(!arms(Some(2_999), 3_000, HEARTBEAT));
+}
+
+// ---- AM3-WP6: the test gate and the org's slots
+
+/// A receive-pack request whose first command asks for `caps`.
+fn push_request(cmds: &[(&str, ObjectId)], caps: &str) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (i, (r, id)) in cmds.iter().enumerate() {
+        let caps = if i == 0 { format!("\0{caps}") } else { String::new() };
+        pkt::line(&mut b, &format!("{} {} {r}{caps}", "1".repeat(40), id.hex()));
+    }
+    pkt::flush(&mut b);
+    b.extend_from_slice(b"PACK....");
+    b
+}
+
+fn tested(from: SandboxId, commit: ObjectId, ok: bool) -> Input {
+    let t = graftyard_git::testgate::Tested { commit, ok, exit: if ok { 0 } else { 1 } };
+    Input::Report { from, event: TaskEvent::Tested(t) }
+}
+
+/// A started box whose base names a test command.
+fn gated() -> TaskBox {
+    let mut b = TaskBox::new(task());
+    b.test_read(Some("test: cargo test -q\n"));
+    assert_eq!(b.test.as_deref(), Some("cargo test -q"));
+    b.start("v1", 0).unwrap();
+    b
+}
+
+/// The test file's parse: one command on the `test:` line, plain or quoted; no file or no key is no gate; anything
+/// else is refused with a reason naming the file.
+#[test]
+fn the_test_file_names_one_command_on_one_line() {
+    use graftyard_git::testgate::{TEST_FILE, raw_url, test_command};
+    // Read through `raw-content` at the base's default branch.
+    assert_eq!(
+        raw_url("ghes.example.com", &task().base),
+        "https://ghes.example.com/acme/app/raw/HEAD/.github/agents/graftyard.yml"
+    );
+    let ok = |t: &str| test_command(t).unwrap().map(String::from);
+    assert_eq!(ok("test: cargo test -q\n"), Some("cargo test -q".into()));
+    assert_eq!(ok("# agents\nmodel: x\n\ntest:   make check   # the suite\nother: 1\n"), Some("make check".into()));
+    assert_eq!(ok("---\ntest: 'npm test -- --grep \"a: b\"'\n"), Some("npm test -- --grep \"a: b\"".into()));
+    assert_eq!(ok("test: 'it''s'\n"), Some("it's".into()));
+    assert_eq!(ok("test: 'make check' # the suite\n"), Some("make check".into()));
+    assert_eq!(ok("test: \"go test ./... # all\" # comment\n"), Some("go test ./... # all".into()));
+    assert_eq!(ok("test: \"say \\\"hi\\\" \\\\ bye\"\n"), Some("say \"hi\" \\ bye".into()));
+    assert_eq!(ok("\u{feff}test: x\r\n"), Some("x".into()));
+    assert_eq!(ok("model: x\n  test: indented is not top level\n"), None, "no top-level test: key is no gate");
+    assert_eq!(ok(""), None);
+    for bad in [
+        "test:\n",
+        "test: ''\n",
+        "test: |\n  cargo test\n",
+        "test: >\n  cargo test\n",
+        "test:\n  - cargo test\n",
+        "test: [cargo, test]\n",
+        "test: {run: x}\n",
+        "test: cargo\n  test\n",
+        "test: a\ntest: b\n",
+        "test: 'open\n",
+        "test: \"open\n",
+        "test: \"a\" b\n",
+        "test: \"a\"#b\n",
+        "test: 'a' 'b'\n",
+        "test: \"\\n\"\n",
+        "test: a: b\n",
+        "test: ~\n",
+        "test: null\n",
+        "test: &anchor x\n",
+        "test: *alias\n",
+        "test: !!str x\n",
+        "test:x\n",
+    ] {
+        let why = test_command(bad).expect_err(bad);
+        assert!(why.starts_with(&format!("{TEST_FILE}: ")), "{bad:?}: {why}");
+    }
+    // The box: a command is kept, no file or no key is no gate, a bad file fails the task with the reason.
+    let mut b = TaskBox::new(task());
+    b.test_read(None);
+    assert_eq!(b.test, None);
+    b.test_read(Some("lint: x\n"));
+    assert_eq!(b.test, None);
+    b.test_read(Some("test: |\n  x\n"));
+    match &b.task.state {
+        TaskState::Failed { reason } => assert!(reason.starts_with(TEST_FILE), "{reason}"),
+        s => panic!("{s:?}"),
+    }
+}
+
+/// The new report kind `{"tested": {...}}` decodes as `TaskEvent::Tested`, last in the enum, so earlier reports and a
+/// box stored before AM3-WP6 decode as they did.
+#[test]
+fn a_tested_report_decodes_and_an_old_box_still_does() {
+    let h = ObjectId([0xab; 20]);
+    let v = serde_json::json!({ "tested": { "commit": h.hex(), "ok": true, "exit": 0 } });
+    let ev: TaskEvent = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(ev, TaskEvent::Tested(graftyard_git::testgate::Tested { commit: h, ok: true, exit: 0 }));
+    assert_eq!(serde_json::to_value(&ev).unwrap(), v);
+    let bad = serde_json::json!({ "tested": { "commit": "zz", "ok": true, "exit": 0 } });
+    assert!(serde_json::from_value::<TaskEvent>(bad).is_err());
+    assert_eq!(serde_json::from_value::<TaskEvent>(serde_json::json!("Finished")).unwrap(), TaskEvent::Finished);
+    let mut v = serde_json::to_value(gated()).unwrap();
+    let o = v.as_object_mut().unwrap();
+    for k in ["test", "passed", "slot"] {
+        assert!(o.remove(k).is_some(), "{k}");
+    }
+    let old: TaskBox = serde_json::from_value(v).unwrap();
+    assert_eq!((old.test, old.passed.len(), old.slot), (None, 0, false));
+}
+
+/// The push gate: with a test command, a push of a commit the current Sandbox has not reported passing is refused
+/// with a report-status git prints, one passing commit is let through, a failing report then a fixed commit goes
+/// through on the fix, a deletion needs no test, every ref of a push is checked, and a report from an old Sandbox
+/// counts for nothing. With no test command nothing is gated.
+#[test]
+fn a_push_goes_through_only_with_a_passing_report_from_the_current_sandbox() {
+    let (h1, h2, h3) = (ObjectId([1; 20]), ObjectId([2; 20]), ObjectId([3; 20]));
+    let work = format!("refs/heads/graftyard/{ID}/work");
+    let other = format!("refs/heads/graftyard/{ID}/other");
+    let caps = "report-status side-band-64k agent=git/2.56.0";
+    let mut b = gated();
+
+    // Untested: refused, every ref `ng`, the reason naming the commit; nothing acked.
+    let req = push_request(&[(&work, h1)], caps);
+    let u = b.test_gate(&req, false).unwrap_err();
+    assert_eq!((u.status, u.untested.clone()), (200, vec![(work.clone(), h1)]));
+    assert!(u.text.contains(&h1.hex()) && u.text.contains("tests have not passed"), "{}", u.text);
+    let body = String::from_utf8_lossy(&u.body);
+    assert!(body.contains(&format!("ng {work} graft-controller: tests have not passed on {}", h1.hex())), "{body}");
+    assert!(body.contains("unpack ok"), "{body}");
+    assert!(acked_pushes(&req, &u.body, &run_refs(&SessionId::Run(RUN)).unwrap()).is_empty());
+
+    // A failing report does not open it; a passing one on the fixed commit opens that commit only.
+    b.on(tested(sb(1), h1, false), 10).unwrap();
+    assert!(b.test_gate(&req, false).is_err(), "a failed run is no pass");
+    b.on(tested(sb(1), h2, true), 20).unwrap();
+    assert!(b.test_gate(&req, false).is_err(), "h1 still failed");
+    assert_eq!(b.test_gate(&push_request(&[(&work, h2)], caps), false), Ok(()));
+    // A later failing report on a passed commit takes the pass back.
+    b.on(tested(sb(1), h2, false), 21).unwrap();
+    assert!(b.test_gate(&push_request(&[(&work, h2)], caps), false).is_err());
+    b.on(tested(sb(1), h2, true), 22).unwrap();
+
+    // Every ref of a push is checked: one untested ref refuses the whole push, and the passing ref's line says why.
+    let two = push_request(&[(&work, h2), (&other, h3)], caps);
+    let u = b.test_gate(&two, false).unwrap_err();
+    assert_eq!(u.untested, vec![(other.clone(), h3)]);
+    let body = String::from_utf8_lossy(&u.body);
+    assert!(body.contains(&format!("ng {work} graft-controller: another ref's commit")), "{body}");
+    // A deletion needs no test, alone or beside a passing ref.
+    assert_eq!(b.test_gate(&push_request(&[(&other, ObjectId::ZERO)], caps), false), Ok(()));
+    assert_eq!(b.test_gate(&push_request(&[(&work, h2), (&other, ObjectId::ZERO)], caps), false), Ok(()));
+    // Without report-status, or unparsed: 403 with the reason as text.
+    let u = b.test_gate(&push_request(&[(&work, h3)], "agent=x"), false).unwrap_err();
+    assert_eq!(u.status, 403);
+    assert!(String::from_utf8_lossy(&u.body).contains("tests have not passed on"));
+    assert_eq!(b.test_gate(b"zz", false).unwrap_err().status, 403);
+    // A gzip-encoded request is read through its encoding.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, &push_request(&[(&work, h2)], caps)).unwrap();
+    assert_eq!(b.test_gate(&gz.finish().unwrap(), true), Ok(()));
+
+    // An old Sandbox's report is late and counts for nothing; a new Sandbox starts with no passes.
+    b.on(alarm(false, "v1"), 30).unwrap();
+    assert!(b.passed.is_empty(), "the new Sandbox has passed nothing");
+    assert_eq!(b.on(tested(sb(1), h3, true), 40), Err(Report::Late { from: sb(1) }));
+    assert!(b.test_gate(&push_request(&[(&work, h3)], caps), false).is_err());
+    assert!(b.test_gate(&push_request(&[(&work, h2)], caps), false).is_err(), "sb1's pass does not carry over");
+    b.on(tested(sb(2), h3, true), 50).unwrap();
+    assert_eq!(b.test_gate(&push_request(&[(&work, h3)], caps), false), Ok(()));
+
+    // At most PASSED_MAX passes are kept, the oldest dropped first.
+    use graftyard_git::taskbox::PASSED_MAX;
+    for i in 0..PASSED_MAX as u8 {
+        b.on(tested(sb(2), ObjectId([100 + i; 20]), true), 60).unwrap();
+    }
+    assert_eq!(b.passed.len(), PASSED_MAX);
+    assert!(!b.passed.contains(&h3));
+
+    // No test command: no gate, whatever was reported.
+    let plain = started();
+    assert_eq!(plain.test_gate(&push_request(&[(&work, h1)], caps), false), Ok(()));
+    assert_eq!(plain.test_gate(b"zz", false), Ok(()), "no gate reads nothing");
+}
+
+/// The org's slots: the box asks while queued, renews while it runs, and releases once final, paused, or held; a held
+/// box's release waits for a granted slot.
+#[test]
+fn the_box_asks_renews_and_releases_its_org_slot() {
+    use graftyard_git::task::TaskApiState::{Queued, WaitingForUser};
+    use graftyard_git::taskbox::SlotOp;
+    let mut b = TaskBox::queued(task(), false);
+    assert_eq!(b.slot_op(), Some(SlotOp::Ask));
+    b.start("v1", 0).unwrap();
+    b.slot = true;
+    assert_eq!(b.slot_op(), Some(SlotOp::Renew));
+    assert_eq!(b.on(Input::Base { state: WaitingForUser }, 5), Ok(Act::Stop));
+    assert_eq!(b.slot_op(), Some(SlotOp::Release), "a paused box gives its slot up");
+    b.slot = false;
+    assert_eq!(b.slot_op(), None, "and owes nothing once released");
+    b.on(Input::Base { state: Queued }, 6).unwrap();
+    assert_eq!(b.slot_op(), Some(SlotOp::Ask), "a resumed box asks again");
+    // Held: released; the alarm that would release the hold asks first, and stays held without a slot.
+    b.start("n1", 10).unwrap();
+    b.slot = true;
+    let held = |slot| Input::Alarm { running: false, version: "n1".into(), pointer: Pointer::Clear, slot };
+    assert_eq!(b.on(pinned(true, "n1", "n"), 20), Ok(Act::Stop));
+    assert_eq!(b.slot_op(), Some(SlotOp::Release));
+    assert!(!b.releases_hold("n1", &Pointer::To("n".into())), "still held: no ask");
+    assert!(!b.releases_hold("n1", &Pointer::Unread), "a failed read releases nothing");
+    assert!(b.releases_hold("n1", &Pointer::Clear));
+    assert_eq!(b.on(held(false), 30), Ok(Act::Keep), "no slot: still held");
+    assert!(b.hold.is_some());
+    assert_eq!(b.on(held(true), 40), Ok(Act::Start { sandbox: sb(3), from: Resume::Base }));
+    assert_eq!(b.hold, None);
+    // Final: released.
+    b.cancel();
+    assert_eq!(b.slot_op(), Some(SlotOp::Release));
+    assert!(!b.releases_hold("n1", &Pointer::Clear));
+}
+
+/// LF-19's "3 tasks for an org capped at 2": the third waits, a release lets it in, an expired lease frees its slot,
+/// a renewal keeps one, orgs do not share slots, no cap is no limit, and the line is first come, first served.
+#[test]
+fn an_org_capped_at_two_runs_two_tasks_and_the_third_waits() {
+    use graftyard_git::orgslots::{LEASE_TTL, OrgSlots, Slot, org_cap};
+    let ttl = LEASE_TTL.as_millis() as u64;
+    let hb = HEARTBEAT.as_millis() as u64;
+    let mut acme = OrgSlots::default();
+    assert_eq!(acme.ask("t1", Some(2), 0), Slot::Granted);
+    assert_eq!(acme.ask("t2", Some(2), 1), Slot::Granted);
+    assert_eq!(acme.ask("t3", Some(2), 2), Slot::Wait { ahead: 0 });
+    assert_eq!(acme.ask("t4", Some(2), 3), Slot::Wait { ahead: 1 });
+    assert_eq!(acme.ask("t3", Some(2), hb), Slot::Wait { ahead: 0 }, "asking again changes nothing");
+    assert_eq!(acme.ask("t1", Some(2), hb), Slot::Granted, "a holder keeps its slot on a renewing ask");
+    assert_eq!(acme.held.len(), 2);
+    // A later ask never overtakes an earlier one: t4 asks first after t2's release, and still waits for t3.
+    acme.release("t2");
+    assert_eq!(acme.ask("t4", Some(2), hb + 1), Slot::Wait { ahead: 1 });
+    assert_eq!(acme.ask("t3", Some(2), hb + 2), Slot::Granted);
+    assert_eq!(acme.ask("t4", Some(2), hb + 3), Slot::Wait { ahead: 0 });
+    // A renewal keeps a lease past LEASE_TTL; a lease not renewed expires and frees its slot.
+    for k in 1..=4 {
+        acme.renew("t3", hb + 2 + k * hb);
+    }
+    assert_eq!(acme.ask("t4", Some(2), hb + 2 + 4 * hb), Slot::Granted, "t1 stopped renewing and expired");
+    assert!(acme.held.iter().any(|(t, _)| &**t == "t3"), "t3 renewed and kept its lease");
+    assert!(!acme.held.iter().any(|(t, _)| &**t == "t1"));
+    // A lease just inside LEASE_TTL is kept; one at LEASE_TTL is gone.
+    let mut l = OrgSlots::default();
+    l.ask("a", Some(1), 0);
+    assert_eq!(l.ask("b", Some(1), ttl - 1), Slot::Wait { ahead: 0 });
+    assert_eq!(l.ask("b", Some(1), ttl), Slot::Granted);
+    // A waiter that stops asking loses its place.
+    let mut w = OrgSlots::default();
+    w.ask("a", Some(1), 0);
+    w.ask("b", Some(1), 1);
+    w.ask("c", Some(1), 2);
+    w.renew("a", ttl);
+    assert_eq!(w.ask("c", Some(1), ttl + 1), Slot::Wait { ahead: 0 }, "b never asked again");
+    // A renewal takes a lost lease back even over the cap, so the next ask sees it counted.
+    let mut r = OrgSlots::default();
+    r.ask("x", Some(1), 0);
+    r.renew("y", 1);
+    assert_eq!(r.held.len(), 2);
+    assert_eq!(r.ask("z", Some(1), 2), Slot::Wait { ahead: 0 });
+    // Releasing a waiter drops its place.
+    r.release("z");
+    assert!(r.waiting.is_empty());
+    // Orgs are separate ledgers, and no cap is no limit.
+    let mut other = OrgSlots::default();
+    assert_eq!(other.ask("t9", Some(2), 0), Slot::Granted);
+    let mut free = OrgSlots::default();
+    for i in 0..50 {
+        assert_eq!(free.ask(&format!("u{i}"), None, i), Slot::Granted);
+    }
+    // ORG_CONCURRENCY: the org's own entry, without case, else default, else none.
+    let cfg = r#"{"default": 4, "Acme": 2}"#;
+    assert_eq!(org_cap(Some(cfg), "acme"), Ok(Some(2)));
+    assert_eq!(org_cap(Some(cfg), "globex"), Ok(Some(4)));
+    assert_eq!(org_cap(Some(r#"{"acme": 2}"#), "globex"), Ok(None));
+    assert_eq!(org_cap(None, "acme"), Ok(None));
+    for bad in [r#"{"acme": 0}"#, r#"{"acme": "2"}"#, "[2]", "x"] {
+        assert!(org_cap(Some(bad), "acme").is_err(), "{bad}");
+    }
 }

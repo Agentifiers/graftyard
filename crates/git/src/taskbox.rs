@@ -36,12 +36,23 @@
 //!   non-writer's title or body edit sets it `waiting_for_user`, and a writer's reassignment to the controller's bot
 //!   queues it again. On `issues.edited` and `issues.assigned` for the task's issue the host reads the base's task and
 //!   hands its state to the box (`Input::Base`), which follows it with no permission check of its own: a pause stops
-//!   the Sandbox, and a resume starts a new one from the base, on the snapshot the base moved.
+//!   the Sandbox, and a resume queues the task, whose next alarm starts a new Sandbox from the base, on the snapshot
+//!   the base moved, once its org grants a slot.
 //! - **The session log.** The harness reports its log once, before its last report (`crate::session_log`). From then
 //!   until the host's push of it is answered (`TaskBox::log_answered`), `unreported` withholds a final state, because
 //!   `decide` takes the session ref only while the base reads the task live; a push with no answer is tried again at
 //!   each alarm, at most `LOG_TRIES` times in all (AM3-WP4). A host pause drops a log not yet pushed, so a paused and
 //!   resumed task gets its one log from the resumed Sandbox; a log pushed before the pause stays the task's one log.
+//! - **The test gate.** A task whose base names a test command (`crate::testgate`, read once at the first start into
+//!   `test`) pushes only commits its current Sandbox reported passing (`TaskEvent::Tested`, kept in `passed`, at most
+//!   `PASSED_MAX`, cleared for each new Sandbox): `test_gate` refuses any other receive-pack before it is forwarded.
+//!   This is a gate against broken output, not a security boundary: the Sandbox reports its own test runs and can lie
+//!   about them, and CI with `AgentGate` on the pushed head stays the boundary.
+//! - **The org's slots.** Every Sandbox start that follows no running one waits for a slot of its org
+//!   (`crate::orgslots`): a queued box, first started or resumed after a pause, starts at an alarm only once the
+//!   host's ask was granted, and a held box's release (`releases_hold`) only then too; a refused ask leaves it as it
+//!   was until the next alarm. `slot_op` says what the box owes its org's ledger at each alarm: a renewal while it
+//!   runs, a release once it is final, paused, or held.
 
 use std::time::Duration;
 
@@ -77,6 +88,9 @@ pub fn work_branch(id: &graftyard_identity::SessionId) -> String {
 /// The most acked heads a box keeps for its session log's `pushes` [guess]: a 60-minute task pushing every 15 s
 /// makes 240.
 pub const PUSHES_MAX: usize = 1_024;
+/// How many passing commits a box keeps for its current Sandbox [guess]: a harness reports each commit just before it
+/// pushes it, so only the last few matter.
+pub const PASSED_MAX: usize = 16;
 
 /// Whether the host sets the object's one alarm to `after` from `now` (ms), given the alarm already armed (ms), if
 /// any. An alarm is never moved later (F164): a `cancelled` delivery that lands while the alarm runs arms one for now,
@@ -126,6 +140,42 @@ pub struct TaskBox {
     /// How many tries at the first start's inputs failed, at most `START_TRIES` (F156).
     #[serde(default)]
     pub start_tries: u8,
+    /// The base's test command, read at the first start (`crate::testgate`); `None` is no test gate. Every Sandbox of
+    /// the task gets this one as `GRAFTYARD_TEST`.
+    #[serde(default)]
+    pub test: Option<Box<str>>,
+    /// The commits the current Sandbox reported passing the test command, oldest first, at most `PASSED_MAX`.
+    #[serde(default)]
+    pub passed: Vec<ObjectId>,
+    /// Whether its org's ledger may hold an entry for the box (`crate::orgslots`), a lease or a place in line: set by
+    /// an ask or a renewal, cleared by a release.
+    #[serde(default)]
+    pub slot: bool,
+}
+
+/// What a box owes its org's slot ledger (`crate::orgslots`) at an alarm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotOp {
+    /// Queued: ask before the next start.
+    Ask,
+    /// A Sandbox runs: renew the lease.
+    Renew,
+    /// Final, paused, or held: give the slot up.
+    Release,
+}
+
+/// The test gate's refusal of a receive-pack (`TaskBox::test_gate`), as the host answers it instead of forwarding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Untested {
+    /// The `(ref, new id)` commands whose commit the current Sandbox has not reported passing; empty when the command
+    /// list did not parse.
+    pub untested: Vec<(String, ObjectId)>,
+    /// The reason, which the host logs and git prints.
+    pub text: String,
+    /// 200 with `body` a receive-pack result whose every ref is `ng` with the reason, or 403 with `body` the text for
+    /// a request that asked for no report-status or did not parse.
+    pub status: u16,
+    pub body: Vec<u8>,
 }
 
 /// Where a task's session log is.
@@ -145,12 +195,12 @@ pub enum LogState {
 pub enum Input {
     /// A report from a Sandbox, by the `SandboxId` the router's props carried.
     Report { from: SandboxId, event: TaskEvent },
-    /// The alarm: whether the container runs, the version this object runs now, and `graft-agents-front`'s
-    /// `ControllerPointer`.
-    Alarm { running: bool, version: String, pointer: Pointer },
-    /// The base's task, read after an `issues.edited` or `issues.assigned` delivery for its issue: its `state`, and
-    /// the version this object runs now, for a resume's Sandbox.
-    Base { state: TaskApiState, version: String },
+    /// The alarm: whether the container runs, the version this object runs now, `graft-agents-front`'s
+    /// `ControllerPointer`, and whether the org granted the box a slot at this alarm (`alarm_slot`), which only a held
+    /// box's release reads.
+    Alarm { running: bool, version: String, pointer: Pointer, slot: bool },
+    /// The base's task, read after an `issues.edited` or `issues.assigned` delivery for its issue: its `state`.
+    Base { state: TaskApiState },
 }
 
 /// The `ControllerPointer` as the alarm read it from `graft-agents-front`.
@@ -204,6 +254,9 @@ impl TaskBox {
             draft: None,
             open_tries: 0,
             start_tries: 0,
+            test: None,
+            passed: Vec::new(),
+            slot: false,
         }
     }
 
@@ -218,14 +271,127 @@ impl TaskBox {
         b
     }
 
-    /// Whether the box still owes its task's first start: queued, with no Sandbox ever started.
+    /// Whether the box owes a start: queued, before its first Sandbox or after a pause. The host starts it at an alarm
+    /// once its org granted a slot; the first start also reads what the task needs (F156).
     pub fn start_due(&self) -> bool {
-        self.task.state == TaskState::Queued && self.generation == 0
+        self.task.state == TaskState::Queued
     }
 
+    /// What the box owes its org's slot ledger now (`SlotOp`), or `None`: a queued box asks before its start, a
+    /// running one renews, and a final, paused, or held one releases the slot it holds.
+    pub fn slot_op(&self) -> Option<SlotOp> {
+        match self.task.state {
+            TaskState::Queued => Some(SlotOp::Ask),
+            TaskState::Running { .. } if self.hold.is_none() => Some(SlotOp::Renew),
+            _ => self.slot.then_some(SlotOp::Release),
+        }
+    }
+
+    /// Whether an alarm on `version` that read `pointer` would release the box's hold, so the host asks its org for a
+    /// slot first and hands the answer to `on` as `Input::Alarm`'s `slot`.
+    pub fn releases_hold(&self, version: &str, pointer: &Pointer) -> bool {
+        self.hold.is_some() && !self.task.state.is_final() && self.held_for(version, pointer).is_none()
+    }
+
+    /// The version an alarm on `version` that read `pointer` holds the box for, if any.
+    fn held_for(&self, version: &str, pointer: &Pointer) -> Option<String> {
+        match pointer {
+            Pointer::To(p) => (p != version).then(|| p.clone()),
+            Pointer::Unread => self.hold.as_ref().map(|h| h.0.clone()).filter(|p| p != version),
+            Pointer::Clear => None,
+        }
+    }
+
+    /// A new Sandbox's id. Its test reports start from none: an earlier Sandbox's passing commits do not count.
     fn next_id(&mut self) -> SandboxId {
         self.generation += 1;
+        self.passed.clear();
         SandboxId(format!("{}-{}", self.task.id.text(), self.generation).into())
+    }
+
+    /// The host read `crate::testgate::TEST_FILE` from the base's default branch before the first start: its text, or
+    /// `None` with no such file. The command it names is the task's for good; no command is no gate; a file that names
+    /// none the parse takes fails the task with the reason, which names the file.
+    pub fn test_read(&mut self, text: Option<&str>) {
+        match text.map(crate::testgate::test_command).transpose() {
+            Ok(cmd) => self.test = cmd.flatten(),
+            Err(reason) => {
+                let _ = self.task.step(TaskEvent::Failed { reason: reason.into() });
+            }
+        }
+    }
+
+    /// The current Sandbox ran the test command: a pass adds the commit to `passed` (dropping the oldest past
+    /// `PASSED_MAX`), and a failure removes it, so the latest report on a commit is the one that counts.
+    fn tested(&mut self, t: crate::testgate::Tested) {
+        self.passed.retain(|c| *c != t.commit);
+        if t.ok {
+            if self.passed.len() >= PASSED_MAX {
+                self.passed.remove(0);
+            }
+            self.passed.push(t.commit);
+        }
+    }
+
+    /// The test gate on a receive-pack `request` (gzip-encoded when `gzip`) from the current Sandbox, which the host
+    /// admitted and the router allowed: with no test command every push passes; otherwise every command's new id must
+    /// be a commit the current Sandbox reported passing, and a ref deletion needs no test. One untested commit refuses
+    /// the whole push, which is not forwarded.
+    ///
+    /// This gate is against broken output, not a security boundary: the Sandbox reports its own test runs and can lie
+    /// about them. CI with `AgentGate` on the pushed head stays the boundary.
+    pub fn test_gate(&self, request: &[u8], gzip: bool) -> Result<(), Untested> {
+        if self.test.is_none() {
+            return Ok(());
+        }
+        let plain = unzipped(request, gzip);
+        let Some(commands) = plain.as_deref().and_then(commands) else {
+            let text = "the receive-pack request could not be parsed for the test gate".to_owned();
+            let body = format!("refused: {text}\n").into_bytes();
+            return Err(Untested { untested: vec![], body, text, status: 403 });
+        };
+        let untested: Vec<(String, ObjectId)> =
+            commands.iter().filter(|(_, new)| *new != ObjectId::ZERO && !self.passed.contains(new)).cloned().collect();
+        if untested.is_empty() {
+            return Ok(());
+        }
+        let list: Vec<String> = untested.iter().map(|(r, id)| format!("{} ({r})", id.hex())).collect();
+        let text = format!(
+            "tests have not passed on {} in this Sandbox: run the repository's test command and report it before \
+             pushing",
+            list.join(", ")
+        );
+        let caps = plain.as_deref().and_then(first_caps).unwrap_or_default();
+        let has = |c: &str| caps.split(' ').any(|x| x == c);
+        if !has("report-status") && !has("report-status-v2") {
+            return Err(Untested { untested, body: format!("refused: {text}\n").into_bytes(), text, status: 403 });
+        }
+        let mut status = Vec::new();
+        crate::pkt::line(&mut status, "unpack ok");
+        for (name, new) in &commands {
+            let why = match untested.iter().find(|(r, _)| r == name) {
+                Some(_) => format!("tests have not passed on {}", new.hex()),
+                None => "another ref's commit has not passed its tests".to_owned(),
+            };
+            crate::pkt::line(&mut status, &format!("ng {name} graft-controller: {why}"));
+        }
+        crate::pkt::flush(&mut status);
+        let band = if has("side-band-64k") {
+            Some(crate::pkt::Band::Large)
+        } else {
+            has("side-band").then_some(crate::pkt::Band::Small)
+        };
+        let body = match band {
+            Some(b) => {
+                let mut out = Vec::new();
+                crate::pkt::sideband(&mut out, b, 2, format!("graft-controller: {text}\n").as_bytes());
+                crate::pkt::sideband(&mut out, b, 1, &status);
+                crate::pkt::flush(&mut out);
+                out
+            }
+            None => status,
+        };
+        Err(Untested { untested, text, status: 200, body })
     }
 
     fn current(&self) -> Option<&SandboxId> {
@@ -282,7 +448,7 @@ impl TaskBox {
     /// more failed try. At `START_TRIES` the task ends `Failed { reason }`, which `unreported` then owes the base, so a
     /// delivery answered 202 never leaves its task queued (F156). A box that started, or is final, changes nothing.
     pub fn unstarted(&mut self, why: &str) {
-        if !self.start_due() {
+        if !self.start_due() || self.generation > 0 {
             return;
         }
         self.start_tries = self.start_tries.saturating_add(1);
@@ -380,9 +546,10 @@ impl TaskBox {
         match input {
             Input::Report { from, event } => {
                 self.admit(&from, now)?;
-                let head = match &event {
-                    TaskEvent::Pushed { head } => Some(*head),
-                    _ => None,
+                let (head, tested) = match &event {
+                    TaskEvent::Pushed { head } => (Some(*head), None),
+                    TaskEvent::Tested(t) => (None, Some(*t)),
+                    _ => (None, None),
                 };
                 self.task.step(event).map_err(Report::Refused)?;
                 if let Some(h) = head
@@ -390,10 +557,13 @@ impl TaskBox {
                 {
                     self.pushes.push(h);
                 }
+                if let Some(t) = tested {
+                    self.tested(t);
+                }
                 self.heard = now;
                 Ok(if self.task.state.is_final() { Act::Stop } else { Act::Keep })
             }
-            Input::Base { state, version } => {
+            Input::Base { state } => {
                 if self.task.state.is_final() {
                     return Ok(Act::Keep);
                 }
@@ -411,34 +581,26 @@ impl TaskBox {
                         self.hold = None;
                         Ok(Act::Stop)
                     }
-                    // Resumed on the base (`TaskResumed`): queued again, and started on a new Sandbox from the base,
-                    // since the issue it works from is the base's new snapshot.
-                    // A box paused before its first start goes back to waiting for it (`start_due`), which reads
-                    // what that start needs (F156).
+                    // Resumed on the base (`TaskResumed`): queued again, and started by the next alarm once its org
+                    // grants a slot (`start_due`), on a new Sandbox from the base, since the issue it works from is
+                    // the base's new snapshot. A box paused before its first start reads what that start needs
+                    // then (F156).
                     TaskApiState::Queued if paused => {
                         self.task.state = TaskState::Queued;
                         self.base = Some(TaskApiState::Queued);
-                        if self.generation == 0 {
-                            return Ok(Act::Keep);
-                        }
-                        self.start(&version, now).map_err(Report::Refused)
+                        Ok(Act::Keep)
                     }
                     _ => Ok(Act::Keep),
                 }
             }
-            Input::Alarm { running, version, pointer } => {
+            Input::Alarm { running, version, pointer, slot } => {
                 if self.task.state.is_final() {
                     return Ok(if running { Act::Stop } else { Act::Keep });
                 }
                 if self.current().is_none() {
                     return Ok(Act::Keep);
                 }
-                let held = match pointer {
-                    Pointer::To(p) => (p != version).then_some(p),
-                    Pointer::Unread => self.hold.as_ref().map(|h| h.0.clone()).filter(|p| *p != version),
-                    Pointer::Clear => None,
-                };
-                if let Some(to) = held {
+                if let Some(to) = self.held_for(&version, &pointer) {
                     let since = self.hold.get_or_insert((to.clone(), now)).1;
                     if now.saturating_sub(since) >= HOLD_MAX.as_millis() as u64 {
                         let reason = format!("held {} min for graft-controller {to}", HOLD_MAX.as_secs() / 60);
@@ -446,6 +608,10 @@ impl TaskBox {
                         self.hold = None;
                         return Ok(Act::Stop);
                     }
+                    return Ok(if running { Act::Stop } else { Act::Keep });
+                }
+                // A held box's next Sandbox waits for a slot of its org, which it gave up at the hold.
+                if self.hold.is_some() && !slot {
                     return Ok(if running { Act::Stop } else { Act::Keep });
                 }
                 let silent = now.saturating_sub(self.heard) >= SILENT_MAX.as_millis() as u64;
@@ -496,7 +662,30 @@ pub fn acked_pushes(request: &[u8], response: &[u8], refs: &RefPattern) -> Vec<(
         .collect()
 }
 
-/// The request's `(ref, new id)` commands, up to the flush.
+/// The request's bytes, gunzipped when `gzip`; `None` when they do not inflate.
+fn unzipped(body: &[u8], gzip: bool) -> Option<Vec<u8>> {
+    if !gzip {
+        return Some(body.to_vec());
+    }
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(body), &mut out).ok()?;
+    Some(out)
+}
+
+/// The capabilities after the NUL of the request's first command, as one space-separated string.
+fn first_caps(body: &[u8]) -> Option<String> {
+    let mut r = Reader::new(body);
+    loop {
+        let line = r.next_pkt().ok()??.text()?;
+        if line.starts_with(b"shallow ") {
+            continue;
+        }
+        let caps = line.split(|&b| b == 0).nth(1)?;
+        return Some(String::from_utf8_lossy(caps).into_owned());
+    }
+}
+
+/// The request's `(ref, new id)` commands, up to the flush; `shallow` lines are skipped.
 fn commands(body: &[u8]) -> Option<Vec<(String, ObjectId)>> {
     let mut r = Reader::new(body);
     let mut out = Vec::new();
@@ -506,6 +695,9 @@ fn commands(body: &[u8]) -> Option<Vec<(String, ObjectId)>> {
             p @ Pkt::Data(_) => p.text()?,
             Pkt::Delim | Pkt::End => return None,
         };
+        if line.starts_with(b"shallow ") {
+            continue;
+        }
         let cmd = line.split(|&b| b == 0).next()?;
         let mut parts = cmd.splitn(3, |&b| b == b' ');
         let (_old, new, name) = (parts.next()?, parts.next()?, parts.next()?);
