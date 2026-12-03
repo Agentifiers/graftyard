@@ -1,0 +1,16 @@
+2026-12-03T18:47:37Z
+0c8c362c0
+row since 2026-12-03T18:18:31Z: graft-m4a $0.33, graft-agents-m4a- $0.0, graft-runners $0.0, total $0.33 (stop $3.50)
+2026-12-03T18:47:48.021Z {"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+2026-12-03T18:48:27.716Z {"task":"01a23d3c-2723-8ded-ba47-3655452fa390","lease":{"mode":"shared","actor":{"id":3801088,"type":"App"},"app_id":3801088}}
+2026-12-03T18:48:27.717Z {"check":"the task's Shared lease on the base, held by graftyard-agent","ok":true}
+2026-12-03T18:48:29.291Z {"workspace_fork":200,"parent":"m3org/fork-fh2"}
+2026-12-03T18:48:43.170Z {"workspace_listed":true}
+2026-12-03T18:48:43.170Z {"check":"the workspace fork m3org-agents/fork-fh2 exists in m3org/fork-fh2's network","ok":true}
+2026-12-03T18:48:44.236Z {"draft":{"number":2,"draft":true,"head_repo":"m3org/fork-fh2"}}
+2026-12-03T18:48:44.236Z {"check":"the draft PR on the base from m3org-agents/fork-fh2","ok":false}
+2026-12-03T18:49:21.104Z {"end":"completed","lease_after":false}
+2026-12-03T18:49:21.105Z {"check":"the task completes (completed)","ok":true}
+2026-12-03T18:49:21.105Z {"check":"no lease of the task after its end","ok":true}
+VERDICT a3 FAIL the draft PR on the base from m3org-agents/fork-fh2
+a3 exit 1

@@ -1,0 +1,22 @@
+{"t":1796323827777,"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+{"t":1796323835309,"policy":200,"holder_lease":422}
+{"t":1796323835310,"check":"the policy and the holder's Exclusive lease","ok":false}
+{"t":1796323836560,"create":"l012 fork","status":201,"id":"01a23d3e-851f-8327-97d4-8a23e2475cd6","state":"queued"}
+{"t":1796323842200,"hold":"01a23d3e-851f-8327-97d4-8a23e2475cd6","on":true,"ok":true}
+{"t":1796323878260,"live":"l012 fork","id":"01a23d3e-851f-8327-97d4-8a23e2475cd6","in_progress":true}
+{"t":1796323878260,"check":"a live fork-mode task","ok":true}
+{"t":1796323880632,"hold":"01a23d3e-851f-8327-97d4-8a23e2475cd6","on":false,"ok":true}
+{"t":1796323881744,"cancel":"01a23d3e-851f-8327-97d4-8a23e2475cd6","status":200}
+{"t":1796323883573,"policy_back":200}
+{"t":1796324414009,"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+{"t":1796324437441,"policy":200,"holder_task":201,"holder_lease":201}
+{"t":1796324437443,"check":"the policy and the holder's Exclusive lease","ok":true}
+{"t":1796324438913,"create":"l012 fork","status":201,"id":"01a23d47-b536-8dbb-ae8b-d42d41138461","state":"queued"}
+{"t":1796324445028,"hold":"01a23d47-b536-8dbb-ae8b-d42d41138461","on":true,"ok":true}
+{"t":1796324486182,"live":"l012 fork","id":"01a23d47-b536-8dbb-ae8b-d42d41138461","in_progress":true}
+{"t":1796324486182,"check":"a live fork-mode task","ok":true}
+{"t":1796324838289,"pushes":{"refused: l012/mx7x6cle/** is leased Exclusive by user 7100002 (task 131072.l012h-mx7x6cle":100}}
+{"t":1796324838289,"check":"100 of 100 fork pushes refused naming the base's lease","ok":true}
+{"t":1796324842959,"hold":"01a23d47-b536-8dbb-ae8b-d42d41138461","on":false,"ok":true}
+{"t":1796324844814,"cancel":"01a23d47-b536-8dbb-ae8b-d42d41138461","status":200}
+{"t":1796324849901,"policy_back":200}

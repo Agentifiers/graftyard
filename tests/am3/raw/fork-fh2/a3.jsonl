@@ -1,0 +1,11 @@
+{"t":1796323668020,"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+{"t":1796323707716,"task":"01a23d3c-2723-8ded-ba47-3655452fa390","lease":{"mode":"shared","actor":{"id":3801088,"type":"App"},"app_id":3801088}}
+{"t":1796323707717,"check":"the task's Shared lease on the base, held by graftyard-agent","ok":true}
+{"t":1796323709291,"workspace_fork":200,"parent":"m3org/fork-fh2"}
+{"t":1796323723170,"workspace_listed":true}
+{"t":1796323723170,"check":"the workspace fork m3org-agents/fork-fh2 exists in m3org/fork-fh2's network","ok":true}
+{"t":1796323724236,"draft":{"number":2,"draft":true,"head_repo":"m3org/fork-fh2"}}
+{"t":1796323724236,"check":"the draft PR on the base from m3org-agents/fork-fh2","ok":false}
+{"t":1796323761104,"end":"completed","lease_after":false}
+{"t":1796323761104,"check":"the task completes (completed)","ok":true}
+{"t":1796323761105,"check":"no lease of the task after its end","ok":true}

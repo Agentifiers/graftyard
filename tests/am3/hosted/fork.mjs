@@ -388,8 +388,14 @@ if (line === "repo") {
   const tag = Date.now().toString(36);
   const g = await clone();
   const pol = await api("PUT", `${V1}/agents/policy`, admin, { leases: "agents_exclusive" });
-  const held = await api("POST", `${V1}/leases`, member, { paths: [`l012/${tag}/**`], mode: "exclusive", ttl_seconds: 3600, intent: "L0-12 holder" });
-  ev({ policy: pol.status, holder_lease: held.status });
+  // An Exclusive lease needs a live task (`LeaseErr::NoLiveTask`), so m3-member holds it through an external task of
+  // m3-ci's, as `inrepo.mjs`'s l012 does; fh2's first try asked with no task and was refused 422.
+  const ci = (await ghs({})).body?.token;
+  await api("PUT", `/api/graftyard/v1/agents/apps/${state.app}`, admin, { kind: "third_party", confine: "refs/heads/claude/**" });
+  const ht = await api("POST", `${V1}/tasks`, ci, { kind: "external", session: `l012h-${tag}`, summary: "fork l012 holder", requester: "m3-member" });
+  const held = await api("POST", `${V1}/leases`, member, { paths: [`l012/${tag}/**`], mode: "exclusive", ttl_seconds: 3600, intent: "L0-12 holder" },
+    ht.body?.id ? { "x-graftyard-agent-session": ht.body.id } : {});
+  ev({ policy: pol.status, holder_task: ht.status, holder_lease: held.status });
   check(pol.status === 200 && held.status === 201, "the policy and the holder's Exclusive lease");
   const id = await liveTask(g, "l012 fork");
   check(!!id, "a live fork-mode task");
@@ -403,6 +409,7 @@ if (line === "repo") {
     check(!cp.accepted && total(cp) === N && Object.keys(cp).every((k) => k.includes("is leased Exclusive")), `${N} of ${N} fork pushes refused naming the base's lease`);
   }
   await endTask(g, id);
+  if (ht.body?.id) await api("POST", `${V1}/tasks/${encodeURIComponent(ht.body.id)}/cancel`, ci);
   ev({ policy_back: (await api("PUT", `${V1}/agents/policy`, admin, { leases: "advisory" })).status });
 } else if (line === "teardown") {
   const t = forker();

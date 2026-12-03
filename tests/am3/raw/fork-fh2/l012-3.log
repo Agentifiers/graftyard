@@ -1,0 +1,17 @@
+2026-12-03T18:59:57Z
+0c8c362c0
+row since 2026-12-03T18:18:31Z: graft-m4a $0.54, graft-agents-m4a- $0.0, graft-runners $0.0, total $0.54 (stop $3.50)
+2026-12-03T19:00:14.010Z {"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+2026-12-03T19:00:37.442Z {"policy":200,"holder_task":201,"holder_lease":201}
+2026-12-03T19:00:37.443Z {"check":"the policy and the holder's Exclusive lease","ok":true}
+2026-12-03T19:00:38.913Z {"create":"l012 fork","status":201,"id":"01a23d47-b536-8dbb-ae8b-d42d41138461","state":"queued"}
+2026-12-03T19:00:45.028Z {"hold":"01a23d47-b536-8dbb-ae8b-d42d41138461","on":true,"ok":true}
+2026-12-03T19:01:26.182Z {"live":"l012 fork","id":"01a23d47-b536-8dbb-ae8b-d42d41138461","in_progress":true}
+2026-12-03T19:01:26.182Z {"check":"a live fork-mode task","ok":true}
+2026-12-03T19:07:18.289Z {"pushes":{"refused: l012/mx7x6cle/** is leased Exclusive by user 7100002 (task 131072.l012h-mx7x6cle":100}}
+2026-12-03T19:07:18.289Z {"check":"100 of 100 fork pushes refused naming the base's lease","ok":true}
+2026-12-03T19:07:22.959Z {"hold":"01a23d47-b536-8dbb-ae8b-d42d41138461","on":false,"ok":true}
+2026-12-03T19:07:24.814Z {"cancel":"01a23d47-b536-8dbb-ae8b-d42d41138461","status":200}
+2026-12-03T19:07:29.901Z {"policy_back":200}
+VERDICT l012 PASS 
+l012 exit 0
