@@ -2199,7 +2199,7 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 | Row | Measurement | Pass | Fail |
 | --- | --- | --- | --- |
-| BF-84 | On a test install: force-push away 1,000 objects that arrived in a stored pack (over 1 MiB; an inline push's objects stay in `archive/` and the vault, `decisions/OPEN-QUESTIONS.md`, F230) and delete a 50 MB blob, then wait out the windows; fail one site's bucket for 30 minutes; trip a `PAGE` from the executor; drive one group past `LEARNER_AT` | Objects and the blob are deleted after their windows and none inside them; the probe marks the bucket failed within 2 minutes and ready within 2 minutes of recovery; the page reaches the operator's channel within 5 minutes; `place_learners` adds a learner from the Analytics Engine counts; SLO points for the window are queryable in Basin SQL | An object deleted inside its window or kept past it, a missed or late page, no learner placed, or missing SLO points |
+| BF-84 | On a test install: force-push away 1,000 objects that arrived in a stored pack (over 1 MiB; an inline push's objects stay in `archive/` and the vault, `decisions/OPEN-QUESTIONS.md`, F230) and delete a 50 MB blob, then wait out the windows, each shortened through the test-faults GC window hook (`CRUFT_KEEP`, `RESTORE_WINDOW`, `CONSUMED_KEEP`), never in wall time; fail one site's bucket for 30 minutes; trip a `PAGE` from the executor; drive one group past `LEARNER_AT` | Objects and the blob are deleted after their windows and none inside them; the probe marks the bucket failed within 2 minutes and ready within 2 minutes of recovery; the page reaches the operator's channel within 5 minutes; `place_learners` adds a learner from the Analytics Engine counts; SLO points for the window are queryable in Basin SQL | An object deleted inside its window or kept past it, a missed or late page, no learner placed, or missing SLO points |
 
 ### M7-WP13. Admin console, site-admin bypass, and undelete
 
@@ -2251,7 +2251,7 @@ Added by the lead (T-01a17bda, 2026-12-03) for `decisions/OPEN-QUESTIONS.md`, F2
 
 | Row | Measurement | Pass | Fail |
 | --- | --- | --- | --- |
-| BF-87 | On a test install: force-push away 100 objects that arrived inline, then wait out the window | Each of them is unreadable from every bucket's `archive/` and from the vault after the window, and every fold still rebuilds from genesis with the same digests | Any of them still readable after the window, any deleted inside it, or any fold digest change |
+| BF-87 | On a test install: force-push away 100 objects that arrived inline, then wait out the windows, each shortened through the test-faults GC window hook, never in wall time: `CRUFT_KEEP` (14 days), `RESTORE_WINDOW` (35 days, the `ref_log` window and the vault's delay past the install's deletion), `CONSUMED_KEEP` (7 days), and the 14-day archive age on a chain with GC on | Each of them is unreadable from every bucket's `archive/` after the install's windows, and from the vault `RESTORE_WINDOW` after the install deleted it, as for packs; and every fold still rebuilds from genesis with the same digests | Any of them still readable after the window, any deleted inside it, or any fold digest change |
 
 ### M7-WP8. Milestone 7 gate
 

@@ -8434,6 +8434,21 @@ and one queue message a round: the base moves $1,016 → $1,017 and $9,325 → $
 - Forks share a network: `network_of` must read the repository's network from its fold.
 - Open with it: OPEN-QUESTIONS R39 (per-org pull caps, the pass constants); `vault init` from an unverified bundle
   is replaced by `vault-release`.
+- If a restore ever needs to recompute an inline entry's digest after its copy is gone, for example in an audit: the
+  vault keeps inline packs under a lock past the install's GC instead (amendment of 2026-12-03).
+
+**Amendment, 2026-12-03 (the lead's ruling, T-01a17bda; M7-WP15, F230).** `feed/` and `entries/` stay append-only
+and locked. Once a site day turns on M7-WP15's archive and export forms, an inline push's pack no longer rides in the
+rows the vault keeps: the rows carry a reference and the entry's original digest, and the pack goes out as a
+pack-class object that the vault copies under `pack/` and deletes by its existing pack rule, `RESTORE_WINDOW` after the
+install deleted it.
+- **What it weakens.** "Keeping each object as served lets a restore check it with the feed's own frames and digests,
+  with no second format": the feed gets a second form, and once an inline copy is deleted a restore checks that
+  entry by its carried digest, which the archive object's committed digest covers, and cannot recompute it from the
+  bytes.
+- **Why it is accepted.** `design/SHARED.md`'s Retention row (objects outside the refs and `ref_log` are deleted 14
+  days on) outranks a decision record's reason, and the vault already accepts the same trade for stored packs past GC,
+  whose copies it deletes `RESTORE_WINDOW` after the install does.
 
 ### `vault-release`: the vault Worker deploys only from a verified release, and a refused create-only put is judged by HEAD, 2026-11-23
 
@@ -13083,6 +13098,9 @@ Path case and empty segments are ignored, so a path the router serves is never j
 - **Plan.** The leader runs once a day per chain. It expires generations only on a network with one member chain, only past GC's first 35 days, and only once the push guard is enabled.
 - **The push side (`REPO_FORMAT_GC`, step 3).** A push that names objects it does not send carries `walked`, the disk's chain cursor that `/validate` answers. `decide` refuses such a push when `walked` is below the chain's newest expiring `Collect` (`gc_expired`). A push in an older form counts as `walked = 0`, so after the first expiring `Collect` a thin push from an old edge is refused, not trusted. This is safe because expiry starts no earlier than `Start` plus 35 days, well after the edge day. The refusal can meet committed history only after an expiring `Collect`, and none can commit before this release, so `gc_expired` is its activation point.
 - **Blobs.** A blob no `lfs_object` row or release asset names is deleted from the buckets 35 days after the sweeper first finds it unreferenced, and its row is dropped if it is named again (`gc::blob_deletable`).
+- **The tail is promoted first (step 2).** A `Collect` consumes only stored packs, so objects in the log above the last `Promoted` would wait for the next promotion, which a quiet chain reaches only at `LOG_KEEP` (30 days). The GC run therefore promotes the unpromoted tail first, through the archive alarm's own promotion, and collects after that `Promoted` commits. A chain with GC on gets one promotion a day, at most, that it would otherwise have taken later, so promotion is no longer driven by log size and age alone.
+- **The disk forgets expired objects (step 3, the lead's ruling of 2026-12-03).** A shard's catch-up, and a rehydrate's tail, stop at an entry whose `Collect` expires anything, and the shard rehydrates from the buckets, as the `NoRefs` path does. Its disk then holds only the live pack, the kept cruft and the tail, so `walked` at or past `gc_expired` means no expired object is on that disk. Clones it serves during that rehydrate answer 503 with `Retry-After`, never from the stale disk. One rehydrate per shard of the network per expiring `Collect`, at most daily per chain and only after GC's first 35 days.
+- **Retention for inline objects (M7-WP15, F230; the lead approved the plan 2026-12-03, not built).** An inline push's pack (under `INLINE_MAX`) lives in its entry, so in `archive/` and the vault. On a chain with GC on, entries archive at `CRUFT_KEEP` (14 days) of age, not `LOG_KEEP` (30 days): an object's unreachable time starts no earlier than its entry, so the entry is out of every member's log before the object's 14 days end, and GC never rewrites a live row that followers and `prev` depend on. That is SHARED's Retention row "30 days, 14 on a chain with GC on". At archive time each inline pack goes create-only under its own key in the network's pack prefix, and the archive row carries a reference (slot, SHA-256, length) and the entry's original digest, which the fold takes as `last` so every `prev` and fold digest is unchanged. The sweeper deletes an inline key under the rule for a covered stored pushed pack: its index lies in a `Collect`'s consumed range, that `Collect` is `CONSUMED_KEEP` old, and every shard is past it. The new archive and export forms wait for a site variable that a site day sets after the edge, the vault and the lifeboat read both. Archives written before it keep their bytes.
 
 **Why.** SHARED makes GC the only deleter of objects and requires both sides of the guard. Option B, which drops each shard's disk at an expiring run and rescues from expired packs, shrinks the push-side window but does not close it: a writer's crafted thin push validated on a stale disk could commit a ref to an object no pack holds. The lead ruled out B for that reason, and C because it leaves BF-84's object line with no path forward.
 
@@ -13104,6 +13122,8 @@ Path case and empty segments are ignored, so a path the router serves is never j
 **Flip.**
 - A hosted GC run whose `Collect` is refused for moves on most tries, on a hot repository: then the leader resubmits the same packs at the new count when no object it would drop became reachable, as G6's cheap rerun did.
 - A network chain built for forks: then `Collect` moves there (F229).
+- A shard's rehydrate after an expiring `Collect` on a large network takes long enough that clones see 503s past `Retry-After` for minutes: then the disk prunes the expired packs in place (`git repack` over the live and kept packs) instead of rehydrating, with a test that no expired object is left.
+- Archiving at 14 days on a chain with GC on raises the archive's cost or the installs' reads of `archive/` past what `scripts/cost.py` prices: then archive at 14 days only the entries that carry an inline pack.
 
 ### `answer-whole`: an answer crosses an outbound intercept into a container as one body, up to 16 MiB, 2026-12-03
 
