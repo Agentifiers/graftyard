@@ -511,13 +511,32 @@ async fn people_list(c: &Ctx<'_>, req: &Request, rd: &Read, what: &str) -> Resul
     Ok(graftyard_api::rest::list_assignees(&view, &people, &query))
 }
 
-/// The caller's pending invitation to the org, by account.
-fn pending_invitation(a: &AuthzFold, me: AccountId) -> Option<(InvitationId, OrgRole)> {
+/// The caller's pending invitation to the org: by account, or by one of `verified`, the digests of the caller's
+/// verified addresses (M7-WP9's invitation by email; `Accept` checks the address's `Names` claim again).
+fn pending_invitation(
+    a: &AuthzFold,
+    me: AccountId,
+    verified: &[graftyard_types::Digest],
+) -> Option<(InvitationId, OrgRole)> {
     let now = crate::now();
     a.org().invitations.iter().find_map(|(id, r)| match (&r.invitee, &r.grant) {
         (Invitee::User(u), InvitationGrant::Org { role, .. }) if u.0 == me && r.expires > now => Some((*id, *role)),
+        (Invitee::Email(d), InvitationGrant::Org { role, .. }) if verified.contains(d) && r.expires > now => {
+            Some((*id, *role))
+        }
         _ => None,
     })
+}
+
+/// The digests of the caller's verified addresses, read only when the org holds an address invitation.
+async fn verified_digests(c: &Ctx<'_>, a: &AuthzFold, me: AccountId) -> Vec<graftyard_types::Digest> {
+    if !a.org().invitations.values().any(|r| matches!(r.invitee, Invitee::Email(_))) {
+        return Vec::new();
+    }
+    match crate::ui::identity_fold(c, me).await {
+        Ok(Some(f)) => f.email().verified().map(graftyard_identity::email::email_digest).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// `/orgs/{org}/teams...` and `/user/memberships/orgs/{org}`.
@@ -610,17 +629,19 @@ pub async fn org_route(c: &Ctx<'_>, req: &mut Request, p: &str) -> Result<Reply>
             };
             authz_refusal(&done, doc).unwrap_or_else(|| Reply::empty(204))
         }
-        (Method::Get, ["user", "memberships", "orgs", _]) => match (a.role(UserId(me)), pending_invitation(&a, me)) {
-            (Some(r), _) => Reply::json(200, crate::ident::membership_json(c, org, o, &me_login().await, me, r)),
-            (None, Some((_, r))) => {
-                let mut v = crate::ident::membership_json(c, org, o, &me_login().await, me, r);
-                v["state"] = json!("pending");
-                Reply::json(200, v)
+        (Method::Get, ["user", "memberships", "orgs", _]) => {
+            match (a.role(UserId(me)), pending_invitation(&a, me, &verified_digests(c, &a, me).await)) {
+                (Some(r), _) => Reply::json(200, crate::ident::membership_json(c, org, o, &me_login().await, me, r)),
+                (None, Some((_, r))) => {
+                    let mut v = crate::ident::membership_json(c, org, o, &me_login().await, me, r);
+                    v["state"] = json!("pending");
+                    Reply::json(200, v)
+                }
+                _ => Reply::not_found(),
             }
-            _ => Reply::not_found(),
-        },
+        }
         (m @ (Method::Patch | Method::Delete), ["user", "memberships", "orgs", _]) => {
-            let Some((id, role)) = pending_invitation(&a, me) else {
+            let Some((id, role)) = pending_invitation(&a, me, &verified_digests(c, &a, me).await) else {
                 return Ok(match a.role(UserId(me)) {
                     Some(r) if m == Method::Patch => {
                         Reply::json(200, crate::ident::membership_json(c, org, o, &me_login().await, me, r))
