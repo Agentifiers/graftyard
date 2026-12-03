@@ -1,0 +1,22 @@
+{"t":1796322882941,"i":0,"status":202,"full_name":"m3-fork/fork-fh2-f0","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322884377,"i":1,"status":202,"full_name":"m3-fork/fork-fh2-f1","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322885698,"i":2,"status":202,"full_name":"m3-fork/fork-fh2-f2","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322887371,"i":3,"status":202,"full_name":"m3-fork/fork-fh2-f3","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322888831,"i":4,"status":202,"full_name":"m3-fork/fork-fh2-f4","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322890445,"i":5,"status":202,"full_name":"m3-fork/fork-fh2-f5","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322892036,"i":6,"status":202,"full_name":"m3-fork/fork-fh2-f6","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322893363,"i":7,"status":202,"full_name":"m3-fork/fork-fh2-f7","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322894800,"i":8,"status":202,"full_name":"m3-fork/fork-fh2-f8","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322896293,"i":9,"status":202,"full_name":"m3-fork/fork-fh2-f9","fork":true,"parent":"m3org/fork-fh2","ok":true}
+{"t":1796322896294,"check":"10 of 10 forks answer 202 with fork: true and parent m3org/fork-fh2","ok":true}
+{"t":1796323107575,"check":"every fork holds the base's branches after its finish","ok":true}
+{"t":1796323114486,"forks_list":200,"listed":10}
+{"t":1796323114486,"check":"GET m3org/fork-fh2/forks lists all 10","ok":true}
+{"t":1796323115156,"fork_get":{"fork":true,"parent":"m3org/fork-fh2"}}
+{"t":1796323117155,"forks_count":{"before":0,"after":10}}
+{"t":1796323117155,"check":"forks_count counts each (0 -> 10) [F201]","ok":true}
+{"t":1796323117155,"check":"a fork's GET reads fork: true and parent m3org/fork-fh2 [F201]","ok":true}
+{"t":1796323134006,"base_network_packs":29,"fork_prefix_packs":[{"id":5701655,"packs":0},{"id":5701656,"packs":0},{"id":5701657,"packs":0},{"id":5701658,"packs":0},{"id":5701659,"packs":0},{"id":5701660,"packs":0},{"id":5701661,"packs":0},{"id":5701662,"packs":0},{"id":5701663,"packs":0},{"id":5701664,"packs":0}]}
+{"t":1796323134007,"check":"no fork has a pack under its own network prefix (none copied)","ok":true}
+{"t":1796323155189,"clones_match_base":{"true":10}}
+{"t":1796323155189,"check":"10 fork clones read the base's main and are complete","ok":true}
