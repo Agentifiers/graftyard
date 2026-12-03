@@ -174,6 +174,7 @@ mod tests {
             zone: "git.acme.example".into(),
             customer_key: graftyard_release::public_key(&[7; 32]).hex(),
             evaluation,
+            mode: None,
             genesis: None,
             sites: vec![
                 site(0, Region::Enam, false),

@@ -38,6 +38,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { refuseSealed } from "../site/installguard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -74,6 +75,7 @@ const cfg = {
   version_metadata: { binding: "VERSION" },
 };
 if (executor) {
+  refuseSealed(readFileSync(executor.anchor, "utf8"), "workers/ops/deploy.mjs");
   const sites = JSON.parse(readFileSync(executor.sites, "utf8"));
   const anchor = Object.fromEntries(readFileSync(executor.anchor, "utf8").split("\n")
     .map((l) => l.match(/^(install|customer_key)\s*=\s*"([^"]*)"/)).filter(Boolean).map((m) => [m[1], m[2]]));

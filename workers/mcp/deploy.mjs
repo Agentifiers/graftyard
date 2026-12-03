@@ -25,6 +25,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { refuseSealed } from "../site/installguard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const wrangler = (args, cwd) =>
@@ -50,6 +51,7 @@ const clientId = `Iv1.${BigInt(appId).toString(16).padStart(16, "0")}`;
 const sitesPath = flag("--sites");
 if (!sitesPath !== !flag("--anchor")) throw new Error("--sites and --anchor go together");
 const sites = sitesPath ? JSON.parse(readFileSync(sitesPath, "utf8")) : null;
+if (sitesPath) refuseSealed(readFileSync(flag("--anchor"), "utf8"), "workers/mcp/deploy.mjs");
 const anchor = sitesPath ? Object.fromEntries(readFileSync(flag("--anchor"), "utf8").split("\n")
   .map((l) => l.match(/^(install|customer_key)\s*=\s*"([^"]*)"/)).filter(Boolean).map((m) => [m[1], m[2]])) : null;
 const deny = [new URL(hostOrigin).host, new URL(origin).host, ...(flag("--deny")?.split(",") ?? [])].filter(Boolean);

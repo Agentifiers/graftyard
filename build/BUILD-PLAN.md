@@ -1968,6 +1968,16 @@ Built: BYOC and self-hosted through Terraform and Wrangler, account-separated si
 
 **Depends on.** M6.
 
+**Status (2026-12-03).** Built at $0 on branch `m7-byoc` (`decisions/DECISIONS.md`, "`m7-byoc`").
+- `deploy/install/` is the Terraform module for the zone, buckets, queues, custom domains and rate rules.
+- `graftyard init --mode` records the vault and runner accounts, and the vault and runner commands refuse any other account.
+- A self-hosted `genesis` writes `Keys { vendor: None }` and refuses `--vendor-key`.
+- On a mode install, `sites add` finds Terraform's buckets and creates none.
+- `graftyard seal` ends the Wrangler phase, after which the deploy tools refuse the install (`workers/site/installguard.mjs`).
+- `deploy/install/README.md` is the runbook.
+
+Nothing has been applied to an account yet. BM-7's self-hosted install is the first apply, and it waits for the lead's GO and the operator's accounts. The rate rules' numbers are a guess (`decisions/OPEN-QUESTIONS.md`, F238).
+
 **Acceptance.** No gate row of its own. It carries BM-7's self-hosted install.
 
 ### M7-WP2. Account-separated sites
