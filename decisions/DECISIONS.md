@@ -13306,7 +13306,7 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - One counter call per request: an object round trip on every API call, which the bound exists to avoid.
 - Windows aligned to the clock hour: every key's window would reset at once.
 
-**Evidence.** `cargo test -p graftyard-wire rate`: `bf66_twenty_isolates_overshoot_by_at_most_rate_flush_each_and_a_kill_refunds_at_most_one_window` drives 20 isolates over 40 seeds with answers delayed up to 1,500 steps and the counter killed mid-window, with and without its storage. `tests/ratebed/run.sh` runs the same in local workerd on the site's and the edge's own builds.
+**Evidence.** `cargo test -p graftyard-wire rate`: `bf66_twenty_isolates_overshoot_by_at_most_rate_flush_each_and_a_kill_refunds_at_most_one_window` drives 20 isolates over 40 seeds with answers delayed up to 1,500 steps and the counter killed mid-window, with and without its storage. `tests/ratebed/run.sh` runs the same in local workerd on the site's and the edge's own builds. Hosted on graft-m4a (`tests/m7/results/m7-wp3-bf66.md`): 138 of 400 admitted against 260 across the 10 isolates that admitted requests (14 served the key), no refund after a kill that kept storage and 11 after one that deleted it, and a counter wait of p50 20 ms and p99 43 ms from LAX.
 
 **Flip.** If a hosted BF-66 run shows the edge's added latency on a key's first request (one counter round trip) is over 50 ms at p50, the first request admits against the full limit and asks in the background instead, and the bound gains one `RATE_FLUSH` per cold isolate. If GraphQL point costs are computed, `Resource::Graphql` counts the cost instead of 1.
 
@@ -13323,3 +13323,47 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Evidence.** `crates/identity/src/names.rs`, `NamesOp::ClaimLogin` ("the account takes the next id of the group's block"); `crates/identity/src/ids.rs`, `IdsFold { cell }`.
 
 **Flip.** If the front's `Names` becomes a bottleneck for `/user/{id}` or installation routes, an id route cache per edge isolate (`READ_CACHE`) is the first step, and per-cell id leasing at signup the second.
+
+### `insights-consumer`: the `Insights` cursor sends every `InsightJob`, `graftyard-insights` commits each row through the edge under its installation token, and check runs name their ref so the controller passes verdicts to the harness, 2026-12-03
+
+**Status.** AM4-WP2 on branch `am4-predictor`, code at $0. Repository format `REPO_FORMAT_INSIGHTS` is 32.48, with `RepoEvent::InsightVerdict` at tag 55 and `IssueOp::PutInsight` at tag 53, as the lead assigned after M7-WP11 took 32.47 and tag 54. LF-14, LF-15 and LF-16 pass natively and LF-11's key half passes in `cli/src/apps.rs`. LM-4's "A5 and A6 pass on a seeded repository" is hosted and not run. plant336.
+
+**Decision.**
+- **One producer.** `insights::jobs` reads one committed entry: a `PathSet` written gives a job at its head, a pull request opened on a ref with a row gives one, and a close or merge gives a delete job. The site's `Insights` consumer (`workers/site/src/insights.rs`) reads batches from `consumer_cursor(Insights)` on the leader and commits `ConsumerCursorCmd { Insights }` after them, so a new leader restarts at the cursor. `apply` sends nothing.
+- **The row.** `PutInsight`'s `decide` refuses a head that is not the ref's tip (409) and writes nothing for a row equal to the stored one (200). Otherwise one entry holds the row, a neutral check run for each check that changed on the same head (both on a new head), and the label changes on the ref's open pull request: `agent:<app>` once and one `overlap:<cluster>`. Only an App whose record on the install's `Authz` has the slug `graftyard-insights` may commit it.
+- **Through the edge.** The consumer mints a `graftyard-insights` installation token at the edge with an App JWT signed by the `INSIGHTS_APP_KEY_A` Secrets Store binding, the key `graftyard apps init` stored in the install account, and posts each row to `POST /api/graftyard/v1/repos/{o}/{r}/insights`. The body adds `agent`, the slug for `agent:<app>`, which the consumer reads from the pull request's `AgentMeta` because `decide` cannot read `Names`.
+- **Clusters.** Connected components of two or more overlapping `PathSet` rows, bucketed by each glob's first literal segment, named by the lowest pull request number. Each job re-posts every stored row whose cluster moved; a closed pull request has no row and keeps its label.
+- **Reads.** The feed's `Verdict`, `GET .../overlaps`' `verdict`, and `graftyard_overlaps` on a pull request under the agent media type read only the row.
+- **F146.** Each check run's `external_id` is the ref. `graft-controller` takes a `check_run` delivery for `graftyard/overlap` or `graftyard/provenance` on `refs/heads/graftyard/<uuid>/...` to that task's box, which keeps it once per check and head while the task is not final. The harness reads `GET https://controller.graftyard.internal/verdicts`, and each verdict it read becomes a `graftyard/verdict` step of the session log.
+- **Deploy.** `workers/site/deploy.mjs --insights <store>[/<secret>] --edge-origin <origin>` sets `GRAFTYARD_INSIGHTS=1` and `GRAFTYARD_EDGE_ORIGIN` and binds the key. It is a site day, after `FormatsEnable` enables 32.48.
+
+**Why.** The design gives `InsightJob` one producer so a leader change cannot double or drop one (WK-Y2), and commits through `POST .../insights` so the App check, the head check and the unchanged check are `decide`'s, which followers verify. The edge already mints installation tokens and checks them, so the consumer is an ordinary App client and no request path calls the Cloudflare API. A check run's payload renders `pull_requests: []` and `head_branch: null` for a draftless ref (F146), and `external_id` is the field a check run's author owns, so the ref rides there.
+
+**What it beat.**
+- **Committing the row on the leader with `commit_here`.** It skips the App and installation check the design puts on `POST .../insights`, and the 409 and 200 would be the consumer's word, not `decide`'s.
+- **Mapping `head_sha` to a task in the controller.** The controller would need every task's pushed heads, and a head two tasks share has no answer.
+- **Resolving `agent:<app>` in `decide`.** `decide` reads the repository's fold and the install's `Authz`, not `Names`, so the slug would need a new dependency for one label.
+
+**Evidence.**
+- `crates/git/tests/insights.rs` (7 tests): LF-14 with every job twice and a stale head (409, no second entry or check run, each feed `verdict` at its row's index); LF-15's 1,000 agent pushes across a real leader change, one job per `PathSet` entry; LF-16's 4, 7 and 9; bucketed clusters against all pairs; followers replaying the rows.
+- `crates/git/tests/taskbox.rs`: a verdict reaches the harness once and lands in its session log. `crates/api/tests/coordination.rs`: `/overlaps` and `graftyard_overlaps` read the row through the whole and the narrow read.
+- `fold_corpus`: every earlier row folds unchanged, and version 48 rows were added. Edgeboot and ctlboot pass in both modes.
+- plant336 catches 11 of 11.
+
+**Activation.** `PutInsight` is a new op at a new format, so no committed entry carries one. `decide` refuses nothing it allowed before.
+
+**Flip.** If A5's hosted replay shows the edge round trip and token mint too slow for the 30 s verdict target, the consumer commits on the leader through a command that carries the installation check. If GHES clients read `external_id` on these check runs, the ref moves to `details_url`'s query.
+
+### `restore-new-install`: a whole-install restore mints a new `InstallId` and a fresh `Release` group, 2026-12-03
+
+**Status.** M7-WP7, decided by the lead (T-01a17bda) on 2026-12-03.
+
+**Decision.** A whole-install restore creates a new install with its own `InstallId` and a `Release` group that starts from a customer-signed restore genesis (`RestoreFrom { source, cutoff }`). Every other chain's committed rows, from the vault or a lifeboat export, are imported under the new install. The source's `Release` chain is never imported, and the source's id is never reused.
+
+**Why.** The genesis binds the anchor's install (`crates/release/src/lib.rs`, `check_genesis`), so a restored `Release` chain would name the source and fail on the new anchor. The source may still be live: BM-7's drill restores alongside it, and two installs with one id would mint colliding tokens and export cursors. Chain log entries carry no install id (`LogEntry` binds term, index, `prev`, format, tiers, time, requests and body), so every chain except `Release` imports unchanged; only `Release` entries (`Bound.install`) and export tokens bind an `InstallId`.
+
+**What it beat.** Reusing the source's id: the restore would need the source's anchor key, and running beside a live source would need a rule to keep the two apart that nothing in the fold could check.
+
+**Evidence.** `check_body` accepts a restore genesis that names its source and a non-zero cutoff and refuses one that does not (`crates/release/src/tests.rs`, `genesis_body_rules`). Before this change it refused every restore genesis, and no committed history holds one, so nothing committed replays differently. `workers/vault/src/restore.rs`, `plan`, skips the source's `Release` chain (`a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds`, `workers/vault/tests/vault.rs`).
+
+**Flip.** If a restore never runs beside a live source, and keeping the source's id would remove real code (token re-minting, export cursor resets), then the restore takes the source's id and anchor instead.

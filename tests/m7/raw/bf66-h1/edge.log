@@ -1,0 +1,19 @@
+2026-12-03T14:49:44Z
+c8edd6eb
+graft-m4a today $3.7; the row $0.01 since $3.69 (stop $2)
+kept as live: FORMATS_ENABLED GRAFTYARD_ARTIFACTS GRAFTYARD_CACHE_LIMIT HOST RUN_SERVICE_PUBLIC RATE_LIMITS 
+edge from EDGE_TREE c8edd6eb
+before {"script":"graft-m4a-edge","created_on":"2026-12-03T11:28:11.249181Z","versions":["319b8833 100"]}
+deploy exit 0
+   Compiling thiserror-impl v2.0.21
+   Compiling thiserror v1.0.69
+   Compiling thiserror-impl v1.0.69
+Current Version ID: cf05553d-c3ae-4dd3-a40c-db3eaad10d9a
+plain-text diff (only RATE_LIMITS may change):
+>   "RATE_LIMITS": "on",
+after {"script":"graft-m4a-edge","created_on":"2026-12-03T14:54:35.269664Z","versions":["cf05553d 100"]}
+RATE bindings: ["RATE_0 graft-m4a-site-a","RATE_1 graft-m4a-site-b","RATE_2 graft-m4a-site-c","RATE_LIMITS null"]
+GET /api/v3/meta: HTTP/1.1 200 Connection Established HTTP/2 200  x-ratelimit-limit: 60 x-ratelimit-remaining: 59 
+GET /api/v3/user: HTTP/1.1 200 Connection Established HTTP/2 401  x-ratelimit-limit: 60 x-ratelimit-remaining: 59 
+GET /api/v3/repos/m3org/j4: HTTP/1.1 200 Connection Established HTTP/2 404  x-ratelimit-limit: 60 x-ratelimit-remaining: 59 
+graft-m4a today $3.71; the row $0.02 since $3.69 (stop $2)

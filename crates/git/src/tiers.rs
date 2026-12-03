@@ -96,6 +96,7 @@ pub fn tier_of(e: &RepoEvent) -> TierSet {
         RepoEvent::WorkflowJob(_) | RepoEvent::Assigned { .. } | RepoEvent::Milestones(_) => TierSet::METADATA,
         RepoEvent::Gc(_) => TierSet::CORE,
         RepoEvent::SiteAdmin { .. } => TierSet::CORE,
+        RepoEvent::InsightVerdict(_) => TierSet::CORE,
     }
 }
 
@@ -193,6 +194,8 @@ pub const CORE: Schema = Schema {
         // M7-WP11 (`crate::merge::REPO_FORMAT_RULES`): who pushed each open pull request's head (`RepoEvent::LastPush`),
         // which the last-push rule reads; a pull request no `LastPush` named has no row.
         t("pull_pusher", &["n"]),
+        // AM4-WP2: each agent ref's `InsightVerdict` (`crate::insights`), deleted with its `PathSet`.
+        t("insight", &["ref"]),
     ],
 };
 
@@ -850,6 +853,16 @@ impl RepoTiers {
         }
     }
 
+    /// The head ref's `InsightVerdict` goes when its pull request closes or merges, as its `PathSet` does in the
+    /// metadata tier. A repository with none has no row, so this deletes nothing and changes no digest.
+    fn drop_insight(&self, w: &mut dyn Rows, n: IssueNumber) {
+        if let Some(ph) = pull_head(w, n)
+            && ph.head.repo == self.repo
+        {
+            w.delete("insight", &[ref_key(&ph.head.branch)]);
+        }
+    }
+
     fn write_core(&self, ev: &RepoEvent, at: Timestamp, format: Format, w: &mut dyn Rows) {
         match ev {
             RepoEvent::Refs { updates, .. } => {
@@ -863,6 +876,7 @@ impl RepoTiers {
                 }
                 let merge_commit = base.new.expect("a merge moves its base");
                 close_core(w, *n, PrState::Merged { at, by: *by, merge_commit, final_head: *head });
+                self.drop_insight(w, *n);
             }
             RepoEvent::Queue(q) => {
                 for u in q.refs() {
@@ -909,7 +923,10 @@ impl RepoTiers {
                 };
                 open_core(w, *n, &ph);
             }
-            RepoEvent::PrClosed { n, final_head } => close_core(w, *n, PrState::Closed { at, final_head: *final_head }),
+            RepoEvent::PrClosed { n, final_head } => {
+                close_core(w, *n, PrState::Closed { at, final_head: *final_head });
+                self.drop_insight(w, *n);
+            }
             RepoEvent::IssueChanged { n, change, .. } => {
                 let Some(mut ph) = pull_head(w, *n) else { return };
                 match (change, ph.state) {
@@ -1110,6 +1127,7 @@ impl RepoTiers {
                 let row = SiteAdminRow { at, admin: *admin, action: *action, reason: reason.clone(), until: *until };
                 put_rec(w, "site_admin_log", vec![int(at.0 as i64), int(admin.0.0), int(*action as i64)], &row);
             }
+            RepoEvent::InsightVerdict(v) => put_rec(w, "insight", vec![ref_key(&v.refname)], v),
         }
     }
 

@@ -85,7 +85,8 @@ pub fn plan_put(r: &Repo<'_>, branch: &str, body: &Value) -> Result<IssueOp, Rep
         block_creations: flag("block_creations"),
         conversation_resolution: flag("required_conversation_resolution"),
         lock_branch: flag("lock_branch"),
-        signatures: false,
+        // GHES's `PUT` takes no `required_signatures` and leaves it as `required_signatures` set it.
+        signatures: rule_of(r, branch).and_then(|x| x.protection).is_some_and(|p| p.signatures),
         merge_queue: match body.get("merge_queue") {
             Some(Value::Null) => None,
             Some(q) => Some(merge_queue(q)?),
@@ -124,6 +125,35 @@ fn merge_queue(q: &Value) -> Result<MergeQueueSettings, Reply> {
         min_wait_minutes: n("min_entries_to_merge_wait_minutes", 360)? as u16,
         method,
     })
+}
+
+pub const DOC_SIGNATURES: &str = "rest/branches/branch-protection#create-commit-signature-protection";
+
+/// `POST` (`on`) or `DELETE /protection/required_signatures`'s command: the branch's rule with only `signatures`
+/// changed, or 404 for a branch with no rule (M7-WP11, the signature rule).
+pub fn plan_signatures(r: &Repo<'_>, branch: &str, on: bool) -> Result<IssueOp, Reply> {
+    let rule = rule_of(r, branch).ok_or_else(|| Reply::error(404, "Branch not protected", DOC_SIGNATURES))?;
+    let protection = rule.protection.map(|p| Protection { signatures: on, ..p });
+    Ok(IssueOp::SetRule { id: Some(rule.id), pattern: rule.pattern, protection })
+}
+
+/// `GET /protection/required_signatures`: `protected-branch-admin-enforced`, or 404 for a branch with no rule.
+pub fn get_signatures(r: &Repo<'_>, branch: &str) -> Reply {
+    match rule_of(r, branch) {
+        Some(rule) => Reply::json(200, signatures_json(r, branch, rule.protection.is_some_and(|p| p.signatures))),
+        None => Reply::error(404, "Branch not protected", DOC_SIGNATURES),
+    }
+}
+
+/// The reply of a committed `required_signatures` change: `POST`'s 200 with the setting, `DELETE`'s 204.
+pub fn signatures_saved(after: &Repo<'_>, branch: &str, on: bool) -> Reply {
+    if on { Reply::json(200, signatures_json(after, branch, true)) } else { Reply::empty(204) }
+}
+
+fn signatures_json(r: &Repo<'_>, branch: &str, on: bool) -> Value {
+    let url =
+        format!("{}/repos/{}/{}/branches/{branch}/protection/required_signatures", r.host.api(), r.at.owner, r.at.name);
+    json!({ "url": url, "enabled": on })
 }
 
 /// `DELETE`'s command, or 404 for a branch with no rule.

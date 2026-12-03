@@ -5,7 +5,8 @@
 # `cancelled` delivery for a task with no box answers the box's own 202, which it stores as final (F156); with the front header the response still
 # carries `x-graftyard-controller-version`. Before F144's fix the front's copy answered 500 "Can't modify immutable
 # headers", because the version report was set on the TaskBox stub's response. Exits 1 on any 500 or a missing
-# version report. Run from the repository root.
+# version report, or on a `check_run` delivery of `graftyard-insights` that does not reach its task's box (F146).
+# Run from the repository root.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd); P=${P:-8797}; W=$root/tests/m0/node_modules/.bin/wrangler
 B=$(mktemp -d)
@@ -51,6 +52,22 @@ for delivery, front in (("ctlboot-1", False), ("ctlboot-2", True)):
         fail.append(f"front {front}: {code}, not the box's 202 for a cancel before its box (F156)")
     if front and not version:
         fail.append("front: no x-graftyard-controller-version")
+# F146: a `graftyard-insights` overlap check run on a task's work branch goes to that task's box; one with no box
+# answers the intake's 202 with the box's 404, never a 500 or a trap.
+cr = json.dumps({"action": "created", "check_run": {"name": "graftyard/overlap", "head_sha": "aa" * 20,
+                 "external_id": "refs/heads/graftyard/01a219a6-0ad2-8d62-b501-6399710e6731/work",
+                 "pull_requests": [], "output": {"title": "t", "summary": "s"}}}).encode()
+h = {"x-hub-signature-256": "sha256=" + hmac.new(b"ctlboot-hook", cr, hashlib.sha256).hexdigest(),
+     "x-github-event": "check_run", "x-github-delivery": "ctlboot-3", "content-type": "application/json"}
+try:
+    r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", data=cr, headers=h, method="POST"),
+                               timeout=30)
+except urllib.error.HTTPError as e:
+    r = e
+text = r.read()[:200]
+print(f"check_run graftyard/overlap: {r.status} {text!r}")
+if r.status != 202 or b'"box":404' not in text:
+    fail.append(f"check_run: {r.status}, not the intake's 202 with the missing box's 404 (F146)")
 print("  FAIL: " + "; ".join(fail) if fail else "deliveries ok")
 raise SystemExit(1 if fail else 0)
 PY

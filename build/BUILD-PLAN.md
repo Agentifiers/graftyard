@@ -1954,6 +1954,15 @@ A3 step 8's verdict pass-through lands here with the check runs it passes (`deci
 
 It also carries LM-4's "A5 and A6 pass on a seeded repository".
 
+**Built (branch `am4-predictor`, code at $0)** (`decisions/DECISIONS.md`, "`insights-consumer`"). Repository format 32.48: `RepoEvent::InsightVerdict` at tag 55 and `IssueOp::PutInsight` at tag 53.
+- `crates/git/src/insights.rs` holds the pure half: `jobs`, the row and `PutInsight`'s `decide`, clusters, and each check run's output. The site's `Insights` consumer (`workers/site/src/insights.rs`) reads its cursor on the leader, asks the predictor's shard, and posts each row to the edge's `POST .../insights` under a `graftyard-insights` installation token minted from the key in the install account.
+- `/overlaps`' `verdict`, `graftyard_overlaps` under the agent media type, and the feed's `verdict` read only the row.
+- The agents page has an Overlaps panel: each `overlap:<n>` cluster, closed members included, with every pull request's verdict, CI state and `agent:` label, and a two-PR compare of their changed files.
+- F146: check runs name their ref in `external_id`; `graft-controller` passes each to its task's box once, and the harness reads `GET https://controller.graftyard.internal/verdicts`. Which harness reads it is `decisions/OPEN-QUESTIONS.md`, A65.
+- `workers/site/deploy.mjs --insights <store>[/<secret>] --edge-origin <origin>` turns the consumer on. It is a site day, after `FormatsEnable` enables 32.48.
+- **Native.** LF-14, LF-15 (1,000 agent pushes across a real leader change) and LF-16 pass in `crates/git/tests/insights.rs`. LF-11's key half passes in `cli/src/apps.rs`: the stored insights key signs a JWT the insights record verifies, and no agents account is named. plant336 catches 11 of 11. Edgeboot and ctlboot pass in both modes.
+- **Left.** LF-11's flows and LM-4's A5 and A6 on a seeded repository are hosted rows, which wait on the lead's GO, a site day for `--insights`, an edge day, and `FormatsEnable` for 32.48.
+
 ### AM4-WP3. Code Mode behind `OrgPolicy.code_mode`
 
 **Build.** `CodeMode` on the opt-in route `/codemode`. `search()` and `execute()` run model code in a Dynamic Worker whose only capability is `codemode.request()`, bound to `upstream` and passed through the same tool deny-list as `call` (`design/AGENT-LAYER.md`, Shape, "graft-mcp"). It serves a token only while every repository's owner is an org with `OrgPolicy.code_mode` on, which `graft-mcp` reads through `GET /orgs/{org}/agents` with the `Graftyard MCP` client credentials and caches for 60 s. User-owned repositories never get it. `org_agents.code_mode` and its admin-only `PATCH` (`design/AGENT-LAYER.md`, "API reference"; "Deployment modes", "Enable agents", step 5).
@@ -2040,7 +2049,7 @@ It also carries the managed-cell half of BF-9.
 
 It also carries M7-WP2's build (above).
 
-**Status (2026-12-03).** In progress on branch `m7-managed`, at $0. Built: `RateCounter` (`crates/wire/src/rate.rs`, `workers/site/src/rate.rs`, `workers/edge/src/rate.rs`; `decisions/DECISIONS.md`, "`rate-counter`"), off unless the edge's `RATE_LIMITS` is `on`. BF-66 passes in memory over 40 seeds and in local workerd (`tests/ratebed/run.sh`): 20 edge isolates on one address admitted 226 of 400 against a bound of 460, and after a kill 242 and after a kill with its storage deleted 294 in the window, against 520. Its hosted run waits for the lead's GO. Decided: an id with the front's own cell bits routes through its owner's `Placement` ("`front-ids`"). Not yet built: `SiteLink::Https`, the front and cell accounts, the managed-cell half of BF-9, and the managed agents account.
+**Status (2026-12-03).** In progress on branch `m7-managed`, at $0. Built: `RateCounter` (`crates/wire/src/rate.rs`, `workers/site/src/rate.rs`, `workers/edge/src/rate.rs`; `decisions/DECISIONS.md`, "`rate-counter`"), off unless the edge's `RATE_LIMITS` is `on`. BF-66 passes in memory over 40 seeds and in local workerd (`tests/ratebed/run.sh`): 20 edge isolates on one address admitted 226 of 400 against a bound of 460, and after a kill 242 and after a kill with its storage deleted 294 in the window, against 520. Hosted on graft-m4a (2026-12-03, `tests/m7/results/m7-wp3-bf66.md`), **BF-66 passes**: one client at LAX reached 14 isolates; 138 of 400 admitted against 260, a kill with storage kept refunded nothing, and one with storage deleted let 11 through. A key's first request waits p50 20 ms (p99 43 ms) on its counter, under the Flip's 50 ms. Decided: an id with the front's own cell bits routes through its owner's `Placement` ("`front-ids`"). Not yet built: `SiteLink::Https`, the front and cell accounts, the managed-cell half of BF-9, and the managed agents account.
 
 It also builds managed mode's agents account per cell with per-tenant App keys (`design/AGENT-LAYER.md`, "Deployment modes"; the operator, 2026-12-03, `FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes").
 
@@ -2100,6 +2109,8 @@ Its oracle is also the `rest:migrations` export and import round trip in `design
 **Depends on.** M5-WP5, M6-WP3, M7-WP1.
 
 **Acceptance.** No gate row of its own. It carries BM-7's two restores.
+
+**Status (2026-12-03, branch `m7-restore`).** Built at $0: the restore genesis (`check_body` accepts a `RestoreFrom` with a source and a cutoff; `decisions/DECISIONS.md`, "`restore-new-install`") and the restore planner (`workers/vault/src/restore.rs`, `plan`: each chain except `Release` to its last row at or before the cutoff, from the newest snapshot at or below it, with the packs those rows name, and a chain with a gap marked stuck). Left: the `graftyard restore` command, member creation through the importer, pack copy, revocation re-apply and key rotation, the write gate, `tests/restorebed`, and the hosted stand-in.
 
 ### M7-WP9. Email: notifications, reply-by-email, and account email
 
@@ -2178,7 +2189,15 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 - The three merge rules, branch `m7-m2-surfaces` (plants 354 and 355; `decisions/DECISIONS.md`, "`merge-rule-facts`"):
   - **Code owners and signatures.** The edge sends a `Merge` whose `MergePlan` carries `RuleFacts`, in repository format `REPO_FORMAT_RULES` (32.47 as built, main's newest plus one when it merges). It does so only when that format is enabled and the base's rule asks for code owners or signatures. The git cache's `POST /rules` reads the base's `CODEOWNERS` against the changed paths and runs `git verify-commit` on each commit against only its committer's keys. The edge resolves owners to accounts with write access, and committer addresses to the GPG and SSH keys of the accounts that verified them. A plan without facts refuses both rules, as every merge did before.
   - **Last push.** `PrSync` records `RepoEvent::LastPush` (tag 54) for an open pull request's new head with the account that pushed it. It records only on a site whose `GRAFTYARD_LAST_PUSH=1`, set once `REPO_FORMAT_RULES` is enabled. The rule reads the row for the current head. **The no-row case:** a pull request whose head was pushed before the site recorded pushers has no row, and the last-push rule refuses it as every merge was refused before, until its next head push records one. BF-83's last-push case pushes after the flag is set.
-- Not yet: S/MIME certificates have no storage, so only GPG and SSH signatures can satisfy the signature rule on an install (F227); BF-83's hosted row; and the GCM oracle (F226).
+- `required_signatures`: GHES's `GET`, `POST` and `DELETE /branches/{b}/protection/required_signatures`, the only route that turns the signature rule on, served once `REPO_FORMAT_RULES` is enabled (404 before). The protection `PUT` keeps a rule's `signatures`.
+- Renovate's `repoInfoQuery`: `Repository.isFork`, `isArchived`, `autoMergeAllowed`, `hasVulnerabilityAlertsEnabled` (false), `mergeQueue` (null) and `defaultBranchRef.target`, which answered `undefinedField` and stopped Renovate before its first request.
+
+**BF-83 (2026-12-03), graft-m7r: pass but S/MIME** (`tests/m7/results/m7-wp11-bf83.md`), $1.21 at peak, torn down. Formats were enabled through the edge's `FORMATS_ENABLED` var (F124).
+- Renovate 45.13.1's `platformCommit` created `renovate/left-pad-1.x` through `POST /git/trees` and `/git/commits`. Its `POST /pulls` answered 404: REST pull request creation is not built, so Renovate opens no PR (an open question, id from the lead).
+- Raw: `text/plain`, `nosniff` and the sandbox CSP for a `.txt` and an `.html`, bytes equal.
+- Each rule refused its case and allowed the other: a non-owner's approval, then the code owner's; the last pusher's own approval, then another reviewer's; an unsigned commit and one signed by an unregistered key, then GPG- and SSH-signed commits with registered keys.
+- GCM 3.0.2 detected the host as GitHub and cloned (F226 answered).
+- Not yet: S/MIME, which has no certificate storage (F227); the lead set it aside for its own package.
 
 ### M7-WP12. Operations: GC, crons, metrics, paging, and the readiness probe
 
@@ -2214,7 +2233,9 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **Depends on.** M3-WP3, M4-WP5.
 
-**Built so far (2026-12-03), code and native tests at $0, not deployed** (branch `m7-admin`; `decisions/DECISIONS.md`, "`site-admin`"). `Actor::SiteAdmin`, checked fresh against the install's `Authz` chain; a repository unlock (`SiteAdminCmd`, at most 2 hours, with a reason) that lets the admin read through the API and fetch with git, and every issue-call write under it audited as `RepoEvent::SiteAdmin` in the same entry, on repository format 32.46 (never a push, F235); an account's delete and undelete, and a repository's undelete with its `LifecycleOp::Undelete` and finisher step, on Authz format 0x12.18, refused after 90 days. The edge's `/api/graftyard/v1/admin/*` routes (404 for anyone else, 503 until the format is enabled), `graftyard admin undelete`, and `/stafftools` in `web/` with undelete, unlock and audit. Native: `crates/identity/tests/site_admin.rs` and `crates/git/tests/lifecycle.rs`, with day 1, 89 and 91; plant363 (9 of 9 caught). **Left:** Cloudflare Access in front of the console (`decisions/OPEN-QUESTIONS.md`, F233) and hosted BF-85 (F236) on graft-m2b after merge, with the lead's GO (2026-12-03, $3 stop).
+**Built so far (2026-12-03), code and native tests at $0, not deployed** (branch `m7-admin`; `decisions/DECISIONS.md`, "`site-admin`"). `Actor::SiteAdmin`, checked fresh against the install's `Authz` chain; a repository unlock (`SiteAdminCmd`, at most 2 hours, with a reason) that lets the admin read through the API and fetch with git, and every issue-call write under it audited as `RepoEvent::SiteAdmin` in the same entry, on repository format 32.46 (never a push, F235); an account's delete and undelete, and a repository's undelete with its `LifecycleOp::Undelete` and finisher step, on Authz format 0x12.18, refused after 90 days. The edge's `/api/graftyard/v1/admin/*` routes (404 for anyone else, 503 until the format is enabled), `graftyard admin undelete`, and `/stafftools` in `web/` with undelete, unlock and audit. Native: `crates/identity/tests/site_admin.rs` and `crates/git/tests/lifecycle.rs`, with day 1, 89 and 91; plant363 (9 of 9 caught). **Hosted (2026-12-03): BF-85 PASS on graft-m2b** (`tests/m7/results/bf85.md`, $0.40 of a $3 stop). A site day and an edge day from main `4df767fd` enabled 18.11, 32.17, 32.45, 32.46 and 18.18 through the edge's `FORMATS_ENABLED`, not a `FormatsEnable` (F124). The site admin read, fetched and repaired a private repository under an unlock, and its audit names the admin for each action; the non-admin got 404 on every call. A repository, a user and an org were deleted and undeleted on day 1, and a repository and a user on day 89, each with its history. Day 91 was refused with 409. Day 89 and 91 ran on a 20 s scaled day. F236 is answered. A deleted user's own reads still answer (F237).
+
+**Left:** Cloudflare Access in front of the console (`decisions/OPEN-QUESTIONS.md`, F233), a runbook until Zero Trust is enabled, then the lead's separate GO. The design ruling on F237.
 
 **Acceptance.**
 

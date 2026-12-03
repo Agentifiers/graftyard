@@ -219,14 +219,26 @@ fn milestones<'r>(r: &'r Repo<'r>, a: &Args) -> Out<'r> {
     obj(Conn { ty: "MilestoneConnection", nodes, total, more, end, extra: Vec::new() })
 }
 
-struct Branch(String);
+/// The default branch's `Ref`: its name, and its tip as `target` (Renovate's `repoInfoQuery` reads
+/// `defaultBranchRef { name target { oid } }`), `null` while the branch has no commit.
+struct Branch<'r> {
+    r: &'r Repo<'r>,
+    name: RefName,
+}
 
-impl Obj for Branch {
+impl Obj for Branch<'_> {
     fn type_name(&self) -> &'static str {
         "Ref"
     }
     fn field<'s>(&'s self, f: &str, _: &Args) -> Option<Out<'s>> {
-        (f == "name").then(|| leaf(self.0.clone()))
+        Some(match f {
+            "name" => leaf(branch(&self.name)),
+            "target" => match self.r.ref_value(&self.name) {
+                Some(oid) => obj(CommitObj { r: self.r, oid, base: None }),
+                None => Out::Null,
+            },
+            _ => return None,
+        })
     }
 }
 
@@ -263,7 +275,7 @@ impl Obj for Repository<'_> {
             "hasIssuesEnabled" => leaf(s.as_ref().is_none_or(|s| s.has_issues)),
             "hasWikiEnabled" => leaf(s.as_ref().is_some_and(|s| s.has_wiki)),
             "defaultBranchRef" => match &s {
-                Some(s) => obj(Branch(branch(&s.default_branch))),
+                Some(s) => obj(Branch { r, name: s.default_branch.clone() }),
                 None => Out::Null,
             },
             "parent" => Out::Null,
@@ -277,6 +289,13 @@ impl Obj for Repository<'_> {
                 leaf(s.as_ref().is_none_or(|s| s.merge_methods.contains(&m)))
             }
             _ if !self.home() => return None,
+            // Renovate's `repoInfoQuery` (M7-WP11, BF-83): a fork is a repository with a `fork` row. Dependabot
+            // alerts (`rest:dependabot`, T2) and merge queues are not served, so they read as an install without them.
+            "isFork" => leaf(graftyard_git::tiers::fork(r.core).is_some()),
+            "isArchived" => leaf(s.as_ref().is_some_and(|s| s.archived)),
+            "autoMergeAllowed" => leaf(s.as_ref().is_some_and(|s| s.allow_auto_merge)),
+            "hasVulnerabilityAlertsEnabled" => leaf(false),
+            "mergeQueue" => Out::Null,
             "issue" | "pullRequest" | "issueOrPullRequest" => {
                 let n = a.get("number").and_then(Value::as_u64).unwrap_or(0) as u32;
                 let want = match f {

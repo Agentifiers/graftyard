@@ -500,6 +500,9 @@ pub enum RepoEvent {
         head: crate::refs::ObjectId,
         pusher: Option<AccountId>,
     },
+    // AM4-WP2, format `crate::insights::REPO_FORMAT_INSIGHTS`: tag `crate::insights::INSIGHT_TAG`.
+    /// Core. One ref's `InsightVerdict` row; its check runs and labels ride the same entry as their own events.
+    InsightVerdict(crate::insights::InsightVerdict),
 }
 
 impl RepoEvent {
@@ -565,8 +568,8 @@ impl Default for RepoFold {
         RepoFold {
             repo: None,
             owner: None,
-            core: Box::new(MemStore::default()),
-            meta: Box::new(MemStore::default()),
+            core: Box::new(MemStore::of(crate::tiers::CORE)),
+            meta: Box::new(MemStore::of(crate::tiers::METADATA)),
             child: false,
         }
     }
@@ -1217,12 +1220,12 @@ pub(crate) fn authz_chains(owner: Option<AccountId>, enterprise: Option<AccountI
 }
 
 /// The core tables a workspace fork's `decide` reads on its base (`fork-mode`): the settings, the agent policy, the
-/// tasks, and the leases.
-pub const BASE_TABLES: [&str; 13] = [
+/// tasks, and the leases. Core only: `base_rows` reads them from the core tier, where a metadata table panics on a
+/// site member (F203: `agent_task_meta` here made every base's `dep` read panic hosted).
+pub const BASE_TABLES: [&str; 12] = [
     "settings",
     "agent_policy",
     "agent_task",
-    "agent_task_meta",
     "agent_task_open",
     "lease",
     "lease_by_app",
@@ -2243,6 +2246,8 @@ impl Record for RepoEvent {
             }
             // M7-WP11, `crate::merge::REPO_FORMAT_RULES`: tag 54.
             RepoEvent::LastPush { n, head, pusher } => return tagged(out, 54, &(n, head, pusher)),
+            // AM4-WP2.
+            RepoEvent::InsightVerdict(v) => return tagged(out, crate::insights::INSIGHT_TAG, v),
         };
         e.u8(0);
         e.u128(push.0.0);

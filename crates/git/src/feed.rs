@@ -70,14 +70,15 @@ impl PrAction {
     }
 }
 
-/// One feed event, with its free text raw: the API renders `intent` and `title` through the trust view. `Verdict` is
-/// AM4's (`InsightVerdict`) and has no source yet.
+/// One feed event, with its free text raw: the API renders `intent` and `title` through the trust view. `Verdict` comes
+/// only from an `InsightVerdict` row (AM4-WP2), so every one sits at that row's index: the worst of its overlap check.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ActivityEvent {
     Lease { lease: Lease, change: LeaseChange },
     Task { task: SessionId, state: TaskApiState },
     AgentPush { refname: RefName, head: ObjectId, paths: SmallVec<[Box<str>; 8]> },
     AgentPr { pr: IssueNumber, action: PrAction, title: Box<str>, author: Option<graftyard_types::AccountId> },
+    Verdict { refname: RefName, verdict: crate::predict::Verdict },
 }
 
 impl ActivityEvent {
@@ -323,6 +324,9 @@ pub fn events(
                 head: p.head,
                 paths: p.paths.iter().take(8).cloned().collect(),
             }),
+            RepoEvent::InsightVerdict(v) => {
+                out.push(ActivityEvent::Verdict { refname: v.refname.clone(), verdict: v.verdict() })
+            }
             RepoEvent::AgentMeta { n, .. } => {
                 let title =
                     crate::tiers::get_rec::<crate::tiers::IssueRow>(after.1, "issue", &[crate::tiers::n_key(*n)]);
@@ -446,6 +450,9 @@ impl Ring {
                     head: p.head,
                     paths: p.paths.iter().take(8).cloned().collect(),
                 }),
+                RepoEvent::InsightVerdict(v) => {
+                    out.push(ActivityEvent::Verdict { refname: v.refname.clone(), verdict: v.verdict() })
+                }
                 RepoEvent::AgentMeta { n, .. } => {
                     let row =
                         crate::tiers::get_rec::<crate::tiers::IssueRow>(meta, "issue", &[crate::tiers::n_key(*n)]);

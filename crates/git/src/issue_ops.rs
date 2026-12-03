@@ -63,6 +63,11 @@ impl<'a> RepoView<'a> {
         &self.core
     }
 
+    /// The entry's time.
+    pub fn at(&self) -> Timestamp {
+        self.at
+    }
+
     /// The chain's own repository.
     pub fn repo(&self) -> graftyard_types::RepoId {
         self.tiers.repo
@@ -394,6 +399,10 @@ pub enum IssueOp<B = DurableBlob> {
         assignees: SmallVec<[AccountId; 2]>,
         milestone: u32,
     },
+    // ---- AM4-WP2 (`crate::insights::REPO_FORMAT_INSIGHTS`) ----
+    /// `POST /api/graftyard/v1/repos/{o}/{r}/insights`: one ref's `InsightVerdict`, by the `graftyard-insights`
+    /// installation only (`crate::insights::decide`).
+    PutInsight(Box<crate::insights::InsightPut>),
 }
 
 impl<B> IssueOp<B> {
@@ -476,6 +485,7 @@ impl<B> IssueOp<B> {
             O::OpenIssueWithMilestone { title, body, labels, assignees, milestone } => {
                 O::OpenIssueWithMilestone { title, body, labels, assignees, milestone }
             }
+            O::PutInsight(p) => O::PutInsight(p),
         })
     }
 
@@ -638,6 +648,8 @@ impl IssueCmd {
             // A body edit may replace a plan-block lease (Core); an edit may close or reopen a pull request (Core).
             IssueOp::Change { change: IssueChange::Body(_), .. } | IssueOp::Edit { .. } => both,
             IssueOp::EditWithMilestone { .. } | IssueOp::OpenIssueWithMilestone { .. } => both,
+            // The core row; its check runs and labels are metadata.
+            IssueOp::PutInsight(_) => both,
             _ => TierSet::METADATA,
         }
     }
@@ -1266,6 +1278,17 @@ impl IssueCmd {
                     evs.push(RepoEvent::Milestones(ev));
                 }
                 Ok((evs, out))
+            }
+            // Only the install's own `graftyard-insights` App, whose record sits on the install's `Authz`; its
+            // installation's `checks: write` was checked above.
+            IssueOp::PutInsight(put) => {
+                let Actor::App { app, .. } = self.actor.actor else { return Err(IssueErr::Forbidden) };
+                let ours =
+                    install.and_then(|a| a.app(app)).is_some_and(|r| r.slug.as_str() == crate::insights::INSIGHTS_SLUG);
+                if !ours {
+                    return Err(IssueErr::Forbidden);
+                }
+                crate::insights::decide(put, v, app)
             }
             IssueOp::Assign { n, add, remove } => {
                 issue(*n)?;
@@ -1953,6 +1976,8 @@ impl IssueCmd {
             | IssueOp::InitRepo(_)
             | IssueOp::DeleteRepo { .. } => smallvec![w("administration")],
             IssueOp::RecordCheck(_) | IssueOp::CreateCheck(_) => smallvec![w("checks")],
+            // `graftyard-insights` holds `checks: write` and `issues: write` (labels); its check runs need the first.
+            IssueOp::PutInsight(_) => smallvec![w("checks")],
             IssueOp::PutRelease { .. }
             | IssueOp::DeleteRelease { .. }
             | IssueOp::PutAsset { .. }
@@ -2012,6 +2037,7 @@ impl IssueCmd {
                 RepoEvent::LeaseAcquire { lease, .. } if self.op.is_lease() => return IssueOut::Lease(lease.id),
                 RepoEvent::LeaseRenew { id, .. } if self.op.is_lease() => return IssueOut::Lease(*id),
                 RepoEvent::Hook { id, record: Some(_), .. } => return IssueOut::Id(id.0),
+                RepoEvent::InsightVerdict(_) => return IssueOut::Created,
                 _ => {}
             }
         }

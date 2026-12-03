@@ -1,0 +1,16 @@
+2026-12-03T14:57:36Z
+c8edd6eb
+graft-m4a today $3.72; the row $0.03 since $3.69 (stop $2)
+kept as live: FORMATS_ENABLED GRAFTYARD_ARTIFACTS GRAFTYARD_CACHE_LIMIT HOST RUN_SERVICE_PUBLIC 
+edge from EDGE_TREE c8edd6eb
+before {"script":"graft-m4a-edge","created_on":"2026-12-03T14:54:35.269664Z","versions":["cf05553d 100"]}
+deploy exit 0
+Current Version ID: d739c27e-3d70-4cb1-9521-f7a6c16cc005
+plain-text diff (only RATE_LIMITS may change):
+<   "RATE_LIMITS": "on",
+after {"script":"graft-m4a-edge","created_on":"2026-12-03T14:58:33.862594Z","versions":["d739c27e 100"]}
+RATE bindings: ["RATE_0 graft-m4a-site-a","RATE_1 graft-m4a-site-b","RATE_2 graft-m4a-site-c"]
+GET /api/v3/meta: HTTP/1.1 200 Connection Established HTTP/2 200  
+GET /api/v3/user: HTTP/1.1 200 Connection Established HTTP/2 401  
+GET /api/v3/repos/m3org/j4: HTTP/1.1 200 Connection Established HTTP/2 404  
+graft-m4a today $3.72; the row $0.03 since $3.69 (stop $2)

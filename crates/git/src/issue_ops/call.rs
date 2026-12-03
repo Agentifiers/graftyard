@@ -192,6 +192,10 @@ impl IssueCall {
         if self.op.is_secret() {
             return crate::secrets::REPO_FORMAT_SECRETS;
         }
+        // AM4-WP2 likewise: an `InsightVerdict`, which carries the `graftyard-insights` App's claims.
+        if matches!(self.op, IssueOp::PutInsight(_)) {
+            return crate::insights::REPO_FORMAT_INSIGHTS;
+        }
         // 32.37 likewise: a milestone command, or an edit or create that sets one.
         if self.op.is_milestone() {
             return REPO_FORMAT_MILESTONES;
@@ -436,6 +440,7 @@ impl<'de> Deserialize<'de> for IssueCall {
             REPO_FORMAT_APP_AUTHOR,
             crate::repo::REPO_FORMAT_FORK_MODE,
             crate::repo::REPO_FORMAT_SITE_ADMIN,
+            crate::insights::REPO_FORMAT_INSIGHTS,
         ];
         if !reads.iter().any(|r| f == serde_json::json!([r.family, r.version])) {
             return Err(serde::de::Error::custom(format!("issue command format {f} is not one this release reads")));
@@ -471,6 +476,8 @@ impl<'de> Deserialize<'de> for IssueCall {
         let milestones = fmt(REPO_FORMAT_MILESTONES);
         // 32.38 always carries an App's claims, a task claim included.
         let bots = fmt(REPO_FORMAT_APP_AUTHOR);
+        // AM4-WP2's format always carries an App's claims.
+        let insights = fmt(crate::insights::REPO_FORMAT_INSIGHTS);
         let assign = fmt(REPO_FORMAT_ASSIGN) || comment || pause || edit || label || milestones || bots;
         let w: Wire = serde_json::from_value(v).map_err(serde::de::Error::custom)?;
         // 32.46 carries a user's credential, and only it names a site admin.
@@ -482,11 +489,11 @@ impl<'de> Deserialize<'de> for IssueCall {
         if !tasks && (w.agent_session.is_some() || (task_claim && !assign)) {
             return Err(serde::de::Error::custom("a task claim or a session rides only in format 32.12"));
         }
-        let actor = match (app || agent || tasks || hooks || checks || reviews || secrets || routes || assign, w.claims)
-        {
+        let claimed = app || agent || tasks || hooks || checks || reviews || secrets || routes || assign || insights;
+        let actor = match (claimed, w.claims) {
             (true, Some(c)) => Principal::installation(&c),
             (false, Some(_)) | (true, None)
-                if bots || !agent && !tasks && !hooks && !reviews && !secrets && !routes && !assign =>
+                if bots || insights || !agent && !tasks && !hooks && !reviews && !secrets && !routes && !assign =>
             {
                 return Err(serde::de::Error::custom(
                     "claims ride only in format 32.8 or 32.9, and 32.9 always has them",
