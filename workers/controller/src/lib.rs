@@ -62,6 +62,44 @@ pub enum Intake {
     Refused(u16, &'static str),
 }
 
+/// The active slot of each App key the controller signs App JWTs with (AM3-WP6): `graftyard-agent`'s (`AgentsAppKey`)
+/// and `graftyard-workspace`'s (`WorkspaceAppKey`). The controller holds no `Release` view; it takes them from
+/// `graft-agents-front`'s `GET /_agents_front/pointer` answer (`read`), and slot 0 until one has answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeySlots {
+    pub agent: u8,
+    pub workspace: u8,
+}
+
+impl KeySlots {
+    /// The slots a pointer answer names, or `held` when there is no answer, the answer's view is not `caught_up` (a
+    /// prefix of the history can predate a switch), or it carries no `keySlots` (a front before AM3-WP6).
+    pub fn read(answer: Option<&serde_json::Value>, held: KeySlots) -> KeySlots {
+        answer
+            .filter(|v| v["caughtUp"].as_bool() == Some(true))
+            .and_then(|v| Self::parse(&v["keySlots"]))
+            .unwrap_or(held)
+    }
+
+    /// `{"agent": 0|1, "workspace": 0|1}`, as the pointer answer's `keySlots` and the `agents::KEY_SLOTS_HEADER` of a
+    /// forwarded request carry it; `None` for anything else.
+    pub fn parse(v: &serde_json::Value) -> Option<KeySlots> {
+        let slot = |k: &str| v[k].as_u64().filter(|s| *s <= 1).map(|s| s as u8);
+        Some(KeySlots { agent: slot("agent")?, workspace: slot("workspace")? })
+    }
+
+    /// The Secrets Store bindings `app`'s key is read from, in order (`graftyard_release::agents::key_bindings`):
+    /// `AGENT` is `graftyard-agent`'s (`AgentsAppKey`), anything else `graftyard-workspace`'s (`WorkspaceAppKey`).
+    pub fn bindings(&self, app: &str) -> Vec<String> {
+        use graftyard_release::SecretName;
+        let (secret, slot) = match app {
+            "AGENT" => (SecretName::AgentsAppKey, self.agent),
+            _ => (SecretName::WorkspaceAppKey, self.workspace),
+        };
+        graftyard_release::agents::key_bindings(secret, slot)
+    }
+}
+
 /// Whether an `issues.assigned` payload assigns the bot account of the App `app`: an `assignee` of type `Bot` whose `id`
 /// is the App's, as the host renders an App's bot (`decisions/DECISIONS.md`, "`app-bot`"). Not by `login`: a host
 /// that renders the bot without its App's record names it `ghost[bot]` with the same id (F143).

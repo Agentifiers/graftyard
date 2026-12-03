@@ -822,16 +822,90 @@ fn bf46_a_rotate_graft_ops_does_not_run_pages_by_name_and_an_abort_ends_it() {
     }
 }
 
-/// The agents account's secrets are its own `graft-ops`'s: the install's pages and steps nothing, and the agents
-/// executor key may step them.
+/// The agents account's secrets are its own `graft-ops`'s: the install's refuses each by name, run after run, steps
+/// nothing and runs no host step, and the agents executor key may step them.
 #[test]
 fn bf46_the_install_graft_ops_leaves_the_agents_secrets_to_the_agents_account() {
+    for (n, secret) in [(30, SecretName::AgentsAppKey), (31, SecretName::WorkspaceAppKey)] {
+        let mut f = Fake::new(G::new());
+        rotate(&mut f, n, secret, 1, &CUSTOMER);
+        for _ in 0..3 {
+            let log = block_on(ops::run(&mut f, Dwell::default()));
+            let refused = |why: &str| why.contains("refuses") && why.contains("agents account");
+            assert!(matches!(log.last(), Some(Ran::Paged(why)) if refused(why)), "{secret:?}: {log:?}");
+        }
+        assert!(f.rotated.is_empty(), "{secret:?}: the install's graft-ops ran a host step");
+        assert_eq!((f.g.f.current.as_deref().unwrap().next, f.g.f.slot(secret)), (0, 0), "{secret:?}");
+        let b = f.g.entry(ReleaseEntry::IntentStep { intent: id(n), step: 0 }, &[&AGENTS]);
+        f.g.ok(b);
+    }
+}
+
+/// AM3-WP6 (LF-19's rotation clause): `AgentsAppKey` and `WorkspaceAppKey` probe the new slot, then switch, like the
+/// MCP App key, and their lists up to the switch are a stored format.
+#[test]
+fn am3_the_agents_app_keys_probe_then_switch() {
+    use crate::RotateStep::{Probe, Switch};
+    for secret in [SecretName::AgentsAppKey, SecretName::WorkspaceAppKey] {
+        assert_eq!(crate::rotate_steps(secret), Ok(&[Probe, Switch][..]), "{secret:?}");
+    }
+}
+
+/// AM3-WP6: the agents account's `graft-ops` runs `Rotate` of both agents App keys while the install's sits idle:
+/// the probe with the new slot, then the switch, then `IntentDone`, each under `Keys.agents_executor`, with no deploy
+/// and no upload, so no new script version. Each moves only its own slot, and a `Rotate` back to 0 runs the same way.
+#[test]
+fn am3_the_agents_graft_ops_rotates_both_app_keys_under_the_agents_key() {
     let mut f = Fake::new(G::new());
-    rotate(&mut f, 30, SecretName::AgentsAppKey, 1, &CUSTOMER);
-    let log = block_on(ops::run(&mut f, Dwell::default()));
-    assert!(matches!(log.last(), Some(Ran::Paged(why)) if why.contains("agents account")), "{log:?}");
-    let b = f.g.entry(ReleaseEntry::IntentStep { intent: id(30), step: 0 }, &[&AGENTS]);
-    f.g.ok(b);
+    let agents = public_key(&AGENTS);
+    for (n, secret) in [(30, SecretName::AgentsAppKey), (31, SecretName::WorkspaceAppKey)] {
+        rotate(&mut f, n, secret, 1, &CUSTOMER);
+        // The install's `graft-ops` refuses it by name and commits nothing; the agents one runs it.
+        f.account = ops::Account::Install;
+        let log = block_on(ops::run(&mut f, Dwell::default()));
+        assert!(log.iter().all(|r| !matches!(r, Ran::Committed(_))), "{secret:?}: {log:?}");
+        assert!(matches!(log.last(), Some(Ran::Paged(why)) if why.contains("agents account")), "{log:?}");
+        f.pages.clear();
+        f.account = ops::Account::Agents;
+        let from = f.g.log.len();
+        let log = f.cron(5);
+        assert!(f.g.f.current.is_none(), "{secret:?}: {log:?}; pages {:?}", f.pages);
+        assert_eq!(f.rotated.last(), Some(&(secret, 1, crate::RotateStep::Probe)), "{secret:?}");
+        assert_eq!(f.g.f.slot(secret), 1, "{secret:?} switched");
+        let entries = signers_since(&f, from);
+        assert_eq!(entries.iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["IntentStep", "IntentStep", "IntentDone"]);
+        assert!(entries.iter().all(|(_, key)| *key == agents), "{secret:?}: every step under Keys.agents_executor");
+    }
+    assert_eq!(f.rotated.len(), 2, "one probe each: {:?}", f.rotated);
+    rotate(&mut f, 32, SecretName::AgentsAppKey, 0, &CUSTOMER);
+    f.cron(5);
+    assert_eq!((f.g.f.slot(SecretName::AgentsAppKey), f.g.f.slot(SecretName::WorkspaceAppKey)), (0, 1));
+    assert!(f.deploys.is_empty() && f.uploads.is_empty(), "no new script version");
+    assert!(f.pages.is_empty(), "{:?}", f.pages);
+}
+
+/// AM3-WP6: a probe the install refuses (the App's record lists no key for the new slot) pages under the agents
+/// `graft-ops` and commits nothing, run after run; the slot moves once the record lists the key. A `Rotate` to the
+/// active slot is refused by name there too.
+#[test]
+fn am3_a_failed_agents_key_probe_pages_and_commits_nothing() {
+    let mut f = Fake::new(G::new());
+    f.account = ops::Account::Agents;
+    rotate(&mut f, 30, SecretName::WorkspaceAppKey, 1, &CUSTOMER);
+    f.rotate_fails = Some(crate::RotateStep::Probe);
+    let entries = f.g.log.len();
+    for _ in 0..3 {
+        let log = block_on(ops::run(&mut f, Dwell::default()));
+        assert!(matches!(log.last(), Some(Ran::Paged(why)) if why.contains("WorkspaceAppKey")), "{log:?}");
+    }
+    assert_eq!(f.g.log.len(), entries, "nothing committed");
+    assert_eq!((f.g.f.slot(SecretName::WorkspaceAppKey), f.g.f.current.as_deref().unwrap().next), (0, 0));
+    f.rotate_fails = None;
+    f.cron(5);
+    assert_eq!(f.g.f.slot(SecretName::WorkspaceAppKey), 1);
+    rotate(&mut f, 31, SecretName::WorkspaceAppKey, 1, &CUSTOMER);
+    f.cron(2);
+    assert!(f.pages.iter().any(|p| p.contains("WorkspaceAppKey to slot 1, the active slot")), "{:?}", f.pages);
 }
 
 /// BF-39's rule for `Rotate`: killed after one to three calls in every run (a view read, a host step, a commit), a `MintWrapKey` rotation still commits each

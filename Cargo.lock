@@ -773,6 +773,7 @@ dependencies = [
  "futures-util",
  "graftyard-git",
  "graftyard-identity",
+ "graftyard-release",
  "graftyard-types",
  "serde",
  "serde_json",

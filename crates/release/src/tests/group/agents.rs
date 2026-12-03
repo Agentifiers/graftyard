@@ -253,3 +253,57 @@ fn the_front_default_is_n_only_while_a_split_is_deployed_and_keeps_the_fronts_ot
     let cleared = serde_json::json!({ "resources": { "bindings": front_bindings(&after, None) } });
     assert_eq!((front_default(&cleared), cleared["resources"]["bindings"].as_array().unwrap().len()), (None, 2));
 }
+
+/// AM3-WP6: each agents App key's slot binding, as the install's `graft-ops` names its slots, with slot 0 falling back
+/// to the unslotted binding every deploy before AM3-WP6 has; no binding for a secret the agents account does not hold.
+#[test]
+fn am3_the_agents_app_keys_bind_two_slots_and_slot_0_falls_back_to_the_unslotted_name() {
+    use crate::agents::key_bindings;
+    assert_eq!(key_bindings(SecretName::AgentsAppKey, 0), ["AGENT_APP_KEY_0", "AGENT_APP_KEY"]);
+    assert_eq!(key_bindings(SecretName::AgentsAppKey, 1), ["AGENT_APP_KEY_1"]);
+    assert_eq!(key_bindings(SecretName::WorkspaceAppKey, 0), ["WORKSPACE_APP_KEY_0", "WORKSPACE_APP_KEY"]);
+    assert_eq!(key_bindings(SecretName::WorkspaceAppKey, 1), ["WORKSPACE_APP_KEY_1"]);
+    assert!(key_bindings(SecretName::McpAppKey, 1).is_empty());
+}
+
+/// AM3-WP6: a holder's cached key follows the view's slot. A switch drops the key and the JWT, so the next JWT reads
+/// the new slot's binding; the same slot again keeps them. A 401 to the held JWT moves a holder whose view predates
+/// the switch to the other slot, a 401 to a JWT signed before that move changes nothing, and a view that has not moved
+/// since does not pull it back.
+#[test]
+fn am3_a_holder_drops_its_cached_key_when_the_slot_changes() {
+    use crate::agents::AppKeyCache;
+    let mut c = AppKeyCache::<&str>::default();
+    assert_eq!((c.slot(), c.key()), (0, None));
+    c.put_key("key 0");
+    c.put_jwt(1_000, "jwt 0".into());
+    c.follow(0);
+    assert_eq!((c.key(), c.jwt(1_001, 300_000).as_deref()), (Some(&"key 0"), Some("jwt 0")), "same slot: kept");
+    assert_eq!(c.jwt(301_000, 300_000), None, "reused for 300 s only");
+    c.follow(1);
+    assert_eq!((c.slot(), c.key(), c.jwt(1_001, 300_000)), (1, None, None), "the switch drops both");
+    c.put_key("key 1");
+    c.put_jwt(2_000, "jwt 1".into());
+    c.follow(1);
+    assert_eq!(c.key(), Some(&"key 1"));
+    // A cold isolate's view is empty (slot 0); the old key has left the record, so its JWT is refused.
+    let mut cold = AppKeyCache::<&str>::default();
+    cold.put_key("key 0");
+    cold.put_jwt(1_000, "jwt 0".into());
+    cold.refused_jwt("an older jwt");
+    assert_eq!(cold.slot(), 0, "a JWT this cache no longer holds moves nothing");
+    cold.refused_jwt("jwt 0");
+    assert_eq!((cold.slot(), cold.key()), (1, None), "a refused JWT moves it to the other slot");
+    cold.refused_jwt("jwt 0");
+    assert_eq!(cold.slot(), 1, "a second refusal of the same JWT does not move it back");
+    cold.follow(0);
+    assert_eq!(cold.slot(), 1, "a view still on slot 0 does not pull it back");
+    cold.follow(1);
+    cold.follow(0);
+    assert_eq!(cold.slot(), 0, "a later switch back is followed");
+    // A slot whose binding has no key moves it too, once.
+    cold.refused(0);
+    assert_eq!(cold.slot(), 1);
+    cold.refused(0);
+    assert_eq!(cold.slot(), 1);
+}

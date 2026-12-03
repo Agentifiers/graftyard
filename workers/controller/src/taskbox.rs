@@ -56,6 +56,7 @@ use graftyard_git::task::TaskApiState;
 use graftyard_git::taskbox::{self as tb, Act, HEARTBEAT, Input, Pointer, Report, acked_pushes};
 use graftyard_identity::appauth::{app_key, sign_app_jwt};
 use graftyard_identity::{AppId, SessionId, WorkspaceMode};
+use graftyard_release::agents::KEY_SLOTS_HEADER;
 use graftyard_types::{DbId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,6 +64,8 @@ use worker::js_sys::{self, Array, Function, Object, Promise, Reflect};
 use worker::wasm_bindgen::JsValue;
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
+
+use crate::KeySlots;
 
 /// The header `Outbound` sets from its props: `{ task, sandbox }`.
 const PROPS_HEADER: &str = "x-graftyard-outbound";
@@ -90,7 +93,7 @@ const BUDGET: TaskBudget = TaskBudget { task_tokens: 2_000_000, org_month_tokens
 /// mode the delivery names (`workspace`); its first start asks no fork in-repo, and in fork mode, or for a delivery
 /// that names no mode, asks the workspace endpoint and moves the task to its fork (`workspace_target`,
 /// `decisions/DECISIONS.md`, "`fork-mode`").
-pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
+pub async fn deliver(env: &Env, payload: &Value, slots: KeySlots) -> Result<Response> {
     let Some((action, task)) = Task::of_delivery(payload, WorkspaceMode::InRepo, BUDGET) else {
         return reply(422, json!({ "message": "not a Graftyard-run task delivery" }));
     };
@@ -110,7 +113,9 @@ pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
     let mode = graftyard_git::controller::delivery_mode(payload);
     let start = Start { task, route, command, agent: Inst { installation: agent, repo }, workspace: None, mode };
     let mut init = RequestInit::new();
-    init.with_method(Method::Post).with_body(Some(serde_json::to_string(&start)?.into()));
+    let h = Headers::new();
+    h.set(KEY_SLOTS_HEADER, &slots_value(slots).to_string())?;
+    init.with_method(Method::Post).with_headers(h).with_body(Some(serde_json::to_string(&start)?.into()));
     stub.fetch_with_request(Request::new_with_init("https://taskbox/start", &init)?).await
 }
 
@@ -119,8 +124,8 @@ pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
 /// minted without `graftyard_task` (AGENT-LAYER, "Tasks and the activity feed"). The payload is a trigger only: the
 /// host's `decide` reads the issue's latest `Assigned` entry and takes its actor as the requester, or refuses. The
 /// answer is the create's.
-pub async fn assigned(env: &Env, payload: &Value) -> Result<Response> {
-    let Some((host, full, n, h)) = issue_call(env, payload).await? else {
+pub async fn assigned(env: &Env, payload: &Value, slots: KeySlots) -> Result<Response> {
+    let Some((host, full, n, h)) = issue_call(env, payload, slots).await? else {
         return reply(422, json!({ "message": "not an issue assignment delivery" }));
     };
     let mut init = RequestInit::new();
@@ -137,7 +142,7 @@ pub async fn assigned(env: &Env, payload: &Value) -> Result<Response> {
 /// The host, the repository's `owner/name`, the issue's number, and headers carrying a `graftyard-agent` installation
 /// token for the repository minted without `graftyard_task`, for an `issues` delivery; `None` when the payload names no
 /// installation, repository, or issue.
-async fn issue_call(env: &Env, payload: &Value) -> Result<Option<(String, String, u64, Headers)>> {
+async fn issue_call(env: &Env, payload: &Value, slots: KeySlots) -> Result<Option<(String, String, u64, Headers)>> {
     let (Some(installation), Some(full), Some(n)) = (
         payload["installation"]["id"].as_i64(),
         payload["repository"]["full_name"].as_str(),
@@ -147,7 +152,7 @@ async fn issue_call(env: &Env, payload: &Value) -> Result<Option<(String, String
     };
     let Some((_, repo)) = full.split_once('/') else { return Ok(None) };
     let host = env.var("GRAFTYARD_HOST")?.to_string();
-    let jwt = app_jwt(env, "AGENT").await?;
+    let jwt = app_jwt(env, "AGENT", slots).await?;
     let h = Headers::new();
     h.set("authorization", &format!("Bearer {jwt}"))?;
     h.set("accept", "application/vnd.github+json")?;
@@ -172,8 +177,8 @@ async fn issue_call(env: &Env, payload: &Value) -> Result<Option<(String, String
 /// /base` with the state the base gives, and the box follows it (`Input::Base`). The controller checks no permission
 /// itself: only the base decides whether an edit paused a task or a reassignment resumed it. Returns how many open
 /// tasks the issue has, so an assignment of the bot to an issue with one creates no second task.
-pub async fn follow(env: &Env, payload: &Value) -> Result<usize> {
-    let Some((host, full, n, h)) = issue_call(env, payload).await? else { return Ok(0) };
+pub async fn follow(env: &Env, payload: &Value, slots: KeySlots) -> Result<usize> {
+    let Some((host, full, n, h)) = issue_call(env, payload, slots).await? else { return Ok(0) };
     let mut init = RequestInit::new();
     init.with_method(Method::Get).with_headers(h);
     let url = format!("https://{host}/api/graftyard/v1/repos/{full}/tasks?issue_number={n}&per_page=100");
@@ -208,12 +213,12 @@ const IN_REPO: &str = "agents_workspace is in_repo";
 /// then `POST /api/graftyard/v1/repos/{owner}/{repo}/workspace` under a token of it, which creates the fork once and
 /// answers 200 after. No installation there, or the endpoint's in-repo 422, is in-repo mode: the installation on the
 /// base, and no fork.
-async fn workspace_target(env: &Env, host: &str, task: &Task) -> Result<(i64, Option<RepoRef>)> {
+async fn workspace_target(env: &Env, host: &str, task: &Task, slots: KeySlots) -> Result<(i64, Option<RepoRef>)> {
     let ws = match graftyard_git::controller::workspace(WorkspaceMode::Fork, &task.base) {
         Ok(Workspace::Fork(ws)) => ws,
-        _ => return Ok((workspace_installation(env, host, task).await?, None)),
+        _ => return Ok((workspace_installation(env, host, task, slots).await?, None)),
     };
-    let jwt = app_jwt(env, "WORKSPACE").await?;
+    let jwt = app_jwt(env, "WORKSPACE", slots).await?;
     let h = Headers::new();
     h.set("authorization", &format!("Bearer {jwt}"))?;
     h.set("accept", "application/vnd.github+json")?;
@@ -228,7 +233,7 @@ async fn workspace_target(env: &Env, host: &str, task: &Task) -> Result<(i64, Op
     let org = ws.owner.as_str();
     let installation = match get(format!("https://{host}/api/v3/orgs/{org}/installation"), h.clone()).await? {
         (200, v) => v["id"].as_i64().ok_or_else(|| err("the workspace org's installation has no id"))?,
-        (404, _) => return Ok((workspace_installation(env, host, task).await?, None)),
+        (404, _) => return Ok((workspace_installation(env, host, task, slots).await?, None)),
         (code, v) => return Err(err(format!("graftyard-workspace installation on {org}: {code} {}", v["message"]))),
     };
     let mut init = RequestInit::new();
@@ -251,7 +256,7 @@ async fn workspace_target(env: &Env, host: &str, task: &Task) -> Result<(i64, Op
     match code {
         200 | 201 => Ok((installation, Some(ws))),
         422 if v["message"].as_str().is_some_and(|m| m.contains(IN_REPO)) => {
-            Ok((workspace_installation(env, host, task).await?, None))
+            Ok((workspace_installation(env, host, task, slots).await?, None))
         }
         _ => Err(err(format!("workspace of {o}/{n}: {code} {}", v["message"]))),
     }
@@ -259,8 +264,8 @@ async fn workspace_target(env: &Env, host: &str, task: &Task) -> Result<(i64, Op
 
 /// `graftyard-workspace`'s installation on the task's push target, the base in-repo: `GET
 /// /repos/{owner}/{repo}/installation` under its App JWT.
-async fn workspace_installation(env: &Env, host: &str, task: &Task) -> Result<i64> {
-    let jwt = app_jwt(env, "WORKSPACE").await?;
+async fn workspace_installation(env: &Env, host: &str, task: &Task, slots: KeySlots) -> Result<i64> {
+    let jwt = app_jwt(env, "WORKSPACE", slots).await?;
     let h = Headers::new();
     h.set("authorization", &format!("Bearer {jwt}"))?;
     h.set("accept", "application/vnd.github+json")?;
@@ -277,11 +282,40 @@ async fn workspace_installation(env: &Env, host: &str, task: &Task) -> Result<i6
     }
 }
 
-/// An App JWT of `app` (`AGENT` or `WORKSPACE`) from its id variable and its Secrets Store key.
-async fn app_jwt(env: &Env, app: &str) -> Result<String> {
+/// An App JWT of `app` (`AGENT` or `WORKSPACE`) from its id variable and the key of its active slot (`KeySlots`):
+/// `<app>_APP_KEY_<slot>`, or the unslotted `<app>_APP_KEY` for slot 0, read from Secrets Store on every JWT, so a
+/// switch reaches the next one with no new version. Never logs the key.
+async fn app_jwt(env: &Env, app: &str, slots: KeySlots) -> Result<String> {
     let id: i64 = env.var(&format!("{app}_APP_ID"))?.to_string().parse().map_err(err)?;
-    let pem = env.secret_store(&format!("{app}_APP_KEY"))?.get().await?.ok_or_else(|| err("no App key"))?;
+    let mut pem = None;
+    for b in slots.bindings(app) {
+        if let Ok(s) = env.secret_store(&b)
+            && let Some(v) = s.get().await?.filter(|v| !v.is_empty())
+        {
+            pem = Some(v);
+            break;
+        }
+    }
+    let pem = pem.ok_or_else(|| err(format!("no {app} App key bound for slot {}", slots.bindings(app)[0])))?;
     Ok(sign_app_jwt(&app_key(&pem).map_err(err)?, AppId(DbId(id)), Timestamp(now_ms())))
+}
+
+/// The storage key of a box's `KeySlots`.
+const KEY_SLOTS: &str = "key_slots";
+
+fn slots_value(s: KeySlots) -> Value {
+    json!({ "agent": s.agent, "workspace": s.workspace })
+}
+
+/// The slots `graft-agents-front` put on a forwarded request (`KEY_SLOTS_HEADER`), or slot 0 of each.
+pub fn request_slots(req: &Request) -> KeySlots {
+    req.headers()
+        .get(KEY_SLOTS_HEADER)
+        .ok()
+        .flatten()
+        .and_then(|h| serde_json::from_str::<Value>(&h).ok())
+        .and_then(|v| KeySlots::parse(&v))
+        .unwrap_or_default()
 }
 
 /// One App's installation for the task, and the repository its tokens name.
@@ -467,8 +501,22 @@ impl TaskBox {
         Ok(())
     }
 
-    /// `graft-agents-front`'s `ControllerPointer`, `Unread` unless a caught-up view answered in time.
-    async fn pointer(&self) -> Pointer {
+    /// The App keys' active slots this box signs its App JWTs with (`KeySlots`, AM3-WP6): the delivery's at `/start`,
+    /// then each caught-up pointer answer's; slot 0 of each before either.
+    async fn slots(&self) -> Result<KeySlots> {
+        let v: Option<Value> = self.state.storage().get(KEY_SLOTS).await?;
+        Ok(v.as_ref().and_then(KeySlots::parse).unwrap_or_default())
+    }
+
+    async fn save_slots(&self, slots: KeySlots) -> Result<()> {
+        self.state.storage().put(KEY_SLOTS, slots_value(slots)).await
+    }
+
+    /// `graft-agents-front`'s `ControllerPointer`, `Unread` unless a caught-up view answered in time, and the App keys'
+    /// active slots it named, kept in storage: an unread pointer, or a front that names none, keeps the last slots
+    /// (`KeySlots::read`). The installation tokens this box already minted stay valid across a switch: the install's
+    /// `graft-ops` signs them with `MintWrapKey`, not the App key, so only the next mint's JWT reads the new slot.
+    async fn pointer(&self) -> Result<Pointer> {
         let read = async {
             let mut r =
                 self.env.service("AGENTS_FRONT")?.fetch("https://agents-front/_agents_front/pointer", None).await?;
@@ -478,21 +526,28 @@ impl TaskBox {
             r.json::<Value>().await
         };
         let v = match select(Box::pin(read), Box::pin(Delay::from(Duration::from_millis(POINTER_READ_MS)))).await {
-            Either::Left((Ok(v), _)) => v,
-            _ => return Pointer::Unread,
+            Either::Left((Ok(v), _)) => Some(v),
+            _ => None,
         };
-        match (v["caughtUp"].as_bool(), v["controller"].as_str()) {
+        let held = self.slots().await?;
+        let slots = KeySlots::read(v.as_ref(), held);
+        if slots != held {
+            console_log!("graft-controller: App key slots {held:?} -> {slots:?}");
+            self.save_slots(slots).await?;
+        }
+        let Some(v) = v else { return Ok(Pointer::Unread) };
+        Ok(match (v["caughtUp"].as_bool(), v["controller"].as_str()) {
             (Some(true), Some(p)) => Pointer::To(p.into()),
             (Some(true), None) => Pointer::Clear,
             _ => Pointer::Unread,
-        }
+        })
     }
 
     async fn heartbeat(&self) -> Result<()> {
         let started = self.first_start().await?;
         // The pointer read awaits a fetch, which lets other events into the object, so the box is loaded after it:
         // loaded first, a push acked during the read would be lost when the alarm saved.
-        let pointer = self.pointer().await;
+        let pointer = self.pointer().await?;
         let Some(mut s) = self.load().await? else { return Ok(()) };
         let running = self.container()?.running();
         let input = Input::Alarm { running, version: version(&self.env), pointer };
@@ -532,9 +587,9 @@ impl TaskBox {
             Some(w) => Ok((w.installation, None)),
             // In-repo by the delivery: `graftyard-workspace` is installed on the base, and no fork is asked for.
             None if s.start.mode == Some(WorkspaceMode::InRepo) => {
-                workspace_installation(&self.env, &host, &s.b.task).await.map(|i| (i, None))
+                workspace_installation(&self.env, &host, &s.b.task, self.slots().await?).await.map(|i| (i, None))
             }
-            None => workspace_target(&self.env, &host, &s.b.task).await,
+            None => workspace_target(&self.env, &host, &s.b.task, self.slots().await?).await,
         };
         let Some(mut s) = self.load().await? else { return Ok(false) };
         if !s.b.start_due() {
@@ -1038,7 +1093,7 @@ impl TaskBox {
         task: &SessionId,
         route: &Route,
     ) -> Result<std::result::Result<(String, u64), u16>> {
-        let jwt = app_jwt(&self.env, app).await?;
+        let jwt = app_jwt(&self.env, app, self.slots().await?).await?;
         let host = host(route).ok_or_else(|| err("the route names no host"))?;
         let h = Headers::new();
         h.set("authorization", &format!("Bearer {jwt}"))?;
@@ -1076,10 +1131,12 @@ impl DurableObject for TaskBox {
             // Storage only, no other I/O, so no other request runs in between: a `cancelled` delivery that came first
             // (its `CANCELLED_FIRST` mark) is final, and the box is stored `Cancelled` and never starts.
             (Method::Post, "/start") => {
+                let slots = request_slots(&req);
                 let start: Start = req.json().await?;
                 if self.load().await?.is_some() {
                     return reply(409, json!({ "message": "this task has a box" }));
                 }
+                self.save_slots(slots).await?;
                 let first = self.state.storage().get::<bool>(CANCELLED_FIRST).await?.unwrap_or(false);
                 let b = tb::TaskBox::queued(start.task.clone(), first);
                 let s = Stored { b, start };

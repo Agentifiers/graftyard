@@ -16,6 +16,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 graftyard-release = { path = "../../crates/release" }
 graftyard-types.workspace = true
+# `pointer_answer`, the JSON `graft-controller`'s `TaskBox` alarms read.
+serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = { version = "0.3", default-features = false }
@@ -23,11 +25,9 @@ futures-util = { version = "0.3", default-features = false }
 graftyard-identity = { path = "../../crates/identity" }
 # Only to name the key type `app_key` returns, which the isolate keeps.
 rsa = { version = "0.9", default-features = false }
-serde_json.workspace = true
 worker.workspace = true
 
 [dev-dependencies]
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
-serde_json.workspace = true
 sha2.workspace = true
 smallvec.workspace = true

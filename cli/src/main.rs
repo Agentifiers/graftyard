@@ -1,7 +1,7 @@
 //! `graftyard`, the operator CLI (`design/DESIGN.md`, "Usage (caller's view)", the operator block; "Install
 //! operations"). Milestone 1 builds `init`, `sites add`, `sites add-spare`, `placement set`, `genesis`, `sign`, and
-//! `install --genesis`; Milestone 3 `admin bootstrap` and `mint-key rotate | step`; AM2 `apps init`; AM3 `agents init`; AM3-WP6 `agents template`.
-//! The deploy token comes from `CLOUDFLARE_API_TOKEN`.
+//! `install --genesis`; Milestone 3 `admin bootstrap` and `mint-key rotate | step`; AM2 `apps init`; AM3 `agents init`;
+//! AM3-WP6 `agents rotate` and `agents template`. The deploy token comes from `CLOUDFLARE_API_TOKEN`.
 
 mod admin;
 mod agents;
@@ -648,6 +648,24 @@ enum AgentsCmd {
         #[arg(long, default_value_t = 1)]
         approvals: u8,
     },
+    /// Step one of an `AgentsAppKey` or `WorkspaceAppKey` rotation (AM3-WP6): draws the App's slot B key into the
+    /// agents account's Secrets Store (`<prefix>AGENTS_APP_KEY_B` or `<prefix>WORKSPACE_APP_KEY_B`) and writes the
+    /// `PutApp` whose record lists both keys, which the operator commits on the install account's chain, since the
+    /// agents account cannot. Then bind both slots, and sign the `Rotate` to slot 1.
+    Rotate {
+        /// graftyard-agent or graftyard-workspace.
+        #[arg(long)]
+        app: String,
+        /// The App's id (its slug claim's answer).
+        #[arg(long)]
+        app_id: i64,
+        /// The agents account, whose token CLOUDFLARE_API_TOKEN must be (default: install.toml's account).
+        #[arg(long)]
+        account: Option<String>,
+        /// The folder holding agents.json; the request file goes there too.
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1004,6 +1022,9 @@ fn run(cli: Cli) -> Res<()> {
         }
         Cmd::Agents { cmd: AgentsCmd::Template { edge, token_file, repo, branch, approvals } } => {
             ruleset::apply(&edge, &token_file, &repo, &branch, approvals)
+        }
+        Cmd::Agents { cmd: AgentsCmd::Rotate { app, app_id, account, out } } => {
+            agents::rotate(config, account.as_deref(), &out, &app, app_id)
         }
         Cmd::MintKey { cmd: MintKeyCmd::Rotate { kid, secret_out, out } } => admin::rotate(kid, &secret_out, &out),
         Cmd::MintKey { cmd: MintKeyCmd::Step { old_kid, old_public, new_kid, new_published, switched, out } } => {
