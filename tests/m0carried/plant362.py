@@ -3,7 +3,9 @@
 "`object-gc`"): the window hook is refused below its format and for a window over its constant, every rule reads the
 shorter windows, a quiet chain is not repacked, a GC run promotes the tail before it collects, and a leader answers a
 recorded entry its fold refuses rather than append it for its followers to refuse. Plants one mutant at a time, runs
-the GC and archive tests, and restores the file byte for byte. Run from the repository root:
+the GC and archive tests, and restores the file byte for byte. Step 2b's mutants (the sweeper's deletion of replaced
+packs and blobs, and a shard's rehydrate at an expiring `Collect`) run the sweeper's and catch-up's tests. Run from
+the repository root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -19,6 +21,9 @@ L = 'crates/git/src/log_archive.rs'
 R = 'crates/raft/src/member/leader.rs'
 GC = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'gc']
 ARCHIVE = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'log_archive', 'the_leader_promotes']
+S = 'crates/git/src/sweep.rs'
+SWEEP = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'packs_a_gc_run_replaced']
+CATCHUP = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_disk_behind_an_expiring']
 MUTANTS = [
     ("a window hook commits in an entry below its format", G,
      '            if format.is_none_or(|f| f < REPO_FORMAT_GC_GUARD) {', '            if format.is_none() {', GC),
@@ -41,6 +46,24 @@ MUTANTS = [
      '                if let Err(why) = self.check_record(format, &events) {',
      '                if let Err(why) = Ok::<(), Box<str>>(()) {',
      ARCHIVE),
+    ("a replaced pack goes a millisecond early", G,
+     '        self.replacing(id, marked).any(|r| now.0 >= r.at.0.saturating_add(keep_ms))',
+     '        self.replacing(id, marked).any(|r| now.0 + 1 >= r.at.0.saturating_add(keep_ms))', SWEEP),
+    ("a replaced pack goes while a kept pack is unmarked or missing", S,
+     '            replaced = ready(g);', '            replaced = true;', SWEEP),
+    ("a pack above the run's cover counts as replaced", G,
+     '(r.consumed.contains(&id) || (marked <= r.covered && !r.keep.contains(&id)))',
+     '(r.consumed.contains(&id) || !r.keep.contains(&id))', SWEEP),
+    ("a disk behind an expiring Collect catches up", G,
+     '        self.expired.is_some_and(|e| cursor < e && e <= applied)',
+     '        false && self.expired.is_some_and(|e| cursor < e && e <= applied)', CATCHUP),
+    ("a rehydrate loads the packs a run replaced", G,
+     '        self.replacing(id, marked).next().is_some()', '        false', CATCHUP),
+    ("an unmarked blob is dated and deleted", G,
+     '        if referenced.contains(oid) || !marked {', '        if referenced.contains(oid) {', GC),
+    ("a blob goes a millisecond early", G,
+     '    !referenced && now.0 >= first_unreferenced.0.saturating_add(keep_ms)',
+     '    !referenced && now.0 + 1 >= first_unreferenced.0.saturating_add(keep_ms)', GC),
 ]
 
 if __name__ == '__main__':

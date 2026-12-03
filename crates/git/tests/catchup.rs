@@ -434,6 +434,8 @@ struct Log {
     rolls: RefCell<Vec<Compacted>>,
     /// The `settings` row's default branch, which the `ranges` read answers beside the head (G26).
     default_branch: RefCell<Option<String>>,
+    /// The chain's GC, which the `ranges` read answers beside the head (`graftyard_git::gc::read`).
+    gc: RefCell<Option<graftyard_git::gc::GcRead>>,
 }
 
 impl Log {
@@ -462,6 +464,7 @@ impl ChainLog for Log {
             first: Index(self.first.get()),
             applied: Index(self.head()),
             default_branch: self.default_branch.borrow().clone(),
+            gc: self.gc.borrow().clone(),
         })
     }
     async fn refs_page(&self, _c: ChainId, after: Option<String>) -> Result<(RefsPage, Index), StoreError> {
@@ -565,6 +568,7 @@ fn bed(n: u64, pad: usize, stored_every: u64) -> Bed {
         first_refs_at: Cell::new(None),
         rolls: RefCell::new(Vec::new()),
         default_branch: RefCell::new(None),
+        gc: RefCell::new(None),
     };
     Bed { disk, store: Store::default(), log }
 }
@@ -1943,4 +1947,98 @@ fn a_root_only_networks_cursor_and_refs_are_as_before_forks() {
     assert!(b.disk.ns_heads.borrow().is_empty());
     assert!(b.disk.refs.borrow().keys().all(|n| !n.starts_with("refs/namespaces/")));
     b.assert_serves_head();
+}
+
+/// M7-WP12 step 2b (`decisions/DECISIONS.md`, "`object-gc`"): a GC run replaced every promotion with one live pack. A
+/// disk behind the run's expiring `Collect` rehydrates instead of catching up, so it keeps no expired object, and the
+/// rehydrate loads the live pack and none of the packs the run replaced, which the sweeper deletes. A disk past the
+/// run catches up as before. Without GC on the head read, the replaced packs load and the disk keeps the old objects.
+#[test]
+fn a_disk_behind_an_expiring_collect_rehydrates_from_the_kept_packs_only() {
+    use graftyard_git::gc::{GcRead, GcRun, Windows};
+    let b = bed(30, 0, 0);
+    for i in [5, 15] {
+        b.stored_at(i);
+    }
+    b.promote_range(1, 10);
+    b.promote_range(11, 20);
+    b.run().unwrap();
+    // The run: one live pack of 1..=20 (objects 1..=20; nothing became unreachable in this model), marked at its
+    // `Collect`, which consumed both promotions and expired a generation.
+    let live = Pack { brings: (1..=20).collect(), needs: vec![], pad: 2 };
+    let bytes = bytes_of(&live);
+    let id = PackId(Ulid(3_000_000));
+    b.disk.bucket.borrow_mut().insert(id, bytes.clone());
+    let at = b.log.head() + 1;
+    b.log.entries.borrow_mut().push(LogPacks {
+        index: Index(at),
+        packs: vec![],
+        promoted: None,
+        compacted: None,
+        consumed: vec![],
+        refs: Some(vec![]),
+    });
+    b.disk
+        .markers
+        .borrow_mut()
+        .push((id, Marker { chain: CHAIN, index: Index(at), checksum: sum(&bytes), bytes: bytes.len() as u64 }));
+    let (p10, p20) = (PackId(Ulid(1_000_010)), PackId(Ulid(1_000_020)));
+    let run = GcRun {
+        index: Index(at),
+        at: graftyard_types::Timestamp(0),
+        read_at: Index(at - 1),
+        moves: 0,
+        pruned: Index(0),
+        covered: Index(20),
+        keep: vec![id],
+        consumed: vec![p10, p20],
+    };
+    let keep = PackRef::Stored { id, checksum: sum(&bytes), bytes: bytes.len() as u64, sites: SiteSet(3) };
+    *b.log.gc.borrow_mut() =
+        Some(GcRead { runs: vec![run], keep: vec![keep], windows: Windows::DEFAULT, expired: Some(Index(at)) });
+    // A push after the run.
+    let p = Pack { brings: vec![at + 1], needs: vec![30], pad: 0 };
+    b.log.entries.borrow_mut().push(LogPacks {
+        index: Index(at + 1),
+        packs: vec![PackRef::Inline(bytes_of(&p))],
+        promoted: None,
+        compacted: None,
+        consumed: vec![],
+        refs: Some(vec![("refs/heads/b3".into(), Some(oid(at + 1)))]),
+    });
+    let before = b.disk.order.borrow().len();
+    let r = b.run().unwrap_or_else(|e| panic!("{}", e.0));
+    assert!(r.rehydrated.is_some(), "a disk behind an expiring Collect rehydrates");
+    let loaded: Vec<u128> = b.ingested_ids_from(before);
+    assert_eq!(loaded.first(), Some(&3_000_000), "the live pack loads first: {loaded:?}");
+    for gone in [1_000_010, 1_000_020, 5, 15] {
+        assert!(!loaded.contains(&gone), "{gone} was replaced by the run, and loaded: {loaded:?}");
+    }
+    b.assert_serves_head();
+    // Past the run, the next push is caught up as before.
+    let p = Pack { brings: vec![at + 2], needs: vec![at + 1], pad: 0 };
+    b.log.entries.borrow_mut().push(LogPacks {
+        index: Index(at + 2),
+        packs: vec![PackRef::Inline(bytes_of(&p))],
+        promoted: None,
+        compacted: None,
+        consumed: vec![],
+        refs: Some(vec![("refs/heads/b4".into(), Some(oid(at + 2)))]),
+    });
+    assert!(b.run().unwrap().rehydrated.is_none(), "a disk past the run catches up");
+    b.assert_serves_head();
+}
+
+impl Bed {
+    /// The bucket packs the container ingested from its `from`th ingest on, in order; inline packs are left out.
+    fn ingested_ids_from(&self, from: usize) -> Vec<u128> {
+        let bucket = self.disk.bucket.borrow();
+        self.disk
+            .order
+            .borrow()
+            .iter()
+            .skip(from)
+            .filter_map(|s| bucket.iter().find(|(_, b)| sum(b) == *s).map(|(id, _)| id.0.0))
+            .collect()
+    }
 }

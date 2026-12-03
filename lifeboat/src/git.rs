@@ -259,7 +259,7 @@ pub struct LearnerLog<'a, L: Learner> {
 impl<L: Learner> ChainLog for LearnerLog<'_, L> {
     async fn head(&self, chain: ChainId) -> Result<Head, StoreError> {
         let (applied, default_branch, _) = self.learner.ranges(chain).await?;
-        Ok(Head { first: Index(1), applied, default_branch })
+        Ok(Head { first: Index(1), applied, default_branch, gc: None })
     }
     async fn refs_page(&self, chain: ChainId, after: Option<String>) -> Result<(RefsPage, Index), StoreError> {
         self.learner.refs(chain, after).await
