@@ -20,6 +20,8 @@ graftyard-ops = { path = "../workers/ops" }
 graftyard-raft = { path = "../crates/raft" }
 graftyard-release = { path = "../crates/release" }
 graftyard-types.workspace = true
+# `restore plan` runs the vault's own restore planner over the vault bucket (`cli/src/restore.rs`).
+graftyard-vault = { path = "../workers/vault" }
 # The first-party Apps' RS256 keys (`graftyard apps init`), drawn from the OS source; the CLI never builds for wasm.
 # `sha2` signs the App JWT `runners init` checks the hosted-runners key with.
 rsa = { version = "0.9", default-features = false, features = ["std", "pem", "getrandom", "sha2"] }
@@ -31,5 +33,7 @@ toml = "1"
 ureq = { version = "2.12", features = ["json"] }
 
 [dev-dependencies]
+# `restore plan`'s test writes a vault bucket as the vault Worker writes it.
+graftyard-git = { path = "../crates/git" }
 # LF-11: the insights key `apps init` stores parses as the site scripts parse it (`workers/site/src/insights.rs`).
 graftyard-actions = { path = "../crates/actions" }

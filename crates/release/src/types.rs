@@ -120,6 +120,20 @@ impl Genesis {
     pub fn placement(&self, chain: SystemChain) -> Option<&PlacementRecord> {
         self.placements.iter().find(|(c, _)| *c == chain).map(|(_, r)| r)
     }
+
+    /// The install's restore generation, which every webhook delivery GUID includes (`design/SHARED.md`, "Event
+    /// fan-out", Delivery identity). An install from a plain genesis is generation 1. A restored one restores into a
+    /// new `InstallId` (`decisions/DECISIONS.md`, "`restore-new-install`"), so its generation comes from that id: never
+    /// 1, and different for each restore, a restore of a restore included, though no genesis records the source's.
+    pub fn restore_generation(&self) -> u64 {
+        if self.restore.is_none() {
+            return 1;
+        }
+        let d = <sha2::Sha256 as sha2::Digest>::digest(
+            [b"graftyard/restore-generation/1\0".as_slice(), &self.install.0.0.to_be_bytes()].concat(),
+        );
+        u64::from_be_bytes(d[..8].try_into().expect("8 bytes")).max(2)
+    }
 }
 
 /// What every `Release` entry is signed over, with its body, so it verifies once, on one install, at one position.
