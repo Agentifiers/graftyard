@@ -14,7 +14,7 @@ use serde_json::Value;
 use smallvec::SmallVec;
 
 use crate::cf::Cf;
-use crate::config::{InstallToml, Res, hex, now, random, read_private_key, read_public_key};
+use crate::config::{InstallToml, Mode, Res, hex, now, random, read_private_key, read_public_key};
 use crate::placement::install_account;
 
 /// The path the edge takes signed `Release` entries on.
@@ -94,6 +94,17 @@ pub fn genesis(config: &Path, a: GenesisArgs) -> Res<()> {
     let record = system_record(&t, a.sites.as_deref())?;
     let release = read_public_key(a.release_key)?;
     let vendor = a.vendor_key.map(read_public_key).transpose()?;
+    // A mode install's keys follow its mode: self-hosted names no vendor key, so no vendor-signed intent ever
+    // verifies, and BYOC names the vendor's intent key ("Deployment modes").
+    match (t.mode.as_ref().map(|m| m.kind), vendor) {
+        (Some(Mode::SelfHosted), Some(_)) => {
+            return Err("a self-hosted install names no vendor key (Keys { vendor: None }); drop --vendor-key".into());
+        }
+        (Some(Mode::Byoc), None) => {
+            return Err("a BYOC install names the vendor's intent key: pass --vendor-key".into());
+        }
+        _ => {}
+    }
     let anchor = t.anchor()?;
     let cf = if a.offline_keys { None } else { Some(Cf::from_env(&t.account)?) };
     let store_name = format!("graft-ops-{}", t.install.to_ascii_lowercase());
@@ -366,6 +377,42 @@ pub fn install(config: &Path, genesis: &Path, edge: Option<&str>) -> Res<()> {
     Ok(())
 }
 
+/// `graftyard seal`: ends a mode install's Wrangler phase. Wrangler created every script once; from here only
+/// `graft-ops` creates versions, each through a signed intent, and the deploy tools refuse a sealed install
+/// (`workers/site/installguard.mjs`). Refuses before the genesis committed, and unless `graft-ops`' executor file
+/// names every site's script and the edge, front, ops and workflows scripts, so no script is left that only Wrangler
+/// could ever change.
+pub fn seal(config: &Path, executor: &Path) -> Res<()> {
+    let mut t = InstallToml::load(config)?;
+    if t.mode.is_none() {
+        return Err("a test install has no mode to seal: `graftyard init --mode` writes one".into());
+    }
+    if t.genesis.is_none() {
+        return Err("no committed genesis yet: run `graftyard install --genesis` first".into());
+    }
+    let text = fs::read_to_string(executor).map_err(|e| format!("{}: {e}", executor.display()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", executor.display()))?;
+    let scripts = v["scripts"].as_object().ok_or_else(|| format!("{}: no \"scripts\" map", executor.display()))?;
+    let want = t
+        .sites
+        .iter()
+        .map(|s| (format!("site/{}", s.id.0), Some(s.script.as_str())))
+        .chain(["edge", "front", "ops", "workflows"].map(|k| (k.to_string(), None)));
+    for (key, name) in want {
+        match (scripts.get(&key).and_then(Value::as_str), name) {
+            (None, _) => return Err(format!("the executor file names no {key} script")),
+            (Some(got), Some(n)) if got != n => {
+                return Err(format!("the executor file names {got} for {key}, but install.toml has {n}"));
+            }
+            _ => {}
+        }
+    }
+    t.mode.as_mut().expect("checked above").sealed = true;
+    t.save(config)?;
+    println!("sealed: the deploy tools now refuse this install, and only graft-ops creates versions");
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
@@ -491,6 +538,7 @@ pub(crate) mod tests {
             zone: "git.acme.example".into(),
             customer_key: public_key(customer).hex(),
             evaluation: false,
+            mode: None,
             genesis: None,
             sites: vec![
                 site(0, Region::Enam, false),
@@ -554,6 +602,66 @@ pub(crate) mod tests {
         sign(&unsigned2, &signed2, &key, None).unwrap();
         let r = install(&config, &signed2, Some(&url));
         assert!(r.as_ref().is_err_and(|e| e.contains("already holds another genesis")), "{r:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// M7-WP1: a mode install's genesis follows its mode (self-hosted: `Keys { vendor: None }`; BYOC: the vendor's
+    /// key), and `seal` refuses until the genesis committed and the executor file names every script.
+    #[test]
+    fn a_mode_install_keys_its_vendor_by_mode_and_seals_once_complete() {
+        use crate::config::InstallMode;
+        let dir = scratch();
+        let config = install_toml(&dir, &[7; 32]);
+        let mut t = InstallToml::load(&config).unwrap();
+        t.mode = Some(InstallMode {
+            kind: Mode::SelfHosted,
+            vault_account: "vault".into(),
+            runner_account: None,
+            sealed: false,
+        });
+        t.save(&config).unwrap();
+        let release = key_file(&dir, "release.pub", &[3; 32], true);
+        let vendor = key_file(&dir, "vendor.pub", &[4; 32], true);
+        let out = dir.join("g");
+        let args = |v| GenesisArgs { out: &out, release_key: &release, vendor_key: v, sites: None, offline_keys: true };
+        assert!(genesis(&config, args(Some(&vendor))).is_err_and(|e| e.contains("names no vendor key")));
+        genesis(&config, args(None)).unwrap();
+        let ReleaseEntry::Genesis(g) = SignedEntry::decode(&fs::read(&out).unwrap()).unwrap().body else { panic!() };
+        assert_eq!(g.keys.vendor, None);
+
+        let mut byoc = InstallToml::load(&config).unwrap();
+        byoc.mode.as_mut().unwrap().kind = Mode::Byoc;
+        byoc.save(&config).unwrap();
+        assert!(genesis(&config, args(None)).is_err_and(|e| e.contains("pass --vendor-key")));
+        genesis(&config, args(Some(&vendor))).unwrap();
+        let ReleaseEntry::Genesis(g) = SignedEntry::decode(&fs::read(&out).unwrap()).unwrap().body else { panic!() };
+        assert_eq!(g.keys.vendor, Some(public_key(&[4; 32])));
+
+        // Seal: the executor file must name site 0..3 as install.toml does, and the four install-wide scripts.
+        let exec = dir.join("executor.json");
+        let mut scripts: serde_json::Map<String, Value> =
+            (0..4).map(|n| (format!("site/{n}"), Value::from(format!("graft-site-{n}")))).collect();
+        for k in ["edge", "front", "ops"] {
+            scripts.insert(k.into(), Value::from(format!("graft-{k}")));
+        }
+        let write = |s: &serde_json::Map<String, Value>| {
+            fs::write(&exec, serde_json::json!({ "scripts": s }).to_string()).unwrap();
+        };
+        write(&scripts);
+        assert!(seal(&config, &exec).is_err_and(|e| e.contains("no committed genesis")));
+        let mut t = InstallToml::load(&config).unwrap();
+        t.genesis = Some("00".repeat(32));
+        t.save(&config).unwrap();
+        assert!(seal(&config, &exec).is_err_and(|e| e.contains("names no workflows script")));
+        scripts.insert("workflows".into(), Value::from("graft-workflows"));
+        scripts.insert("site/3".into(), Value::from("graft-site-x"));
+        write(&scripts);
+        assert!(seal(&config, &exec).is_err_and(|e| e.contains("install.toml has graft-site-3")));
+        scripts.insert("site/3".into(), Value::from("graft-site-3"));
+        write(&scripts);
+        assert!(!InstallToml::load(&config).unwrap().mode.unwrap().sealed);
+        seal(&config, &exec).unwrap();
+        assert!(InstallToml::load(&config).unwrap().mode.unwrap().sealed);
         fs::remove_dir_all(&dir).unwrap();
     }
 

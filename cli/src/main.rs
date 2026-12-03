@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use graftyard_types::{Jurisdiction, Region};
 
-use crate::config::{InstallToml, Res, mint_install, read_public_key};
+use crate::config::{InstallMode, InstallToml, Mode, Res, Side, check_side_account, mint_install, read_public_key};
 
 #[derive(Parser)]
 #[command(name = "graftyard", about = "Graftyard operator CLI")]
@@ -50,6 +50,23 @@ enum Cmd {
         /// The signed evaluation flag: lets `Solo` placements through, with no region-loss guarantee and no SLO.
         #[arg(long)]
         evaluation: bool,
+        /// A customer install: `byoc` (the genesis names the vendor's intent key) or `self-hosted` (it names none).
+        /// Without it, a test install.
+        #[arg(long, requires = "vault_account")]
+        mode: Option<String>,
+        /// The vault account, separate from the install's (required with --mode).
+        #[arg(long, requires = "mode")]
+        vault_account: Option<String>,
+        /// The runner account for hosted runners, separate from both (with --mode; leave it out for customer runners).
+        #[arg(long, requires = "mode")]
+        runner_account: Option<String>,
+    },
+    /// Records that Wrangler has created every script of a mode install and the edge carries its committed genesis.
+    /// From then the deploy tools refuse the install, and only `graft-ops` creates versions.
+    Seal {
+        /// `graft-ops`' executor file (`workers/ops/deploy.mjs --executor`), whose `scripts` name every script.
+        #[arg(long)]
+        executor: PathBuf,
     },
     Sites {
         #[command(subcommand)]
@@ -615,12 +632,22 @@ fn parse_jurisdiction(s: &str) -> Res<Jurisdiction> {
         .map_err(|_| format!("{s:?} is not a jurisdiction: eu or us"))
 }
 
-fn init(config: &Path, account: String, zone: String, key: &Path, evaluation: bool) -> Res<()> {
+fn init(
+    config: &Path,
+    account: String,
+    zone: String,
+    key: &Path,
+    evaluation: bool,
+    mode: Option<InstallMode>,
+) -> Res<()> {
     if config.exists() {
         return Err(format!(
             "{} exists: the install id is minted once, and the anchor never changes",
             config.display()
         ));
+    }
+    if let Some(m) = &mode {
+        m.check(&account)?;
     }
     let customer = read_public_key(key)?;
     let id = mint_install();
@@ -630,6 +657,7 @@ fn init(config: &Path, account: String, zone: String, key: &Path, evaluation: bo
         zone,
         customer_key: customer.hex(),
         evaluation,
+        mode,
         genesis: None,
         sites: Vec::new(),
         rtt: Vec::new(),
@@ -644,7 +672,16 @@ fn init(config: &Path, account: String, zone: String, key: &Path, evaluation: bo
 fn run(cli: Cli) -> Res<()> {
     let config = &cli.config;
     match cli.cmd {
-        Cmd::Init { account, zone, customer_key, evaluation } => init(config, account, zone, &customer_key, evaluation),
+        Cmd::Init { account, zone, customer_key, evaluation, mode, vault_account, runner_account } => {
+            let mode = match (mode, vault_account) {
+                (Some(m), Some(vault_account)) => {
+                    Some(InstallMode { kind: Mode::parse(&m)?, vault_account, runner_account, sealed: false })
+                }
+                _ => None,
+            };
+            init(config, account, zone, &customer_key, evaluation, mode)
+        }
+        Cmd::Seal { executor } => genesis::seal(config, &executor),
         Cmd::Sites { cmd: SitesCmd::Add { script, region, jurisdiction, link, account, bundle, image } } => {
             if link != "binding" || account.is_some() {
                 return Err("--link https and --account are the account-separated option: its signed-HTTPS ring \
@@ -715,6 +752,7 @@ fn run(cli: Cli) -> Res<()> {
         } => {
             let vault = match (&vault_account, &vault_release, &release_key) {
                 (Some(account), Some(dir), Some(key)) => {
+                    check_side_account(config, account, Side::Vault)?;
                     Some(release::VaultStep { account, script: &vault_script, release: dir, release_key: key })
                 }
                 _ => None,
@@ -724,20 +762,23 @@ fn run(cli: Cli) -> Res<()> {
         Cmd::Install { genesis, edge } => genesis::install(config, &genesis, edge.as_deref()),
         Cmd::Vault {
             cmd: VaultCmd::Init { account, key, release, release_key, bucket, region, script, edge, days },
-        } => vault::init(
-            config,
-            &vault::InitArgs {
-                account: &account,
-                key: &key,
-                release: vault::Release { dir: &release, release_key: &release_key },
-                bucket: &bucket,
-                region: &region,
-                script: &script,
-                edge: edge.as_deref(),
-                days,
-            },
-        ),
+        } => check_side_account(config, &account, Side::Vault).and_then(|()| {
+            vault::init(
+                config,
+                &vault::InitArgs {
+                    account: &account,
+                    key: &key,
+                    release: vault::Release { dir: &release, release_key: &release_key },
+                    bucket: &bucket,
+                    region: &region,
+                    script: &script,
+                    edge: edge.as_deref(),
+                    days,
+                },
+            )
+        }),
         Cmd::Vault { cmd: VaultCmd::Upgrade { account, release, release_key, script } } => {
+            check_side_account(config, &account, Side::Vault)?;
             vault::upgrade(&vault::UpgradeArgs {
                 account: &account,
                 script: &script,
@@ -810,6 +851,7 @@ fn run(cli: Cli) -> Res<()> {
             Ok(())
         }
         Cmd::Runners { cmd: RunnersCmd::Init { account, spec, bundle, image, app_key, webhook_secret } } => {
+            check_side_account(config, &account, Side::Runner)?;
             runners::init(runners::InitArgs {
                 account: &account,
                 spec: &spec,
@@ -820,6 +862,7 @@ fn run(cli: Cli) -> Res<()> {
             })
         }
         Cmd::Runners { cmd: RunnersCmd::Upgrade { account, spec, bundle, image, record, sig, release_key } } => {
+            check_side_account(config, &account, Side::Runner)?;
             runners::upgrade(runners::UpgradeArgs {
                 account: &account,
                 spec: &spec,

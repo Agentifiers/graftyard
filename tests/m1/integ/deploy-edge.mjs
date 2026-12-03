@@ -27,6 +27,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { refuseSshOff } from "../../../workers/site/sshguard.mjs";
+import { refuseSealed } from "../../../workers/site/installguard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
@@ -39,6 +40,7 @@ const noShard = flags.includes("--no-shard");
 const genesis = flag("--genesis") ? JSON.parse(readFileSync(flag("--genesis"), "utf8")).placements : null;
 if (genesis && !tf) throw new Error("--genesis is a test-faults shortcut");
 const anchorFile = flag("--anchor");
+if (anchorFile) refuseSealed(readFileSync(anchorFile, "utf8"), "deploy-edge.mjs");
 const anchor = anchorFile ? Object.fromEntries(readFileSync(anchorFile, "utf8").split("\n")
   .map((l) => l.match(/^(install|customer_key)\s*=\s*"([^"]*)"/)).filter(Boolean).map((m) => [m[1], m[2]])) : null;
 // The committed genesis: install.toml's `genesis` is the SHA-256 of the signed bytes `graftyard install` sent and the
