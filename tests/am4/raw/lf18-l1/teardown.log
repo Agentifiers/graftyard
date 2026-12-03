@@ -1,0 +1,13 @@
+2026-12-03T13:42:35Z
+cfb403e4
+2026-12-03T13:42:43.429Z code_mode off: {"status":200,"code_mode":false}
+{"org_agents":200,"body":{"agents_enabled":false,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}}
+Successfully deleted graft-m4a-mcp
+Successfully deleted graft-m4a-mcp-aux
+{"delete":"graft-m4a-MCP_APP_KEY_A","ok":true}
+{"delete":"graft-m4a-INSIGHTS_APP_KEY_A","ok":true}
+{"delete":"graft-m4a-MCP_CLIENT_SECRET_A","ok":true}
+{"delete":"graft-m4a-MCP_SEAL_KEY_A","ok":true}
+{"script":"graft-m4a-mcp","created_on":null,"versions":[],"error":"This Worker does not exist on your account."}
+{"script":"graft-m4a-mcp-aux","created_on":null,"versions":[],"error":"This Worker does not exist on your account."}
+graft-m4a today: {"prefix_usd":3.42}

@@ -13199,3 +13199,82 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - **The session as author.** If BF-80 shows a reply posting for a suspended or signed-out account, or the comment's audit needs to say "by email", replies need their own credential kind and a format.
 - **Retries.** If Email Routing does not retry a throwing `email()` event (F214), a failed commit loses the reply, and the handler should forward to an operator mailbox instead.
 - **First verified address.** If people want notification mail at a chosen address, `EmailRows` needs a primary, and the consumer reads it.
+
+### `rest-git-objects`: a `rest:git` object write is a `Push` with a pack and no ref update, in repository format 32.44, 2026-12-03
+
+**Status.** Built and merged at $0 (M7-WP11, branch `m7-m2-surfaces`). Format 32.44 is not enabled on any install yet.
+
+**Decision.** `POST /repos/{o}/{r}/git/blobs`, `trees`, `commits` and `tags` go to the git cache's `POST /objects`. It writes the objects into a quarantine, packs only the new ones, and answers their ids with the pack. The edge stores that pack as a push stores one and commits a `Push` whose `updates` are empty, in format 32.44 (`REPO_FORMAT_OBJECTS`). The objects then reach every shard through the chain's log, as a push's do. A ref still moves only through `POST`/`PATCH /git/refs`, which commits a ref update naming objects already committed.
+
+**Why.** SHARED says objects are written by the git cache as a small pack, with refs through `commit`. A ref update must name objects some committed entry carried, or another shard cannot serve them. An empty-update `Push` keeps the one path by which packs enter the log.
+
+**What it beat.**
+- **Writing the objects to the shard's disk alone.** No other shard would hold them, and a ref write naming them would be refused or served by only one shard.
+- **A new `RepoEvent` for objects.** The existing `Refs` event with no updates already carries a pack.
+
+**Evidence.** `crates/api/tests/surfaces.rs` (`rest_git_`): replies validated against GHES 3.22's schema; `containers/git/server` tests for `/objects`.
+
+**Flip.** If Renovate's `platformCommit` on BF-83 needs a ref write in the same request as its objects, the two are committed in one entry instead.
+
+### `merge-rule-facts`: the code-owner and signature rules read facts the edge puts in the `MergePlan`, and the last-push rule reads a pusher `PrSync` records, 2026-12-03
+
+**Status.** Built at $0 on branch `m7-m2-surfaces` (M7-WP11). Repository format `REPO_FORMAT_RULES` is 32.47 as built: main's newest plus one when it merges, with `RepoEvent::LastPush` at main's last tag plus one (54 as built), both on the lead's ruling of 2026-12-03 and both in one constant each. Not enabled on any install until the branch merges.
+
+**Decision.**
+- **Code owners and signatures.** The edge reads the base's branch rules with the merge's rows. When the format is enabled and a rule asks for code owners or signatures, the edge asks the git cache's `POST /rules` for the base's `CODEOWNERS` lines that own a changed path and for each commit's committer address. It reads the keys of the accounts that verified those addresses, then asks again with the keys, and the git cache runs `git verify-commit` on each commit with only its committer's keys. The edge resolves each line's owners (`@login`, `@org/team`, an address) to accounts with write access and drops a line with none. It puts `RuleFacts { owners, signed }` in the plan. `check_protection` needs an approving review from one account of every owned line, and `signed` for the signature rule. A plan without facts refuses both rules as before.
+- **Last push.** `PrSync` takes each head push's pusher from the push's `Refs` entry and, while that head is still the pull request's head, commits `RepoEvent::LastPush { n, head, pusher }`, which writes the core table `pull_pusher`. The rule needs an approval of the current head by an account other than that pusher. A push with no account (an App's) accepts any account's approval. A pull request with no row for its current head is refused as before. A site records pushers only with `GRAFTYARD_LAST_PUSH=1`, set once the format is enabled.
+
+**Why.** Each rule needs a fact `decide` cannot compute from the fold. The plan is already the git cache's input to `decide`, which the leader trusts as it trusts `up_to_date`, so code owners and signatures ride on it and replay exactly. The last pusher is a fact of the log, not the git cache, and `PrSync` already reads every committed `Refs` entry in order.
+
+**What it beat.**
+- **Gating the pusher row on the push's own format.** Pushes commit at many formats, so the row would be missing for most pushes.
+- **Writing the row from every committed `Refs` entry in `apply`.** It changes what every earlier entry folds to (F88).
+- **A marker in every `Push`.** It changes every push's bytes for one rule.
+- **Matching all `CODEOWNERS` lines through one excludes file.** A directory pattern hides every later line from the paths under it.
+
+**Evidence.**
+- `crates/git/tests/merge_queue.rs`: each rule refuses its case and allows the other on three real members whose followers verify every entry, and a plan from before the format is refused as before.
+- `crates/git/tests/prsync.rs`: a head push records its pusher only where the site records pushers, and a late stale pusher command records nothing.
+- `containers/git/server/rules_test.go`: real GPG, SSH and S/MIME keys made with gpg, ssh-keygen and openssl.
+- `fold_corpus`: every earlier row folds to unchanged digests, including a corpus without `LastPush`.
+- Plants 354 and 355: 10 of 10 planted bugs caught.
+
+**Activation.** The rule changes refuse nothing that was allowed before: with no facts and no pusher row, the three rules refuse as every committed entry saw them refuse. Facts exist only in a `REPO_FORMAT_RULES` `Merge`, and a pusher row only after a `LastPush` entry, so no committed entry can meet the new allow paths.
+
+**Flip.** If GHES counts a code owner's approval only from a reviewer GHES asked for, the edge filters reviewers too. If BF-83 shows an install where verified addresses are not unique to one account, the signature rule needs keys by account rather than by address.
+
+### `rate-counter`: an isolate awaits its key's counter on the key's first request and before `RATE_FLUSH` unanswered requests, and a flush carries cumulative counts per isolate, 2026-12-03
+
+**Status.** M7-WP3, built at $0 on branch `m7-managed` for the lead (T-01a17bda). BF-66 runs in memory (`crates/wire/src/rate.rs`, `bf66_...`) and in local workerd (`tests/ratebed/run.sh`). plant373.
+
+**Decision.**
+- **The pure half** is `graftyard_wire::rate`. `RateKey` names the object (`rate:user:<id>`, `rate:installation:<id>`, `rate:job:<repo>`, `rate:token:<hash>`, `rate:ip:<addr or /64>`) and its limits are GitHub's: anonymous 60 an hour and 10 searches a minute; a user, installation or minted token 5,000 an hour, 30 searches a minute and 5,000 GraphQL requests an hour, one point each [inference: point costs are not computed]; a job's `GITHUB_TOKEN` 1,000 an hour per repository. Each window starts at an offset hashed from the key's name, so every isolate names the same window with no call.
+- **The counter** keeps one SQLite row per (resource, window, isolate) holding that isolate's cumulative count, and the total is their sum. A flush raises each row to the larger of the stored and the sent count, so a resent or reordered flush adds nothing. A counter that lost its storage rebuilds each window from the next flush of every isolate still serving the key. Only the counts of isolates that died with it are refunded, so the refund is at most one window. Windows older than the previous one are deleted.
+- **The isolate** admits against its view: the counter's newest total plus what it admitted since. It awaits the counter on a key's first request in a window and before it would hold `RATE_FLUSH` unanswered requests, and flushes beside a request once a second or at `RATE_FLUSH / 2` unsent. So each isolate admits at most `RATE_FLUSH` past what the counter last told it. A flush with no answer within 1.5 s [guess] makes the isolate count alone against the full limit for `DOWN_FOR_MS` (5 s [guess]).
+- **At the edge** the check runs inside `authenticate`, so every REST and GraphQL handler counts its caller once, and a spent window stops the handler there and answers GitHub's 403 with `x-ratelimit-remaining: 0` and `retry-after`. An anonymous request counts by its source address before any handler. `/rate_limit` reads the windows after one flush and counts nothing, and a `304` gives its count back. It is off unless the edge's `RATE_LIMITS` is `on`.
+- **The object** is `RateCounter`, defined by every site script and reached on the first active site's `RATE_<n>` binding with no location hint.
+
+**Why.** `design/SHARED.md`, "Public service concerns": "Limits do not multiply with the number of serving processes", with the stated error bound. Counting only every `RATE_FLUSH` requests in the background, as first written, lets an isolate that never hears back admit without bound: a slow counter answer is the case the bound must survive. Cumulative counts make the flush idempotent, which a delta flush is not under a retry or a kill.
+
+**What it beat.**
+- Delta flushes: a flush retried after a lost answer counts twice, and a counter that lost its storage forgets every earlier delta, refunding more than a window only if isolates resend nothing, and double counting if they resend.
+- One counter call per request: an object round trip on every API call, which the bound exists to avoid.
+- Windows aligned to the clock hour: every key's window would reset at once.
+
+**Evidence.** `cargo test -p graftyard-wire rate`: `bf66_twenty_isolates_overshoot_by_at_most_rate_flush_each_and_a_kill_refunds_at_most_one_window` drives 20 isolates over 40 seeds with answers delayed up to 1,500 steps and the counter killed mid-window, with and without its storage. `tests/ratebed/run.sh` runs the same in local workerd on the site's and the edge's own builds.
+
+**Flip.** If a hosted BF-66 run shows the edge's added latency on a key's first request (one counter round trip) is over 50 ms at p50, the first request admits against the full limit and asks in the background instead, and the bound gains one `RATE_FLUSH` per cold isolate. If GraphQL point costs are computed, `Resource::Graphql` counts the cost instead of 1.
+
+### `front-ids`: a managed id with the front's own cell bits routes through its owner's `Placement` on the front's `Names`, 2026-12-03
+
+**Status.** M7-WP3, decided by the lead (T-01a17bda) on 2026-12-03.
+
+**Decision.** In managed mode the front edge routes an id whose cell bits name a cell by those bits. An id whose cell bits are the front account's own routes through its owner's `Placement` row on the front's `Names`, whose sites name the cell: account ids, App ids, and installation ids, which the front's `Names` groups assign from blocks the front's `Ids` group leases.
+
+**Why.** `design/DESIGN.md`, Shape, "Managed cells", said every id routes by its cell bits. Account, App and installation ids are assigned by `Names` groups (`NamesOp::ClaimLogin`, `ClaimSlug`, `RegisterInstallation`), which live on the front, so their cell bits are the front's and name no cell.
+
+**What it beat.** Leasing each owner's id from its cell's `Ids` group at signup: the claim would need a cross-account call to a cell before its commit, and the cell is not known until the owner's placement is chosen, which happens after the claim. A table of id ranges per cell on the front: a second source of truth beside `Placement`.
+
+**Evidence.** `crates/identity/src/names.rs`, `NamesOp::ClaimLogin` ("the account takes the next id of the group's block"); `crates/identity/src/ids.rs`, `IdsFold { cell }`.
+
+**Flip.** If the front's `Names` becomes a bottleneck for `/user/{id}` or installation routes, an id route cache per edge isolate (`READ_CACHE`) is the first step, and per-cell id leasing at signup the second.

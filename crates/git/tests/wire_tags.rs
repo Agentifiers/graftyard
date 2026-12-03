@@ -368,7 +368,7 @@ fn current() -> (Vec<String>, Vec<String>) {
         git::gc::GcEvent,
         // M7-WP13 (32.46): inside `RepoEvent::SiteAdmin`, and the site admin's unlock command's refusal.
         git::issues::SiteAdminAction, git::site_admin::SiteAdminErr,
-        // AM3-WP6 (32.47): inside `RepoEvent::Audit`.
+        // AM3-WP6 (32.51): inside `RepoEvent::Audit`.
         git::audit::AccessType,
     }
 }

@@ -89,6 +89,7 @@ fn plan() -> MergePlan {
         up_to_date: true,
         verified: TreeDiffDigest(Digest([5; 32])),
         engine: EngineVersion("git 2.51".into()),
+        rules: None,
     }
 }
 

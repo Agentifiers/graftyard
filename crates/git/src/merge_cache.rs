@@ -96,6 +96,7 @@ impl ChainAnswer {
             up_to_date: s.up_to_date,
             verified: TreeDiffDigest(digest),
             engine: EngineVersion(self.engine.clone().into()),
+            rules: None,
         })
     }
 

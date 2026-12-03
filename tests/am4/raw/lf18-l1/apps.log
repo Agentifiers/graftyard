@@ -1,0 +1,31 @@
+2026-12-03T13:29:04Z
+cfb403e4
+  graft-m4a-MCP_APP_KEY_A: written to Secrets Store store <store> (<store>); no copy kept
+  graft-m4a-MCP_CLIENT_SECRET_A: written to Secrets Store store <store>
+  graft-m4a-INSIGHTS_APP_KEY_A: written to Secrets Store store <store> (<store>); no copy kept
+  graft-m4a-MCP_SEAL_KEY_A: written to Secrets Store store <store>
+wrote ~/.graft-m4a/lf18-l1/apps/apps.json (public keys and the client secret's hash only)
+no operator route yet (R14): send the two ClaimSlug requests in ~/.graft-m4a/lf18-l1/apps/apps-claims.request.json, then run `graftyard apps init --app-ids <graftyard-mcp id>,<graftyard-insights id> --out ~/.graft-m4a/lf18-l1/apps`
+2026-12-03T13:30:40.153Z ClaimSlug (graftyard-mcp) on names:915: Taken
+graftyard-mcp 3670016
+2026-12-03T13:30:42.248Z ClaimSlug (graftyard-insights) on names:619: Taken
+graftyard-insights 3735552
+graftyard-mcp 3670016 graftyard-insights 3735552
+wrote 7 commands to ~/.graft-m4a/lf18-l1/apps/apps-register.request.json: graftyard-mcp is App 3670016, graftyard-insights App 3735552
+2026-12-03T13:30:46.576Z PutApp (graftyard-mcp) on authz:1: ok
+2026-12-03T13:30:49.053Z RegisterApp (graftyard-mcp) on names:689: ok
+2026-12-03T13:30:51.088Z RegisterClient (graftyard-mcp) on names:371: ok
+2026-12-03T13:30:52.095Z PutAgentApp (graftyard-mcp) on authz:1: ok
+2026-12-03T13:30:52.689Z PutApp (graftyard-insights) on authz:1: ok
+2026-12-03T13:30:54.850Z RegisterApp (graftyard-insights) on names:347: ok
+2026-12-03T13:30:56.879Z RegisterClient (graftyard-insights) on names:545: ok
+{"app":3670016,"slug":"graftyard-mcp","callbacks":["https://graft-m4a-mcp.<sub>.workers.dev/callback"],"client_secrets":1}
+{"app":3735552,"slug":"graftyard-insights","callbacks":[],"client_secrets":0}
+Current Version ID: 1d7636aa-420a-482a-b9e9-c50f5681573c
+Current Version ID: 3bb325e6-00c0-4718-ba7f-c44a7669f340
+{"script":"graft-m4a-mcp","created_on":"2026-12-03T13:31:45.439208Z","versions":["3bb325e6 100"],"error":null}
+{"script":"graft-m4a-mcp-aux","created_on":"2026-12-03T13:31:03.237831Z","versions":["1d7636aa 100"],"error":null}
+prm 404
+HTTP/1.1 200 Connection Established
+HTTP/2 404 
+cimd 200

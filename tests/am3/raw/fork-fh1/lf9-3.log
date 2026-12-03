@@ -1,0 +1,18 @@
+2026-12-03T12:26:55Z
+dc80cd0c3
+row since 2026-12-03T11:17:00Z: graft-m4a $1.24, graft-agents-m4a- $0.01, graft-runners $0.0, total $1.25 (stop $3.50)
+2026-12-03T12:27:04.867Z {"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+2026-12-03T12:27:13.088Z {"create":"lf9 fork","status":201,"id":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","state":"queued"}
+2026-12-03T12:27:25.169Z {"hold":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","on":true,"ok":true}
+2026-12-03T12:28:19.735Z {"live":"lf9 fork","id":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","in_progress":true}
+2026-12-03T12:28:19.736Z {"check":"a live fork-mode task","ok":true}
+2026-12-03T12:28:20.493Z {"check":"the workspace fork m3org-agents/fork-fh1 exists","ok":true}
+2026-12-03T13:15:51.088Z {"agent_to_base":{"rejected":97,"agent admission full, retry after 1s":3},"agent_to_fork":{"rejected":44,"agent admission full, retry after 1s":56},"workspace_to_base":{"rejected":99,"agent admission full, retry after 1s":1},"third_app":{"422":93,"503":7}}
+2026-12-03T13:15:51.089Z {"check":"100 of 100 graftyard-agent pushes to the base refused","ok":true}
+2026-12-03T13:15:51.089Z {"check":"100 of 100 graftyard-agent pushes to the fork refused","ok":true}
+2026-12-03T13:15:51.089Z {"check":"100 of 100 graftyard-workspace pushes to the base refused","ok":true}
+2026-12-03T13:15:51.089Z {"check":"100 of 100 third-App task mints refused","ok":true}
+2026-12-03T13:16:04.176Z {"hold":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","on":false,"ok":true}
+2026-12-03T13:16:12.030Z {"cancel":"01a23bdf-7f6b-866d-8bb3-517f33b060c2","status":200}
+VERDICT lf9 PASS 
+lf9 exit 0

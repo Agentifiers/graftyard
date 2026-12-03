@@ -1021,7 +1021,7 @@ fn an_unmarked_edit_moves_no_task() {
 
 // ---- AM3-WP6: the audit mark, `RepoEvent::Audit`, and its stream rows ----
 
-/// A push by `who` to `branch` under the 32.47 mark, through the member wire; the outcome and its entry.
+/// A push by `who` to `branch` under the 32.51 mark, through the member wire; the outcome and its entry.
 fn audited(w: &mut World, who: Principal, branch: &str, n: u32, header: bool) -> (RepoOutcome, LogEntry) {
     let mut p = push(who, vec![up(branch, w.get(branch), Some(oid(n)))], &["src/lib.rs"]);
     p.audit = Some(AuditMark { session_header: header });
@@ -1071,7 +1071,7 @@ fn row_of(e: &LogEntry) -> graftyard_identity::audit::StreamRow {
     rows.into_iter().next().unwrap()
 }
 
-/// The decided `AuditActor` for each kind of pusher, right after the push's `Refs` in a 32.47 entry: a
+/// The decided `AuditActor` for each kind of pusher, right after the push's `Refs` in a 32.51 entry: a
 /// `graftyard-agent` installation token with a live task claim; a third-party agent App whose claim names a task that
 /// is not its own; a classic PAT that sent `X-Graftyard-Agent-Session`; a fine-grained PAT that did not; a flagged
 /// App's user-to-server token. Each one's stream row carries GHES's four fields by their GHES names and texts.

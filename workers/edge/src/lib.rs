@@ -73,9 +73,11 @@ mod oidc;
 mod precreate;
 mod probe;
 mod purge;
+mod rate;
 mod rcache;
 mod release;
 mod repos;
+mod rules;
 mod secrets;
 mod ssh;
 mod traffic;
@@ -1331,6 +1333,27 @@ fn lean_asked(header: bool, token: Option<&str>, secret: Option<&str>) -> bool {
     header && matches!((token, secret), (Some(t), Some(s)) if t == s)
 }
 
+/// BF-85's retention hook, test installs only: the header that asks for a short `retain_until` (`Ctx::test_retain_ms`).
+const TEST_RETAIN_HEADER: &str = "x-graft-test-retain-ms";
+
+/// The retention `x-graft-test-retain-ms` asks for, honoured only with the bed token and only from 1 ms to 90 days.
+#[cfg_attr(not(feature = "test-faults"), allow(dead_code))]
+fn test_retain_asked(header: Option<&str>, token: Option<&str>, secret: Option<&str>) -> Option<u64> {
+    let ms: u64 = header?.trim().parse().ok()?;
+    let bed = matches!((token, secret), (Some(t), Some(s)) if t == s);
+    (bed && (1..=graftyard_identity::RETAIN_DELETED_MS).contains(&ms)).then_some(ms)
+}
+
+/// How long a delete this request commits keeps its tombstone: 90 days, or a test install's `x-graft-test-retain-ms`.
+pub(crate) fn retain_ms(c: &Ctx<'_>) -> u64 {
+    #[cfg(feature = "test-faults")]
+    if let Some(ms) = c.test_retain_ms {
+        return ms;
+    }
+    let _ = c;
+    graftyard_identity::RETAIN_DELETED_MS
+}
+
 /// The driver's push id from `x-graft-client-push` as the push's log line carries it: at most 64 of
 /// `[A-Za-z0-9._-]`, else none, so a header cannot write anything else into the line.
 #[cfg_attr(not(feature = "test-faults"), allow(dead_code))]
@@ -1398,7 +1421,7 @@ pub(crate) async fn admission(
         .map(|a| graftyard_git::group::AdmitWire { placement_ok: !placement_failing(c), ..a })
 }
 
-/// AM3-WP6's audit mark (format 32.47, `graftyard_git::repo::REPO_FORMAT_AUDIT`), once `FormatsEnable` enabled it, with
+/// AM3-WP6's audit mark (format 32.51, `graftyard_git::repo::REPO_FORMAT_AUDIT`), once `FormatsEnable` enabled it, with
 /// whether the request sent `X-Graftyard-Agent-Session`: the push's entry then carries `RepoEvent::Audit`. Until then
 /// `None`, so every push keeps its bytes.
 pub(crate) fn audit_mark(c: &Ctx<'_>) -> Option<graftyard_git::repo::AuditMark> {
@@ -2023,6 +2046,14 @@ struct TokenRow {
 /// `Tokens` shard, never a cache, or a `ghs_` token verified offline (`ident::stateless`). The leader re-reads the
 /// row, or the `jti` row, at `decide` either way.
 pub(crate) async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
+    let who = authenticate_only(c, req).await?;
+    // Rate limits count once per request, against the caller found here (`rate::count`): a spent window fails, so
+    // the handler stops and `api::serve` answers the 403.
+    rate::count(c, who.as_ref(), req).await?;
+    Ok(who)
+}
+
+pub(crate) async fn authenticate_only(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
     if c.ssh_front {
         return ssh::principal(c, req).await;
     }
@@ -2450,6 +2481,11 @@ struct Ctx<'a> {
     /// `advert` mark before any agent loads (`tests/am1/rest/a1.mjs`, `--advert-probe`).
     #[cfg(feature = "test-faults")]
     advert_force: Option<u64>,
+    /// BF-85's day 89 and day 91 on a test install: `x-graft-test-retain-ms: N` with the bed token makes a delete this
+    /// request commits keep its tombstone N ms instead of 90 days (`retain_ms`), so an undelete before and after it runs
+    /// on the members' own clock. A product edge refuses the header (`TEST_RETAIN_HEADER`).
+    #[cfg(feature = "test-faults")]
+    test_retain_ms: Option<u64>,
     /// `authenticate`'s token's App, when it is a user-to-server token.
     token_app: std::cell::Cell<Option<graftyard_identity::AppId>>,
     /// `authenticate`'s token's optional fields: a `github_pat_`'s scope, which REST reads check (`usertok::reaches`).
@@ -2479,6 +2515,8 @@ struct Ctx<'a> {
     /// A REST merge (`api::rest_merge`): its owner's `Authz` reads, the name lookup and the fold, go to the `Authz`
     /// group's leader by `call_opt`, as its rows go to the repository's (`merge-p99`). False for every other request.
     leader_reads: std::cell::Cell<bool>,
+    /// This request's rate-limit state (`rate::Slot`).
+    rate: std::cell::RefCell<rate::Slot>,
     /// This request's stages, for `server-timing` and the sampled log (`api::Timing`).
     timing: api::Timing,
     /// A push the edge may class Agent (`bounded`): when AGENT_PUSH_BOUND from its arrival ends, in ms since the epoch.
@@ -2551,6 +2589,8 @@ impl<'a> Ctx<'a> {
             link_guess: None,
             #[cfg(feature = "test-faults")]
             advert_force: None,
+            #[cfg(feature = "test-faults")]
+            test_retain_ms: None,
             token_app: std::cell::Cell::new(None),
             token_fields: std::cell::RefCell::new(token_fields),
             scope_refused: std::cell::Cell::new(false),
@@ -2561,6 +2601,7 @@ impl<'a> Ctx<'a> {
             write: std::cell::Cell::new(false),
             site_admin: std::cell::Cell::new(false),
             leader_reads: std::cell::Cell::new(false),
+            rate: Default::default(),
             timing: api::Timing::default(),
             bound: std::cell::Cell::new(None),
             probe: std::cell::Cell::new(false),
@@ -5047,6 +5088,7 @@ async fn serve(
         write: std::cell::Cell::new(false),
         site_admin: std::cell::Cell::new(false),
         leader_reads: std::cell::Cell::new(false),
+        rate: Default::default(),
         timing: api::Timing::default(),
         bound: std::cell::Cell::new(None),
         probe: std::cell::Cell::new(false),
@@ -5116,7 +5158,19 @@ async fn serve(
                 )
             })
             .and_then(|v| v.trim().parse().ok()),
+        #[cfg(feature = "test-faults")]
+        test_retain_ms: test_retain_asked(
+            req.headers().get(TEST_RETAIN_HEADER)?.as_deref(),
+            req.headers().get("x-bed-token")?.as_deref(),
+            env.secret("BED_TOKEN").ok().map(|s| s.to_string()).as_deref(),
+        ),
     };
+    // A product edge never shortens a retention: the test hook's header is refused, not ignored, so a driver pointed at
+    // the wrong edge fails at once instead of deleting for 90 days.
+    #[cfg(not(feature = "test-faults"))]
+    if req.headers().has(TEST_RETAIN_HEADER)? {
+        return text(rid, 400, "x-graft-test-retain-ms is a test-faults header; this edge is a product build\n");
+    }
     // The lifeboat is read-only: a write, the export and release endpoints, a mint, or a test route is 503.
     if graftyard_lookup::lifeboat() && !lifeboat::serves(req.method().as_ref(), &path, url.query().unwrap_or("")) {
         return lifeboat::read_only(&c, &path);
@@ -5509,7 +5563,7 @@ mod tests {
         CommitFail, Cut, NO_REPO_OWNER, ReadBasis, Repo, ShardRefusal, beside_rows, bound_at_send, capped, chained,
         client_push_id, commit_result, fivexx_line, gate_ng, git_class, gunzip, lean_asked, ls_refs_at_edge,
         read_basis, reopened, repo_owner_of, route_kind, shard_fail_line, shard_refusal, shard_url, streamed_site,
-        validate_failed, validate_sites, validate_timing, validate_url, warm_first,
+        test_retain_asked, validate_failed, validate_sites, validate_timing, validate_url, warm_first,
     };
 
     /// F169: only a fresh leader read that finds no `RepoOwner` row is the absence the export answers 404, which a
@@ -5635,6 +5689,13 @@ mod tests {
         assert!(!lean_asked(true, Some("guess"), Some("bed")), "a wrong token");
         assert!(!lean_asked(true, None, Some("bed")), "no token");
         assert!(!lean_asked(true, Some("bed"), None), "an install with no bed token");
+        let ms = |h, t| test_retain_asked(h, t, Some("bed"));
+        assert_eq!(ms(Some("86400000"), Some("bed")), Some(86_400_000), "a day, with the bed token");
+        assert_eq!(ms(Some("86400000"), Some("guess")), None, "a wrong token keeps 90 days");
+        assert_eq!(ms(Some("86400000"), None), None, "no token keeps 90 days");
+        assert_eq!(ms(Some("0"), Some("bed")), None, "no zero retention");
+        assert_eq!(ms(Some("7776000001"), Some("bed")), None, "never longer than 90 days");
+        assert_eq!(test_retain_asked(Some("1000"), Some("bed"), None), None, "an install with no bed token");
         assert_eq!(client_push_id(Some("mwm4d2ho-a17-3")).as_deref(), Some("mwm4d2ho-a17-3"));
         assert_eq!(client_push_id(Some("x\", \"end\": 1")), None);
         assert_eq!(client_push_id(Some(&"a".repeat(65))), None);

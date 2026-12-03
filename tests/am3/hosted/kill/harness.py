@@ -53,12 +53,23 @@ for attempt in range(30):
     time.sleep(5)
 else:
     raise SystemExit("clone failed")
+# Fork mode (`fork-mode`): the router refuses receive-pack on the base and routes the workspace fork
+# `<owner>-agents/<name>`, so pushes go there when the router lets the fork be read; in-repo it refuses the fork
+# (`OtherRepo`) and pushes stay on the base.
+owner, name = repo.split("/", 1)
+fork_url = f"https://{host}/{owner}-agents/{name}.git"
+src = "origin"
+if subprocess.run(["git", "ls-remote", fork_url, "HEAD"], env=env, capture_output=True).returncode == 0:
+    git("remote", "set-url", "--push", "origin", fork_url)
+    git("fetch", "-q", fork_url, f"+refs/heads/*:refs/remotes/fork/*", check=False)
+    src = fork_url
+    print(f"pushing to the workspace fork {owner}-agents/{name}", flush=True)
 if start:
     # The last acked push is on the task's branch; fetch it, since a fresh clone of the base may not hold it.
     # The last acked push is on the task's branch, or was before a push the box never saw acked replaced it; fetch the
     # branch and the commit itself, then push with force from it (a later unacked push is lost work, not history).
-    git("fetch", "-q", "origin", f"+{ref}:refs/remotes/origin/work")
-    git("fetch", "-q", "origin", start, check=False)
+    git("fetch", "-q", src, f"+{ref}:refs/remotes/origin/work")
+    git("fetch", "-q", src, start, check=False)
     git("checkout", "-q", start)
 done = int(git("rev-list", "--count", "HEAD")) - int(git("rev-list", "--count", "origin/HEAD"))
 print(f"{sandbox} from {start or 'base'}: {done} of {pushes} pushes done", flush=True)
