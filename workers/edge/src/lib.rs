@@ -763,7 +763,8 @@ async fn fresh_gate_on(
         if let Some(w) = writable {
             w.set(who.is_some_and(|p| may_push(p, fields.as_ref(), &folds, &access, &core)));
         }
-        let public = graftyard_identity::authorize_read(None, None, &folds, &access) == graftyard_identity::Decision::Allow;
+        let public =
+            graftyard_identity::authorize_read(None, None, &folds, &access) == graftyard_identity::Decision::Allow;
         two_factor.set((public, signin::requires(&owner)));
         Ok(graftyard_identity::authorize_read(who, fields.as_ref(), &folds, &access))
     };

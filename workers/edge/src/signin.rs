@@ -122,7 +122,10 @@ pub(crate) async fn owed(
         return Err(unavailable(&format!("the sign-in attempt did not commit: {e}")));
     }
     let login = crate::ident::login(c, account).await.unwrap_or_else(|| login.to_owned());
-    Ok(Some(Reply::json(200, json!({ "login": login, "two_factor": true, "attempt": attempt, "methods": methods(rows, &challenge("login", &attempt)) }))))
+    Ok(Some(Reply::json(
+        200,
+        json!({ "login": login, "two_factor": true, "attempt": attempt, "methods": methods(rows, &challenge("login", &attempt)) }),
+    )))
 }
 
 /// What the second step offers, with a WebAuthn request's challenge and allowed credentials.
@@ -143,19 +146,19 @@ fn methods(rows: &FactorRows, ch: &[u8]) -> Value {
 }
 
 /// A WebAuthn assertion as the page sends it (`navigator.credentials.get`, base64url fields).
-fn assertion(
-    c: &Ctx<'_>,
-    rows: &FactorRows,
-    w: &Value,
-    ch: &[u8],
-) -> Option<(u32, Spend)> {
+fn assertion(c: &Ctx<'_>, rows: &FactorRows, w: &Value, ch: &[u8]) -> Option<(u32, Spend)> {
     let b = |k: &str| w[k].as_str().and_then(unb64url);
     let (id, row) = rows.key(&b("credential")?)?;
     let FactorKind::WebAuthn { public, .. } = &row.kind else { return None };
     let origin = format!("https://{}", c.cfg.host);
-    let counter =
-        webauthn::assert(public, &b("authenticator_data")?, &b("client_data")?, &b("signature")?, &expect(c, ch, &origin))
-            .ok()?;
+    let counter = webauthn::assert(
+        public,
+        &b("authenticator_data")?,
+        &b("client_data")?,
+        &b("signature")?,
+        &expect(c, ch, &origin),
+    )
+    .ok()?;
     let spend = Spend::Counter(counter);
     rows.refuse_spend(id, &spend).is_none().then_some((id, spend))
 }
@@ -197,13 +200,8 @@ async fn two_factor(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
         return Ok(invalid("Two-factor authentication failed."));
     };
     let session = WebSessionId(Ulid::new(now, crate::rand10()));
-    let op = IdentityOp::UseFactor {
-        attempt: hash,
-        id,
-        spend,
-        session,
-        install: graftyard_identity::install_account(),
-    };
+    let op =
+        IdentityOp::UseFactor { attempt: hash, id, spend, session, install: graftyard_identity::install_account() };
     match identity(c, account, OPERATOR, op).await {
         Err(x) => Ok(x),
         Ok(Some(e)) => Ok(match e.as_str() {
@@ -213,7 +211,8 @@ async fn two_factor(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
         }),
         Ok(None) => {
             let login = crate::ident::login(c, account).await.unwrap_or_else(|| login.to_owned());
-            let mut r = Reply::json(200, json!({ "login": login })).with("set-cookie", session_cookie(account, session));
+            let mut r =
+                Reply::json(200, json!({ "login": login })).with("set-cookie", session_cookie(account, session));
             if let Some(set) = notify_sign_in(c, req, account, &fold, &login, kind_word(rows, id)) {
                 r.headers.push(("set-cookie", set));
             }
@@ -254,8 +253,15 @@ pub(crate) fn notify_sign_in(
         let place = req.cf().and_then(|cf| cf.country()).unwrap_or_default();
         let where_ = format!("{} ({ua}), with {factor}", if place.is_empty() { "an unknown place" } else { &place });
         let when = graftyard_wire::iso(crate::now());
-        let vars = [("login", login), ("when", when.as_str()), ("where", where_.as_str()), ("host", c.cfg.host.as_str())];
-        crate::mail::send_account(c, to.as_str(), graftyard_git::email::SIGN_IN, &format!("A new sign-in to {login}"), &vars);
+        let vars =
+            [("login", login), ("when", when.as_str()), ("where", where_.as_str()), ("host", c.cfg.host.as_str())];
+        crate::mail::send_account(
+            c,
+            to.as_str(),
+            graftyard_git::email::SIGN_IN,
+            &format!("A new sign-in to {login}"),
+            &vars,
+        );
     }
     Some(format!("{DEVICE_COOKIE}={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000", secret_hex(16)))
 }
@@ -343,12 +349,19 @@ fn sudo_at(session: &WebSessionId, back: u64) -> [u8; 32] {
 }
 
 /// `proof` for a change to an account with a factor, or `None` for one without: `Err` when it is owed and missing.
-fn proof(c: &Ctx<'_>, who: &Principal, rows: &FactorRows, b: &Value) -> std::result::Result<Option<(u32, Spend)>, Reply> {
+fn proof(
+    c: &Ctx<'_>,
+    who: &Principal,
+    rows: &FactorRows,
+    b: &Value,
+) -> std::result::Result<Option<(u32, Spend)>, Reply> {
     if !rows.enabled() {
         return Ok(None);
     }
     let session = session_of(who).expect("settings run under a session (`me`)");
-    match proof_of(c, rows, &b["proof"], &sudo_at(&session, 0)).or_else(|| proof_of(c, rows, &b["proof"], &sudo_at(&session, 1))) {
+    match proof_of(c, rows, &b["proof"], &sudo_at(&session, 0))
+        .or_else(|| proof_of(c, rows, &b["proof"], &sudo_at(&session, 1)))
+    {
         Some(p) => Ok(Some(p)),
         None => Err(invalid("Confirm with your authenticator app, a security key, or a recovery code.")),
     }
@@ -495,7 +508,9 @@ async fn settings(c: &Ctx<'_>, req: &mut Request, method: &Method, rest: &[&str]
 /// A first-party client's name and GHES-era callbacks (`design/SHARED.md`, "Identity and tokens", OAuth).
 fn first_party(id: &str) -> (&'static str, Vec<graftyard_identity::Url>) {
     use graftyard_wire::FirstPartyClient as F;
-    let lo = || vec![graftyard_identity::Url("http://localhost/".into()), graftyard_identity::Url("http://127.0.0.1/".into())];
+    let lo = || {
+        vec![graftyard_identity::Url("http://localhost/".into()), graftyard_identity::Url("http://127.0.0.1/".into())]
+    };
     match F::by_client_id(id) {
         Some(F::GhCli) => ("GitHub CLI", lo()),
         Some(F::Gcm) => ("Git Credential Manager", lo()),
@@ -508,10 +523,16 @@ fn first_party(id: &str) -> (&'static str, Vec<graftyard_identity::Url>) {
 }
 
 /// The consent a request asks for, or its refusal (404 unknown client, 422 redirect mismatch).
-async fn consent(c: &Ctx<'_>, q: &BTreeMap<String, String>) -> Result<std::result::Result<(Value, graftyard_identity::ClientId, String), Reply>> {
+async fn consent(
+    c: &Ctx<'_>,
+    q: &BTreeMap<String, String>,
+) -> Result<std::result::Result<(Value, graftyard_identity::ClientId, String), Reply>> {
     let id = q.get("client_id").cloned().unwrap_or_default();
     let Some((client, k)) = client_of(c, &id).await.map_err(Error::RustError)? else {
-        return Ok(Err(Reply::json(404, json!({ "message": "This application is not registered, or its client_id is wrong." }))));
+        return Ok(Err(Reply::json(
+            404,
+            json!({ "message": "This application is not registered, or its client_id is wrong." }),
+        )));
     };
     let (name, owner, callbacks, permissions, kind) = match k {
         Client::FirstParty => {
@@ -523,15 +544,22 @@ async fn consent(c: &Ctx<'_>, q: &BTreeMap<String, String>) -> Result<std::resul
             (name, login, callbacks, permissions, if app.is_some() { "github_app" } else { "oauth_app" })
         }
     };
-    let redirect = q.get("redirect_uri").filter(|r| !r.is_empty()).cloned().or_else(|| callbacks.first().map(|u| u.0.to_string()));
+    let redirect =
+        q.get("redirect_uri").filter(|r| !r.is_empty()).cloned().or_else(|| callbacks.first().map(|u| u.0.to_string()));
     let Some(redirect) = redirect.filter(|r| graftyard_identity::redirect_allowed(&callbacks, r)) else {
         return Ok(Err(invalid("The redirect_uri is not associated with this application.")));
     };
-    let host = url::Url::parse(&redirect).ok().and_then(|u| u.host_str().map(|h| match u.port() {
-        Some(p) => format!("{h}:{p}"),
-        None => h.to_owned(),
-    })).unwrap_or_default();
-    let scopes: Vec<&str> = q.get("scope").map(|s| s.split([' ', ',']).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+    let host = url::Url::parse(&redirect)
+        .ok()
+        .and_then(|u| {
+            u.host_str().map(|h| match u.port() {
+                Some(p) => format!("{h}:{p}"),
+                None => h.to_owned(),
+            })
+        })
+        .unwrap_or_default();
+    let scopes: Vec<&str> =
+        q.get("scope").map(|s| s.split([' ', ',']).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
     let v = json!({
         "app": { "name": name, "owner": owner, "client_id": id, "homepage_url": "", "kind": kind },
         "scopes": if kind == "github_app" { vec![] } else { scopes },
@@ -617,7 +645,9 @@ async fn device(c: &Ctx<'_>, req: &mut Request, rest: &[&str]) -> Result<Reply> 
     let code = user_code(b["user_code"].as_str().unwrap_or(""));
     let hash = graftyard_identity::code_hash(code.as_bytes());
     let chain = code_shard(code.as_bytes());
-    let v = crate::system_read(c, chain, json!({ "code": graftyard_lookup::hex(&hash) })).await.map_err(Error::RustError)?;
+    let v = crate::system_read(c, chain, json!({ "code": graftyard_lookup::hex(&hash) }))
+        .await
+        .map_err(Error::RustError)?;
     let row: Option<graftyard_identity::CodeRow> = serde_json::from_value(v["code"].clone())?;
     let now = crate::now();
     let row = match row {
@@ -632,7 +662,9 @@ async fn device(c: &Ctx<'_>, req: &mut Request, rest: &[&str]) -> Result<Reply> 
     }
     let client = row.client.map(|c| c.as_str().to_owned()).unwrap_or_default();
     let (name, owner) = match client_of(c, &client).await.map_err(Error::RustError)? {
-        Some((_, Client::Registered { name, owner, .. })) => (name, crate::ident::login(c, owner).await.unwrap_or_default()),
+        Some((_, Client::Registered { name, owner, .. })) => {
+            (name, crate::ident::login(c, owner).await.unwrap_or_default())
+        }
         _ => (first_party(&client).0.to_owned(), "GitHub".to_owned()),
     };
     let created = Timestamp(row.expires.0.saturating_sub(graftyard_identity::DEVICE_CODE_TTL.as_millis() as u64));
@@ -641,7 +673,8 @@ async fn device(c: &Ctx<'_>, req: &mut Request, rest: &[&str]) -> Result<Reply> 
     match rest {
         [] => Ok(Reply::json(200, request)),
         ["authorize"] if b["decision"].as_str() == Some("authorize") => {
-            let cmd = json!({ "cred": who.credential_shard(), "op": { "ApproveCode": { "user": hash, "account": me.0 } } });
+            let cmd =
+                json!({ "cred": who.credential_shard(), "op": { "ApproveCode": { "user": hash, "account": me.0 } } });
             let done = match commit_system(c, chain, cmd).await {
                 Ok(d) => d,
                 Err(x) => return Ok(x),
@@ -669,7 +702,9 @@ async fn org_two_factor(c: &Ctx<'_>, req: &mut Request, method: &Method, org: &s
         return Ok(Reply::not_found());
     };
     let Some(record) = crate::placement(c, o).await.map_err(Error::RustError)? else { return Ok(Reply::not_found()) };
-    let Some(a) = crate::authz_read(c, o, &record).await.map_err(Error::RustError)? else { return Ok(Reply::not_found()) };
+    let Some(a) = crate::authz_read(c, o, &record).await.map_err(Error::RustError)? else {
+        return Ok(Reply::not_found());
+    };
     if !a.is_admin(me) {
         return Ok(Reply::error(403, "You must be an owner to change this.", DOC));
     }
@@ -684,7 +719,10 @@ async fn org_two_factor(c: &Ctx<'_>, req: &mut Request, method: &Method, org: &s
                 without.push(l);
             }
         }
-        return Ok(Reply::json(200, json!({ "required": a.policy().two_factor_required, "viewer_has_two_factor": mine, "members_without": without })));
+        return Ok(Reply::json(
+            200,
+            json!({ "required": a.policy().two_factor_required, "viewer_has_two_factor": mine, "members_without": without }),
+        ));
     }
     let b: Value = req.json().await.unwrap_or(Value::Null);
     let Some(on) = b["required"].as_bool() else { return Ok(invalid("required: true or false")) };
@@ -706,13 +744,20 @@ async fn org_two_factor(c: &Ctx<'_>, req: &mut Request, method: &Method, org: &s
             }
         }
     }
-    let cmd = graftyard_identity::AuthzCmd { cred: who.credential_shard(), op: graftyard_identity::AuthzOp::SetTwoFactorRequired { on } };
+    let cmd = graftyard_identity::AuthzCmd {
+        cred: who.credential_shard(),
+        op: graftyard_identity::AuthzOp::SetTwoFactorRequired { on },
+    };
     let done = match commit_owner(c, ChainId::Authz(o), o, serde_json::to_value(&cmd)?).await {
         Ok(d) => d,
         Err(x) => return Ok(x),
     };
     if let Some(e) = refused(&done) {
-        return Ok(if e == "Forbidden" { Reply::error(403, "You must be an owner to change this.", DOC) } else { unavailable(&e) });
+        return Ok(if e == "Forbidden" {
+            Reply::error(403, "You must be an owner to change this.", DOC)
+        } else {
+            unavailable(&e)
+        });
     }
     let mut removed = Vec::new();
     if on {
@@ -766,7 +811,9 @@ thread_local! {
 pub(crate) async fn has_factor(c: &Ctx<'_>, account: AccountId) -> std::result::Result<bool, String> {
     let now = crate::now();
     let ttl = READ_CACHE.as_millis() as u64;
-    if let Some(v) = FACTORS.with(|m| m.borrow().get(&account).filter(|(t, _)| now.0.saturating_sub(t.0) <= ttl).map(|(_, v)| *v)) {
+    if let Some(v) =
+        FACTORS.with(|m| m.borrow().get(&account).filter(|(t, _)| now.0.saturating_sub(t.0) <= ttl).map(|(_, v)| *v))
+    {
         return Ok(v);
     }
     let v = identity_fold(c, account).await?.is_some_and(|f| f.factors().enabled());

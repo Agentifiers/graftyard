@@ -161,7 +161,12 @@ async fn sign_in(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
 
 /// The session cookie for a session `SignIn` or `UseFactor` committed.
 pub(crate) fn session_cookie(account: AccountId, id: WebSessionId) -> String {
-    format!("{COOKIE}={}.{}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}", account.0.0, id.0, SESSION_DAYS * 86_400)
+    format!(
+        "{COOKIE}={}.{}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",
+        account.0.0,
+        id.0,
+        SESSION_DAYS * 86_400
+    )
 }
 
 /// `PUT /_t/ui/settings/password` with `{password}`, under the account's own credential: `SetPassword` with a new
@@ -237,7 +242,10 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, rest: &str) -> R
     match (&method, segs.as_slice()) {
         (Method::Post, ["login", "session"]) => return sign_in(c, req).await,
         (Method::Put, ["settings", "password"]) => return set_password(c, req).await,
-        (_, ["login", "two-factor"] | ["login", "device", ..] | ["oauth", "authorize"] | ["settings", "security", ..])
+        (
+            _,
+            ["login", "two-factor"] | ["login", "device", ..] | ["oauth", "authorize"] | ["settings", "security", ..],
+        )
         | (_, ["orgs", _, "two-factor"]) => {
             let r = crate::signin::serve(c, req, &method, &segs).await?;
             respond(c, r)
