@@ -37,7 +37,23 @@ pipeline's audit stream), `decisions/DECISIONS.md` "`am3-wp6-items`", and OPEN-Q
   (row A r1, 2026-11-27). The BUILD-PLAN ledger line "Pending a row with no owner: L0-02 and L0-03's other in-repo
   cells" is stale, so LF-19 has nothing to fold in.
 
-## LF-19 hosted plan (graft-m4a; not run, waits for the lead's GO)
+**The lead's rulings (2026-12-03, on main `bb7d26c7`).** F190: the `gh` half runs as `gh api graphql`, the documented
+`gh` path for assigning a Bot on GHES. F191: the bound is `HEARTBEAT` plus skew, about 35 s; AGENT-LAYER's controller
+bad-deploy row and LF-19's pass now say so. F192: accepted as is, open until M7-WP11's last-pusher field lands. F194:
+the rotation sets the webhook secret itself as its last step, built at $0 on branch `am3-wp6-f194` (below). The
+L0-02/L0-03 ledger line now reads met. LF-19: GO once F194 is merged, on graft-m4a after fork mode's BF-79 b (fb1)
+hands it back.
+
+**F194's fix (branch `am3-wp6-f194`, $0).** `rotate_steps(AgentsAppKey)` is `[Probe, Switch, Hook]`; `WorkspaceAppKey`
+has no webhook and keeps `[Probe, Switch]`. `Hook` runs after `Switch`, because the steps up to a switch are a stored
+format. The agents `graft-ops` sends `PATCH /api/v3/app/hook/config` with `{"secret": <WEBHOOK_SECRET>}` under an App
+JWT of the new slot's key and passes only on a 200 whose body shows `"secret"` (`workers/ops/src/lib.rs`,
+`app_hook_set`); anything else pages and the intent stays current, so it never reaches `IntentDone` with the secret
+cleared. The agents `graft-ops` deploy file gains `"webhook_secret": <prefix>AGENTS_WEBHOOK_SECRET_A`, bound as
+`WEBHOOK_SECRET`. Between the operator's `PutApp` and the hook step deliveries go unsigned, so the operator commits the
+`PutApp` just before signing the `Rotate`; cell 2 measures that window.
+
+## LF-19 hosted plan (graft-m4a; GO once F194's fix merges, after fork mode's fb1 hands m4a back)
 
 **Base.** `am3-wp6` merged with main at the time of the GO. Every format it adds is new: repository 32.55 and Authz
 0x12.21, numbered by the lead on 2026-12-03 after the packages ahead of it (32.47 M7-WP11, 32.48 AM4-WP2, 32.49
@@ -45,23 +61,27 @@ M7-WP12, 32.50 M7-WP6; Authz 0x12.19 M7-WP10, 0x12.20 M7-WP6). The audit event's
 merges. Formats follow merge order, so a package that lands first moves them again ("`format-order`").
 
 **Days, in the two-release order.**
-1. One site day on graft-m4a's three sites from the base, with `GRAFTYARD_REPO_AUDIT=1` beside the existing
-   `GRAFTYARD_AUDIT=1` and the `AUDIT_STREAM` binding (`graft_m4a_audit`, already bound since site day 23). Then
+1. One site day on graft-m4a's three sites from the base, with `--insights` kept (the lead), `GRAFTYARD_REPO_AUDIT=1`
+   beside the existing `GRAFTYARD_AUDIT=1`, and the `AUDIT_STREAM` binding (`graft_m4a_audit`, bound since day 23). Then
    `FormatsEnable` of 32.55 and 0x12.21.
 2. One edge day from the base.
 3. The agents half on the runner account (prefix `graft-m4a-agents-`, as `lm3-gate.md`): `graft-agents-front`,
    `graft-controller` (`OrgSlots` migration `v2`, `ORG_CONCURRENCY` `{"m3org": 2}`, both key slots bound), the agents
-   `graft-ops`, all from the base. These are agents-account versions, not site days.
+   `graft-ops` with `"webhook_secret"` bound (F194), all from the base. These are agents-account versions, not site
+   days.
 
 **Cells.** Each is one numbered step of a driver `tests/am3/hosted/lf19.sh <tag> <step>` built on `gate-row.sh`.
 1. **Assignment, both ways.** A GraphQL client (`fetch` with a stock query) lists `suggestedActors(capabilities:
    [CAN_BE_ASSIGNED])` on `m3org/lf19-<tag>` and gets `graftyard-agent`, then `replaceActorsForAssignable` with
-   `actorLogins: ["graftyard-agent[bot]"]` and an empty `agentAssignment`. `gh api graphql` runs the same two (F190).
+   `actorLogins: ["graftyard-agent[bot]"]` and an empty `agentAssignment`. `gh api graphql` runs the same two, the
+   documented `gh` path for assigning a Bot on GHES (F190, the lead's ruling).
    Then REST `POST .../issues/{n}/assignees`. Pass: each assignment commits and starts a task.
 2. **Rotation under a running task.** Hold one task with the scripted harness in hold mode. `graftyard agents rotate`
-   for each App, the operator's `PutApp`, `PATCH /app/hook/config`, then the signed `Rotate` to slot 1 for each key.
-   Pass: both intents reach `IntentDone` with the scripts' version ids unchanged, and the held task's next push
-   is acked after each switch.
+   for each App, the operator's `PutApp`, then the signed `Rotate` to slot 1 for each key, with no manual `PATCH`
+   (F194). Pass: both intents reach `IntentDone` with the scripts' version ids unchanged, `GET /app/hook/config` shows
+   `graftyard-agent`'s secret set once its intent ends and a signed delivery reaches `graft-controller` after it, and
+   the held task's next push is acked after each switch. The time from the `PutApp`'s commit to the hook step is
+   recorded.
 3. **Audit.** After cell 2's acked push, read the R2 sink `graft-m4a-audit` for the push's `git.push` row. Pass: the
    row carries `actor_is_agent: true`, `actor_is_bot: true`, `agent_session_id` equal to the task's session, and
    `programmatic_access_type: "GitHub App server-to-server token"`.

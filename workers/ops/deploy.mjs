@@ -37,6 +37,9 @@
 // slots of each as `<NAME>_0` and `<NAME>_1`, as the install's `slots` does, and the view names the active one
 // (`graftyard_release::agents::key_bindings`); without them `AGENT_APP_KEY` (`app_key`) stands for slot 0. Both slots
 // must be bound by the deploy before the first `Rotate`: a switch to a slot this version does not bind fails its probe.
+// F194: `"webhook_secret": <secret name>` binds `graftyard-agent`'s webhook secret (`AGENTS_WEBHOOK_SECRET_A`, the one
+// `graft-controller` checks) as `WEBHOOK_SECRET`, which an `AgentsAppKey` `Rotate`'s last step sends to the install's
+// `PATCH /app/hook/config`; without it that step fails and pages, and the rotation does not end.
 // M7-WP12's crons (`src/crons.rs`): either file may hold `"pages": "<Analytics Engine dataset>"`, bound as `PAGES` and
 // read by the pager, and `"pager_dest": <secret name>` (`graftyard alerts init` writes `PAGER_DEST`); the executor file
 // also `"traffic": "<dataset>"`, the edge's `TRAFFIC` dataset that `place_learners` reads, and `"read_token": <secret
@@ -157,6 +160,9 @@ if (agents) {
     { binding: "DEPLOY_TOKEN", store_id: storeId, secret_name: agents.deploy_token },
     { binding: "AGENTS_EXECUTOR_KEY", store_id: storeId, secret_name: agents.executor_key },
     { binding: "AGENT_APP_KEY", store_id: storeId, secret_name: agents.app_key },
+    ...(agents.webhook_secret
+      ? [{ binding: "WEBHOOK_SECRET", store_id: storeId, secret_name: agents.webhook_secret }]
+      : []),
   );
   for (const [base, names] of Object.entries(agents.slots ?? {})) {
     if (!["AGENT_APP_KEY", "WORKSPACE_APP_KEY"].includes(base) || !Array.isArray(names) || names.length !== 2) {

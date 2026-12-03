@@ -316,6 +316,19 @@ pub fn app_key_probe(status: u16) -> Result<(), String> {
     }
 }
 
+/// The agents account's `AgentsAppKey` `Rotate` hook step (OPEN-QUESTIONS F194, `src/agents.rs`): the install's answer
+/// to `PATCH /api/v3/app/hook/config` with `{"secret": <WEBHOOK_SECRET>}` under an App JWT of the new slot's key. It
+/// passes only on 200 with the secret set (`"secret": "********"`, `graftyard_api::webhooks::app_hook_config`), so the
+/// rotation never ends with `graftyard-agent`'s webhook secret cleared; anything else fails the step and the next run
+/// sends it again, which sets the same secret.
+pub fn app_hook_set(status: u16, body: &serde_json::Value) -> Result<(), String> {
+    match status {
+        200 if body.get("secret").is_some() => Ok(()),
+        200 => Err("PATCH /app/hook/config answered 200 with no secret set".into()),
+        s => Err(format!("PATCH /app/hook/config answered {s}: graftyard-agent's webhook secret is not set yet")),
+    }
+}
+
 /// A PEM RSA private key's public half as DER `SubjectPublicKeyInfo`. The PEM armour is stripped by hand, as
 /// `workers/runners` does, so `rsa` needs no `pem` feature.
 fn rsa_public_der(pem: &str) -> Result<Vec<u8>, &'static str> {
@@ -714,6 +727,20 @@ mod tests {
         assert_eq!(app_key_probe(answer(&both)), Ok(()));
         for s in [404, 500, 503, 204] {
             assert!(app_key_probe(s).is_err(), "{s}");
+        }
+    }
+
+    /// F194's hook step passes only when the install's `PATCH /app/hook/config` answered 200 with the secret set, as
+    /// `graftyard_api::webhooks::app_hook_config` renders a record that holds one (`"secret": "********"`); a 200
+    /// without it, a 401 from a key the App does not list, or a 503 leaves the step owed.
+    #[test]
+    fn f194_the_hook_step_passes_only_with_the_webhook_secret_set() {
+        let cleared = serde_json::json!({ "content_type": "json", "insecure_ssl": "0", "url": "https://c.example/h" });
+        assert!(app_hook_set(200, &cleared).is_err(), "cleared by the PutApp");
+        let set = serde_json::json!({ "content_type": "json", "insecure_ssl": "0", "secret": "********" });
+        assert_eq!(app_hook_set(200, &set), Ok(()));
+        for s in [401, 422, 503] {
+            assert!(app_hook_set(s, &serde_json::json!({ "secret": "********" })).is_err(), "{s}");
         }
     }
 
