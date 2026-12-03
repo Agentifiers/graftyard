@@ -16,6 +16,9 @@
 //   `graftyard_task` delivery starts a box from `host` (`GRAFTYARD_HOST`, the install's host), `harness` (`HARNESS`,
 //   the Sandbox's command as an array), and the optional `route_others` (`ROUTE_OTHERS`, the route's model and
 //   registry arms, `[]` without).
+// - `--taskbox` also adds `OrgSlots` (`ORGSLOTS`, migration `v2`), one Durable Object per org holding its live task
+//   leases, and from `<taskbox.json>`'s optional `org_concurrency` ({"default": n, "<org login>": n}) the variable
+//   `ORG_CONCURRENCY`, the per-org caps; without it no org is capped.
 // `STATUS_TOKEN` (the `/_controller/status` secret) is set separately with `wrangler secret put STATUS_TOKEN`, its
 // value on stdin; no secret value passes through this script. `--bad` builds with the `test-bad` feature, LF-7's bad
 // N+1, for test installs only. `--test-faults` builds with LM-3's kill-row routes (`Cargo.toml`), test installs only. `--upload-only` uploads a version without deploying it (`wrangler versions upload`), for
@@ -67,12 +70,15 @@ const cfg = {
   ],
   ...(tb ? {
     vars: { AGENT_APP_ID: String(tb.agent_app_id), WORKSPACE_APP_ID: String(tb.workspace_app_id),
-      GRAFTYARD_HOST: tb.host, HARNESS: JSON.stringify(tb.harness), ROUTE_OTHERS: JSON.stringify(tb.route_others ?? []) },
+      GRAFTYARD_HOST: tb.host, HARNESS: JSON.stringify(tb.harness),
+      ROUTE_OTHERS: JSON.stringify(tb.route_others ?? []),
+      ...(tb.org_concurrency ? { ORG_CONCURRENCY: JSON.stringify(tb.org_concurrency) } : {}) },
     ...(tb.agents_front ? { services: [{ binding: "AGENTS_FRONT", service: tb.agents_front, props: { pointer: true } }] } : {}),
-    durable_objects: { bindings: [{ name: "TASKBOX", class_name: "TaskBox" }] },
+    durable_objects: { bindings: [{ name: "TASKBOX", class_name: "TaskBox" },
+      { name: "ORGSLOTS", class_name: "OrgSlots" }] },
     containers: [{ class_name: "TaskBox", scheduling_policy: "durable_object",
       images: { sandbox: sandboxImage } }],
-    migrations: [{ tag: "v1", new_sqlite_classes: ["TaskBox"] }],
+    migrations: [{ tag: "v1", new_sqlite_classes: ["TaskBox"] }, { tag: "v2", new_sqlite_classes: ["OrgSlots"] }],
   } : {}),
   observability: { enabled: true },
 };

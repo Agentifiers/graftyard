@@ -8,20 +8,28 @@
 //!   bindings of the two Apps' PEM keys; `MODEL_KEY`, the Secrets Store binding of the model key.
 //! - `AGENTS_FRONT`, the `fetch()` service binding to `graft-agents-front` with `props` `{"pointer": true}`, which only
 //!   this binding can set: the alarm reads the `ControllerPointer` of its view there (`GET /_agents_front/pointer`).
+//! - `ORGSLOTS`, the `OrgSlots` class (`orgslots.rs`), one object per org; `ORG_CONCURRENCY`, an optional variable,
+//!   `{"default": n, "<org login>": n}`, the most tasks of one org whose Sandboxes run at once (none without it).
 //!
 //! What the object does:
 //!
 //! - **Start.** `POST /start` (from this script's own code, never the Internet) with the task, its outbound route,
 //!   the harness's command, and `graftyard-agent`'s installation stores the box queued and answers 202 at once; the
-//!   alarm it sets reads `graftyard-workspace`'s installation and starts the first Sandbox (`first_start`, F156). The
+//!   alarm it sets reads `graftyard-workspace`'s installation and starts the first Sandbox (`queued_start`, F156). The
 //!   container starts with no Internet, this version's `sandbox` image, and the harness as its entrypoint, with
-//!   `GRAFTYARD_SANDBOX` and `GRAFTYARD_START` (the commit to start from, empty for the base); its HTTP and HTTPS go
-//!   to `Outbound` with `{ task, sandbox }` as props.
+//!   `GRAFTYARD_SANDBOX`, `GRAFTYARD_START` (the commit to start from, empty for the base), and `GRAFTYARD_TEST` when
+//!   the base names a test command; its HTTP and HTTPS go to `Outbound` with `{ task, sandbox }` as props.
+//! - **The org's slots.** Each start that follows no running Sandbox (the first, and a resume after a pause or a hold)
+//!   asks the org's `OrgSlots` first, and waits queued, retrying at each alarm, until it is granted; a running box
+//!   renews its lease at each alarm and a final, paused, or held one releases it (`org_slot`).
+//! - **The test gate.** The first start reads `.github/agents/graftyard.yml` from the base's default branch
+//!   (`test_file`) and keeps its `test:` command. A receive-pack whose commits the current Sandbox has not reported
+//!   passing (`{"tested": ...}` to `REPORT_HOST`) is refused here (`tb::TaskBox::test_gate`) and never forwarded.
 //! - **Outbound.** `TaskBox::admit` refuses a Sandbox the task no longer holds (counted in `late`, logged).
 //!   `graftyard_git::outbound` refuses or rewrites the request; the host attaches the credential, sends it with
 //!   `redirect: "manual"`, and for a receive-pack reads the host's report (`acked_pushes`), so `last_push` moves only
-//!   on the host's `ok`. The Sandbox's own reports (usage, finished, failed) go to `REPORT_HOST`, which the router
-//!   answers here and never forwards.
+//!   on the host's `ok`. The Sandbox's own reports (usage, finished, failed, tested) go to `REPORT_HOST`, which the
+//!   router answers here and never forwards.
 //! - **Session log.** `POST https://controller.graftyard.internal/log` from the current Sandbox, once, before its last
 //!   report: the host builds the `SessionLog` (`graftyard_git::session_log::build`, redacting the tokens this object
 //!   minted and the model key), stores the receive-pack request under `log`, and pushes it to the push target's
@@ -35,7 +43,8 @@
 //! - **Alarm.** The container's state, this object's version (`VERSION`), and the pointer go to `TaskBox::on`, and the
 //!   host does what it answers.
 //! - **The host pause.** `POST /base` (from `follow`, never the Internet) with the base's task state goes to
-//!   `TaskBox::on` as `Input::Base`: a pause stops the Sandbox, and a resume starts a new one.
+//!   `TaskBox::on` as `Input::Base`: a pause stops the Sandbox, and a resume queues the task for the next alarm to
+//!   start.
 //!
 //! No request path calls the Cloudflare API, and nothing logs a token, a key, or a body.
 
@@ -45,14 +54,15 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures_util::future::{Either, select};
 use graftyard_git::controller::{
-    Delivery, RepoRef, Resume, SandboxId, TASK_WALL, Task, TaskBudget, TaskEvent, Workspace,
+    Delivery, RepoRef, Resume, SandboxId, TASK_WALL, Task, TaskBudget, TaskEvent, TaskState, Workspace,
 };
 use graftyard_git::issues::IssueNumber;
 use graftyard_git::outbound::{Allowed, Arm, Cred, OutReq, Route, Scheme, outbound};
 use graftyard_git::refs::ObjectId;
 use graftyard_git::session_log::{self as sl, LogReport, Pushed};
 use graftyard_git::task::TaskApiState;
-use graftyard_git::taskbox::{self as tb, Act, HEARTBEAT, Input, Pointer, Report, acked_pushes};
+use graftyard_git::taskbox::{self as tb, Act, HEARTBEAT, Input, Pointer, Report, SlotOp, acked_pushes};
+use graftyard_git::testgate::TEST_FILE;
 use graftyard_identity::appauth::{app_key, sign_app_jwt};
 use graftyard_identity::{AppId, SessionId, WorkspaceMode};
 use graftyard_types::{DbId, Timestamp};
@@ -75,6 +85,8 @@ const POINTER_READ_MS: u64 = 2_000;
 const CANCELLED_FIRST: &str = "cancelled_first";
 /// A cached token is reminted this long before it expires.
 const TOKEN_SLACK_MS: u64 = 300_000;
+/// The largest `TEST_FILE` the first start reads [guess]: the file holds one line that matters.
+const TEST_FILE_MAX: usize = 64 * 1024;
 /// A task's model budget until the controller's settings hold the org's [guess]; the wall is the design's 60 minutes.
 const BUDGET: TaskBudget = TaskBudget { task_tokens: 2_000_000, org_month_tokens: 200_000_000, wall: TASK_WALL };
 
@@ -83,11 +95,11 @@ const BUDGET: TaskBudget = TaskBudget { task_tokens: 2_000_000, org_month_tokens
 /// changes nothing (409), and two deliveries never start two Sandboxes. Each answers once the box has stored the
 /// delivery (202), before any Sandbox starts or stops: the delivery queue is one at a time per hook, so a delivery held
 /// for the start held every later one (F156). The start, with `graftyard-workspace`'s installation, runs in the box's
-/// alarm (`first_start`), which Cloudflare retries, and the stop in its next alarm. Bindings: `GRAFTYARD_HOST`, the install's
-/// host; `HARNESS`, the harness's command as a JSON array; `ROUTE_OTHERS`, the route's model and registry arms as JSON
-/// (`graftyard_git::outbound::Allowed`), `[]` for a harness that calls no model. The box is stored in-repo; its first
-/// start learns the org's mode from the workspace endpoint and moves a fork-mode task to its fork (`workspace_target`,
-/// `decisions/DECISIONS.md`, "`fork-mode`"), since the delivery does not carry the org's settings.
+/// alarm (`queued_start`), which Cloudflare retries, and the stop in its next alarm. Bindings: `GRAFTYARD_HOST`, the
+/// install's host; `HARNESS`, the harness's command as a JSON array; `ROUTE_OTHERS`, the route's model and registry
+/// arms as JSON (`graftyard_git::outbound::Allowed`), `[]` for a harness that calls no model. The box is stored
+/// in-repo; its first start learns the org's mode from the workspace endpoint and moves a fork-mode task to its fork
+/// (`workspace_target`, `decisions/DECISIONS.md`, "`fork-mode`"), since the delivery does not carry the org's settings.
 pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
     let Some((action, task)) = Task::of_delivery(payload, WorkspaceMode::InRepo, BUDGET) else {
         return reply(422, json!({ "message": "not a Graftyard-run task delivery" }));
@@ -440,7 +452,11 @@ impl TaskBox {
             Resume::Base => String::new(),
             Resume::Push(h) => h.hex(),
         };
-        let env = obj(&[("GRAFTYARD_SANDBOX", (*sandbox.0).into()), ("GRAFTYARD_START", start.into())])?;
+        let mut vars = vec![("GRAFTYARD_SANDBOX", JsValue::from(&*sandbox.0)), ("GRAFTYARD_START", start.into())];
+        if let Some(t) = &s.b.test {
+            vars.push(("GRAFTYARD_TEST", JsValue::from(&**t)));
+        }
+        let env = obj(&vars)?;
         let entrypoint: Array = s.start.command.iter().map(|a| JsValue::from_str(a)).collect();
         let opts = obj(&[
             ("image", image),
@@ -482,14 +498,18 @@ impl TaskBox {
     }
 
     async fn heartbeat(&self) -> Result<()> {
-        let started = self.first_start().await?;
+        let started = self.queued_start().await?;
         // The pointer read awaits a fetch, which lets other events into the object, so the box is loaded after it:
         // loaded first, a push acked during the read would be lost when the alarm saved.
         let pointer = self.pointer().await;
+        let version = version(&self.env);
+        // A held box this alarm would release asks its org for a slot first, and stays held, in line, without one.
+        let asked = self.load().await?.is_some_and(|s| s.b.releases_hold(&version, &pointer));
+        let slot = asked && self.org_slot(SlotOp::Ask).await?;
         let Some(mut s) = self.load().await? else { return Ok(()) };
         let running = self.container()?.running();
-        let input = Input::Alarm { running, version: version(&self.env), pointer };
-        // The alarm that just started the first Sandbox does not judge it: a container still coming up is no loss.
+        let input = Input::Alarm { running, version, pointer, slot };
+        // The alarm that just started a Sandbox does not judge it: a container still coming up is no loss.
         let act =
             if started && !s.b.task.state.is_final() { Act::Keep } else { s.b.on(input, now_ms()).map_err(err)? };
         if !matches!(act, Act::Keep | Act::Renew) {
@@ -497,6 +517,13 @@ impl TaskBox {
         }
         self.save(&s).await?;
         self.act(&act, &s).await?;
+        // A running box renews its org's lease; a final, paused, or held one gives it up. A queued box asked above.
+        if !started
+            && !asked
+            && let Some(op @ (SlotOp::Renew | SlotOp::Release)) = s.b.slot_op()
+        {
+            self.org_slot(op).await?;
+        }
         self.push_log().await?;
         self.open_task().await?;
         self.report_base().await?;
@@ -509,13 +536,19 @@ impl TaskBox {
         Ok(())
     }
 
-    /// A queued box's first start (F156), in the alarm, off the delivery's path: `graftyard-workspace`'s installation on
-    /// the push target, and in fork mode the workspace fork, which becomes the task's workspace and its route's push
-    /// target (`workspace_target`), then the first Sandbox from the base. The box is loaded again after each await, since a
-    /// `cancelled` delivery may have landed meanwhile: a final box starts nothing, and a container a start began before
-    /// the cancel stops (`after_start`). A failed read counts toward `START_TRIES`, after which the task fails and the
-    /// base is told, so no delivery answered 202 leaves its task queued.
-    async fn first_start(&self) -> Result<bool> {
+    /// A queued box's start, in the alarm, off the delivery's path: its first (F156), or a resume after a host pause.
+    /// It first asks its org for a slot (`org_slot`); without one the task stays queued, in line, until the next alarm.
+    /// The first start then reads `graftyard-workspace`'s installation on the push target, and in fork mode the
+    /// workspace fork, which becomes the task's workspace and its route's push target (`workspace_target`), and the
+    /// base's test command (`test_file`); then the Sandbox starts from the base. The box is loaded again after each
+    /// await, since a `cancelled` delivery may have landed meanwhile: a final box starts nothing, and a container a
+    /// start began before the cancel stops (`after_start`). A failed read counts toward `START_TRIES`, after which the
+    /// task fails and the base is told, so no delivery answered 202 leaves its task queued.
+    async fn queued_start(&self) -> Result<bool> {
+        let Some(s) = self.load().await? else { return Ok(false) };
+        if !s.b.start_due() || !self.org_slot(SlotOp::Ask).await? {
+            return Ok(false);
+        }
         let Some(s) = self.load().await? else { return Ok(false) };
         if !s.b.start_due() {
             return Ok(false);
@@ -525,10 +558,16 @@ impl TaskBox {
             Some(w) => Ok((w.installation, None)),
             None => workspace_target(&self.env, &host, &s.b.task).await,
         };
+        // The test command is read once, at the first start, and kept for every later Sandbox of the task.
+        let test = if read.is_ok() && s.b.generation == 0 { Some(self.test_file(&s, &host).await) } else { None };
         let Some(mut s) = self.load().await? else { return Ok(false) };
         if !s.b.start_due() {
             return Ok(false);
         }
+        let read = match &test {
+            Some(Err(e)) => Err(err(format!("{TEST_FILE}: {e}"))),
+            _ => read,
+        };
         let installation = match read {
             Ok((i, None)) => i,
             Ok((i, Some(ws))) => {
@@ -547,6 +586,15 @@ impl TaskBox {
                 return Ok(false);
             }
         };
+        if let Some(Ok(text)) = &test {
+            s.b.test_read(text.as_deref());
+            console_log!("graft-controller: task {} test command: {:?}", s.b.task.id.text(), s.b.test);
+            if let TaskState::Failed { reason } = &s.b.task.state {
+                console_log!("graft-controller: task {} failed: {reason}", s.b.task.id.text());
+                self.save(&s).await?;
+                return Ok(false);
+            }
+        }
         s.start.workspace = Some(Inst { installation, repo: s.start.agent.repo.clone() });
         let act = s.b.start(&version(&self.env), now_ms()).map_err(err)?;
         self.save(&s).await?;
@@ -558,6 +606,90 @@ impl TaskBox {
             console_log!("graft-controller: task {} cancelled during its start", s.b.task.id.text());
         }
         Ok(true)
+    }
+
+    /// `TEST_FILE` on the base's default branch, under `graftyard-agent`'s token, as `AGENTS.md` is read (journey A3
+    /// step 4): `GET /api/v3/repos/{owner}/{repo}/contents/{TEST_FILE}` with the raw media type. Its text, `None` for a
+    /// 404 (no file), or why the read failed, which counts toward `START_TRIES`.
+    async fn test_file(&self, s: &Stored, host: &str) -> std::result::Result<Option<String>, String> {
+        let auth = match self.credential(Cred::Agent(Scheme::Bearer), s).await {
+            Ok(Ok(Some(a))) => a,
+            Ok(Err(code)) => return Err(format!("graftyard-agent token: {code}")),
+            Ok(Ok(None)) => return Err("no graftyard-agent token".into()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let (o, n) = (s.b.task.base.owner.as_str(), s.b.task.base.name.as_str());
+        let url = format!("https://{host}/api/v3/repos/{o}/{n}/contents/{TEST_FILE}");
+        let read = async {
+            let h = Headers::new();
+            h.set("authorization", &auth)?;
+            h.set("accept", "application/vnd.github.raw+json")?;
+            h.set("user-agent", "graft-controller")?;
+            let mut init = RequestInit::new();
+            init.with_method(Method::Get).with_headers(h);
+            let mut r = Fetch::Request(Request::new_with_init(&url, &init)?).send().await?;
+            Ok::<_, Error>((r.status_code(), r.bytes().await.unwrap_or_default()))
+        };
+        match read.await {
+            Ok((200, b)) if b.len() <= TEST_FILE_MAX => String::from_utf8(b).map(Some).map_err(|_| "not UTF-8".into()),
+            Ok((200, b)) => Err(format!("{} bytes, over {TEST_FILE_MAX}", b.len())),
+            Ok((404, _)) => Ok(None),
+            Ok((code, _)) => Err(format!("GET contents: {code}")),
+            Err(e) => Err(format!("GET contents: {e}")),
+        }
+    }
+
+    /// Asks, renews, or releases the task's slot in its org's `OrgSlots` object (`crate::orgslots::OrgSlots`, named by
+    /// the base owner's login in lower case), and records on the box whether the ledger may hold it. With no cap for
+    /// the org (`ORG_CONCURRENCY`) every ask is granted and nothing is sent. Never an error: an ask that fails is not
+    /// granted, so the task stays queued for the next alarm, and a renewal or release that fails is logged and tried
+    /// at the next alarm, the lease expiring meanwhile if the object stays out of reach.
+    async fn org_slot(&self, op: SlotOp) -> Result<bool> {
+        let Some(s) = self.load().await? else { return Ok(false) };
+        let org = s.b.task.base.owner.as_str().to_ascii_lowercase();
+        let id = s.b.task.id.text();
+        let config = self.env.var("ORG_CONCURRENCY").ok().map(|v| v.to_string());
+        let cap = match graftyard_git::orgslots::org_cap(config.as_deref(), &org) {
+            Ok(c) => c,
+            Err(e) => {
+                console_log!("graft-controller: task {id} org slot: {e}");
+                return Ok(false);
+            }
+        };
+        if cap.is_none() {
+            return Ok(true);
+        }
+        let path = match op {
+            SlotOp::Ask => "ask",
+            SlotOp::Renew => "renew",
+            SlotOp::Release => "release",
+        };
+        let call = async {
+            let stub = self.env.durable_object("ORGSLOTS")?.get_by_name(&org)?;
+            let mut init = RequestInit::new();
+            init.with_method(Method::Post).with_body(Some(json!({ "task": id, "cap": cap }).to_string().into()));
+            let mut r =
+                stub.fetch_with_request(Request::new_with_init(&format!("https://orgslots/{path}"), &init)?).await?;
+            if r.status_code() != 200 {
+                return Err(err(format!("{path}: {}", r.status_code())));
+            }
+            r.json::<Value>().await
+        };
+        let answer = match call.await {
+            Ok(v) => v,
+            Err(e) => {
+                console_log!("graft-controller: task {id} org slot of {org}: {e}");
+                return Ok(false);
+            }
+        };
+        let granted = answer["slot"] == "Granted";
+        if op == SlotOp::Ask && !granted {
+            console_log!("graft-controller: task {id} waits for a slot of {org} (cap {cap:?}): {}", answer["slot"]);
+        }
+        let Some(mut s) = self.load().await? else { return Ok(granted) };
+        s.b.slot = op != SlotOp::Release;
+        self.save(&s).await?;
+        Ok(granted)
     }
 
     /// A request the Sandbox made, from `Outbound`.
@@ -610,6 +742,20 @@ impl TaskBox {
             init.with_body(Some(js_sys::Uint8Array::from(sent.as_slice()).into()));
         }
         let push = method == "POST" && fwd.url.ends_with("/git-receive-pack");
+        // The test gate (`tb::TaskBox::test_gate`): a push whose commits the current Sandbox has not reported passing
+        // is answered here, never forwarded. Against broken output, not a security boundary: the Sandbox can lie
+        // about its own test runs, and CI with `AgentGate` stays the boundary.
+        if push {
+            let gz = headers.iter().any(|(k, v)| k == "content-encoding" && v.to_ascii_lowercase().contains("gzip"));
+            if let Err(u) = s.b.test_gate(&sent, gz) {
+                console_log!("graft-controller: task {} refused a push: {}", s.b.task.id.text(), u.text);
+                let ct = if u.status == 200 { "application/x-git-receive-pack-result" } else { "text/plain" };
+                let mut resp = Response::from_bytes(u.body)?.with_status(u.status);
+                resp.headers_mut().set("content-type", ct)?;
+                resp.headers_mut().set("x-graftyard-refused", "Untested")?;
+                return Ok(resp);
+            }
+        }
         self.pushing.set(self.pushing.get() + u32::from(push));
         let answered = Fetch::Request(Request::new_with_init(&fwd.url, &init)?).send().await;
         self.pushing.set(self.pushing.get() - u32::from(push));
@@ -643,12 +789,16 @@ impl TaskBox {
     }
 
     /// `POST https://controller.graftyard.internal/report` from the Sandbox: a JSON `TaskEvent` of its own, only
-    /// `Used`, `Finished`, or `Failed`. A push is never reported this way: it counts only on the host's `ok`.
+    /// `Used`, `Finished`, `Failed`, or `{"tested": {...}}`, a run of the test command. A push is never reported this
+    /// way: it counts only on the host's `ok`.
     async fn report(&self, mut req: Request, from: SandboxId) -> Result<Response> {
         let event: TaskEvent = match req.json().await {
-            Ok(e @ (TaskEvent::Used(_) | TaskEvent::Finished | TaskEvent::Failed { .. })) => e,
-            _ => return reply(422, json!({ "message": "a report is Used, Finished, or Failed" })),
+            Ok(e @ (TaskEvent::Used(_) | TaskEvent::Finished | TaskEvent::Failed { .. } | TaskEvent::Tested(_))) => e,
+            _ => return reply(422, json!({ "message": "a report is Used, Finished, Failed, or tested" })),
         };
+        if let TaskEvent::Tested(t) = &event {
+            console_log!("graft-controller: {} tested {}: ok {}, exit {}", from.0, t.commit.hex(), t.ok, t.exit);
+        }
         let mut s = self.load().await?.ok_or_else(|| err("the box went away"))?;
         let out = s.b.on(Input::Report { from, event }, now_ms());
         self.save(&s).await?;
@@ -1066,13 +1216,11 @@ impl DurableObject for TaskBox {
                 let Some(state) = body["state"].as_str().and_then(TaskApiState::parse) else {
                     return reply(422, json!({ "message": "no task state" }));
                 };
-                let act = s.b.on(Input::Base { state, version: version(&self.env) }, now_ms()).map_err(err)?;
+                let act = s.b.on(Input::Base { state }, now_ms()).map_err(err)?;
                 self.save(&s).await?;
                 self.act(&act, &s).await?;
-                if matches!(act, Act::Start { .. }) {
-                    self.arm(HEARTBEAT).await?;
-                    self.report_base().await?;
-                } else if s.b.start_due() {
+                // A resume is started by the alarm, once the org grants a slot (`queued_start`).
+                if s.b.start_due() {
                     self.arm(Duration::ZERO).await?;
                 }
                 console_log!("graft-controller: task {} base {}: {:?}", s.b.task.id.text(), state.as_str(), act);
