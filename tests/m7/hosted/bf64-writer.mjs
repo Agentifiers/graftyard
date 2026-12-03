@@ -53,9 +53,20 @@ async function comments(repo, issue, every) {
 
 async function pushes(every) {
   const wt = mkdtempSync(join(tmpdir(), "bf64-push-"));
+  const d = join(wt, "r");
   try {
-    execFileSync("git", ["clone", "-q", `${EDGE}/${PUSH_REPO}.git`, join(wt, "r")], { env: gitEnv, stdio: "ignore", timeout: 180_000 });
-    const d = join(wt, "r");
+    // A clone that fails is a failed write, logged, and tried again; it never stops the comment loops.
+    for (let k = 0; !existsSync(join(OUT, "stop")); k++) {
+      const t0 = Date.now();
+      try {
+        execFileSync("git", ["clone", "-q", `${EDGE}/${PUSH_REPO}.git`, d], { env: gitEnv, stdio: ["ignore", "ignore", "pipe"], timeout: 180_000 });
+        break;
+      } catch (e) {
+        line({ at: t0, done: Date.now(), kind: "clone", repo: PUSH_REPO, n: k, ok: false, ms: Date.now() - t0, err: clean(e) });
+        rmSync(d, { recursive: true, force: true });
+        await sleep(every);
+      }
+    }
     for (let n = 0; !existsSync(join(OUT, "stop")); n++) {
       const t0 = Date.now();
       writeFileSync(join(d, `w-${n}.txt`), `bf64 push ${n} ${t0}\n`);
@@ -98,7 +109,7 @@ if (MODE === "write") {
     }
   }
   const wt = mkdtempSync(join(tmpdir(), "bf64-verify-"));
-  try {
+  if (acked.some((w) => w.kind === "push")) try {
     execFileSync("git", ["clone", "-q", "--no-checkout", `${EDGE}/${PUSH_REPO}.git`, join(wt, "r")], { env: gitEnv, stdio: "ignore", timeout: 300_000 });
     for (const w of acked.filter((w) => w.kind === "push")) {
       try { git(join(wt, "r"), "merge-base", "--is-ancestor", w.tip, "origin/main"); } catch { lost.push({ kind: "push", n: w.n, tip: w.tip }); }

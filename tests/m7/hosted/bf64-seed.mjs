@@ -92,8 +92,12 @@ const out = { owners: Object.fromEntries(owners.map(([id, login]) => [login, id]
 for (const [owner, name, via] of REPOS) {
   let r = await api("GET", `/repos/${owner}/${name}`);
   if (r.status === 404) {
-    r = await api("POST", via === "org" ? `/orgs/${owner}/repos` : "/user/repos", { name, auto_init: true });
-    if (r.status !== 201) throw new Error(`create ${owner}/${name}: ${r.status} ${JSON.stringify(r.v).slice(0, 300)}`);
+    // `BF64_INIT=0` (the local bed, which runs no git shard container) creates it with no README commit.
+    const c = await api("POST", via === "org" ? `/orgs/${owner}/repos` : "/user/repos", { name, auto_init: process.env.BF64_INIT !== "0" });
+    // A create that answered 5xx after its name committed reads back below; it is not created twice.
+    if (c.status !== 201 && c.status < 500) throw new Error(`create ${owner}/${name}: ${c.status} ${JSON.stringify(c.v).slice(0, 300)}`);
+    r = c.status === 201 ? c : await api("GET", `/repos/${owner}/${name}`);
+    if (r.status !== 200 && r.status !== 201) throw new Error(`create ${owner}/${name}: ${c.status}, then GET ${r.status}`);
   }
   const id = r.v.id;
   let i = await api("GET", `/repos/${owner}/${name}/issues/1`);

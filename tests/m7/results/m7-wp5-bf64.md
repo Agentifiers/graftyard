@@ -44,6 +44,19 @@ with `bf64-seed.mjs` and `bf64-writer.mjs`; its raw logs are under `tests/m7/raw
 | `check` | The writer stopped and every acknowledged write read back; the records, registry rows and configs; `Placement::solo` refused |
 | `teardown`, `spend` | As above |
 
+## The driver at $0, before the run
+
+On 2026-12-03, before the GO's start time, the seed and the writer ran against a local bed: three site scripts and the
+test-faults edge from main `a7b2675a` in one `wrangler dev`, with every system record `Solo` on site 0. The bed has no
+git shard container, so it seeded with `BF64_INIT=0` (no README commit), and every push and clone answered 503. Groups
+a genesis creates (`ids`, the repositories' `Names` shards) were made first through `/_bed/identity`.
+
+- The seed made the orgs `bf64a` and `bf64b` and the user `bf64u` on `Solo`, then `bf64a/r1`, `bf64b/r2` and
+  `bf64u/r3` through the REST routes, each with issue #1.
+- The writer's 30 s at 2 comments per second per repository: 93 comments, all 201. Three clones answered 503 and were
+  logged as failed writes, and the comment loops kept going.
+- `verify`: 93 acknowledged, 93 found. With a forged acknowledged comment added, `verify` named it lost and exited 1.
+
 ## Result
 
 Not run yet.

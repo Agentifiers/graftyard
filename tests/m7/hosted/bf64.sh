@@ -53,7 +53,10 @@ export CF_SECRETS_STORE_ID=${CF_SECRETS_STORE_ID:-$(curl -s -H "Authorization: B
 export G=$ROOT/target/release/graftyard
 export OPS=$INSTALL-ops
 # shellcheck source=/dev/null
-source "$ROOT/tests/m6/hosted/bf50.sh"
+source "$ROOT/tests/m6/hosted/bf50.sh" 2>/dev/null
+# The anchor relview checks the view against, once `init` wrote install.toml.
+anchor() { F=$(grep -E '^(install|customer_key) ' "$W/install.toml" | sed -E 's/.*= *"([^"]*)"/\1/'); }
+[ -s "$W/install.toml" ] && anchor
 O=$ROOT/tests/m7/raw/bf64; mkdir -p "$O"
 K=$W/bf64; mkdir -p "$K"; chmod 700 "$K"
 C="--config $W/install.toml"
@@ -88,8 +91,10 @@ edge() {  # edge: the test-faults edge from this tree's build, with the format l
     --ssh-off --var "FORMATS_ENABLED=$FORMATS" 2>&1 | grep -E "Current Version|Deployed|rror" | tail -4
   echo "edge exit ${PIPESTATUS[0]}"
 }
+# sites_json <script>: sites.json from that site script's GRAFTYARD_SITES (after the genesis, `sites add` deploys only
+# the new sites, so the last one added holds the whole table until site a's site day).
 sites_json() {
-  live "$INSTALL-site-a" GRAFTYARD_SITES >"$W/sites.json.new" && jq -e 'length > 0' "$W/sites.json.new" >/dev/null &&
+  live "${1:-$INSTALL-site-a}" GRAFTYARD_SITES >"$W/sites.json.new" && jq -e 'length > 0' "$W/sites.json.new" >/dev/null &&
     mv "$W/sites.json.new" "$W/sites.json" && echo "sites.json: $(jq -c '[.[] | {id, script, region}]' "$W/sites.json")"
 }
 site_day() {
@@ -160,7 +165,7 @@ init)
   { stops || exit 1
     [ -s "$W/install.toml" ] || "$G" $C init --account "$CLOUDFLARE_ACCOUNT_ID" --zone git-m7ev.example \
       --customer-key "$W/customer.pub" --evaluation
-    grep -E '^(install|evaluation) ' "$W/install.toml"
+    grep -E '^(install|evaluation) ' "$W/install.toml"; anchor
     "$G" $C sites add --script "$INSTALL-site-a" --region enam --bundle workers/site/build --image "$(cat "$K/image")" 2>&1 | tail -8
     sites_json && site_day
     dep "$INSTALL-site-a"
@@ -211,7 +216,7 @@ grow)
     echo "grow start $(date -u +%FT%TZ)" | tee "$O/grow.window"
     "$G" $C sites add --script "$INSTALL-site-b" --region weur --bundle workers/site/build --image "$(cat "$K/image")" 2>&1 | tail -6
     "$G" $C sites add --script "$INSTALL-site-c" --region apac --bundle workers/site/build --image "$(cat "$K/image")" 2>&1 | tail -8
-    sites_json
+    sites_json "$INSTALL-site-c"
     echo "site day start $(date -u +%FT%TZ)" | tee -a "$O/grow.window"
     site_day
     edge
@@ -289,8 +294,8 @@ check)
     jq -c 'group_by(.chain) | map(max_by(.generation)) | {chains: length,
       by_sites: (group_by(.sites | sort | tostring) | map({(.[0].sites | sort | tostring): length}) | add),
       not_three: map(select((.sites | length) != 3) | .chain) | .[0:20]}' "$K/rows-after.json"
-    chains=$(jq -c --slurpfile s "$K/seed.json" '($s[0].repos | [.[] | "repo:\(.id)"]) + ["release", "ids"] +
-      ($s[0].owners | [.[] | "authz:\(.)"]) + ["authz:1"] as $want | group_by(.chain) | map(max_by(.generation)) |
+    chains=$(jq -c --slurpfile s "$K/seed.json" '(($s[0].repos | [.[] | "repo:\(.id)"]) + ["release", "ids"] +
+      ($s[0].owners | [.[] | "authz:\(.)"]) + ["authz:1"]) as $want | group_by(.chain) | map(max_by(.generation)) |
       map(select(.chain as $c | $want | index($c))) | map({chain, site: .sites[0], do_name})' "$K/rows-after.json")
     bench /configs "{\"chains\":$chains}" | jq -c 'to_entries[] | {chain: .key, index: .value.index,
       voters: [(.value.cfg.normal.voters // .value.cfg)[]? | "\(.site):\(.do_name)"], home: .value.cfg.normal.home}'
