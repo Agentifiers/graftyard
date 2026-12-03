@@ -2353,10 +2353,8 @@ mod tests {
         }
         assert!(found.len() > 40, "the scan found only {found:?}: the constants' form changed");
         let reads: Vec<u16> = Repo::reads().iter().filter(|f| f.family == 0x20).map(|f| f.version).collect();
-        let missing: Vec<&(String, u16)> = found
-            .iter()
-            .filter(|(n, v)| !reads.contains(v) && !NOT_READ.iter().any(|(x, _)| x == n))
-            .collect();
+        let missing: Vec<&(String, u16)> =
+            found.iter().filter(|(n, v)| !reads.contains(v) && !NOT_READ.iter().any(|(x, _)| x == n)).collect();
         assert!(missing.is_empty(), "Repo::reads() lacks {missing:?}");
         for (name, _) in NOT_READ {
             assert!(found.iter().any(|(n, _)| n == name), "{name} is no longer a constant; drop it from NOT_READ");
