@@ -125,9 +125,7 @@ async fn account_fold(c: &Ctx<'_>, login: &str) -> std::result::Result<Option<(A
 
 /// The account's `Account` row's `suspended`, from its home `Names` shard.
 async fn suspended(c: &Ctx<'_>, id: AccountId) -> std::result::Result<bool, String> {
-    let v = crate::system_read(c, ChainId::Names(graftyard_identity::account_shard(id)), json!({ "account": id.0.0 }))
-        .await?;
-    Ok(v["account"]["suspended"].as_bool().unwrap_or(false))
+    Ok(crate::account_row(c, id).await?.is_some_and(|r| r.suspended))
 }
 
 fn account_json(login: &str, id: AccountId, org: bool, suspended: bool, f: &AuthzFold) -> Value {
@@ -188,13 +186,39 @@ async fn delete_account(
         Err(x) => return Ok(x),
     };
     let Some((id, _, _)) = account_fold(c, login).await? else { return Ok(Reply::not_found()) };
-    let was = suspended(c, id).await?;
+    let row = crate::account_row(c, id).await?;
+    let was = row.is_some_and(|r| r.suspended);
     let retain_until = Timestamp(crate::now().0 + crate::retain_ms(c));
     let op = graftyard_identity::AuthzOp::DeleteAccount { retain_until, suspended: was, reason };
-    Ok(match commit_authz(c, who, id, op).await? {
-        Ok(_) => Reply::empty(204),
-        Err(x) => x,
-    })
+    if let Err(x) = commit_authz(c, who, id, op).await? {
+        return Ok(x);
+    }
+    put_suspended(c, login, id, row, true).await;
+    Ok(Reply::empty(204))
+}
+
+/// F237: the account row's `suspended` set in band after its delete or undelete committed, so the account's own tokens
+/// stop, or start again, at once (`authenticate` reads the row with the token); the `Audit` finisher does it if this
+/// fails (`Owed::Account`).
+async fn put_suspended(
+    c: &Ctx<'_>,
+    login: &str,
+    id: AccountId,
+    row: Option<graftyard_identity::AccountRow>,
+    suspended: bool,
+) {
+    let Some(graftyard_identity::finish::Step::Names(chain, cmd)) =
+        graftyard_identity::finish::put_account(id, row, suspended)
+    else {
+        return;
+    };
+    let done = match serde_json::to_value(&cmd) {
+        Ok(cmd) => crate::ident::commit_system(c, chain, cmd).await,
+        Err(e) => return console_error!("account {login}: the row's suspension is left to the finisher: {e}"),
+    };
+    if !matches!(&done, Ok(d) if crate::ident::refused(d).is_none()) {
+        console_error!("account {login}: the row's suspension is left to the finisher");
+    }
 }
 
 async fn undelete_account(
@@ -207,10 +231,14 @@ async fn undelete_account(
         Ok(r) => r,
         Err(x) => return Ok(x),
     };
-    let Some((id, _, _)) = account_fold(c, login).await? else { return Ok(Reply::not_found()) };
+    let Some((id, _, f)) = account_fold(c, login).await? else { return Ok(Reply::not_found()) };
     let op = graftyard_identity::AuthzOp::UndeleteAccount { reason };
     if let Err(x) = commit_authz(c, who, id, op).await? {
         return Ok(x);
+    }
+    // The row goes back to what it was before the delete, as the finisher's `Owed::Account` does.
+    if let Some(t) = f.tombstone() {
+        put_suspended(c, login, id, crate::account_row(c, id).await?, t.suspended).await;
     }
     account(c, login).await
 }

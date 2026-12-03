@@ -1,3 +1,5 @@
+import { HttpResponse } from "msw";
+import { failing } from "../faults";
 import { gate, http, notFound, page } from "../http";
 import { db } from "./core-db";
 
@@ -7,6 +9,14 @@ export const handlers = [
   http.get("/user", async ({ response }) => {
     const fault = await gate("user");
     if (fault) return response.untyped(fault);
+    // ?fail=signed-out: no session, so the OAuth pages sign the person in first.
+    if (failing("signed-out"))
+      return response.untyped(
+        HttpResponse.json(
+          { message: "Requires authentication", documentation_url: "" },
+          { status: 401 },
+        ),
+      );
     return response(200).json(db.me);
   }),
 

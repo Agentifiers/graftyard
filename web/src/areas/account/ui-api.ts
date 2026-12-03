@@ -47,14 +47,53 @@ export type NewToken = Omit<FineGrainedToken, Issued> | Omit<ClassicToken, Issue
 // The only response that carries a token's value. The page shows it once.
 export type IssuedToken = { token: Token; value: string };
 
+// What a second step can use, and for a security key the WebAuthn request's challenge and
+// the credentials it may use (base64url), as the sign-in step and the settings' step-up get them.
+export type FactorMethods = {
+  totp: boolean;
+  recovery: boolean;
+  webauthn: { challenge: string; credentials: string[] } | null;
+};
+
+export type SecurityKey = { id: number; name: string; added_at: string };
+
 export type Security = {
   two_factor: {
     enabled: boolean;
-    method: "app" | null;
+    method: "app" | "security_key" | null;
     enabled_at: string | null;
     recovery_codes_generated_at: string | null;
+    recovery_codes_left: number;
+    totp: boolean;
+    keys: SecurityKey[];
+    methods: FactorMethods;
   };
-  password_changed_at: string;
+  password_changed_at: string | null;
+};
+
+// `navigator.credentials.get`'s answer, base64url fields.
+export type Assertion = {
+  credential: string;
+  authenticator_data: string;
+  client_data: string;
+  signature: string;
+};
+// A current factor, which every change to an account with one spends.
+export type Proof = { code: string } | { webauthn: Assertion };
+
+export type KeyOptions = {
+  challenge: string;
+  rp: { id: string; name: string };
+  user: { id: string; name: string };
+  exclude: string[];
+};
+
+// An org's two-factor requirement, as its owners see it.
+export type OrgTwoFactor = {
+  required: boolean;
+  viewer_has_two_factor: boolean;
+  members_without?: string[];
+  removed_collaborators?: { repository: string; login: string; status: number }[];
 };
 
 export type Session = {
@@ -270,20 +309,52 @@ export type UiPaths = {
       responses: { 200: Json<{ secret: string; otpauth_uri: string }> };
     };
   };
+  // The authenticator app: its seed (from setup) and a code from it; `proof` once the
+  // account has another factor. The first factor answers the account's recovery codes.
   "/settings/security/two-factor": {
     parameters: NoParams;
     post: {
       parameters: NoParams;
-      requestBody: Body<{ code: string }>;
-      responses: { 200: Json<{ security: Security; recovery_codes: string[] }>; 422: Invalid };
+      requestBody: Body<{ secret: string; code: string; proof?: Proof }>;
+      responses: { 200: Json<FactorChange>; 422: Invalid };
     };
-    delete: { parameters: NoParams; responses: { 200: Json<Security> } };
+    delete: {
+      parameters: NoParams;
+      requestBody: Body<{ proof: Proof }>;
+      responses: { 200: Json<FactorChange>; 422: Invalid };
+    };
+  };
+  "/settings/security/webauthn/options": {
+    parameters: NoParams;
+    post: { parameters: NoParams; responses: { 200: Json<KeyOptions> } };
+  };
+  "/settings/security/webauthn": {
+    parameters: NoParams;
+    post: {
+      parameters: NoParams;
+      requestBody: Body<{
+        name: string;
+        attestation_object: string;
+        client_data: string;
+        proof?: Proof;
+      }>;
+      responses: { 200: Json<FactorChange>; 422: Invalid };
+    };
+  };
+  "/settings/security/keys/{id}": {
+    parameters: PathOf<{ id: number }>;
+    delete: {
+      parameters: PathOf<{ id: number }>;
+      requestBody: Body<{ proof: Proof }>;
+      responses: { 200: Json<FactorChange>; 404: Failed; 422: Invalid };
+    };
   };
   "/settings/security/recovery-codes": {
     parameters: NoParams;
     post: {
       parameters: NoParams;
-      responses: { 200: Json<{ recovery_codes: string[] }>; 422: Invalid };
+      requestBody: Body<{ proof: Proof }>;
+      responses: { 200: Json<FactorChange>; 422: Invalid };
     };
   };
   "/settings/sessions": {
@@ -411,12 +482,13 @@ export type UiPaths = {
       responses: { 200: Json<NotificationSettings>; 422: Invalid };
     };
   };
-  // Sets the viewer's password (at least 8 characters). No page uses it yet.
+  // Sets the viewer's password (at least 8 characters); `code` from an authenticator app
+  // or a recovery code once the account has a second factor. No page uses it yet.
   "/settings/password": {
     parameters: NoParams;
     put: {
       parameters: NoParams;
-      requestBody: Body<{ password: string }>;
+      requestBody: Body<{ password: string; code?: string }>;
       responses: { 204: Empty; 422: Invalid };
     };
   };
@@ -426,8 +498,14 @@ export type UiPaths = {
       parameters: NoParams;
       requestBody: Body<{ login: string; password: string }>;
       responses: {
-        200: Json<{ login: string; two_factor: boolean; attempt: string }>;
+        200: Json<{
+          login: string;
+          two_factor: boolean;
+          attempt: string;
+          methods?: FactorMethods;
+        }>;
         401: Failed;
+        403: Failed;
       };
     };
   };
@@ -475,7 +553,9 @@ export type UiPaths = {
     parameters: NoParams;
     post: {
       parameters: NoParams;
-      requestBody: Body<{ attempt: string; code: string }>;
+      requestBody: Body<
+        { login: string; attempt: string } & ({ code: string } | { webauthn: Assertion })
+      >;
       responses: { 200: Json<{ login: string }>; 422: Invalid };
     };
   };
@@ -484,17 +564,7 @@ export type UiPaths = {
     post: {
       parameters: NoParams;
       requestBody: Body<{ user_code: string }>;
-      responses: { 200: Json<DeviceRequest>; 422: Invalid };
-    };
-  };
-  // Stands in for a client such as gh calling POST /login/device/code on the bare host, so
-  // the device page has a fresh code to enter.
-  "/login/device/codes": {
-    parameters: NoParams;
-    post: {
-      parameters: NoParams;
-      requestBody: Body<{ client_id: string; scope: string }>;
-      responses: { 201: Json<DeviceRequest>; 404: Failed };
+      responses: { 200: Json<DeviceRequest>; 401: Failed; 422: Invalid };
     };
   };
   "/login/device/authorize": {
@@ -505,11 +575,23 @@ export type UiPaths = {
       responses: { 200: Json<{ status: "authorized" | "denied" }>; 422: Invalid };
     };
   };
+  "/orgs/{org}/two-factor": {
+    parameters: PathOf<{ org: string }>;
+    get: {
+      parameters: PathOf<{ org: string }>;
+      responses: { 200: Json<OrgTwoFactor>; 403: Failed; 404: Failed };
+    };
+    put: {
+      parameters: PathOf<{ org: string }>;
+      requestBody: Body<{ required: boolean }>;
+      responses: { 200: Json<OrgTwoFactor>; 403: Failed; 422: Invalid };
+    };
+  };
   "/oauth/authorize": {
     parameters: QueryOf<ConsentQuery>;
     get: {
       parameters: QueryOf<ConsentQuery>;
-      responses: { 200: Json<Consent>; 404: Failed; 422: Invalid };
+      responses: { 200: Json<Consent>; 401: Failed; 404: Failed; 422: Invalid };
     };
     post: {
       parameters: NoParams;
@@ -518,6 +600,8 @@ export type UiPaths = {
     };
   };
 };
+
+export type FactorChange = { security: Security; recovery_codes: string[] | null };
 
 export type ConsentQuery = {
   client_id: string;

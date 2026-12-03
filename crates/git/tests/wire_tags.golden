@@ -143,6 +143,8 @@ id::AuthzEvent 22 CodeMode 1600
 # M7-WP13: an account tombstone and its undelete, site admins only (0x12.18).
 id::AuthzEvent 23 Deleted 170102000161
 id::AuthzEvent 24 Undeleted 180200000161
+# M7-WP10: an org's require-two-factor switch (0x12.19).
+id::AuthzEvent 25 TwoFactorRequired 1900
 id::AuthzOp 0 Open 000000
 id::AuthzOp 1 SetMember 010200
 id::AuthzOp 2 SetGrant 02020200
@@ -188,6 +190,7 @@ id::AuthzOp 41 SetCodeMode 2900
 id::AuthzOp 42 DeleteAccount 2a01000161
 id::AuthzOp 43 UndeleteAccount 2b0161
 id::AuthzOp 44 UndeleteRepo 2c0161020161
+id::AuthzOp 45 SetTwoFactorRequired 2d00
 id::IdentityEvent 0 Created 0001610001
 id::IdentityEvent 1 Credential 0100000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityEvent 2 Sso 0200020101010101010101010101010101010101010101010101010101010101010101
@@ -200,6 +203,8 @@ id::IdentityEvent 8 McpGrant 0802016100010000
 id::IdentityEvent 9 McpScoped 09020101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101
 id::IdentityEvent 10 Email 0a000161
 id::IdentityEvent 11 Gpg 0b000101610161
+# M7-WP10: second factors (0x14.7).
+id::IdentityEvent 12 Factor 0c00010000
 id::IdentityOp 0 Create 0001610001
 id::IdentityOp 1 AddCredential 01000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityOp 2 RemoveCredential 0200010101010101010101010101010101010101010101010101010101010101010100
@@ -216,6 +221,13 @@ id::IdentityOp 12 RevokeMcpGrant 0c02
 id::IdentityOp 13 McpScoped 0d0200010101010101010101010101010101010101010101010101010101010101010101
 id::IdentityOp 14 Email 0e000161
 id::IdentityOp 15 Gpg 0f0001610161
+id::IdentityOp 16 AddFactor 1000000000
+id::IdentityOp 17 RemoveFactor 110100
+id::IdentityOp 18 StartAttempt 12010101010101010101010101010101010101010101010101010101010101010101
+id::IdentityOp 19 UseFactor 1301010101010101010101010101010101010101010101010101010101010101010100011a303030303030303030303030303030303030303030303030303102
+id::IdentityOp 20 HoldForOrg 140200
+id::IdentityOp 21 Confirm 15010001
+id::IdentityOp 22 FailAttempt 160101010101010101010101010101010101010101010101010101010101010101
 id::NamesEvent 0 LoginClaimed 0001610200
 id::NamesEvent 1 Account 01020001
 id::NamesEvent 2 FormerName 02016102
@@ -454,6 +466,11 @@ id::IdentityErr 14 NoCode 0e
 id::IdentityErr 15 BadCode 0f
 id::IdentityErr 16 BadGpgKey 10
 id::IdentityErr 17 NoGpgKey 11
+id::IdentityErr 18 NoFactor 12
+id::IdentityErr 19 BadFactor 13
+id::IdentityErr 20 NeedFactor 14
+id::IdentityErr 21 Replayed 15
+id::IdentityErr 22 SoleAdmin 16
 id::LoginRow 0 Claimed 000200
 id::LoginRow 1 Former 0102
 id::NamesOut 0 Account 0002
@@ -965,6 +982,21 @@ git::site_admin::SiteAdminErr 0 Unauthorized 000002
 git::site_admin::SiteAdminErr 1 Forbidden 01
 git::site_admin::SiteAdminErr 2 Invalid 02
 git::site_admin::SiteAdminErr 3 Gone 03
+# M7-WP10: inside IdentityEvent::Factor and the factor ops (0x14.7).
+id::factors::FactorEvent 0 Added 00010000
+id::factors::FactorEvent 1 Removed 0101
+id::factors::FactorEvent 2 Spent 02010001
+id::factors::FactorEvent 3 Held 0302
+id::factors::FactorEvent 4 Released 0402
+id::factors::FactorEvent 5 Attempt 05010101010101010101010101010101010101010101010101010101010101010101
+id::factors::FactorEvent 6 AttemptUsed 060101010101010101010101010101010101010101010101010101010101010101
+id::factors::FactorEvent 7 AttemptFailed 070101010101010101010101010101010101010101010101010101010101010101
+id::factors::FactorKind 0 Totp 0000
+id::factors::FactorKind 1 WebAuthn 0100000161
+id::factors::FactorKind 2 Recovery 0200
+id::factors::Spend 0 Step 0001
+id::factors::Spend 1 Counter 0101
+id::factors::Spend 2 Recovery 020101010101010101010101010101010101010101010101010101010101010101
 # AM4-WP2: inside RepoEvent::InsightVerdict and ActivityEvent::Verdict.
 git::insights::InsightCheck 0 Overlap 000000
 git::insights::InsightCheck 1 Provenance 0100

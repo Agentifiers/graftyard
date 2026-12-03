@@ -1,19 +1,15 @@
 import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMutation } from "@tanstack/react-query";
-import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  CheckmarkCircle02Icon,
-  CommandLineIcon,
-  Cancel01Icon,
-  SmartPhone01Icon,
-} from "@hugeicons/core-free-icons";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { CheckmarkCircle02Icon, Cancel01Icon, SmartPhone01Icon } from "@hugeicons/core-free-icons";
 import { REGEXP_ONLY_DIGITS_AND_CHARS } from "input-otp";
-import { AuthCard } from "@/areas/account/auth-shell";
+import { AuthCard, SignInFirst, signedOut } from "@/areas/account/auth-shell";
 import { failed } from "@/areas/account/kit";
 import { scopeWords } from "@/areas/account/permissions";
 import { call, ValidationError } from "@/areas/account/queries";
 import { ui, type DeviceRequest } from "@/areas/account/ui-api";
+import { userQuery } from "@/areas/core/queries";
+import { MOCK_API } from "@/mocks/browser";
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert";
 import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,7 +22,9 @@ import {
 
 // The device flow's browser half: a client such as gh shows a user code, the person types
 // it here, confirms the app and its scopes, and authorizes. A code lives 900 s and works
-// once (`design/DESIGN.md`, journeys; `design/SHARED.md`, OAuth).
+// once (`design/DESIGN.md`, journeys; `design/SHARED.md`, OAuth). A signed-out person
+// signs in first and comes back here, code and all. Cancel leaves the code to lapse: the
+// device keeps polling until then.
 type Step =
   | { kind: "code" }
   | { kind: "confirm"; request: DeviceRequest }
@@ -48,6 +46,8 @@ const pretty = (code: string) => (code.length > 4 ? `${code.slice(0, 4)}-${code.
 
 function DevicePage() {
   const [step, setStep] = useState<Step>({ kind: "code" });
+  const viewer = useQuery({ ...userQuery(), retry: false });
+  if (signedOut(viewer.error)) return <SignInFirst what="connect your device" />;
   if (step.kind === "confirm") {
     return (
       <Confirm
@@ -82,7 +82,8 @@ function DevicePage() {
         subtitle={`${step.request.app.name} was not given access.`}
       >
         <p className="text-sm" data-testid="device-denied">
-          The code is spent. Start again on your device if you change your mind.
+          Your device gets no access, and its code stops working when it expires. Start again on
+          your device if you change your mind.
         </p>
       </AuthCard>
     );
@@ -94,23 +95,11 @@ function EnterCode({ onFound }: { onFound: (r: DeviceRequest) => void }) {
   const { user_code } = Route.useSearch();
   const [code, setCode] = useState(raw(user_code ?? ""));
   const [error, setError] = useState<string>();
-  const [issued, setIssued] = useState<DeviceRequest>();
   const lookup = useMutation({
     mutationFn: (c: string) => call(ui.POST("/login/device", { body: { user_code: pretty(c) } })),
     onSuccess: onFound,
     onError: (e) =>
       e instanceof ValidationError ? setError(e.message) : failed("Checking the code", e),
-  });
-  // Stands in for `gh auth login` asking the bare host for a code.
-  const simulate = useMutation({
-    mutationFn: () =>
-      call(
-        ui.POST("/login/device/codes", {
-          body: { client_id: "178c6fc778ccc68e1d6a", scope: "repo read:org gist" },
-        }),
-      ),
-    onSuccess: setIssued,
-    onError: (e) => failed("Requesting a device code", e),
   });
   const submit = (c: string) => {
     setError(undefined);
@@ -122,27 +111,11 @@ function EnterCode({ onFound }: { onFound: (r: DeviceRequest) => void }) {
       title="Device activation"
       subtitle="Enter the code displayed on your device"
       footer={
-        <div className="flex flex-col gap-2" data-testid="device-simulator">
-          <span className="flex items-center justify-center gap-1 text-xs">
-            <HugeiconsIcon icon={CommandLineIcon} strokeWidth={2} className="size-3.5" />
-            Mock: no device? Ask for a code as gh would.
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => simulate.mutate()}
-            disabled={simulate.isPending}
-          >
-            Run gh auth login
-          </Button>
-          {issued && (
-            <p className="font-mono text-xs" data-testid="issued-code">
-              ! First copy your one-time code:{" "}
-              <span className="text-foreground font-semibold">{issued.user_code}</span>
-            </p>
-          )}
-          <p className="text-xs">Seeded: KQRT-8XPL has expired, HVNM-4ZCB is already used.</p>
-        </div>
+        MOCK_API ? (
+          <p className="text-xs" data-testid="device-seeded">
+            Mock: WDJB-MJHT is waiting, KQRT-8XPL has expired, HVNM-4ZCB is already used.
+          </p>
+        ) : undefined
       }
     >
       <form

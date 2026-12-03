@@ -36,7 +36,7 @@ file sets `CF_SECRETS_STORE_ID`, and the driver stops at its first line when it 
 | Line | What runs | Pass | Fail |
 | --- | --- | --- | --- |
 | BF-79 a | `gh repo fork` of a base with history into another owner, 10 times | 201, `fork: true`, `parent` the base, `forks_count` +1 each; no pack copied (the fork's pack list is the network's); a fork clone matches the base | Any copy, or a count off |
-| BF-79 b | Journey 2 from each fork: push to the fork, `gh pr create` to the base, a review, a required check, `gh pr merge`; one more push to the fork between plan and commit in 5 of 10 | Each merge lands at the reviewed head; the late push is not merged | A merge of the late head. **Waits for head 5** |
+| BF-79 b | Journey 2 from each fork: push to the fork, `gh pr create` to the base, a review, a required check, `gh pr merge`; one more push to the fork between plan and commit in 5 of 10 | Each merge lands at the reviewed head; the late push is not merged | A merge of the late head. **Waits for head 5** and F195's fix (branch `f195-fork-checks`, DECISIONS "`fork-merge-checks`"): the required check runs on the fork's tip after the pull request opened, which on main refuses `CheckExpected` |
 | BF-79 c | A fork create whose edge is stopped after the name commits (test-faults kill `after_fork`) | `Genesis` through the finisher within `CREATE_ABORT_AFTER` | A create left without `Genesis` |
 | BF-79 d | A pull request from a repository of another network | 422 | Accepted |
 | LF-9 fork | `graftyard-agent` token pushes to the base and the fork; `graftyard-workspace` token pushes to the base; a third App's `graftyard_task`; a fourth repository | 100 of 100 refused each | Any accepted |

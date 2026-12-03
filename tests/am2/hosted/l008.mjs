@@ -20,7 +20,7 @@
 //            401. Needs L008_REGISTER, the `apps init --out` folder (see the case)
 import { mkdirSync, appendFileSync } from "node:fs";
 import { api, bed, log, scan, secret, state, tokens } from "../../am1/hosted/lib.mjs";
-import { AUX, MCP, REPO, authorizeUrl, cimd, consent, login, mcpCall, mcpTokens, settingsGrants, token } from "./mcp.mjs";
+import { AUX, MCP, REPO, authorizeUrl, cimd, consent, hostAuthorize, login, mcpCall, mcpTokens, settingsGrants, token } from "./mcp.mjs";
 
 const [tag, ...only] = process.argv.slice(2);
 if (!tag) throw new Error("usage: l008.mjs <tag> [case ...]");
@@ -118,8 +118,7 @@ if (want("consent")) {
   // Skipped consent: the host's OAuth for Graftyard MCP straight to the callback, with no flow cookie.
   const host = new URL(`${process.env.GRAFT_EDGE}/login/oauth/authorize`);
   host.searchParams.set("client_id", client()); host.searchParams.set("redirect_uri", `${MCP}/callback`); host.searchParams.set("state", "skipped");
-  const h = await fetch(host, { redirect: "manual", headers: { authorization: `token ${tokens.member}` } });
-  const skipped = await fetch(h.headers.get("location"), { redirect: "manual" });
+  const skipped = await fetch(await hostAuthorize(host.toString()), { redirect: "manual" });
   // A real consent's cookie replayed with another state, then the legitimate callback twice.
   const ok = await consent(authorizeUrl({ scope: "write:write" }).url);
   const otherState = new URL(ok.hostCallback); otherState.searchParams.set("state", "0".repeat(32));
@@ -159,12 +158,11 @@ if (want("lf6")) {
   const id = client();
   const basic = (s) => `Basic ${Buffer.from(`${id}:${s}`).toString("base64")}`;
   const good = basic(test);
-  // A live `Graftyard MCP` ghu_ for `pat`'s user, through the host's OAuth with the test secret.
-  const ghu = async (pat) => {
+  // A live `Graftyard MCP` ghu_ for `account`, through the host's consent page with the test secret.
+  const ghu = async (account) => {
     const u = new URL(`${process.env.GRAFT_EDGE}/login/oauth/authorize`);
     u.searchParams.set("client_id", id); u.searchParams.set("redirect_uri", `${MCP}/callback`); u.searchParams.set("state", "lf6");
-    const r = await fetch(u, { redirect: "manual", headers: { authorization: `token ${pat}` } });
-    const code = new URL(r.headers.get("location")).searchParams.get("code");
+    const code = new URL(await hostAuthorize(u.toString(), account)).searchParams.get("code");
     const t = await fetch(`${process.env.GRAFT_EDGE}/login/oauth/access_token`, { method: "POST", headers: { accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify({ client_id: id, client_secret: test, code }) });
     const b = await t.json();
@@ -187,7 +185,7 @@ if (want("lf6")) {
   if (restored !== 1) throw new Error(`lf6: the graftyard-mcp record holds ${restored} client secrets after the restore, not 1`);
   await must(put.chain, { ...put.cmd, op: { PutApp: { record: withTest } } });
   try {
-    const member = await ghu(tokens.member), admin = await ghu(tokens.admin);
+    const member = await ghu(state.member), admin = await ghu(state.admin);
     const [mine, theirs, readOnly] = [await newGrant(member, "write"), await newGrant(admin, "write"), await newGrant(member, "read")];
     const control = await scoped({ access_token: member, graftyard_grant: mine.id, graftyard_write: "write" });
     const c422 = { noGrant: [], otherUsersGrant: [], writeAboveGrant: [] };
@@ -202,7 +200,7 @@ if (want("lf6")) {
     const stale = { s409: 0, grantGone: 0, scopedRevoked: 0, unscopedRevoked: 0, notes: [] };
     // Five rounds at a time, each with its own grant and sign-in (m3fa2e ran them one by one, about 7 s each).
     const round = async (i) => {
-      const member = await ghu(tokens.member);
+      const member = await ghu(state.member);
       const g = await newGrant(member, "read");
       const t = await scoped({ access_token: member, graftyard_grant: g.id, graftyard_write: "read" });
       if (t.status === 200) secret(t.body.token);
@@ -211,7 +209,7 @@ if (want("lf6")) {
       const again = await api("POST", gen, null, { generation: g.generation }, { authorization: good });
       if (again.status === 409) stale.s409++; else if (stale.notes.length < 3) stale.notes.push(`${i}: first ${first.status}, again ${again.status}`);
       // The list is read with a new sign-in: `member` itself was revoked with the grant.
-      const list = await api("GET", "/api/graftyard/v1/mcp/grants", null, undefined, { authorization: good, "x-graftyard-user-token": await ghu(tokens.member) });
+      const list = await api("GET", "/api/graftyard/v1/mcp/grants", null, undefined, { authorization: good, "x-graftyard-user-token": await ghu(state.member) });
       if (Array.isArray(list.body) && !list.body.some((x) => x.id === g.id)) stale.grantGone++;
       if (t.status === 200 && (await api("GET", "/api/v3/user", t.body.token)).status === 401) stale.scopedRevoked++;
       if ((await api("GET", "/api/v3/user", member)).status === 401) stale.unscopedRevoked++;
@@ -219,7 +217,7 @@ if (want("lf6")) {
     for (let i = 0; i < N; i += 5) await Promise.all([0, 1, 2, 3, 4].filter((j) => i + j < N).map((j) => round(i + j)));
     // The stale rounds revoked `member`'s token: the wrong-credential calls carry a live one, so only the credentials
     // can be what refuses them.
-    const live = await ghu(tokens.member);
+    const live = await ghu(state.member);
     const wrong = [];
     for (let i = 0; i < N; i++) {
       const cred = basic(`wrong-${i}`);

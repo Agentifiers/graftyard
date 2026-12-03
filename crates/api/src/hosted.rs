@@ -682,6 +682,8 @@ pub enum What {
     MilestoneSaved {
         created: bool,
     },
+    /// `POST /repos/{o}/{r}/pulls` (F264, format 32.52): 201 with the pinned `pull-request` and `Location`.
+    PullCreated,
 }
 
 /// The render request an issue command carries to its leader.
@@ -838,6 +840,7 @@ pub fn render_ok(render: &Render, acked: &Acked<IssueOut>, core: &dyn Read, meta
         }
         What::Protection { branch, signatures: None } => WireReply::of(&crate::protection::saved(acked, &r, branch)),
         What::IssueCreated => WireReply::of(&crate::rest::issue_created(acked, &r)),
+        What::PullCreated => WireReply::of(&crate::rest::pull_created(acked, &r)),
         What::IssueAssigned { n, created } => WireReply::of(&crate::rest::issue_assigned(&r, *n, *created)),
         What::IssueCommentCreated { n } => WireReply::of(&crate::rest::issue_comment_created(acked, &r, *n)),
         What::IssueUpdated { n } => WireReply::of(&crate::rest::issue_updated(&r, *n)),
@@ -885,6 +888,7 @@ pub fn render_err(render: &Render, e: &IssueErr) -> WireReply {
         }
         What::Protection { .. } => WireReply::of(&crate::protection::refused(e)),
         What::IssueCreated => WireReply::of(&crate::rest::issue_create_refused(e)),
+        What::PullCreated => WireReply::of(&crate::rest::pull_create_refused(e)),
         What::IssueAssigned { .. } => WireReply::of(&crate::rest::issue_assign_refused(e)),
         What::IssueCommentCreated { .. } => WireReply::of(&crate::rest::issue_comment_refused(e)),
         What::IssueUpdated { .. } => WireReply::of(&crate::rest::issue_edit_refused(e)),

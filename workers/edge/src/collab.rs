@@ -189,7 +189,7 @@ fn invitations(rd: &Read) -> Vec<(InvitationId, InvitationRow)> {
         .collect()
 }
 
-fn collaborators(rd: &Read) -> Vec<AccountId> {
+pub(crate) fn collaborators(rd: &Read) -> Vec<AccountId> {
     use graftyard_fold::Read as _;
     rd.core
         .prefix("collaborator", &[])

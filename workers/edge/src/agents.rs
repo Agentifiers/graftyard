@@ -17,7 +17,8 @@ use crate::Ctx;
 pub(crate) fn respond(c: &Ctx<'_>, r: Reply) -> Result<Response> {
     let h = crate::headers(c.rid)?;
     for (k, v) in &r.headers {
-        h.set(k, v)?;
+        // Set-Cookie is the one header a reply repeats (a session and a device cookie).
+        if *k == "set-cookie" { h.append(k, v)? } else { h.set(k, v)? }
     }
     let resp = match r.body {
         Body::Json(v) => Response::from_bytes(serde_json::to_vec(&v)?)?,

@@ -877,6 +877,8 @@ impl Family for Repo {
             // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
             git::merge::REPO_FORMAT_RULES,
             git::insights::REPO_FORMAT_INSIGHTS,
+            // F264: REST `POST /repos/{o}/{r}/pulls`, whose 201 only a member of this release renders.
+            git::issue_ops::call::REPO_FORMAT_PULL_CREATE,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1976,7 +1978,8 @@ impl Family for Authz {
         // `FormatsEnable` enabled it; 0x12.13 `PATCH /app/hook/config`'s `SetAppHook`, likewise; 0x12.14 the Actions
         // App's installation, which `acquirejob` commits only once `FormatsEnable` enabled it (`gh-token`); 0x12.15
         // BF-76's substitution policy, which the edge sends only once `FormatsEnable` enabled it (`pin-map`); 0x12.16
-        // AM3-WP2a's `CreateFork`, likewise; 0x12.17 AM4-WP3's `SetCodeMode`, likewise.
+        // AM3-WP2a's `CreateFork`, likewise; 0x12.17 AM4-WP3's `SetCodeMode`, likewise; 0x12.19 M7-WP10's
+        // `SetTwoFactorRequired`, likewise.
         vec![
             id::AUTHZ_FORMAT,
             id::AUTHZ_FORMAT_V2,
@@ -1992,6 +1995,8 @@ impl Family for Authz {
             // M7-WP13's account delete and undelete and repository undelete, which the edge sends only once
             // `FormatsEnable` enabled it.
             id::AUTHZ_FORMAT_V18,
+            // M7-WP10's `SetTwoFactorRequired`, likewise.
+            id::AUTHZ_FORMAT_V19,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's
@@ -2096,7 +2101,8 @@ impl Family for Identity {
     /// the same terms: the edge sends `SetRecord` only once 0x14.3 is enabled, and the consumer runs only under
     /// `GRAFTYARD_ACTIVITY` (`crate::activity`). 0x14.4 is AM2-WP1's `McpGrant` rows, sent by the edge only once
     /// 0x14.4 is enabled. 0x14.5 is M7-WP9's email rows (`graftyard_identity::email`), on the same terms, and 0x14.6
-    /// M7-WP11's GPG keys (`graftyard_identity::gpg`).
+    /// M7-WP11's GPG keys (`graftyard_identity::gpg`). 0x14.7 is M7-WP10's second factors (`graftyard_identity::factors`),
+    /// sent by the edge only once 0x14.7 is enabled.
     fn reads() -> Vec<Format> {
         vec![
             id::IDENTITY_FORMAT,
@@ -2105,6 +2111,7 @@ impl Family for Identity {
             id::IDENTITY_FORMAT_V4,
             id::IDENTITY_FORMAT_V5,
             id::IDENTITY_FORMAT_V6,
+            id::IDENTITY_FORMAT_V7,
         ]
     }
     /// A leader's alarm right after it applies entries runs the `Counts` consumer (`crate::activity`).

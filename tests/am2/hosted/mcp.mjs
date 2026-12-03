@@ -3,10 +3,12 @@
 // `tests/am1/hosted/lib.mjs` (GRAFT_EDGE, GRAFT_TOOLS_EDGE, BED_TOKEN_FILE, M3_STATE), plus
 //   GRAFT_MCP   graft-mcp's origin (default https://graft-m3f-mcp.<sub>.workers.dev)
 //   GRAFT_AUX   the CIMD host, `tests/m0/src/wp15/aux.ts` deployed as `graft-m3f-mcp-aux`
-// The user is `m3-member`, signed in to the host by its PAT, as the edge's stand-in `/login/oauth/authorize` takes it.
+// The user is `m3-member`, whose browser holds a host web session and authorizes on the host's consent page
+// (`tests/m3/websession.mjs`).
 // No token goes on argv, in a URL this module logs, or in a log line (`scan`).
 import { createHash, randomBytes } from "node:crypto";
-import { bed, EDGE, secret, state, tokens, tools } from "../../am1/hosted/lib.mjs";
+import { BED, bed, EDGE, secret, state, tokens, tools } from "../../am1/hosted/lib.mjs";
+import { authorizeApp, webSession } from "../../m3/websession.mjs";
 
 const SUB = process.env.CF_WORKERS_SUBDOMAIN;
 export const MCP = process.env.GRAFT_MCP ?? `https://graft-m3f-mcp.${SUB}.workers.dev`;
@@ -31,12 +33,14 @@ export function authorizeUrl({ scope = "write:write", client = "ts-v2", redirect
   return { url: u.toString(), verifier, client_id: q.client_id, redirect_uri: q.redirect_uri, state: q.state };
 }
 
-/** The host's stand-in consent: the edge's `GET /login/oauth/authorize`, signed in by the user's PAT. */
-async function hostAuthorize(loc, user = MEMBER) {
-  const r = await fetch(loc, { redirect: "manual", headers: { authorization: `token ${user}` } });
-  const to = r.headers.get("location") ?? "";
-  if (r.status !== 302) throw new Error(`host authorize: ${r.status} ${(await r.text()).slice(0, 200)}`);
-  return to;
+const sessions = new Map();
+/** The user's browser at the host's consent page `loc`: its Authorize, as the page posts it. Answers where it goes. */
+export async function hostAuthorize(loc, account = state.member) {
+  if (!sessions.has(account)) sessions.set(account, webSession(EDGE, BED, account));
+  const u = new URL(loc);
+  const r = await authorizeApp(EDGE, await sessions.get(account), Object.fromEntries(u.searchParams));
+  if (!r.location) throw new Error(`host authorize: ${r.status}`);
+  return r.location;
 }
 
 /**

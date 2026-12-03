@@ -495,6 +495,94 @@ pub fn issue_create_refused(e: &graftyard_git::issue_ops::IssueErr) -> Reply {
     write_refused(e, ISSUE_CREATE_DOC)
 }
 
+const PULL_CREATE_DOC: &str = "rest/pulls/pulls#create-a-pull-request";
+
+/// The repository owner `POST /repos/{o}/{r}/pulls` names in `head` as `owner:branch` (Renovate's form, and gh's for a
+/// fork), which the edge resolves to that owner's repository of the base's name before it plans.
+pub fn pull_create_head_owner(body: &Value) -> Option<&str> {
+    body.get("head").and_then(Value::as_str)?.split_once(':').map(|(o, _)| o).filter(|o| !o.is_empty())
+}
+
+/// `POST /repos/{o}/{r}/pulls` (F264): GraphQL `createPullRequest`'s `OpenPr` by the caller (`crate::graphql::open_pr`),
+/// from GHES 3.22's body. `head` and `base` are required; `head` may be `owner:branch`, where an owner of the addressed
+/// repository names its own branch and another owner a fork the edge read into the directory (`heads_by_owner`).
+/// `title` is required, since converting an `issue` into a pull request is not served, and `maintainer_can_modify`
+/// changes nothing, as no fork grants a maintainer edit. Each refusal is GHES's 422 shape [inference: GitHub's
+/// `pulls.create` validation errors, as Octokit's and Renovate's tests quote them].
+pub fn plan_create_pull(r: &Repo<'_>, body: &Value) -> Result<graftyard_git::issue_ops::IssueOp, Reply> {
+    use crate::graphql::{OpenPr, OpenPrRefusal, open_pr};
+    use crate::wire::FieldError;
+    let invalid = |field: &'static str, code: &'static str| {
+        Reply::json(
+            422,
+            crate::wire::validation_error(
+                "Validation Failed",
+                PULL_CREATE_DOC,
+                &[FieldError { resource: "PullRequest", field, code }],
+            ),
+        )
+    };
+    let text = |k: &str| body.get(k).and_then(Value::as_str);
+    let head = text("head").filter(|h| !h.is_empty()).ok_or_else(|| invalid("head", "missing_field"))?;
+    let base = text("base").filter(|b| !b.is_empty()).ok_or_else(|| invalid("base", "missing_field"))?;
+    if body.get("issue").is_some_and(|v| !v.is_null()) {
+        return Err(invalid("issue", "invalid"));
+    }
+    let title = text("title").ok_or_else(|| invalid("title", "missing_field"))?;
+    let (head_repo, head) = match head.split_once(':') {
+        Some((o, b)) if o.eq_ignore_ascii_case(&r.at.owner) => (r.at.clone(), b),
+        Some((o, b)) => (r.dir.heads_by_owner(o).ok_or_else(|| invalid("head", "invalid"))?, b),
+        None => (r.at.clone(), head),
+    };
+    let pr = OpenPr {
+        head_repo: &head_repo,
+        head,
+        base,
+        title,
+        body: text("body").unwrap_or(""),
+        draft: body.get("draft").and_then(Value::as_bool).unwrap_or(false),
+    };
+    open_pr(r, &pr).map_err(|e| match e {
+        OpenPrRefusal::NotBranch | OpenPrRefusal::NoHead => invalid("head", "invalid"),
+        OpenPrRefusal::NoBase => invalid("base", "invalid"),
+    })
+}
+
+/// The 201 of a committed `OpenPr` from `POST .../pulls`: the pull request as the leader's tiers hold it after the
+/// entry applied (`get_pull`'s pinned `pull-request`), with `Location`.
+pub fn pull_created(acked: &graftyard_raft::Acked<graftyard_git::issue_ops::IssueOut>, after: &Repo<'_>) -> Reply {
+    let graftyard_git::issue_ops::IssueOut::Number(n) = acked.out else {
+        return Reply::error(500, "Internal Server Error", "rest");
+    };
+    let got = get_pull(after, &n.0.to_string());
+    if got.status != 200 {
+        return Reply::error(500, "Internal Server Error", "rest");
+    }
+    let loc = format!("{}/repos/{}/{}/pulls/{}", after.host.api(), after.at.owner, after.at.name, n.0);
+    Reply::json(201, got.value().clone()).with("location", loc)
+}
+
+/// A refused `OpenPr` from `POST .../pulls`: 401, 403, 404 or 503 as every REST write; a pull request already open for
+/// the head and base is GitHub's 422 whose error says so, which Renovate reads as "a PR already exists"
+/// (`isPrAlreadyExistsError`); any other refusal 422.
+pub fn pull_create_refused(e: &graftyard_git::issue_ops::IssueErr) -> Reply {
+    use graftyard_git::issue_ops::IssueErr as E;
+    let (field, message) = match e {
+        E::Exists => ("", "A pull request already exists for this head and base."),
+        E::HeadMissing | E::HeadMoved => ("head", "invalid"),
+        E::BaseMissing => ("base", "invalid"),
+        E::Invalid(why) => ("", *why),
+        _ => return write_refused(e, PULL_CREATE_DOC),
+    };
+    let mut v = crate::wire::validation_error("Validation Failed", PULL_CREATE_DOC, &[]);
+    v["errors"] = json!([if field.is_empty() {
+        json!({ "resource": "PullRequest", "code": "custom", "message": message })
+    } else {
+        json!({ "resource": "PullRequest", "field": field, "code": message })
+    }]);
+    Reply::json(422, v)
+}
+
 const ASSIGNEES_DOC: &str = "rest/issues/assignees";
 
 /// The logins a REST assignment names: `assignees` of `POST`/`DELETE .../assignees` and of an issue `PATCH`, each a
