@@ -143,6 +143,12 @@ pub fn since(m0: usize) -> Option<Value> {
     (!m.is_empty()).then(|| json!({ "missedChild": m }))
 }
 
+/// Test only: the child's row of `table` at `key` held in this isolate, as `fetch` holds it.
+#[cfg(test)]
+pub fn keep_for_test(repo: RepoId, table: &str, key: Vec<Val>, row: Option<Vec<Val>>) {
+    keep(repo, table.into(), key, row)
+}
+
 #[cfg(test)]
 pub fn take_missed_for_test() -> Vec<(RepoId, String, Vec<Val>)> {
     MISSED.with(|m| std::mem::take(&mut *m.borrow_mut()))
@@ -223,6 +229,17 @@ impl From<NotRecorded> for String {
     }
 }
 
+/// The format a split entry is recorded in: a `MetaSlim` in `REPO_FORMAT_SPLIT_KEEP`, which keeps the parent's
+/// `provenance` and `path_set` rows (LF-17), only where a site day set `GRAFTYARD_SPLIT_KEEP` once `FormatsEnable`
+/// enabled it; every other entry, and every entry before that, in 32.20 as before.
+fn slim_format(env: &Env, ev: &git::repo::RepoEvent) -> graftyard_raft::Format {
+    let keep = env.var("GRAFTYARD_SPLIT_KEEP").is_ok_and(|v| v.to_string() == "1");
+    match ev {
+        git::repo::RepoEvent::Split(SplitEntry::MetaSlim) if keep => git::split::REPO_FORMAT_SPLIT_KEEP,
+        _ => git::split::REPO_FORMAT_SPLIT,
+    }
+}
+
 /// Records one split entry on this member's group, as its leader, once the fold's own check passes.
 pub async fn record(h: &Rc<Host<Repo>>, x: SplitEntry) -> std::result::Result<Index, String> {
     record_as(h, x).await.map_err(String::from)
@@ -237,9 +254,10 @@ async fn record_as(h: &Rc<Host<Repo>>, x: SplitEntry) -> std::result::Result<Ind
         let c = core.as_ref().ok_or_else(|| other("not joined".into()))?;
         c.m.group_fold().fold.scratch().check(&ev).map_err(|e| other(format!("refused: {e}")))?;
     }
+    let format = slim_format(&h.env, &ev);
     let rid = graftyard_lookup::request_id();
     let rx = h.wait_recorded(rid);
-    match h.input(|m, t| m.record(t, rid, git::split::REPO_FORMAT_SPLIT, vec![ev])).map_err(|e| other(e.to_string()))? {
+    match h.input(|m, t| m.record(t, rid, format, vec![ev])).map_err(|e| other(e.to_string()))? {
         Ok(()) => {}
         Err(e @ graftyard_raft::CallError::NotLeader(_)) => {
             return Err(NotRecorded::NotLeader(crate::host::call_error_json(&e)));

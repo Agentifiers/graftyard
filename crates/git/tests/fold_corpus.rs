@@ -22,8 +22,9 @@ use serde_json::Value;
 /// tag 52). Each takes main's newest plus one when it merges, so this, `first_version` and the golden rows move with it.
 /// 32.40 and 32.42 were retired unused.
 /// M7-WP12's GC guard (`graftyard_git::gc::REPO_FORMAT_GC_GUARD`, 32.53) adds no tag, only `GcEvent::Windows`
-/// (`fold_corpus.json`'s `variants`), after F264's 32.52.
-const NEWEST: u16 = graftyard_git::gc::REPO_FORMAT_GC_GUARD.version;
+/// (`fold_corpus.json`'s `variants`), after F264's 32.52. M7-WP4's slim that keeps `provenance` and `path_set`
+/// (`graftyard_git::split::REPO_FORMAT_SPLIT_KEEP`, 32.54) adds no tag either.
+const NEWEST: u16 = graftyard_git::split::REPO_FORMAT_SPLIT_KEEP.version;
 
 /// The first format version a kind can be committed at, by wire tag: the version that introduced it
 /// (`crate::repo::RepoEvent`'s comments). Tags 0 to 26, Milestones 1 and 2, from version 1.

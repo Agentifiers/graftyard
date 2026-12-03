@@ -453,7 +453,19 @@ async fn round(
         // Every delivery GUID includes the install's restore generation, from its genesis (`Genesis::restore_generation`;
         // `decisions/DECISIONS.md`, "`restore-new-install`"), so a restored install never reuses its source's GUIDs.
         let generation = crate::release::restore_generation(&h.env).await?;
-        render(h, repo, &dir, generation, start, through, &apps)?
+        // A payload of a split repository fills its slimmed text from the metadata child (`crate::split`): a render that
+        // missed child rows names them, and is built again once they are read, as a member's reply is.
+        let mut fetched = 0;
+        loop {
+            match render(h, repo, &dir, generation, start, through, &apps)? {
+                Rendered::Done(r) => break r,
+                Rendered::Missed(m) if fetched < 3 => {
+                    fetched += 1;
+                    crate::split::fetch(h, &m).await.map_err(|e| format!("the metadata child did not answer: {e}"))?;
+                }
+                Rendered::Missed(_) => return Err("the metadata child's rows still missed after three reads".into()),
+            }
+        }
     } else {
         // Nothing new to render, but the store still takes the chain's hooks as they are: an empty list would read
         // as every hook deleted.
@@ -657,9 +669,15 @@ pub(crate) async fn directory(
     Ok(HostedDir { home: Some(at), authz: Some(authz), logins, ..HostedDir::default() })
 }
 
+/// A round's rendered rows, its hooks and the last entry rendered; or the metadata child's rows the render missed
+/// (`crate::split::since`), which the round reads before it renders again.
+enum Rendered {
+    Done((Vec<NewDelivery>, Vec<(HookId, HookRecord)>, Index)),
+    Missed(Value),
+}
+
 /// The rows of entries `from + 1 ..= through`, rendered against the leader's fold, cut at `BATCH_BYTES`; the hooks;
 /// and the last entry rendered.
-#[allow(clippy::type_complexity)]
 fn render(
     h: &Rc<Host<Repo>>,
     repo: RepoId,
@@ -668,8 +686,7 @@ fn render(
     from: Index,
     through: Index,
     apps: &[git::sequencer::AppTarget],
-) -> std::result::Result<(Vec<NewDelivery>, Vec<(HookId, HookRecord)>, Index), String> {
-    let host = graftyard_api::wire::Host::new(&api_host(&h.env), false).map_err(|e| e.to_string())?;
+) -> std::result::Result<Rendered, String> {
     let core = h.core.borrow();
     let c = core.as_ref().ok_or("not joined")?;
     let fold = &c.m.group_fold().fold;
@@ -677,9 +694,50 @@ fn render(
     if !fold.meta.loaded() {
         return Err("the metadata tier is loading".into());
     }
-    let at = dir.home.clone().ok_or("no repository")?;
-    let view = graftyard_api::view::Repo { host: &host, at, core: &fold.core, meta: &fold.meta, dir };
     let sql = h.state.storage().sql();
+    let entry = |i: Index| match c.m.entry_at(i) {
+        Some(e) => Some(e.clone()),
+        None => crate::host::stored_entry::<Repo>(&sql, i),
+    };
+    render_fold(&api_host(&h.env), fold, entry, (repo, dir, generation), from, through, apps)
+}
+
+/// `render` over `fold`, its metadata tier read as a reply reads it (`crate::split::with_filled`), with `entry` the log
+/// entry at an index.
+#[allow(clippy::too_many_arguments)]
+fn render_fold(
+    api_host: &str,
+    fold: &git::repo::RepoFold,
+    entry: impl Fn(Index) -> Option<graftyard_raft::LogEntry<git::repo::RepoEvent>>,
+    (repo, dir, generation): (RepoId, &HostedDir, u64),
+    from: Index,
+    through: Index,
+    apps: &[git::sequencer::AppTarget],
+) -> std::result::Result<Rendered, String> {
+    let m0 = crate::split::mark();
+    let r = crate::split::with_filled(fold, |meta| {
+        let host = graftyard_api::wire::Host::new(api_host, false).map_err(|e| e.to_string())?;
+        render_over(&host, fold, meta, entry, (repo, dir, generation), from, through, apps)
+    })?;
+    Ok(match crate::split::since(m0) {
+        Some(m) => Rendered::Missed(m),
+        None => Rendered::Done(r),
+    })
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn render_over(
+    host: &graftyard_api::wire::Host,
+    fold: &git::repo::RepoFold,
+    meta: &dyn graftyard_fold::Read,
+    entry: impl Fn(Index) -> Option<graftyard_raft::LogEntry<git::repo::RepoEvent>>,
+    (repo, dir, generation): (RepoId, &HostedDir, u64),
+    from: Index,
+    through: Index,
+    apps: &[git::sequencer::AppTarget],
+) -> std::result::Result<(Vec<NewDelivery>, Vec<(HookId, HookRecord)>, Index), String> {
+    let at = dir.home.clone().ok_or("no repository")?;
+    let view = graftyard_api::view::Repo { host, at, core: &fold.core, meta, dir };
     let first = fold.first_index();
     let mut rows = Vec::new();
     let mut bytes = 0;
@@ -690,11 +748,7 @@ fn render(
             last = Index(i);
             continue;
         }
-        let e = match c.m.entry_at(Index(i)) {
-            Some(e) => e.clone(),
-            None => crate::host::stored_entry::<Repo>(&sql, Index(i))
-                .ok_or_else(|| format!("entry {i} is in neither the member nor the stored log"))?,
-        };
+        let e = entry(Index(i)).ok_or_else(|| format!("entry {i} is in neither the member nor the stored log"))?;
         let planned = plan(&fold.core, repo, generation, &e, apps, |w, installation| {
             let row = w.target.and_then(|t| hook_row(&fold.core, t).map(|r| (t, r)));
             let v = payload(&view, w, row.as_ref().map(|(t, r)| (*t, r)), e.at)?;
@@ -1483,5 +1537,140 @@ mod tests {
         );
         assert_eq!(user(&dir, owner)["login"], "m3org");
         assert_eq!(user(&dir, AppId(DbId(42)).bot())["login"], "ghost[bot]");
+    }
+}
+
+/// Webhook payloads over a split parent (`crate::split`): a body written before the seed is filled from the child.
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use graftyard_fold::Val;
+    use graftyard_git::hooks::HookContentType;
+    use graftyard_git::issues::{IssueCapture, IssueChange, IssueNumber, StateReason};
+    use graftyard_git::repo::{RepoEvent, RepoFold};
+    use graftyard_git::split::{REPO_FORMAT_SPLIT, SLIMMED, SplitEntry};
+    use graftyard_git::tiers::get_rec;
+    use graftyard_identity::EventKind;
+    use graftyard_raft::{EntryBody, Fold as _, LogEntry, PREV_ZERO, TierSet, digest};
+    use graftyard_types::Tier;
+    use smallvec::SmallVec;
+
+    const REPO: RepoId = RepoId(DbId(43));
+    const OWNER: AccountId = AccountId(DbId(9));
+
+    /// Entries 1 to 4: a hook, issue #1 opened with its body, then `MetaSplit` and a metadata snapshot at 3 (the seed),
+    /// then the seed, the drop, the whole slim pass, and #1 closed after it.
+    fn append(f: &mut RepoFold, log: &mut Vec<LogEntry<RepoEvent>>, body: EntryBody<RepoEvent>) {
+        let tiers = match &body {
+            EntryBody::Events(v) => graftyard_git::tiers::tier_of(&v[0]).union(TierSet::CORE),
+            _ => TierSet::CORE,
+        };
+        let e = LogEntry {
+            term: graftyard_raft::Term(1),
+            index: Index(log.len() as u64 + 1),
+            prev: log.last().map_or(PREV_ZERO, digest),
+            format: REPO_FORMAT_SPLIT,
+            tiers,
+            at: Timestamp(1_700_000_000_000 + log.len() as u64),
+            requests: SmallVec::new(),
+            extend: None,
+            body,
+        };
+        f.apply_entry(&e);
+        log.push(e);
+    }
+
+    /// Entries: an id block, a hook, issue #1 opened with its body (the seed's snapshot is at this index), then
+    /// `MetaSplit`, `MetaSeed`, `MetaDropped`, the whole slim pass, and #1 closed after it. With `split` false, the same
+    /// chain without its split entries.
+    fn chain(split: bool) -> (RepoFold, Vec<LogEntry<RepoEvent>>) {
+        let (mut f, mut log) = (RepoFold::new(REPO, OWNER), Vec::new());
+        let ev = |e: RepoEvent| EntryBody::Events(vec![e]);
+        append(&mut f, &mut log, EntryBody::IdBlock(graftyard_types::IdBlock::whole(0, 1).unwrap()));
+        let record = HookRecord {
+            url: graftyard_identity::Url("https://ci.example/hook".into()),
+            events: smallvec::smallvec![EventKind("*".into())],
+            content_type: HookContentType::Json,
+            active: true,
+            insecure_ssl: false,
+            secret: None,
+            retry: false,
+        };
+        let hook = RepoEvent::Hook { id: HookId(DbId(5)), record: Some(record), actor: Some(OWNER), created: true };
+        append(&mut f, &mut log, ev(hook));
+        let capture = IssueCapture {
+            id: DbId(70),
+            author: Some(OWNER),
+            title: "it breaks".into(),
+            body: "steps to reproduce".into(),
+            labels: SmallVec::new(),
+            assignees: SmallVec::new(),
+        };
+        append(&mut f, &mut log, ev(RepoEvent::IssueOpened { n: IssueNumber(1), capture }));
+        if split {
+            let seed = Index(log.len() as u64);
+            append(&mut f, &mut log, ev(RepoEvent::Split(SplitEntry::MetaSplit { child: ChainId::RepoMeta(REPO) })));
+            let key = graftyard_git::key::R2Key::Snapshot {
+                chain: ChainId::Repo(REPO),
+                tier: Tier::Metadata,
+                from: Index(0),
+                to: seed,
+                digest: graftyard_types::Digest([1; 32]),
+            };
+            append(&mut f, &mut log, ev(RepoEvent::Split(SplitEntry::MetaSeed { at: seed, key })));
+            append(&mut f, &mut log, ev(RepoEvent::Split(SplitEntry::MetaDropped { seed })));
+            append(&mut f, &mut log, ev(RepoEvent::Split(SplitEntry::MetaSlim)));
+        }
+        let close = IssueChange::State { open: false, reason: Some(StateReason::Completed) };
+        append(&mut f, &mut log, ev(RepoEvent::IssueChanged { n: IssueNumber(1), change: close, actor: Some(OWNER) }));
+        (f, log)
+    }
+
+    /// The `issues.closed` delivery of the last entry, rendered as `render` renders it, or the child rows it missed.
+    fn closed(f: &RepoFold, log: &[LogEntry<RepoEvent>]) -> (Option<Value>, Option<Value>) {
+        let mut dir = HostedDir {
+            home: Some(RepoRef { id: REPO, owner: "m3org".into(), owner_id: OWNER, name: "r".into() }),
+            ..HostedDir::default()
+        };
+        dir.logins.insert(OWNER.0.0, "m3org".into());
+        let last = Index(log.len() as u64);
+        let entry = |i: Index| log.get(i.0 as usize - 1).cloned();
+        let (rows, _, through) =
+            match render_fold("ghes.example.com", f, entry, (REPO, &dir, 1), Index(last.0 - 1), last, &[]).unwrap() {
+                Rendered::Done(r) => r,
+                Rendered::Missed(m) => return (None, Some(m)),
+            };
+        assert_eq!(through, last);
+        let miss = None;
+        let body = rows.iter().find(|r| r.event.as_ref() == "issues").map(|r| serde_json::from_slice(&r.body).unwrap());
+        (body, miss)
+    }
+
+    /// F268's regression: a pre-seed issue closed after the split. Before the child's row is read, the render names
+    /// the row it missed; once held, `issue.body` is the opening body, byte for byte as before the split, and never
+    /// `SLIMMED`.
+    #[test]
+    fn a_pre_seed_issues_closed_payload_carries_the_childs_body() {
+        let (f, log) = chain(true);
+        let row = get_rec::<graftyard_git::tiers::IssueRow>(&f.meta, "issue", &[Val::Int(1)]).unwrap();
+        assert_eq!(&*row.body, SLIMMED, "the parent's row was slimmed");
+        let (_, miss) = closed(&f, &log);
+        assert_eq!(miss, Some(json!({ "missedChild": [[REPO, "issue", [Val::Int(1)]]] })));
+
+        // The child's row is the parent's at the seed: the same row with its body.
+        let mut child = row.clone();
+        child.body = "steps to reproduce".into();
+        let cols = vec![Val::Blob(postcard::to_allocvec(&child).unwrap().into())];
+        crate::split::keep_for_test(REPO, "issue", vec![Val::Int(1)], Some(cols));
+        let (body, miss) = closed(&f, &log);
+        assert_eq!(miss, None);
+        let body = body.expect("an issues delivery");
+        assert_eq!(body["action"], "closed");
+        assert_eq!(body["issue"]["body"], "steps to reproduce", "{body}");
+
+        // The same payload, byte for byte, as the chain without the split renders it.
+        let (whole, log) = chain(false);
+        let (want, _) = closed(&whole, &log);
+        assert_eq!(serde_json::to_vec(&body).unwrap(), serde_json::to_vec(&want.unwrap()).unwrap());
     }
 }

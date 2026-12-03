@@ -454,3 +454,38 @@ test("a member that never answers is no evidence: the group is not called never 
     console.error = error;
   }
 });
+
+// M7-WP4: a split repository's metadata child `repo-meta:7` has its own registry rows (each member writes one on
+// `/join`, as any voter does) on its own shard, 47 (`MemberRegistry::for_chain`), not its parent's 46. A replace and a
+// restore each start a group instance for the child as for the parent, with the child's own rows, so the child moves
+// with the site.
+test("replace and restore carry a metadata child's registry row", async () => {
+  for (const dead of [true, false]) {
+    const log = [];
+    const env = coordinatorEnv(log);
+    const reg = env.REGISTRY_1;
+    env.REGISTRY_1 = {
+      idFromName: reg.idFromName,
+      get: (n) => ({
+        fetch: async (url, init) =>
+          n === "registry#47" && url.endsWith("/all_rows")
+            ? ok([{ chain: "repo-meta:7", do_name: "repo-meta:7#1#f1", generation: 1, sites: [1, 2, 0] }])
+            : reg.get(n).fetch(url, init),
+      }),
+    };
+    const get = env.GROUP.get;
+    env.GROUP.get = async (id) => {
+      env.GROUP.status.get(id).status = "complete";
+      return get(id);
+    };
+    const id = `01JC000000000000000000000${dead ? "R" : "S"}`;
+    const event = { instanceId: id, payload: { from: 0, to: dead ? 3 : 0, dead, home: dead ? null : 0 } };
+    const out = await coordinate(env, event, new Step());
+    assert.equal(out.groups, 3, dead ? "replace" : "restore");
+    const child = env.GROUP.status.get(`${id}-repo-meta_7`);
+    assert.ok(child, `a group instance for the child: ${[...env.GROUP.status.keys()]}`);
+    assert.equal(child.params.chain, "repo-meta:7");
+    assert.deepEqual(child.params.rows, [{ site: 1, do_name: "repo-meta:7#1#f1" }]);
+    assert.equal(child.params.dead, dead);
+  }
+});
