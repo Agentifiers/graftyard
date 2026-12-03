@@ -3908,6 +3908,7 @@ func mux() *http.ServeMux {
 	m.HandleFunc("GET /ui/readme", handleUIReadme)
 	m.HandleFunc("GET /ui/blob", handleUIBlob)
 	m.HandleFunc("GET /ui/raw", handleUIRaw)
+	m.HandleFunc("GET /ui/object", handleUIObject)
 	return m
 }
 

@@ -13,6 +13,7 @@
 pub mod activity;
 pub mod agents;
 pub mod exec;
+pub mod git_objects;
 pub mod gql;
 pub mod graphql;
 pub mod hosted;

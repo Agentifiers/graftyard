@@ -593,3 +593,56 @@ func TestUIRaw(t *testing.T) {
 		t.Fatalf("absent commit: %d %q", code, body)
 	}
 }
+
+// /ui/object: a commit's, blob's, and tag's raw bytes and type, a tree's listing with sizes, and 404 "no commit " for an id the disk
+// lacks, which the shard reads as missing.
+func TestUIObject(t *testing.T) {
+	s, wt, push := uiRepo(t)
+	c := commitMsg(t, wt, map[string]string{"a.txt": "a\n", "d/b.txt": "b\n"}, "one")
+	run(t, wt, "", "tag", "-a", "-m", "release", "v1")
+	push()
+	tag := run(t, wt, "", "rev-parse", "v1")
+	tree := run(t, wt, "", "rev-parse", c+"^{tree}")
+	blob := run(t, wt, "", "rev-parse", c+":a.txt")
+	get := func(q string) (int, string, string) {
+		r, err := http.Get(s.URL + "/ui/object?net=7&" + q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r.StatusCode, string(b), r.Header.Get("x-graft-type")
+	}
+	for id, typ := range map[string]string{c: "commit", blob: "blob", tag: "tag"} {
+		raw, err := gitOut(wt, "", "cat-file", typ, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, body, got := get("oid=" + id); code != 200 || got != typ || body != string(raw) {
+			t.Fatalf("%s %s: %d %s %q", typ, id, code, got, body)
+		}
+	}
+	// A tree answers its listing with sizes: one level, then every level with the subtrees.
+	code, body, typ := get("oid=" + tree)
+	if code != 200 || typ != "tree" || strings.Count(body, "\x00") != 2 || !strings.Contains(body, "      2\ta.txt\x00") ||
+		!strings.Contains(body, " tree ") || strings.Contains(body, "d/b.txt") {
+		t.Fatalf("one level: %d %s %q", code, typ, body)
+	}
+	code, body, typ = get("oid=" + tree + "&recursive=1")
+	if code != 200 || typ != "tree" || strings.Count(body, "\x00") != 3 || !strings.Contains(body, "\td/b.txt\x00") {
+		t.Fatalf("recursive: %d %s %q", code, typ, body)
+	}
+	// A tree read of a commit is the commit's tree; of a blob, there is none.
+	if code, body, typ := get("oid=" + c + "&peel=tree"); code != 200 || typ != "tree" || !strings.Contains(body, "\ta.txt\x00") {
+		t.Fatalf("peeled: %d %s %q", code, typ, body)
+	}
+	if code, body, _ := get("oid=" + blob + "&peel=tree"); code != 422 || !strings.Contains(body, "not a tree") {
+		t.Fatalf("a blob's tree: %d %q", code, body)
+	}
+	if code, body, _ := get("oid=" + strings.Repeat("e", 40)); code != 404 || !strings.HasPrefix(body, "no commit ") {
+		t.Fatalf("absent: %d %q", code, body)
+	}
+	if code, _, _ := get("oid=main"); code != 400 {
+		t.Fatalf("a ref name: %d", code)
+	}
+}

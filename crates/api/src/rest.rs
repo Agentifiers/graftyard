@@ -184,9 +184,9 @@ pub fn ref_json(r: &Repo<'_>, name: &RefName, sha: &ObjectId) -> Value {
     let url = format!("{}/repos/{}/{}/git/{}", r.host.api(), r.at.owner, r.at.name, n);
     let kind = "commit";
     let object_url = format!("{}/repos/{}/{}/git/commits/{}", r.host.api(), r.at.owner, r.at.name, sha.hex());
-    // GitHub's legacy `Ref` id: base64 of `<len>:Ref<repo id>:<name>`.
-    let raw = format!("Ref{}:{n}", r.at.id.0.0);
-    let node_id = graftyard_git::pack::b64::encode(format!("{:02}:{raw}", raw.len()).as_bytes());
+    // GitHub's legacy `Ref` id: base64 of `03:Ref<repo id>:<name>`, where 03 is the length of `Ref` [measured:
+    // api.github.com's `git/git` `refs/tags/v2.0.0` is `MDM6UmVmMzY1MDI6cmVmcy90YWdzL3YyLjAuMA==`].
+    let node_id = graftyard_git::pack::b64::encode(format!("03:Ref{}:{n}", r.at.id.0.0).as_bytes());
     json!({
         "ref": n,
         "node_id": node_id,
@@ -1617,7 +1617,7 @@ pub fn write_refused(e: &graftyard_git::issue_ops::IssueErr, doc: &str) -> Reply
     }
 }
 
-fn raw_commit_user(raw: &[u8]) -> Option<Value> {
+pub(crate) fn raw_commit_user(raw: &[u8]) -> Option<Value> {
     let close = raw.iter().rposition(|b| *b == b'>')?;
     let open = raw[..close].iter().rposition(|b| *b == b'<')?;
     let mut fields = raw[close + 1..].split(|b| b.is_ascii_whitespace()).filter(|f| !f.is_empty());

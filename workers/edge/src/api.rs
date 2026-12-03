@@ -2870,6 +2870,42 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 Err(x) => x,
             }
         }
+        // `rest:git` reads (`graftyard_api::git_objects`): refs from the fold, objects by id from the git cache.
+        // Renovate's `platformCommit` sends `HEAD git/commits/{sha}` before it moves a branch.
+        (Method::Get, ["git", "ref", reference @ ..]) => graftyard_api::git_objects::get_ref(&r, &reference.join("/")),
+        (Method::Get, ["git", "matching-refs", prefix @ ..]) => {
+            graftyard_api::git_objects::matching_refs(&r, &prefix.join("/"))
+        }
+        (m @ (Method::Get | Method::Head), ["git", kind @ ("blobs" | "trees" | "commits" | "tags"), named]) => {
+            use graftyard_api::git_objects as g;
+            // A tree read takes a branch or tag name too, and answers with the id it resolved to, a commit's when it
+            // named one [measured: api.github.com, `git/trees/master` answers `sha` the branch's commit].
+            let sha = match *kind {
+                "trees" => rest::resolve(&r, named),
+                _ => graftyard_git::refs::ObjectId::parse_hex(named.as_bytes()),
+            };
+            let reply = match sha {
+                None if *kind == "blobs" => g::bad_sha(),
+                None => g::not_found(kind),
+                Some(sha) => {
+                    let recursive =
+                        *kind == "trees" && query.split('&').any(|p| p.split('=').next() == Some("recursive"));
+                    match git_object(c, &rd, sha, *kind == "trees", recursive).await {
+                        Ok(Ok(Some(o))) => match *kind {
+                            "blobs" => g::blob(&r, &sha, &o),
+                            "trees" => g::tree(&r, &sha, &o),
+                            "commits" => g::commit(&r, &sha, &o),
+                            _ => g::tag(&r, &sha, &o),
+                        },
+                        Ok(Ok(None)) => g::not_found(kind),
+                        Ok(Err(())) if *kind == "trees" => g::not_a_tree(),
+                        Ok(Err(())) => g::too_large(),
+                        Err(x) => x,
+                    }
+                }
+            };
+            if m == Method::Head { Reply { body: graftyard_wire::Body::Empty, ..reply } } else { reply }
+        }
         (Method::Delete, ["git", "refs", reference @ ..]) => {
             let who = match need(&who) {
                 Ok(w) => w,
@@ -3119,6 +3155,44 @@ impl Archiver for ShardArchiver<'_> {
             return Err(format!("git cache archive: {} {}", r.status_code(), r.text().await.unwrap_or_default()));
         }
         r.bytes().await.map_err(|e| e.to_string())
+    }
+}
+
+/// Object `sha` as the network's git cache holds it (`/ui/object`, disk first): its type and raw bytes, a tree as its
+/// listing, and with `tree` the tree of a commit `sha` names. `Ok(None)` when the cache does not hold it once caught
+/// up, and `Ok(Err(()))` when the cache refuses it 422: a blob over its limit, or a tree read of a blob or a tag.
+async fn git_object(
+    c: &Ctx<'_>,
+    rd: &Read,
+    sha: graftyard_git::refs::ObjectId,
+    tree: bool,
+    recursive: bool,
+) -> std::result::Result<std::result::Result<Option<graftyard_api::git_objects::Object>, ()>, Reply> {
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("repo", &rd.repo.id.0.0.to_string());
+    if rd.repo.network().root() != rd.repo.id {
+        s.append_pair("net", &rd.repo.network().0.0.to_string());
+    }
+    s.append_pair("oid", &sha.hex());
+    if tree {
+        s.append_pair("peel", "tree");
+    }
+    if recursive {
+        s.append_pair("recursive", "1");
+    }
+    let url = format!("https://shard/ui/object?{}", s.finish());
+    let fail = |e: String| read_failed("the git cache did not answer; retry", &e);
+    let mut r =
+        crate::shard_read(c, &rd.repo, &url, Method::Get, "version=2", None).await.map_err(|e| fail(e.to_string()))?;
+    match r.status_code() {
+        200 => {
+            let kind = r.headers().get("x-graft-type").ok().flatten().unwrap_or_default();
+            let bytes = r.bytes().await.map_err(|e| fail(e.to_string()))?;
+            Ok(Ok(Some(graftyard_api::git_objects::Object { kind, bytes })))
+        }
+        404 => Ok(Ok(None)),
+        422 => Ok(Err(())),
+        s => Err(fail(format!("{s} {}", r.text().await.unwrap_or_default()))),
     }
 }
 
