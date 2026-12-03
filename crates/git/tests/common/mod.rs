@@ -342,6 +342,8 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::repo::REPO_FORMAT_LEASES,
         graftyard_git::hooks::REPO_FORMAT_HOOKS,
         graftyard_git::issue_ops::call::REPO_FORMAT_CHECKS,
+        graftyard_git::split::REPO_FORMAT_SPLIT,
+        graftyard_git::split::REPO_FORMAT_SPLIT_KEEP,
         graftyard_git::watch::REPO_FORMAT_WATCH,
         graftyard_git::issue_ops::call::REPO_FORMAT_REVIEWS,
         graftyard_git::repo::REPO_FORMAT_ROLLUP,

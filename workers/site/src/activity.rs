@@ -317,20 +317,37 @@ async fn domain_of(env: &Env, owner: AccountId) -> std::result::Result<Domain, S
 /// `Search` over entries `from + 1 ..= through`: each document op to its shard. `Ok(false)` when the shard is lost
 /// and was not rebuilt yet, so the cursor holds.
 async fn search_round(h: &Rc<Host<Repo>>, info: RepoInfo, es: &[LogEntry<git::repo::RepoEvent>]) -> Result<bool> {
-    let ops: Vec<crate::search::Op> = {
-        let core = h.core.borrow();
-        let c = core.as_ref().ok_or("not joined")?;
-        let f = &c.m.group_fold().fold;
-        search::docs_for(info, &*f.meta, es)
-            .into_iter()
-            .map(|op| match op {
-                search::DocOp::Put(d) => crate::search::Op::Put(d),
-                search::DocOp::Delete(n) => crate::search::Op::Delete { repo: info.repo, number: n },
-                search::DocOp::Repo => {
-                    crate::search::Op::Repo { repo: info.repo, docs: search::all_docs(info, &*f.core, &*f.meta) }
-                }
-            })
-            .collect()
+    // A split repository's documents take their slimmed text from the metadata child (`crate::split`), as replies
+    // do: a build that missed child rows reads them and builds again.
+    let mut fetched = 0;
+    let ops: Vec<crate::search::Op> = loop {
+        let (ops, missed) = {
+            let core = h.core.borrow();
+            let c = core.as_ref().ok_or("not joined")?;
+            let f = &c.m.group_fold().fold;
+            let m0 = crate::split::mark();
+            let ops: Vec<crate::search::Op> = crate::split::with_filled(f, |meta| {
+                search::docs_for(info, meta, es)
+                    .into_iter()
+                    .map(|op| match op {
+                        search::DocOp::Put(d) => crate::search::Op::Put(d),
+                        search::DocOp::Delete(n) => crate::search::Op::Delete { repo: info.repo, number: n },
+                        search::DocOp::Repo => {
+                            crate::search::Op::Repo { repo: info.repo, docs: search::all_docs(info, &*f.core, meta) }
+                        }
+                    })
+                    .collect()
+            });
+            (ops, crate::split::since(m0))
+        };
+        match missed {
+            None => break ops,
+            Some(m) if fetched < 3 => {
+                fetched += 1;
+                crate::split::fetch(h, &m).await.map_err(|e| Error::RustError(format!("the metadata child: {e}")))?;
+            }
+            Some(_) => return Err("the metadata child's rows still missed after three reads".into()),
+        }
     };
     if ops.is_empty() {
         return Ok(true);
@@ -428,7 +445,13 @@ pub async fn route(h: &Rc<Host<Repo>>, body: &Value) -> Result<Value> {
             }
         };
     }
-    leader_route(h, body)
+    // A split repository's documents fill from the metadata child: a build that missed its rows reads them first.
+    for _ in 0..3 {
+        let v = leader_route(h, body)?;
+        let Some(m) = v.get("missedChild").filter(|_| body.get("docs").is_some()) else { return Ok(v) };
+        crate::split::fetch(h, &json!({ "missedChild": m })).await.map_err(Error::RustError)?;
+    }
+    Err("the metadata child's rows still missed after three reads".into())
 }
 
 fn leader_route(h: &Rc<Host<Repo>>, body: &Value) -> Result<Value> {
@@ -446,7 +469,9 @@ fn leader_route(h: &Rc<Host<Repo>>, body: &Value) -> Result<Value> {
     }
     if body.get("docs").is_some() {
         let info = RepoInfo::of(repo, &*f.core).ok_or("no settings")?;
-        return Ok(json!({ "docs": search::all_docs(info, &*f.core, &*f.meta) }));
+        let m0 = crate::split::mark();
+        let docs = crate::split::with_filled(f, |meta| search::all_docs(info, &*f.core, meta));
+        return Ok(crate::split::since(m0).unwrap_or_else(|| json!({ "docs": docs })));
     }
     let account = AccountId(DbId(body["notices"].as_i64().ok_or("notices")?));
     let from = match (body["after"].as_u64(), body["since"].as_u64()) {

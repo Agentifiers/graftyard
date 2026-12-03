@@ -36,7 +36,7 @@ MUTANTS = [
     ('slim counts the cursor row, which its scan returns first, against the batch, so a table ends a row early',
      SPLIT, '        let want = left + 1 + usize::from(!cur.last.is_empty());', '        let want = left + 1;', T),
     ('slim ends its pass after the first table', SPLIT,
-     '            cur.done = cur.table as usize == SLIM_TABLES.len();', '            cur.done = true;', T),
+     '            cur.done = cur.table as usize >= tables;', '            cur.done = true;', T),
     ('a fill overwrites a field the parent wrote after the seed', SPLIT,
      '        if &**mine == SLIMMED {\n            *mine = theirs.unwrap_or_default();',
      '        if true {\n            *mine = theirs.unwrap_or_default();', T),
