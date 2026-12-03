@@ -156,7 +156,7 @@ html[data-theme="light"] .layers .n { color: #4f7a1f; }
         <p>The design was checked against 136 incidents from GitHub's availability reports and Cloudflare's published incidents since 2023. These are the ones about data and failover.</p>
       </div>
       <Table head={['What happened at GitHub', 'In Graftyard']} rows={github} />
-      <p class="note">From GitHub's post-incident analysis of October 21, 2018 and its monthly availability reports, January 2023 to September 2026. The full list, Cloudflare's incidents included, is in <a href="https://github.com/Agentifiers/graftyard/blob/main/design/DESIGN.md#downtime"><code>design/DESIGN.md</code>, "Downtime"</a>.</p>
+      <p class="note">From GitHub's post-incident analysis of October 21, 2018 and its monthly availability reports, January 2023 to September 2026. The full list, Cloudflare's incidents included, is in <a href="https://github.com/Graftyard/graftyard/blob/main/design/DESIGN.md#downtime"><code>design/DESIGN.md</code>, "Downtime"</a>.</p>
     </div>
   </section>
 
@@ -171,7 +171,7 @@ html[data-theme="light"] .layers .n { color: #4f7a1f; }
         <Film name="chaos-loop" label="Members reset and leadership moves between three sites while writes keep landing and none is lost" class="span-7 start-6" />
       </div>
       <Table head={['Test', 'Load and faults', 'Result']} rows={tests} />
-      <p class="note">Every figure is from <a href="https://github.com/Agentifiers/graftyard/blob/main/tests/RESULTS.md"><code>tests/RESULTS.md</code></a>, which lists each run with its faults, checks and source. One chaos run found a real bug, a reused ticket after a leader reset; it was fixed and the 48-hour run followed.</p>
+      <p class="note">Every figure is from <a href="https://github.com/Graftyard/graftyard/blob/main/tests/RESULTS.md"><code>tests/RESULTS.md</code></a>, which lists each run with its faults, checks and source. One chaos run found a real bug, a reused ticket after a leader reset; it was fixed and the 48-hour run followed.</p>
       <p class="more"><a class="link" href="/evidence/#chaos">Every chaos run<Fragment set:html={ARROW} /></a></p>
     </div>
   </section>
