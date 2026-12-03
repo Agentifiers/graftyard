@@ -15,7 +15,7 @@
 #              three sites on the site day's versions. ADDFMT defaults to the forks formats (18.16, 16.4, 33.1, 32.34),
 #              32.39, and AM4-WP3's 18.17, 20.4 and 17.4, so this one edge day also serves LF-18 (lead, 2026-12-03)
 #   agents     the kill row's agents half under this tag (as inrepo-row.sh)
-#   repo | reader | big | forks | stopped | cross | lf9 | b036 | a3 | a3inrepo | l012      `fork.mjs <line>`
+#   repo | reader | big | forks | stopped | cross | j2forks | j2 | lf9 | b036 | a3 | a3inrepo | l012      `fork.mjs <line>`
 #   teardown   as inrepo-row.sh's, plus the row's forks deleted
 #   cost       graft-m4a and the runner account since `site`
 #
@@ -113,7 +113,7 @@ agents)
       echo "kill-row $s exit $e"; [ $e -eq 0 ] || break
     done
   } 2>&1 | log ;;
-repo | reader | big | forks | stopped | cross | lf9 | b036 | a3 | a3inrepo | l012)
+repo | reader | big | forks | stopped | cross | j2forks | j2 | lf9 | b036 | a3 | a3inrepo | l012)
   { spend | tee /dev/stderr | grep -q "^STOP" && { echo "not run: past the stop"; exit 3; }
     PROBE_URL=$PROBE_URL node tests/am3/hosted/fork.mjs "$STEP" "$O" "fork-$TAG" "$K/ctrl.token" "$FRONT_URL"; echo "$STEP exit $?"
   } 2>&1 | log ;;
@@ -140,5 +140,5 @@ teardown)
   } 2>&1 | log
   if grep -q "TEARDOWN FAILED\|SWEEP FAILED\|teardown exit [^0]\|sweep exit [^0]" "$L"; then echo "FAIL: containers left running or teardown failed" >&2; exit 2; fi ;;
 cost) spend 2>&1 | log ;;
-*) echo "step: state site edge agents repo reader big forks stopped cross lf9 b036 a3 a3inrepo l012 teardown cost"; exit 2 ;;
+*) echo "step: state site edge agents repo reader big forks stopped cross j2forks j2 lf9 b036 a3 a3inrepo l012 teardown cost"; exit 2 ;;
 esac

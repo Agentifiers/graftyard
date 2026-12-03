@@ -1859,6 +1859,12 @@ async fn commit_merge(c: &Ctx<'_>, rd: &Read, cmd: MergeCmd, what: What) -> Resu
         body["admit"] = serde_json::to_value(a)?;
     }
     c.timing.mark("plan");
+    // BF-79 b: a test install's driver pushes to a fork head while the planned merge waits here (`Ctx::merge_hold_ms`).
+    #[cfg(feature = "test-faults")]
+    if let (Some(ms), MergeCmd::Merge(_)) = (c.merge_hold_ms, &call.cmd) {
+        worker::Delay::from(std::time::Duration::from_millis(ms)).await;
+        c.timing.mark("hold");
+    }
     // `rd` came from the group's leader, so the group exists: no create probe before the commit.
     let trace_steps = std::cell::RefCell::new(Vec::new());
     let hooks = graftyard_lookup::Hooks {
