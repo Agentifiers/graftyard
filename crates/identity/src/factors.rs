@@ -123,7 +123,15 @@ pub enum FactorEvent {
     AttemptUsed {
         hash: [u8; 32],
     },
+    /// A wrong code or assertion on the attempt: the `MAX_FAILURES`th drops it, so a stolen password buys a handful
+    /// of guesses at the second factor, not a million.
+    AttemptFailed {
+        hash: [u8; 32],
+    },
 }
+
+/// Wrong second factors one attempt takes before it is dropped [guess: GitHub locks the 2FA page after a few].
+pub const MAX_FAILURES: u8 = 5;
 
 /// Pending attempts an account keeps at most; a new one past this drops the oldest [guess].
 pub const MAX_ATTEMPTS: usize = 8;
@@ -133,7 +141,8 @@ pub const MAX_ATTEMPTS: usize = 8;
 pub struct FactorRows {
     pub factors: BTreeMap<u32, FactorRow>,
     pub holds: BTreeSet<AccountId>,
-    pub attempts: BTreeMap<[u8; 32], Timestamp>,
+    /// Each pending attempt's start and wrong factors so far.
+    pub attempts: BTreeMap<[u8; 32], (Timestamp, u8)>,
 }
 
 impl FactorRows {
@@ -191,16 +200,38 @@ impl FactorRows {
             }
             FactorEvent::Attempt { hash, started } => {
                 if self.attempts.len() >= MAX_ATTEMPTS
-                    && let Some(old) = self.attempts.iter().min_by_key(|(h, t)| (**t, **h)).map(|(h, _)| *h)
+                    && let Some(old) = self.attempts.iter().min_by_key(|(h, (t, _))| (*t, **h)).map(|(h, _)| *h)
                 {
                     self.attempts.remove(&old);
                 }
-                self.attempts.insert(*hash, *started);
+                self.attempts.insert(*hash, (*started, 0));
             }
             FactorEvent::AttemptUsed { hash } => {
                 self.attempts.remove(hash);
             }
+            FactorEvent::AttemptFailed { hash } => {
+                if let Some((_, n)) = self.attempts.get_mut(hash) {
+                    *n += 1;
+                    if *n >= MAX_FAILURES {
+                        self.attempts.remove(hash);
+                    }
+                }
+            }
         }
+    }
+
+    /// What a typed code proves on these rows at `now_ms`: the TOTP step it matches after the last one spent, or the
+    /// unspent recovery code it is. `None` for neither, which the edge counts as a wrong code.
+    pub fn spend_of_code(&self, code: &str, now_ms: u64) -> Option<(u32, Spend)> {
+        if let Some((id, r)) = self.totp()
+            && let FactorKind::Totp { seed } = &r.kind
+            && let Some(s) = totp_step(&seed.0, code, now_ms, r.last)
+        {
+            return Some((id, Spend::Step(s)));
+        }
+        let (id, _) = self.recovery()?;
+        let spend = Spend::Recovery(recovery_hash(code));
+        self.refuse_spend(id, &spend).is_none().then_some((id, spend))
     }
 
     /// Why a spend may not apply on these rows, or `None`: the same rule `decide` uses, which every follower's
@@ -388,6 +419,10 @@ pub(crate) fn factor_event(e: &mut Enc, ev: &FactorEvent) {
             e.u8(6);
             e.0.extend_from_slice(hash);
         }
+        FactorEvent::AttemptFailed { hash } => {
+            e.u8(7);
+            e.0.extend_from_slice(hash);
+        }
     }
 }
 
@@ -467,5 +502,28 @@ mod tests {
         assert_eq!(recovery_hash("ab12c-de34f"), recovery_hash("AB12CDE34F"));
         assert_ne!(recovery_hash("ab12c-de34f"), recovery_hash("ab12c-de340"));
         assert_eq!(recovery_text([0xab, 0x12, 0xcd, 0xe3, 0x4f]), "ab12c-de34f");
+    }
+
+    /// A typed code is the TOTP step it matches, or an unspent recovery code; a spent one or a stale step is neither.
+    #[test]
+    fn a_typed_code_is_a_step_or_a_recovery_code() {
+        let seed = b"12345678901234567890";
+        let now = 1_111_111_109_000;
+        let mut rows = FactorRows::default();
+        rows.write(
+            &FactorEvent::Added { id: 1, kind: FactorKind::Totp { seed: seed.to_vec().into_boxed_slice().into() } },
+            Timestamp(0),
+        );
+        let codes: Box<[[u8; 32]]> = vec![recovery_hash("aaaaa-11111"), recovery_hash("bbbbb-22222")].into();
+        rows.write(&FactorEvent::Added { id: 2, kind: FactorKind::Recovery { codes } }, Timestamp(0));
+        let totp = format!("{:06}", hotp(seed, now / 30_000));
+        let (id, spend) = rows.spend_of_code(&totp, now).unwrap();
+        assert_eq!((id, spend), (1, Spend::Step(now / 30_000)));
+        rows.write(&FactorEvent::Spent { id, spend }, Timestamp(0));
+        assert_eq!(rows.spend_of_code(&totp, now), None, "the same step again");
+        assert_eq!(rows.spend_of_code("BBBBB22222", now), Some((2, Spend::Recovery(recovery_hash("bbbbb-22222")))));
+        rows.write(&FactorEvent::Spent { id: 2, spend: Spend::Recovery(recovery_hash("bbbbb-22222")) }, Timestamp(0));
+        assert_eq!(rows.spend_of_code("bbbbb-22222", now), None, "a spent recovery code");
+        assert_eq!(rows.spend_of_code("ccccc-33333", now), None);
     }
 }

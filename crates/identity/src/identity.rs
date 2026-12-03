@@ -826,11 +826,13 @@ pub enum IdentityOp {
     },
     // ---- format 0x14.7 (M7-WP10) ----
     /// A second factor, by the account itself, after the edge checked the new factor (a TOTP code from the new seed,
-    /// or a WebAuthn attestation). A `Recovery` set replaces the old one, and needs a TOTP seed or a WebAuthn key.
-    /// `proof` spends a current factor: required once the account has one, so a stolen session alone cannot swap
-    /// factors (GitHub's sudo mode asks for the factor too).
+    /// or a WebAuthn attestation). The first TOTP seed or WebAuthn key carries the account's first recovery set in
+    /// `recovery`, in the same entry, as GitHub shows the codes when two-factor authentication turns on; a later one
+    /// carries none. A `Recovery` kind replaces the set. `proof` spends a current factor: required once the account
+    /// has one, so a stolen session alone cannot swap factors (GitHub's sudo mode asks for the factor too).
     AddFactor {
         kind: FactorKind,
+        recovery: Option<Box<[[u8; 32]]>>,
         proof: Option<(u32, Spend)>,
     },
     /// Removes a factor, by the account itself with `proof` of a current one. Removing the last TOTP seed or WebAuthn
@@ -860,6 +862,15 @@ pub enum IdentityOp {
     HoldForOrg {
         org: AccountId,
         on: bool,
+    },
+    /// The second factor for a sensitive account change that is not a factor change (a new password): the account
+    /// itself spends `proof` on this chain, so a replayed code is refused, and the edge makes the change after it.
+    Confirm {
+        proof: (u32, Spend),
+    },
+    /// The operator records a wrong code or assertion on a pending attempt (`FactorEvent::AttemptFailed`).
+    FailAttempt {
+        hash: [u8; 32],
     },
 }
 
@@ -988,9 +999,15 @@ impl Record for IdentityCmd {
                 enc::at(&mut e, *expires);
             }
             // 14 is M7-WP9's `Email` and 15 to 29 are left for 0x14.5 and 0x14.6.
-            IdentityOp::AddFactor { kind, proof } => {
+            IdentityOp::AddFactor { kind, recovery, proof } => {
                 e.u8(30);
                 crate::factors::factor_kind(&mut e, kind);
+                e.option(recovery.as_ref(), |e, codes| {
+                    e.count(codes.len());
+                    for c in codes.iter() {
+                        e.0.extend_from_slice(c);
+                    }
+                });
                 proof_enc(&mut e, proof);
             }
             IdentityOp::RemoveFactor { id, proof } => {
@@ -1015,6 +1032,14 @@ impl Record for IdentityCmd {
                 e.u8(34);
                 enc::account(&mut e, *org);
                 e.u8(u8::from(*on));
+            }
+            IdentityOp::Confirm { proof } => {
+                e.u8(35);
+                proof_enc(&mut e, &Some(*proof));
+            }
+            IdentityOp::FailAttempt { hash } => {
+                e.u8(36);
+                e.0.extend_from_slice(hash);
             }
         }
     }
@@ -1125,7 +1150,9 @@ impl Command for IdentityCmd {
             | IdentityOp::RemoveFactor { .. }
             | IdentityOp::StartAttempt { .. }
             | IdentityOp::UseFactor { .. }
-            | IdentityOp::HoldForOrg { .. } => IDENTITY_FORMAT_V7,
+            | IdentityOp::HoldForOrg { .. }
+            | IdentityOp::Confirm { .. }
+            | IdentityOp::FailAttempt { .. } => IDENTITY_FORMAT_V7,
             _ => IDENTITY_FORMAT,
         }
     }
@@ -1198,6 +1225,11 @@ impl Command for IdentityCmd {
             }
             IdentityOp::SignIn { id, method, install } => {
                 sign_in_allowed(account, *method, *install, deps)?;
+                // Format 0x14.7: a password alone no longer signs in an account with a second factor; `UseFactor` does.
+                // No committed entry can meet this: factors exist only from 0x14.7's own entries.
+                if *method == SignInMethod::Password && f.factors().enabled() {
+                    return Err(IdentityErr::NeedFactor);
+                }
                 if f.sessions.contains_key(id) {
                     return none();
                 }
@@ -1310,7 +1342,9 @@ impl Command for IdentityCmd {
             | IdentityOp::RemoveFactor { .. }
             | IdentityOp::StartAttempt { .. }
             | IdentityOp::UseFactor { .. }
-            | IdentityOp::HoldForOrg { .. } => decide_factor(self, f, account, deps),
+            | IdentityOp::HoldForOrg { .. }
+            | IdentityOp::Confirm { .. }
+            | IdentityOp::FailAttempt { .. } => decide_factor(self, f, account, deps),
         }
     }
     fn replay(&self, events: &[IdentityEvent]) -> IdentityOut {
@@ -1365,10 +1399,17 @@ fn decide_factor(
     let ev = IdentityEvent::Factor;
     let done = |evs| Ok((evs, IdentityOut::Done));
     match &cmd.op {
-        IdentityOp::AddFactor { kind, proof } => {
+        IdentityOp::AddFactor { kind, recovery, proof } => {
             own(cmd, account)?;
             let mut evs = proof_events(rows, proof)?;
             let id = rows.next_id();
+            // The first factor brings the first recovery set; nothing else carries one.
+            let first = !rows.enabled() && !matches!(kind, FactorKind::Recovery { .. });
+            match recovery {
+                Some(codes) if first && codes.len() == RECOVERY_CODES => {}
+                None if !first => {}
+                _ => return Err(IdentityErr::BadFactor),
+            }
             match kind {
                 FactorKind::Totp { .. } if rows.totp().is_some() => return Err(IdentityErr::BadFactor),
                 FactorKind::WebAuthn { credential, public, .. }
@@ -1391,6 +1432,12 @@ fn decide_factor(
                 _ => {}
             }
             evs.push(ev(FactorEvent::Added { id, kind: kind.clone() }));
+            if let Some(codes) = recovery {
+                if let Some((old, _)) = rows.recovery() {
+                    evs.push(ev(FactorEvent::Removed { id: old }));
+                }
+                evs.push(ev(FactorEvent::Added { id: id + 1, kind: FactorKind::Recovery { codes: codes.clone() } }));
+            }
             done(evs)
         }
         IdentityOp::RemoveFactor { id, proof } => {
@@ -1457,6 +1504,22 @@ fn decide_factor(
                 return Err(IdentityErr::NeedFactor);
             }
             done(smallvec![ev(if *on { FactorEvent::Held { org: *org } } else { FactorEvent::Released { org: *org } })])
+        }
+        IdentityOp::FailAttempt { hash } => {
+            if !cmd.cred.is_operator() {
+                return Err(IdentityErr::Forbidden);
+            }
+            if !rows.attempts.contains_key(hash) {
+                return done(SmallVec::new());
+            }
+            done(smallvec![ev(FactorEvent::AttemptFailed { hash: *hash })])
+        }
+        IdentityOp::Confirm { proof } => {
+            own(cmd, account)?;
+            if !rows.enabled() {
+                return Err(IdentityErr::NoFactor);
+            }
+            done(proof_events(rows, &Some(*proof))?)
         }
         _ => unreachable!("decide's 0x14.7 arm"),
     }

@@ -37,6 +37,7 @@ mod placement;
 pub mod sealed;
 pub mod stateless;
 mod tokens;
+pub mod webauthn;
 
 pub use access::{
     Decision, ReadAction, RepoAccess, Visibility, WriteAction, app_permission, authorize, authorize_app,
@@ -45,7 +46,7 @@ pub use access::{
 pub use agents::{AgentApp, AgentKind, SessionId, WorkspaceMode, install_account};
 pub use apps::{
     Access, AppId, AppKey, AppRecord, CLIENT_SECRETS_MAX, ClientId, EventKind, InstallationId, OAuthAppRecord,
-    PermissionSet, RsaPublic, SecretHash, Slug, Url,
+    PermissionSet, RsaPublic, SecretHash, Slug, Url, redirect_allowed,
 };
 pub use authz::{
     AccountKind, ActionsRows, ActionsSubstitution, AgentRows, AuthzCmd, AuthzErr, AuthzEvent, AuthzFold, AuthzMore,

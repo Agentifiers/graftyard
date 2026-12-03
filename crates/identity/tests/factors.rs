@@ -65,7 +65,13 @@ fn totp() -> FactorKind {
 }
 
 fn add(u: AccountId, kind: FactorKind, proof: Option<(u32, Spend)>) -> IdentityCmd {
-    IdentityCmd { cred: as_user(u), op: IdentityOp::AddFactor { kind, proof } }
+    IdentityCmd { cred: as_user(u), op: IdentityOp::AddFactor { kind, recovery: None, proof } }
+}
+
+/// The first factor, which brings its recovery set.
+fn first(u: AccountId, kind: FactorKind, codes: &FactorKind) -> IdentityCmd {
+    let FactorKind::Recovery { codes } = codes else { unreachable!() };
+    IdentityCmd { cred: as_user(u), op: IdentityOp::AddFactor { kind, recovery: Some(codes.clone()), proof: None } }
 }
 
 fn use_factor(u: AccountId, n: u8, attempt: [u8; 32], id: u32, spend: Spend) -> IdentityCmd {
@@ -112,11 +118,24 @@ fn a_code_and_an_attempt_sign_in_once() {
         )),
         IdentityErr::NoFactor
     );
-    w.identity_cmd(u, add(u, totp(), None)).unwrap();
+    let (_, set) = recovery_set();
+    assert_eq!(refused(w.identity_cmd(u, add(u, totp(), None))), IdentityErr::BadFactor, "the first needs its set");
+    w.identity_cmd(u, first(u, totp(), &set)).unwrap();
     let f = factors(&mut w, u);
     let (id, _) = f.factors().totp().unwrap();
+    assert!(f.factors().recovery().is_some(), "the first factor brought its set");
     assert!(f.factors().enabled());
 
+    // A password alone no longer signs in.
+    let password = IdentityCmd {
+        cred: OPS,
+        op: IdentityOp::SignIn {
+            id: WebSessionId(Ulid::new(Timestamp(9_000), [99; 10])),
+            method: graftyard_identity::SignInMethod::Password,
+            install,
+        },
+    };
+    assert_eq!(refused(w.identity_cmd(u, password)), IdentityErr::NeedFactor);
     attempt(&mut w, u, [1; 32]);
     attempt(&mut w, u, [2; 32]);
     w.identity_cmd(u, use_factor(u, 1, [1; 32], id, step(NOW))).unwrap();
@@ -139,6 +158,18 @@ fn a_code_and_an_attempt_sign_in_once() {
     let f = factors(&mut w, u);
     assert_eq!(f.sessions.len(), 2);
     assert!(f.factors().attempts.is_empty());
+
+    // Four wrong codes leave the attempt; the fifth drops it, and the right code no longer signs in on it.
+    attempt(&mut w, u, [5; 32]);
+    let fail = IdentityCmd { cred: OPS, op: IdentityOp::FailAttempt { hash: [5; 32] } };
+    for _ in 0..4 {
+        w.identity_cmd(u, fail.clone()).unwrap();
+    }
+    assert!(factors(&mut w, u).factors().attempts.contains_key(&[5; 32]));
+    w.identity_cmd(u, fail).unwrap();
+    assert!(factors(&mut w, u).factors().attempts.is_empty());
+    let late = use_factor(u, 8, [5; 32], id, step(NOW + 90_000));
+    assert_eq!(refused(w.identity_cmd(u, late)), IdentityErr::NoFactor);
 
     // Two sign-ins in one entry with the same step: the second sees the first's `Spent` and is refused.
     attempt(&mut w, u, [3; 32]);
@@ -166,15 +197,17 @@ fn a_recovery_code_counts_once_and_changes_need_a_factor() {
     user(&mut w, u, "alice");
     let (texts, set) = recovery_set();
     assert_eq!(refused(w.identity_cmd(u, add(u, set.clone(), None))), IdentityErr::BadFactor, "nothing to recover");
-    w.identity_cmd(u, add(u, totp(), None)).unwrap();
+    w.identity_cmd(u, first(u, totp(), &set)).unwrap();
     let totp_id = factors(&mut w, u).factors().totp().unwrap().0;
     assert_eq!(refused(w.identity_cmd(u, add(u, set.clone(), None))), IdentityErr::NeedFactor);
     // Another account cannot change these factors.
     let other = acct(0, 2, 3);
     user(&mut w, other, "mallory");
-    let bad = IdentityCmd { cred: as_user(other), op: IdentityOp::AddFactor { kind: set.clone(), proof: None } };
+    let bad = IdentityCmd {
+        cred: as_user(other),
+        op: IdentityOp::AddFactor { kind: set.clone(), recovery: None, proof: None },
+    };
     assert_eq!(refused(w.identity_cmd(u, bad)), IdentityErr::Forbidden);
-    w.identity_cmd(u, add(u, set.clone(), Some((totp_id, step(NOW))))).unwrap();
     let rec = factors(&mut w, u).factors().recovery().unwrap().0;
 
     let spend = Spend::Recovery(recovery_hash(&texts[3].to_uppercase()));
@@ -223,7 +256,8 @@ fn the_only_admin_of_a_requiring_org_keeps_a_factor() {
     user(&mut w, owner, "owner");
     let hold = |on| IdentityCmd { cred: OPS, op: IdentityOp::HoldForOrg { org, on } };
     assert_eq!(refused(w.identity_cmd(owner, hold(true))), IdentityErr::NeedFactor);
-    w.identity_cmd(owner, add(owner, totp(), None)).unwrap();
+    let (_, codes) = recovery_set();
+    w.identity_cmd(owner, first(owner, totp(), &codes)).unwrap();
     let id = factors(&mut w, owner).factors().totp().unwrap().0;
     w.identity_cmd(owner, hold(true)).unwrap();
     // A member cannot set the requirement; the owner can.
@@ -247,7 +281,7 @@ fn the_only_admin_of_a_requiring_org_keeps_a_factor() {
     assert!(!factors(&mut w, owner).factors().enabled());
 
     // The requirement off: the only admin may remove their factor again.
-    w.identity_cmd(owner, add(owner, totp(), None)).unwrap();
+    w.identity_cmd(owner, first(owner, totp(), &codes)).unwrap();
     let id = factors(&mut w, owner).factors().totp().unwrap().0;
     member(&mut w, org, second, OrgRole::Member);
     let rm2 = IdentityCmd {
