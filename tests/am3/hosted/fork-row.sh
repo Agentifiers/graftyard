@@ -69,15 +69,21 @@ runners_running() {
 }
 # BF-76's site day: every live GRAFTYARD_* flag of site a that BF-73's day does not set itself is passed on as it is.
 site_day() {
-  # GRAFTYARD_INSIGHTS and GRAFTYARD_EDGE_ORIGIN belong to `deploy.mjs --insights` (AM4-WP2's consumer). The fork rows
-  # run without it (the lead, 2026-12-03, fh2: main lacks F206, and the consumer's cursor loop would skew A3 and L0-12),
-  # so they are not carried as plain vars; the day drops them and the `INSIGHTS_APP_KEY_A` binding, and the store
-  # secret stays for the next AM4 day.
+  # GRAFTYARD_INSIGHTS and GRAFTYARD_EDGE_ORIGIN belong to `deploy.mjs --insights` (AM4-WP2's consumer), so they are
+  # never carried as plain vars. Without INSIGHTS=1 the day drops them and the `INSIGHTS_APP_KEY_A` binding (fh2, the
+  # lead: main then lacked F206) and the store secret stays for the next AM4 day.
   local sets='^GRAFTYARD_(HOST|ACTIVITY|AUDIT|APP_HOOKS|PR_TRIGGER|ACTIONS_CACHE|JOB_TOKENS|OIDC_HEAD_REF|OIDC_CLAIMS|PUSH_TRIGGER|SITES|INSTALL|CUSTOMER_KEY|INSIGHTS|EDGE_ORIGIN|GENESIS.*)$'
   local extra
   extra=$(api "$B/workers/scripts/graft-m4a-site-a/settings" |
     jq -r --arg s "$sets" '[.result.bindings[] | select(.type == "plain_text" and (.name | test("^GRAFTYARD_")) and (.name | test($s) | not)) | "--var \(.name)=\(.text)"] | join(" ")')
-  echo "kept as live: ${extra:-none}; added: none; dropped: GRAFTYARD_INSIGHTS, GRAFTYARD_EDGE_ORIGIN, INSIGHTS_APP_KEY_A"
+  # INSIGHTS=1 (fb1, the lead: F206 is on main) keeps the consumer: `--insights` sets both vars, the binding and
+  # `global_fetch_strictly_public` again, through EXTRA, which row.sh splices into the deploy line.
+  if [ "${INSIGHTS:-}" = 1 ]; then
+    extra="$extra --insights $CF_SECRETS_STORE_ID/graft-m4a-INSIGHTS_APP_KEY_A --edge-origin https://$WD"
+    echo "kept as live: ${extra%% --insights*}; insights: on (--insights, --edge-origin https://<sub>)"
+  else
+    echo "kept as live: ${extra:-none}; added: none; dropped: GRAFTYARD_INSIGHTS, GRAFTYARD_EDGE_ORIGIN, INSIGHTS_APP_KEY_A"
+  fi
   grep -q "build exit 0" "${BUILD_LOG:?}" || { echo "the site build did not finish"; exit 1; }
   mkdir -p "$HOME/bf71" && cp "$BUILD_LOG" "$HOME/bf71/site-build.log"
   ROW=fork CLAIMS=1 EXTRA="$extra" HOSTV=$WD IMGV=${IMGV:-} bash "$REPO/tests/m4/wp3/bf74/row.sh" "$TAG/site${IMGV:+-img}" site

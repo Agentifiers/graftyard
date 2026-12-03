@@ -1,0 +1,13 @@
+2026-12-03T22:20:31Z
+bb7d26c7a
+{"graft-agents-m4a-ops":[]}
+🪵  Logs were written to "~/.config/.wrangler/logs/wrangler-2026-12-03_22-20-35_659.log"
+🪵  Logs were written to "~/.config/.wrangler/logs/wrangler-2026-12-03_22-20-37_346.log"
+🪵  Logs were written to "~/.config/.wrangler/logs/wrangler-2026-12-03_22-20-39_146.log"
+🪵  Logs were written to "~/.config/.wrangler/logs/wrangler-2026-12-03_22-20-40_885.log"
+objects deleted: 0
+{"delete":"graft-agents-m4a-releases","ok":false,"errors":[10006]}
+row token and secret files shredded
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []

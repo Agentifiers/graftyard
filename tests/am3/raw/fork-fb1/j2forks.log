@@ -1,0 +1,17 @@
+2026-12-03T21:50:12Z
+bb7d26c7a
+row since 2026-12-03T21:40:02Z: graft-m4a $0.02, graft-agents-m4a- $0, graft-runners $0.0, total $0.02 (stop $1.00)
+2026-12-03T21:50:39.439Z {"org":"m3fj0","status":202,"full_name":"m3fj0/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:50:58.240Z {"org":"m3fj1","status":202,"full_name":"m3fj1/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:51:17.504Z {"org":"m3fj2","status":202,"full_name":"m3fj2/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:51:36.285Z {"org":"m3fj3","status":202,"full_name":"m3fj3/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:51:55.565Z {"org":"m3fj4","status":202,"full_name":"m3fj4/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:52:15.203Z {"org":"m3fj5","status":202,"full_name":"m3fj5/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:52:33.782Z {"org":"m3fj6","status":202,"full_name":"m3fj6/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:52:51.702Z {"org":"m3fj7","status":202,"full_name":"m3fj7/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:53:11.368Z {"org":"m3fj8","status":202,"full_name":"m3fj8/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:53:28.996Z {"org":"m3fj9","status":202,"full_name":"m3fj9/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+2026-12-03T21:53:28.997Z {"check":"10 forks into m3fj*, each named fork-fb1 with parent m3org/fork-fb1","ok":true}
+2026-12-03T21:53:54.752Z {"check":"every j2 fork holds the base's branches after its finish","ok":true}
+VERDICT j2forks PASS 
+j2forks exit 0

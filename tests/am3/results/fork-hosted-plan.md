@@ -273,3 +273,63 @@ half's container application and its scripts are gone. Afterwards there were no 
 
 **Cost.** By `fork-row.sh fh2 cost` from 18:18Z: graft-m4a **$0.81** after teardown, the agents prefix and
 `graft-runners` $0.00. That is under the $3.50 stop.
+
+## Results, row `fb1` (2026-12-03)
+
+The lead's GO: BF-79 b on graft-m4a from main `bb7d26c7`, $1.00 stop counted from graft-m4a's figure at 21:40:02Z,
+**Insights on** (the lead's ruling: F206 is on main). Raw logs are in `tests/am3/raw/fork-fb1/` and
+`tests/am3/raw/kill-fb1/`; the days' logs are in `tests/m4/raw/wp3/fork/fb1/`.
+
+**Versions.**
+
+| Piece | Version |
+| --- | --- |
+| Site day (21:40Z), test-faults, `--insights` (`fork-row.sh` with `INSIGHTS=1`): `GRAFTYARD_INSIGHTS=1`, `GRAFTYARD_EDGE_ORIGIN`, the `INSIGHTS_APP_KEY_A` binding and `global_fetch_strictly_public` kept; every other live flag kept (`AGENT_CI`, `ARTIFACTS_V4`, `REUSABLE`, `SECRETS_BRANCH`, `SECRETS_WAIT`); 60 bindings, names and types unchanged | sites a/b/c `3a412537` / `0fade729` / `56955547`; shard image rebuilt from `containers/git` at `bb7d26c7`, `graft-m4a-gitshard:fb1@sha256:fda8c00d…` |
+| Edge day (21:47Z), `ADDFMT` empty | edge `054ea9e1`; `FORMATS_ENABLED` 56, no fork format missing; the plain-var binding diff was empty; `edgever` exit 0 |
+
+No Insights effect on merge timing was seen: each cell's `gh pr merge` exited 0 inside its cell, and the late cells'
+pre-hold stages took 1,504 to 1,869 ms. Insights was not measured apart from the rest.
+
+**Cells.** `repo` made `m3org/fork-fb1` (`repo:65653`, main `6b361c2b`); `j2forks` made m3fj0..m3fj9/fork-fb1, each 202
+with `fork: true` and the base as parent, all reaching Genesis. The rule on main answered 200. Cells 0 to 5 ran; cell 6
+stopped at its fork's clone (below).
+
+| Cell | Late | Merge | Main's parents | Fork tip | Entry, kinds | Hold (push start / end / pre-hold, ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | no | exit 0, `merged: true` | `6b361c2b`, B | B | 86, `RequiredCheck, Merged` | |
+| 1 | yes | exit 0, `merged: true` | `0cb2f034`, B | C | 109, `RequiredCheck, Merged` | 10,019 / 12,982 / 1,504, in hold |
+| 2 | no | exit 0, `merged: true` | `61de79a9`, B | B | 132, `RequiredCheck, Merged` | |
+| 3 | yes | exit 0, `merged: true` | `0b63ad02`, B | C | 155, `RequiredCheck, Merged` | 10,016 / 12,330 / 1,869, in hold |
+| 4 | no | exit 0, `merged: true` | `1db96a9c`, B | B | 178, `RequiredCheck, Merged` | |
+| 5 | yes | exit 0, `merged: true` | read failed: `1db96a9c`, `39a0b7a1` (cell 4's merge) | not read | 201, `RequiredCheck, Merged` | 10,021 / 13,053 / 1,506, in hold |
+
+Before every merge GraphQL's `headRefOid` read A and `mergeStateStatus` read `UNKNOWN` (F274: what the base chain
+recorded at open). Cell 5's merge committed (entry 201's branch move is `4bd6a45e` → `a3ff1a79`, and the entry's pack is
+a merge commit whose second parent is cell 5's B `768935b8`), but the line's own clone of the base, fetched after it,
+still read cell 4's merge, and the fork's tip was not read: the network's shards were already failing (below).
+
+**Verdicts.**
+
+| Clause | Verdict | Numbers |
+| --- | --- | --- |
+| Each merge lands at the reviewed head | **incomplete**, 6 of 6 run pass | cells 0 to 5 exit 0 and `merged: true`; parent B in cells 0 to 4 by clone, in cell 5 by the log's pack; cells 6 to 9 not run |
+| The late push is not merged | **incomplete**, 3 of 3 run pass | cells 1, 3, 5 pushed C inside the hold (server-timing); fork tip C and main's parent B in cells 1 and 3; cell 5's parent B from the log's pack, its fork tip not read; late cells 7 and 9 not run |
+| F195 on the hosted chain | **PASS on 6 of 6 run** | each merge entry is `RequiredCheck, Merged`, the check before the merge |
+| A metadata tier loading | PASS on the cells run | no merge waited on `Store` |
+
+**The blocker, F277.** From 21:57:32Z every clone in network 65653, the base's and each fork's, answered 503
+`repo:65653: N packs of entries 51..=… have bases no pack provides`. Site 2's shard catch-up failed first on
+`1 packs of entries 165..=181`, dropping its cursor; each rehydrate after it, on all three sites, failed in its tail with
+5 and then 6 packs from entry 51 (the chain's `Promoted` entry) through 209. Decoded from a follower's test-faults
+`/log`, each merge entry's inline pack is the merge commit and two trees, thin against the fork's head B, which only the
+fork's chain carries. Cell 6's line cloned `m3fj6/fork-fb1` and got 503 eleven times, and `j2` exited 1. The group was
+then leaderless: three followers at term 2, commit and applied 209. Why the shard lacked the forks' objects is not
+measured. See OPEN-QUESTIONS F277.
+
+**Teardown (22:18–22:22Z).** `fork-row.sh fb1 teardown` exit 0: it deleted m3fj0..m3fj9/fork-fb1 and `m3org/fork-fb1`
+(each 204; the rule went with the base), set the org back to `in_repo`, and shredded the row's token files. The sweep
+found no shard container (sweep exit 0, shardkill deleted); no `TaskBox` namespace, 0 `graft-runners` Sandboxes, and at
+22:22Z graft-m4a had 0 containers running.
+
+**Cost.** By `fork-row.sh fb1 cost` from 21:40:02Z: graft-m4a **$0.34** after teardown, the agents prefix and
+`graft-runners` $0.00. That is under the $1.00 stop.

@@ -1,0 +1,16 @@
+2026-12-03T22:20:26Z
+bb7d26c7a
+2026-12-03T22:20:28.561Z delete m3org/kill-fb1: 404
+2026-12-03T22:20:30.816Z PATCH /orgs/m3org/agents: 200 {"agents_enabled":false,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}
+2026-12-03T22:20:31.171Z installation 7190003 uninstalled from m3org
+2026-12-03T22:20:31.481Z installation 7190004 uninstalled from m3org
+objects deleted: 0
+{"delete":"graft-agents-m4a-releases","ok":false,"errors":[10006]}
+row token and secret files shredded
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []
+agents container applications: []
+{"torn_down": 0, "codes": {}}
+sweep: no shard container running
+agents apps after: []
