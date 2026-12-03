@@ -176,10 +176,10 @@ jobs:
         continue-on-error: true
         with:
           key: edgeboot
-      - uses: taiki-e/install-action@v2
-        with:
-          # Not in install-action's own list: it falls back to cargo-binstall. Pinned to the version the orbs build with.
-          tool: worker-build@0.8.7
+      # Pinned to the version the orbs build with (.agents/setup). No release ships a binary, so install-action built it
+      # from source on every run (1.8 min); rust-cache restores ~/.cargo/bin, so build only on a miss.
+      - name: worker-build 0.8.7
+        run: worker-build --version 2>/dev/null | grep -qx 0.8.7 || cargo install worker-build --version 0.8.7 --locked
       - uses: actions/setup-node@v4
         with:
           node-version: 24
