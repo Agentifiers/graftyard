@@ -57,7 +57,8 @@
 // rule, decisions/DECISIONS.md "`ring-key-switch`"). The install account's sites bind each other as before and never
 // bind an `Https` site, whose script lives in its own account: it is deployed only with `--only <its id>` and that
 // account's credentials, and gets its public route, `ring_host` (`workers_dev` when it ends in `.workers.dev`, else a
-// custom domain). Its first `--only` run creates the script without its own `SITE` binding; run it once more to add it.
+// custom domain). Its first `--only` run creates the script without its own `SITE` binding and prints a NOTE saying so;
+// run it once more to add it.
 // `--genesis` (test-faults installs only) names the system chains' records, which each site reads from
 // GRAFTYARD_GENESIS in place of the `Release` view; a product install reads them from the genesis its `Release`
 // group accepted, and needs `--anchor` (the trust anchor `graftyard init` wrote: GRAFTYARD_INSTALL and
@@ -290,6 +291,11 @@ if (only !== null) {
   if (!site || (!ringHost(site) && !listed.includes(site.script))) throw new Error(`--only ${only}: no deployed site with that id`);
   writeFileSync(join(gen, `${site.script}.jsonc`), JSON.stringify(config(site, sites, listed.includes(site.script)), null, 2));
   deploy(`${site.script}.jsonc`);
+  if (!listed.includes(site.script)) {
+    console.log(`NOTE: ${site.script} was created without its own SITE binding, which a script can name only once it `
+      + `exists. Run the same \`--only ${only}\` deploy again to add it (PrSync first attempts, archive promotion and `
+      + `the SSH slot read need it).`);
+  }
   process.exit(0);
 }
 
