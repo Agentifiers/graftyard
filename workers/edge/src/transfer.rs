@@ -163,6 +163,7 @@ pub async fn transfer(c: &Ctx<'_>, req: &mut Request, owner: &str, name: &str) -
         }
     }
     let org = kind == graftyard_identity::AccountKind::Org;
+    crate::install_authz(c).await;
     Ok(Reply::json(202, minimal_repository(c, repo.id.0.0, to, new_owner, new_name, org)))
 }
 

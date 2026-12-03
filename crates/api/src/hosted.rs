@@ -8,7 +8,7 @@
 //!   (`design/DESIGN.md`, Shape: "the member renders the reply bytes and the edge frames them"), so a write's 2xx is
 //!   built on the leader by `render_ok`, and the edge only adds the cross-cutting headers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use graftyard_fold::{Key, MemStore, Read, Schema, Store, Stored, Val};
 use graftyard_git::issue_ops::{IssueErr, IssueOut};
@@ -462,6 +462,10 @@ pub struct HostedDir {
     /// render's bytes are unchanged before then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub milestones: bool,
+    /// The site admins (`graftyard_identity::site_admin`) among the install's org admins, as the edge read the
+    /// install's `Authz` (M7-WP13), so a write's leader renders `site_admin` as the edge's reads do. Absent when empty.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub site_admins: BTreeSet<i64>,
     /// Another repository of the network a `createPullRequest` names as its head (`graphql::fork_head`), with that
     /// head branch's tip, which the edge read fresh on the head's own group before planning. Never crosses the
     /// binding: only the plan reads it, and the leader's render names the head by `PullHead`.
@@ -551,6 +555,9 @@ impl Directory for HostedDir {
     }
     fn milestones(&self) -> bool {
         self.milestones
+    }
+    fn site_admin(&self, id: AccountId) -> bool {
+        self.site_admins.contains(&id.0.0)
     }
     fn pick(&self, key: &str, select: &mut dyn FnMut() -> crate::view::Pick) -> crate::view::Pick {
         self.picks.get(key, select)

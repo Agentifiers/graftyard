@@ -96,7 +96,7 @@ pub async fn route(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Option<
 }
 
 /// The install's own `Authz` fold, read fresh.
-async fn site_fold(c: &Ctx<'_>) -> std::result::Result<AuthzFold, Reply> {
+pub(crate) async fn site_fold(c: &Ctx<'_>) -> std::result::Result<AuthzFold, Reply> {
     let install = install_account();
     let Some(record) = crate::placement(c, install).await.map_err(|e| crate::api::unavailable(&e))? else {
         return Err(Reply::not_found());
@@ -144,7 +144,7 @@ async fn account(c: &Ctx<'_>, login: &str) -> std::result::Result<Reply, String>
 }
 
 /// A site admin's op on `owner`'s `Authz` chain; the refusal, if any, mapped to the console's 409 and 422.
-async fn commit_authz(
+pub(crate) async fn commit_authz(
     c: &Ctx<'_>,
     who: &graftyard_identity::Principal,
     owner: AccountId,
@@ -200,7 +200,7 @@ async fn delete_account(
 /// F237: the account row's `suspended` set in band after its delete or undelete committed, so the account's own tokens
 /// stop, or start again, at once (`authenticate` reads the row with the token); the `Audit` finisher does it if this
 /// fails (`Owed::Account`).
-async fn put_suspended(
+pub(crate) async fn put_suspended(
     c: &Ctx<'_>,
     login: &str,
     id: AccountId,

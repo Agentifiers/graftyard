@@ -554,7 +554,8 @@ pub async fn org_route(c: &Ctx<'_>, req: &mut Request, p: &str) -> Result<Reply>
     let Some((o, graftyard_identity::AccountKind::Org)) = account_of(c, org).await.map_err(Error::RustError)? else {
         return Ok(Reply::not_found());
     };
-    let Some(a) = crate::ident::authz_of(c, o).await.map_err(Error::RustError)? else {
+    let (a, _) = futures_util::future::join(crate::ident::authz_of(c, o), crate::install_authz(c)).await;
+    let Some(a) = a.map_err(Error::RustError)? else {
         return Ok(Reply::not_found());
     };
     let cred = who.credential_shard();

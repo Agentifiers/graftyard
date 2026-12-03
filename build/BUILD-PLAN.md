@@ -2252,7 +2252,9 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **Built so far (2026-12-03), code and native tests at $0, not deployed** (branch `m7-admin`; `decisions/DECISIONS.md`, "`site-admin`"). `Actor::SiteAdmin`, checked fresh against the install's `Authz` chain; a repository unlock (`SiteAdminCmd`, at most 2 hours, with a reason) that lets the admin read through the API and fetch with git, and every issue-call write under it audited as `RepoEvent::SiteAdmin` in the same entry, on repository format 32.46 (never a push, F235); an account's delete and undelete, and a repository's undelete with its `LifecycleOp::Undelete` and finisher step, on Authz format 0x12.18, refused after 90 days. The edge's `/api/graftyard/v1/admin/*` routes (404 for anyone else, 503 until the format is enabled), `graftyard admin undelete`, and `/stafftools` in `web/` with undelete, unlock and audit. Native: `crates/identity/tests/site_admin.rs` and `crates/git/tests/lifecycle.rs`, with day 1, 89 and 91; plant363 (9 of 9 caught). **Hosted (2026-12-03): BF-85 PASS on graft-m2b** (`tests/m7/results/bf85.md`, $0.50 of a $3 stop). A site day and an edge day from main `4df767fd` enabled 18.11, 32.17, 32.45, 32.46 and 18.18 through the edge's `FORMATS_ENABLED`, not a `FormatsEnable` (F124). The site admin read, fetched and repaired a private repository under an unlock, and its audit names the admin for each action; the non-admin got 404 on every call. A repository, a user and an org were deleted and undeleted on day 1, and a repository and a user on day 89, each with its history. Day 91 was refused with 409. Day 89 and 91 ran on a 20 s scaled day. F236 is answered. F237, found there (a deleted user's own reads still answered), is fixed: a suspended account's token is no caller on reads either, a delete suspends the row in band and an undelete restores it, and `GET /users/{login}` is 404 while deleted, within `READ_CACHE` (plant364).
 
-**Left:** Cloudflare Access in front of the console (`decisions/OPEN-QUESTIONS.md`, F233), a runbook until Zero Trust is enabled, then the lead's separate GO.
+**`rest:enterprise-admin` (2026-12-03), code and native tests at $0, no hosted run** (the lead's ruling; `decisions/DECISIONS.md`, "`admin-audit`"). GHES 3.22's suspend and unsuspend, user create, rename and delete, org create and rename, and the impersonation token's create and delete, each on an op that already exists, for a site admin only (404 for anyone else). Each write commits `IdentityOp::AdminAudit` (Identity format 0x14.9) under the admin's own credential before its op, on the target user's `Identity` chain or the admin's own for an org or a new user, and a refused audit sends no op. The impersonation token is a real `gho_` whose reply says `repo`, what it can do (F265). Every `simple-user` renders `site_admin` from the install's `Authz`. Ten replies validate against GHES 3.22 (`crates/api/gh/validate.py`); the audit replays on a fresh follower (`crates/identity/tests/site_admin.rs`); plant394. Until `FormatsEnable` enables 0x14.9 every route answers 404, as before.
+
+**Left:** Cloudflare Access in front of the console (`decisions/OPEN-QUESTIONS.md`, F233), a runbook until Zero Trust is enabled, then the lead's separate GO. F265 (classic token scopes) is M7-WP16.
 
 **Acceptance.**
 
@@ -2293,11 +2295,29 @@ Added by the lead (T-01a17bda, 2026-12-03) for `decisions/OPEN-QUESTIONS.md`, F2
 | --- | --- | --- | --- |
 | BF-87 | On a test install: force-push away 100 objects that arrived inline, then wait out the windows, each shortened through the test-faults GC window hook, never in wall time: `CRUFT_KEEP` (14 days), `RESTORE_WINDOW` (35 days, the `ref_log` window and the vault's delay past the install's deletion), `CONSUMED_KEEP` (7 days), and the 14-day archive age on a chain with GC on | Each of them is unreadable from every bucket's `archive/` after the install's windows, and from the vault `RESTORE_WINDOW` after the install deleted it, as for packs; and every fold still rebuilds from genesis with the same digests | Any of them still readable after the window, any deleted inside it, or any fold digest change |
 
+### M7-WP16. Classic token scopes
+
+Added by the lead (T-01a17bda, 2026-12-03) for `decisions/OPEN-QUESTIONS.md`, F265: a classic token (`ghp_`, `gho_`, and a site admin's impersonation token) carries no named scope bits, so every one acts with `repo`'s whole reach whatever scopes it was created with, and `X-OAuth-Scopes` always says `repo`.
+
+**Build.** At $0, code, native tests and local beds; no hosted run without the lead's GO on a costed plan.
+- Named bits in `ScopeSet` for GHES 3.22's classic scopes, stored on `Store` and `StoreWith` as the token was asked (`ident::scopes_of`, the device and web flows, a PAT, and `POST /admin/users/{u}/authorizations`), under a new Tokens format the lead assigns. A token stored before it keeps `repo`, which is what it has always had.
+- `authenticate` builds the `Principal` from the row's scopes instead of `ScopeSet(1)`, and `GET /user` answers `X-OAuth-Scopes` from them.
+- Each route checks the scope it needs before it reads or commits and answers GHES's 403 with `X-Accepted-OAuth-Scopes` otherwise: `repo` and `public_repo` on repository reads and writes, `read:org` and `admin:org` on org routes, `admin:public_key` on keys, `workflow` on a push that changes `.github/workflows/`, and `delete_repo`.
+- The MCP server's tools filtered by the caller's scopes, and the impersonation token's reply saying the scopes it stores.
+
+**Depends on.** M7-WP13 (the impersonation token).
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-88 | On a local bed (the edge's own wasm in workerd with native members): a `ghp_` with `read:org` only, one with `public_repo`, one with `repo`, and a site admin's impersonation token asked with `read:user`, each sent to a private repository read and write, an org read and write, a key add, a workflow push and a repository delete; then a token stored before the format, and `GET /user`'s `X-OAuth-Scopes` for each | Each call within the token's scopes works; each outside them is 403 with `X-Accepted-OAuth-Scopes` naming what it needs, as GHES 3.22 answers; the old token keeps `repo`'s reach; `X-OAuth-Scopes` names the stored scopes; every reply validates against GHES 3.22 | A call outside a token's scopes that works, a call within them refused, a pre-format token that loses access, or a scopes header that differs from the stored scopes |
+
 ### M7-WP8. Milestone 7 gate
 
 **Build.** Nothing new.
 
-**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9 to M7-WP15, and M7-WP2 if B0-17 passed.
+**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9 to M7-WP16, and M7-WP2 if B0-17 passed.
 
 **Acceptance.**
 
@@ -2322,8 +2342,8 @@ It also carries L0-10 from LM-3 (AM3-WP5; `decisions/DECISIONS.md`, "`l010-at-bm
 | AM3 | AM3-WP1 to AM3-WP6, and AM3-WP2a | 7 |
 | M6 | M6-WP1 to M6-WP4 | 4 |
 | AM4 | AM4-WP1 to AM4-WP4 | 4 |
-| M7 | M7-WP1 to M7-WP15 | 15 |
-| Total | | 89 |
+| M7 | M7-WP1 to M7-WP16 | 16 |
+| Total | | 90 |
 
 ## Coverage table
 
@@ -2465,6 +2485,7 @@ Every gate row in `design/DESIGN.md`, "Build order from zero", and `design/AGENT
 | BF-85 | FRAME, operator decision 2026-12-03 (the plan's gaps) | The site-admin bypass and undelete within 90 days | M7-WP13 |
 | BF-86 | FRAME, operator decision 2026-12-03 (the plan's gaps) | SAML, SCIM, LDAP, residency rules, tenant caps, deployments, and the container registry | M7-WP14 |
 | BF-87 | `decisions/OPEN-QUESTIONS.md`, F230 (the lead, 2026-12-03) | Inline objects deleted from `archive/` and the vault after the GC window | M7-WP15 |
+| BF-88 | `decisions/OPEN-QUESTIONS.md`, F265 (the lead, 2026-12-03) | Classic token scopes enforced, and `X-OAuth-Scopes` from the stored scopes | M7-WP16 |
 | L0-01 | AGENT-LAYER, Milestone 0 rows | Gray enam during the A1 replay | M0-WP12 |
 | L0-02 | AGENT-LAYER, Milestone 0 rows | Sandbox containment | M0-WP14 |
 | L0-03 | AGENT-LAYER, Milestone 0 rows | Token ceilings with raw tokens | M0-WP13 |

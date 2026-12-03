@@ -51,6 +51,11 @@ pub trait Directory {
     fn agent_app(&self, _app: AppId) -> bool {
         false
     }
+    /// Whether the account is a site admin (an admin of the install's own org), for `site_admin` on a `simple-user`.
+    /// A directory that read no install `Authz` answers false.
+    fn site_admin(&self, _id: AccountId) -> bool {
+        false
+    }
     /// Whether `FormatsEnable` enabled 32.37, so GraphQL serves `Repository.milestones` and `milestone`; until then
     /// they are `undefinedField`, as REST's milestone reads are 404. A member recording a narrow read records their
     /// rows either way, and the edge's directory decides.
