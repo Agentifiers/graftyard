@@ -222,6 +222,16 @@ pub fn files(r: &Repo<'_>, head: ObjectId, shard: &Value) -> Reply {
     Reply::json(200, Value::Array(out))
 }
 
+/// REST `GET /repos/{o}/{r}/pulls/{n}/files`: `files`' items for the shard's diff (at most 3,000 files, as GHES
+/// lists [doc: GHES 3.22 REST, "List pull requests files"]), one page of `per_page` (30 by default, at most 100) with
+/// GHES's `Link` while more remain.
+pub fn rest_files(r: &Repo<'_>, n: &str, head: ObjectId, shard: &Value, query: &str) -> Reply {
+    let all = files(r, head, shard);
+    let Value::Array(all) = all.value().clone() else { return all };
+    let num = n.parse::<u32>().unwrap_or_default();
+    crate::rest::paged_values(r, &format!("/pulls/{num}/files"), query, all)
+}
+
 /// A path with each segment percent-encoded, as GHES writes file URLs.
 fn url_path(p: &str) -> String {
     p.split('/')

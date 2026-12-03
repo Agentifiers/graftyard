@@ -2203,6 +2203,11 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **F264 (2026-12-03), at $0:** REST `POST /repos/{o}/{r}/pulls`, GraphQL `createPullRequest`'s command (`graphql::open_pr`, shared), with Renovate's `owner:branch` head, GHES's `pull-request` 201 and `Location`, and the 422 "A pull request already exists" Renovate reads. Repository format 32.52 (`REPO_FORMAT_PULL_CREATE`), served only once enabled (404 before). GraphQL `defaultBranchRef` falls back to REST's default branch for a repository with no settings row. **Hosted row on a fresh graft-m7r from `eb15f907`: pass** (`tests/m7/results/m7-wp11-f264.md`), $0.01 at peak, torn down. With 32.52 in the edge's `FORMATS_ENABLED`, Renovate 45.13.1 opened its update as pull request #1 ("PR created", `GET /pulls/1` open). A second run found #1 and opened no other, and a repeated create answered the 422. No `PATCH /repos` was needed, because `defaultBranchRef` named `main` without a settings row.
 
+**After F264's row, at $0:**
+- REST `GET pulls/{n}/files` is served from the git cache's diff, as the web app's route is: GHES `diff-entry` items, at most 3,000 files, `per_page` and `Link`.
+- F266: a `POST /git/commits` with no `author` names the caller's verified address, not the noreply one. The noreply form stays for Apps and for users with no verified address.
+- M7-WP11 is done but S/MIME (F227).
+
 ### M7-WP12. Operations: GC, crons, metrics, paging, and the readiness probe
 
 Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). `design/DESIGN.md`, "Stack" and "Failure modes", names each of these. The plan credited object GC to M1-WP1 without building it, and M3 and M5 closed with `graft-ops`'s Cloudflare API crons unbuilt (`workers/ops/src/lib.rs`).
