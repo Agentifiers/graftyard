@@ -3588,6 +3588,39 @@ impl<F: Family> Routes<F> {
                     Err(e) => Err(e),
                 }
             }
+            // `LeaveEvaluation`'s `Solo` to `Tri`: a new member on `add` beside every voter, one site per change.
+            (MoveStep::Grow { add }, raft::GroupConfig::Normal(p)) => {
+                let new = graftyard_identity::group_move::grow_member(p, chain, add, &to);
+                let peers: Vec<MemberRef> = p.voters().to_vec();
+                let join = Join {
+                    chain,
+                    me: new.clone(),
+                    record: record.clone(),
+                    peers: peers.clone(),
+                    owner: c_owner,
+                    genesis: c_genesis.clone(),
+                    #[cfg(feature = "test-faults")]
+                    no_claim: false,
+                };
+                let (status, rows) = self.post_member(&new, "/join", &serde_json::to_value(&join)?).await?;
+                if status != 200 {
+                    return self.reply(json!({ "step": label, "error": format!("join answered {status}: {rows}") }));
+                }
+                rtt.extend(serde_json::from_value::<Vec<(SiteId, Rtt)>>(rows).unwrap_or_default());
+                for v in peers.iter().filter(|v| v.site != me) {
+                    let stub = site.member(&self.host.env, v.site, &v.do_name)?;
+                    rtt.extend(stub.fetch_with_str("https://member/rtt").await?.json::<Vec<(SiteId, Rtt)>>().await?);
+                }
+                let mut voters = voters_of(p);
+                voters.push(new.clone());
+                match checked(voters, p.home(), &rtt) {
+                    Ok(np) => self
+                        .change(raft::GroupConfig::Joint { old: p.clone(), new: Box::new(np) }, based_on)
+                        .await
+                        .map(|i| json!({ "configIndex": i, "joined": new.do_name })),
+                    Err(e) => Err(e),
+                }
+            }
             (MoveStep::Leave, raft::GroupConfig::Joint { new, .. }) => {
                 self.change(raft::GroupConfig::Normal(new.clone()), based_on).await.map(|i| json!({ "configIndex": i }))
             }

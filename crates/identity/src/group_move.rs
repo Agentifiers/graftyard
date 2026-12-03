@@ -44,8 +44,12 @@ pub enum MoveStep {
     Restore { add: SiteId },
     /// The config's voters and home are the target's, and the leader is on the home.
     Done,
-    /// The target's voter count differs from the config's (`Solo` to or from a three-site record), or it names a site
-    /// twice: no sequence of one-site swaps reaches it.
+    /// The config has fewer voters than the target (`LeaveEvaluation`'s `Solo` to `Tri`): join a new member on `add`
+    /// (`grow_member`), then commit `Joint { old, new }` with `new` naming it beside every voter of `old`, which adds one
+    /// voter site and drops none. `Leave` then commits `Normal(new)`. One site per change, so `Solo` to `Tri` is two.
+    Grow { add: SiteId },
+    /// The target has fewer voters than the config (`Tri` to `Solo`), or it names a site twice: no sequence of
+    /// one-site changes reaches it.
     Unsupported,
 }
 
@@ -76,6 +80,17 @@ pub fn next_step(cfg: &GroupConfig, leader: SiteId, to: &PlacementRecord) -> Mov
         GroupConfig::Normal(p) => p,
     };
     let vs = sites(p);
+    // A group with fewer voters than the target grows first, one site per change, before any swap or transfer: a
+    // `Solo` group's one member is its leader, so it has no voter to hand leadership to until it has grown.
+    if vs.len() < target.len() {
+        return match target.iter().find(|s| !vs.contains(s)) {
+            Some(&add) => MoveStep::Grow { add },
+            None => MoveStep::Unsupported,
+        };
+    }
+    if vs.len() > target.len() {
+        return MoveStep::Unsupported;
+    }
     let leaving = |s: SiteId| !target.contains(&s);
     if vs.iter().all(|s| target.contains(s)) && vs.len() == target.len() {
         if p.home() != to.home {
@@ -171,6 +186,24 @@ pub fn holds(cfg: &GroupConfig, site: SiteId) -> bool {
         GroupConfig::Normal(p) | GroupConfig::Degraded { placement: p, .. } => on(p),
         GroupConfig::Joint { old, new } => on(old) || on(new),
     }
+}
+
+/// The member `Grow { add }` joins to `p` for `chain`: the kind the target record gives `add`'s position (Full when
+/// it does not name one), in the lowest slot no voter of `p` holds, at `p`'s next generation, so its object is new.
+pub fn grow_member(
+    p: &graftyard_types::Placement,
+    chain: graftyard_types::ChainId,
+    add: SiteId,
+    to: &PlacementRecord,
+) -> graftyard_types::Member {
+    let kind = to
+        .sites
+        .iter()
+        .position(|s| *s == add)
+        .and_then(|i| to.name.kinds().get(i).copied())
+        .unwrap_or(graftyard_types::MemberKind::Full);
+    let slot = (0u8..).find(|s| !p.voters().iter().any(|m| m.slot == *s)).expect("a free slot");
+    graftyard_types::Member::new(chain, add, kind, slot, p.next_generation())
 }
 
 /// The `Joint`'s home after `Swap { add, drop }` on `p`: the home stays unless its site leaves; then the target's home

@@ -27,6 +27,16 @@
 // `{chain, unmoved}`. One a leader did answer, and every other failure, still errors. A group that never formed ends
 // unmoved sooner, after NEVER_FORMED_ASKS, the same way (`neverFormed`, `decisions/DECISIONS.md`, "`never-formed`").
 //
+// A `LeaveEvaluation` step (M7-WP5; `design/DESIGN.md`, Shape, `Intent::LeaveEvaluation`) runs the same coordinator with
+// `{leave: {chain, from, to}}` under the instance `<intent>-<step>`. It reads only the evaluation site `from`'s
+// registry, and keeps the rows written under a `Solo` record there (`sites` is `[from]`). With `chain` set (`Release`,
+// `Ids`, `Names`, `Tokens`) it moves that family's groups to the record `to`; with `chain` null it moves the owners:
+// it writes `to` (the intent's `default`) over each owner record still `Solo`, one owner at a time, with `Names`'
+// `MovePlacement`, moves every other group, and then commits each owner's `FinishMove`. A registry row names no
+// repository's owner, so the owners are those of the `authz:` rows, and every non-system group goes in one pass between
+// the records and their `FinishMove`s. Its group instances ask `/move` with `{"to": record}` instead of `replace`, and
+// remove no member, so they start no expiry.
+//
 // The expiry instance is `deleteAll()` after 35 days (`workers/site/src/replace.rs`): it sleeps `DELETE_AFTER` from the
 // move, then asks the removed member `/expire`, naming the member that replaced it, once a day until it wipes.
 
@@ -92,6 +102,7 @@ async function json(res, what) {
 
 // The coordinator's run (`MoveCoordinator`).
 export async function coordinate(env, event, step) {
+  if (event.payload.leave) return leave(env, event, step);
   const spec = event.payload;
   const intent = event.instanceId;
   const sites = surviving(env.sites, spec);
@@ -131,43 +142,9 @@ export async function coordinate(env, event, step) {
     if (!named.has(r.chain)) named.set(r.chain, []);
     named.get(r.chain).push({ site: r.site, do_name: r.do_name });
   }
-  for (let i = 0; i < chains.length; i += BATCH) {
-    await step.do(`start ${i}`, STEP_RETRY, async () => {
-      const instances = chains.slice(i, i + BATCH).map((r) => ({
-        id: groupId(intent, r.chain),
-        params: { ...spec, chain: r.chain, row: r, rows: named.get(r.chain) },
-      }));
-      const out = await env.GROUP.createBatch({ instances });
-      // 10405: started by an earlier try of this step.
-      const bad = out.errors.filter((e) => e.code !== 10405);
-      if (bad.length > 0) throw new Error(`createBatch: ${JSON.stringify(bad.slice(0, 5))}`);
-      return out.created.length;
-    });
-  }
+  await startGroups(env, step, intent, chains, (r) => ({ ...spec, chain: r.chain, row: r, rows: named.get(r.chain) }));
   if (spec.dead) await refill(false);
-  // Groups finish in any order, and a complete one stays complete: each step looks on from the first one not yet
-  // seen complete, at most POLL_MAX of them.
-  let next = 0;
-  const unmoved = [];
-  for (let k = 0; next < chains.length; k++) {
-    const r = await step.do(`poll ${k}`, STEP_RETRY, async () => {
-      let i = next;
-      const left = [];
-      for (let n = 0; i < chains.length && n < POLL_MAX; n++, i++) {
-        const s = await (await env.GROUP.get(groupId(intent, chains[i].chain))).status();
-        if (s.status === "errored" || s.status === "terminated") {
-          return { next: i, unmoved: left, errored: [chains[i].chain, s.error?.message ?? s.status] };
-        }
-        if (s.status !== "complete") break;
-        if (s.output?.unmoved) left.push({ chain: chains[i].chain, why: s.output.unmoved });
-      }
-      return { next: i, unmoved: left };
-    });
-    if (r.errored) throw new Error(`group ${r.errored[0]} failed: ${r.errored[1]}`);
-    unmoved.push(...r.unmoved);
-    next = r.next;
-    if (next < chains.length) await step.sleep(`wait ${k}`, POLL_EVERY);
-  }
+  const unmoved = await pollGroups(env, step, intent, chains);
   return { groups: chains.length, unmoved };
 }
 
@@ -253,7 +230,7 @@ export async function group(env, event, step) {
       try {
         const res = await stub(env, "MEMBER", member.site, member.do_name).fetch("https://member/move", {
           method: "POST",
-          body: JSON.stringify({ replace: { lost: p.from, spare: p.to }, started, dead: p.dead }),
+          body: JSON.stringify(p.target ? { to: p.target } : { replace: { lost: p.from, spare: p.to }, started, dead: p.dead }),
         });
         if (res.status !== 200) return { error: `HTTP ${res.status}` };
         return await res.json();
@@ -274,12 +251,13 @@ export async function group(env, event, step) {
     const named = configMembers(r.config ?? r.error?.notLeader?.config);
     if (named) {
       members = named;
-      removed ??= members.find((m) => m.site === p.from) ?? null;
+      // A leave removes no member: the evaluation site keeps its voter.
+      if (!p.target) removed ??= members.find((m) => m.site === p.from) ?? null;
     }
     const v = judge(r, members, p.dead ? p.from : null);
     if (v.done) {
       const by = members.find((m) => m.site === p.to);
-      if (started && removed && by) {
+      if (!p.target && started && removed && by) {
         await step.do("expiry", STEP_RETRY, async () => {
           const out = await env.EXPIRE.createBatch({
             instances: [{ id: `${event.instanceId}-x`, params: { member: removed, by, since: Date.now() } }],
@@ -345,6 +323,189 @@ export async function group(env, event, step) {
   return { chain: p.chain, asks: ASKS_MAX, unmoved };
 }
 
+// `graftyard_types::SystemChain`'s chains: `release`, `ids`, `names:<n>`, `tokens:<n>`.
+export function systemOf(chain) {
+  if (chain === "release") return "Release";
+  if (chain === "ids") return "Ids";
+  if (chain.startsWith("names:")) return "Names";
+  if (chain.startsWith("tokens:")) return "Tokens";
+  return null;
+}
+
+// `graftyard_identity::account_shard`: the `Names` shard an owner's records live on.
+export async function accountShard(owner) {
+  const tag = new TextEncoder().encode("graftyard/names/account/");
+  const body = new Uint8Array(8);
+  new DataView(body.buffer).setBigInt64(0, BigInt(owner));
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array([...tag, ...body])));
+  return new DataView(h.buffer).getUint32(0) % 1024;
+}
+
+// One call on a chain's leader, from the members `members` names: a `notLeader` with a leader asks it next, any other
+// miss the next member. Returns the leader's answer, or throws after `tries` calls.
+async function onLeader(env, members, path, body, tries = 20) {
+  let at = 0;
+  let last = "no member";
+  for (let k = 0; k < tries; k++) {
+    const m = members[at % members.length];
+    let r;
+    try {
+      const res = await stub(env, "MEMBER", m.site, m.do_name).fetch(`https://member${path}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      r = res.status === 200 ? await res.json() : { error: `HTTP ${res.status}` };
+    } catch (e) {
+      r = { error: `call: ${e.message}` };
+    }
+    const nl = r.error?.notLeader ?? r.done?.notLeader;
+    if (!nl && !r.error) return r;
+    last = JSON.stringify(r.error ?? r.done);
+    const named = configMembers(nl?.config);
+    if (named) members = named;
+    const next = nl?.leader != null ? members.findIndex((x) => x.site === nl.leader) : -1;
+    at = next >= 0 ? next : at + 1;
+  }
+  throw new Error(`${path}: no leader answered: ${last}`);
+}
+
+// A request id for `/commit`: a ULID of now, so a step retried after a lost answer sends a new one, and the step reads
+// the record first and skips what committed.
+function rid() {
+  const A = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  let v = BigInt(Date.now()) & 0xffff_ffff_ffffn;
+  for (const b of crypto.getRandomValues(new Uint8Array(10))) v = (v << 8n) | BigInt(b);
+  let out = "";
+  for (let i = 25; i >= 0; i--) out += A[Number((v >> BigInt(5 * i)) & 31n)];
+  return out;
+}
+
+const OP = { account: null, key: null };
+
+// One owner's record through its `Names` leader: `move` writes `to` over a `Solo` record (`MovePlacement`), `finish`
+// clears `moving_from` (`FinishMove`). Each reads first, so a step run again does nothing twice. Returns the record.
+async function ownerRecord(env, names, owner, to, what) {
+  const read = async () => (await onLeader(env, names, "/read", { q: { placement: owner } })).value?.placement ?? null;
+  const rec = await read();
+  if (!rec) return null;
+  const commit = async (op) => {
+    const r = await onLeader(env, names, "/commit", { rid: rid(), cmd: { cred: OP, op } });
+    if (r.done?.refused) throw new Error(`${JSON.stringify(op)} refused: ${JSON.stringify(r.done.refused)}`);
+  };
+  if (what === "move" && rec.name === "Solo") {
+    await commit({ MovePlacement: { owner, name: to.name, sites: to.sites, home: to.home, at: Date.now() } });
+    return read();
+  }
+  if (what === "finish" && rec.moving_from) {
+    await commit({ FinishMove: { owner, generation: rec.generation } });
+    return read();
+  }
+  return rec;
+}
+
+// Starts one group instance per chain of `chains` under `intent`, in batches of BATCH, each with `params(row)`. Step
+// names take `label`, so a `LeaveEvaluation` coordinator that starts two sets keeps them apart.
+async function startGroups(env, step, intent, chains, params, label = "") {
+  for (let i = 0; i < chains.length; i += BATCH) {
+    await step.do(`${label}start ${i}`, STEP_RETRY, async () => {
+      const instances = chains.slice(i, i + BATCH).map((r) => ({ id: groupId(intent, r.chain), params: params(r) }));
+      const out = await env.GROUP.createBatch({ instances });
+      // 10405: started by an earlier try of this step.
+      const bad = out.errors.filter((e) => e.code !== 10405);
+      if (bad.length > 0) throw new Error(`createBatch: ${JSON.stringify(bad.slice(0, 5))}`);
+      return out.created.length;
+    });
+  }
+}
+
+// Waits until every group instance `startGroups` started is complete, and errors if one errored. Groups finish in any
+// order, and a complete one stays complete: each step looks on from the first one not yet seen complete, at most
+// POLL_MAX of them. Returns the groups that ended unmoved.
+async function pollGroups(env, step, intent, chains, label = "") {
+  let next = 0;
+  const unmoved = [];
+  for (let k = 0; next < chains.length; k++) {
+    const r = await step.do(`${label}poll ${k}`, STEP_RETRY, async () => {
+      let i = next;
+      const left = [];
+      for (let n = 0; i < chains.length && n < POLL_MAX; n++, i++) {
+        const s = await (await env.GROUP.get(groupId(intent, chains[i].chain))).status();
+        if (s.status === "errored" || s.status === "terminated") {
+          return { next: i, unmoved: left, errored: [chains[i].chain, s.error?.message ?? s.status] };
+        }
+        if (s.status !== "complete") break;
+        if (s.output?.unmoved) left.push({ chain: chains[i].chain, why: s.output.unmoved });
+      }
+      return { next: i, unmoved: left };
+    });
+    if (r.errored) throw new Error(`group ${r.errored[0]} failed: ${r.errored[1]}`);
+    unmoved.push(...r.unmoved);
+    next = r.next;
+    if (next < chains.length) await step.sleep(`${label}wait ${k}`, POLL_EVERY);
+  }
+  return unmoved;
+}
+
+// A `LeaveEvaluation` step's groups: each to `target` from `from`, with no member removed. Errors if any ends unmoved.
+async function moveGroups(env, step, intent, chains, named, from, target, label) {
+  const params = (r) => ({ from, to: target.home, dead: false, target, chain: r.chain, row: r, rows: named.get(r.chain) });
+  await startGroups(env, step, intent, chains, params, `${label} `);
+  const unmoved = await pollGroups(env, step, intent, chains, `${label} `);
+  if (unmoved.length > 0) throw new Error(`${label}: ${unmoved.length} groups unmoved: ${JSON.stringify(unmoved.slice(0, 5))}`);
+}
+
+// A `LeaveEvaluation` step's coordinator: `{leave: {chain, from, to}}`.
+export async function leave(env, event, step) {
+  const { chain, from, to } = event.payload.leave;
+  const intent = event.instanceId;
+  let rows = [];
+  for (let shard = 0; shard < REGISTRY_SHARDS; shard++) {
+    const got = await step.do(`rows ${from}/${shard}`, STEP_RETRY, async () => {
+      const res = await stub(env, "REGISTRY", from, `registry#${shard}`).fetch("https://registry/all_rows");
+      return json(res, `rows ${from}/${shard}`);
+    });
+    rows = rows.concat(got.map((r) => ({ ...r, site: from })));
+  }
+  const named = new Map();
+  for (const r of rows) {
+    if (!named.has(r.chain)) named.set(r.chain, []);
+    named.get(r.chain).push({ site: r.site, do_name: r.do_name });
+  }
+  // Only groups placed under a `Solo` record on `from`.
+  const solo = candidates(rows).filter((r) => r.sites.length === 1 && r.sites[0] === from);
+  if (chain) {
+    const chains = solo.filter((r) => systemOf(r.chain) === chain);
+    await moveGroups(env, step, intent, chains, named, from, to, chain);
+    return { chain, groups: chains.length };
+  }
+  // The owners: each `authz:` row's account; their `Names` shards' members from every row on `from`.
+  const owners = [...new Set(rows.filter((r) => r.chain.startsWith("authz:")).map((r) => Number(r.chain.slice(6))))].sort(
+    (a, b) => a - b,
+  );
+  const namesOf = async (owner) => {
+    const n = `names:${await accountShard(owner)}`;
+    const m = named.get(n);
+    if (!m) throw new Error(`owner ${owner}: no ${n} member on site ${from}`);
+    return m;
+  };
+  for (const owner of owners) {
+    await step.do(`record ${owner}`, STEP_RETRY, async () => {
+      await ownerRecord(env, await namesOf(owner), owner, to, "move");
+      return true;
+    });
+  }
+  const chains = solo.filter((r) => systemOf(r.chain) === null);
+  await moveGroups(env, step, intent, chains, named, from, to, "owners");
+  for (const owner of owners) {
+    await step.do(`finish ${owner}`, STEP_RETRY, async () => {
+      const r = await ownerRecord(env, await namesOf(owner), owner, to, "finish");
+      if (r?.moving_from) throw new Error(`owner ${owner}: moving_from not cleared`);
+      return true;
+    });
+  }
+  return { owners: owners.length, groups: chains.length };
+}
+
 // An unmoved group's one page, from a step, so a replay does not page again.
 async function page(step, chain, unmoved) {
   await step.do("unmoved", STEP_RETRY, async () => {
@@ -382,8 +543,9 @@ export async function expire(env, event, step) {
 // `start_move`), the intent's ULID as the coordinator's id:
 //   GET  /move/<intent>  {"status": <InstanceStatus.status>, "error"?}, or {"status": "absent"}
 //   POST /move/<intent>  body `MoveSpec`; 200 once the coordinator exists, new or not
+// A `LeaveEvaluation` step's instance is `<intent>-<step>`, its body `{"leave": LeaveSpec}`.
 export async function handle(req, env) {
-  const m = new URL(req.url).pathname.match(/^\/move\/([0-9A-Za-z]{26})$/);
+  const m = new URL(req.url).pathname.match(/^\/move\/([0-9A-Za-z]{26}(?:-[0-9]{1,2})?)$/);
   if (!m) return new Response("not found", { status: 404 });
   const id = m[1];
   if (req.method === "GET") {

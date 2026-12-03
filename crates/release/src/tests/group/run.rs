@@ -36,7 +36,7 @@ struct Fake {
     rotated: Vec<(SecretName, u8, crate::RotateStep)>,
     rotate_fails: Option<crate::RotateStep>,
     /// Each coordinator Workflow by its intent, and every start, in order (a start of one that exists changes nothing).
-    moves: BTreeMap<IntentId, ops::MoveRun>,
+    moves: BTreeMap<String, ops::MoveRun>,
     started: Vec<(IntentId, ops::MoveSpec)>,
     /// What `health` answers.
     health: BTreeMap<u8, crate::gate::Verdict>,
@@ -228,16 +228,24 @@ impl Exec for Fake {
         Ok(())
     }
 
-    async fn move_run(&mut self, intent: IntentId) -> ops::MoveRun {
-        self.moves.get(&intent).cloned().unwrap_or_default()
+    async fn move_run(&mut self, instance: &str) -> ops::MoveRun {
+        self.moves.get(instance).cloned().unwrap_or_default()
     }
 
     async fn start_move(&mut self, intent: IntentId, spec: ops::MoveSpec) -> Result<(), String> {
         if self.killed() {
             return Err("killed".into());
         }
-        self.moves.entry(intent).or_insert(ops::MoveRun::Running);
+        self.moves.entry(intent.0.to_string()).or_insert(ops::MoveRun::Running);
         self.started.push((intent, spec));
+        Ok(())
+    }
+
+    async fn start_leave(&mut self, instance: &str, _spec: &ops::LeaveSpec) -> Result<(), String> {
+        if self.killed() {
+            return Err("killed".into());
+        }
+        self.moves.entry(instance.to_string()).or_insert(ops::MoveRun::Running);
         Ok(())
     }
 }

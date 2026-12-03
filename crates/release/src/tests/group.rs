@@ -1320,6 +1320,7 @@ fn the_edge_prechecks_signers_against_its_cached_keys() {
 
 mod agents;
 mod errors;
+mod leave;
 mod ops;
 mod replace;
 mod run;

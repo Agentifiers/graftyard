@@ -814,9 +814,9 @@ impl Exec for Live<'_> {
 
     /// `GET /move/<intent>` on the Workflows script (`WORKFLOWS`, a service binding): the coordinator instance's
     /// status. No binding, or no answer, reads as a move still running, so a run waits rather than starting another.
-    async fn move_run(&mut self, intent: graftyard_release::IntentId) -> ops::MoveRun {
+    async fn move_run(&mut self, instance: &str) -> ops::MoveRun {
         let Ok(svc) = self.env.service("WORKFLOWS") else { return ops::MoveRun::Failed("no WORKFLOWS binding".into()) };
-        let url = format!("https://workflows/move/{}", intent.0);
+        let url = format!("https://workflows/move/{instance}");
         let Some(Ok(mut r)) = within(VIEW_CALL, svc.fetch(url, None)).await else { return ops::MoveRun::Running };
         let v: Value = r.json().await.unwrap_or(Value::Null);
         match v["status"].as_str() {
@@ -849,6 +849,25 @@ impl Exec for Live<'_> {
             return Err(format!("HTTP {}: {}", r.status_code(), r.text().await.unwrap_or_default()));
         }
         console_log!("graft-ops move {} started: {spec:?}", intent.0);
+        Ok(())
+    }
+
+    /// `POST /move/<instance>` with `{"leave": spec}`: the Workflows script creates a `LeaveEvaluation` step's
+    /// instance, and answers 200 for one that already exists.
+    async fn start_leave(&mut self, instance: &str, spec: &ops::LeaveSpec) -> std::result::Result<(), String> {
+        if self.killed("start_move") {
+            return Err("OPS_KILL".into());
+        }
+        let svc = self.env.service("WORKFLOWS").map_err(|e| e.to_string())?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post).with_body(Some(json!({ "leave": spec }).to_string().into()));
+        let req =
+            Request::new_with_init(&format!("https://workflows/move/{instance}"), &init).map_err(|e| e.to_string())?;
+        let mut r = svc.fetch_request(req).await.map_err(|e| e.to_string())?;
+        if r.status_code() != 200 {
+            return Err(format!("HTTP {}: {}", r.status_code(), r.text().await.unwrap_or_default()));
+        }
+        console_log!("graft-ops LeaveEvaluation step {instance} started: {spec:?}");
         Ok(())
     }
 }

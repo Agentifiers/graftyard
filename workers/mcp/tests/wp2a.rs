@@ -700,6 +700,32 @@ fn lf18_codemode_follows_the_org_switch_within_60_s_and_never_serves_a_user_repo
     assert!(r.header("www-authenticate").is_some_and(|h| h.contains("oauth-protected-resource")));
 }
 
+/// M7-WP5: an evaluation install offers graft-mcp's static tools only. `/codemode` answers 404 there even for an org
+/// whose `code_mode` is on, reads no org policy, and runs no Dynamic Worker; `/` still lists the static tools. The same
+/// bed with the flag clear serves Code Mode.
+#[test]
+fn an_evaluation_install_offers_static_tools_and_no_code_mode() {
+    let b = Bed::new();
+    let reads = org_policy(&b, Rc::new(RefCell::new(true)));
+    let tok = code_token(&["acme/mono"], WriteScope::Write);
+    b.evaluation.set(true);
+    for (method, params) in
+        [("tools/list", json!({})), ("tools/call", json!({ "name": "execute", "arguments": { "code": "return 1" } }))]
+    {
+        let r = modern_at(&b, "/codemode", &tok, method, params);
+        assert_eq!((r.status, body(&r)["error"].as_str()), (404, Some("not_found")), "{method}");
+    }
+    assert_eq!((*reads.borrow(), b.runs.borrow().len()), (0, 0), "no org read and no Worker run");
+    let r = modern_at(&b, "/", &tok, "tools/list", json!({}));
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let listed = body(&r);
+    let names: Vec<&str> =
+        listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(!names.is_empty() && !names.contains(&"execute"), "{names:?}");
+    b.evaluation.set(false);
+    assert_eq!(modern_at(&b, "/codemode", &tok, "tools/list", json!({})).status, 200, "flag clear: Code Mode serves");
+}
+
 /// `codemode.request()`'s deny-list and its call: a refused request never reaches the edge; an allowed one goes with
 /// the scoped `upstream` under the trust view, and text comes back as the view shows it.
 #[test]
