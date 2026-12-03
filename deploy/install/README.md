@@ -85,6 +85,16 @@ each script once, and from `graftyard seal` on only `graft-ops` creates versions
    scripts. After sealing, `workers/*/deploy.mjs` and `deploy-edge.mjs` refuse this install's `--anchor`, and so
    does `sites add`.
 
+## Teardown
+
+A test install is removed in this order, and the zone stays:
+
+1. `terraform state rm cloudflare_zone.install`, so `destroy` leaves the zone.
+2. Remove each `PrSync` queue's consumer, then delete the scripts and the `GitShard` container applications. A
+   queue that still has a consumer refuses its delete, and a script that consumes a queue refuses its own (10064).
+3. Empty the export bucket, which the feed has written to, and then run `terraform destroy`.
+4. In the vault account: clear the lock rules, empty the bucket, and delete the bucket, then the vault script.
+
 ## After the seal
 
 Every new version, including a secret, variable, binding or container change, ships through a signed intent:
