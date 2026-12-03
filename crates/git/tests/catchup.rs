@@ -2042,3 +2042,58 @@ impl Bed {
             .collect()
     }
 }
+
+// ---- F282: a fork merge's pack on the root chain is thin against the fork's head ----
+
+/// The root's log `b` and a fork's 5 pushes, then a merge on the root (entry 31) whose pack brings the merge commit
+/// 1000 and needs the root's tip 30 and the fork's head 505, as row fb1's merge entries did.
+fn merged_fork(b: &Bed) -> Log {
+    let fork = fork_log(5);
+    let p = Pack { brings: vec![1000], needs: vec![30, 505], pad: 0 };
+    b.log.entries.borrow_mut().push(LogPacks {
+        index: Index(31),
+        packs: vec![PackRef::Inline(bytes_of(&p))],
+        promoted: None,
+        compacted: None,
+        consumed: vec![],
+        refs: Some(vec![("refs/heads/main".to_owned(), Some(oid(1000)))]),
+    });
+    fork
+}
+
+/// OPEN-QUESTIONS F282, row fb1's failure: a fork pull request merged into the root leaves an entry on the root chain
+/// whose pack needs the fork's head. A shard that knows only the root, one that knows the fork but rehydrates the root's
+/// tail first, one that catches up after the fork moved, and one whose fork was deleted after the merge must all serve
+/// the root's main at the merge. Each failed "1 packs of entries … have bases no pack provides".
+#[test]
+#[ignore = "F282 open: fails until a fork merge's pack or the load order is fixed"]
+fn a_fork_merge_on_the_root_chain_loads_without_the_forks_chain() {
+    let serves = |b: &Bed, r: Result<Report, StoreError>, case: &str| {
+        let r = r.unwrap_or_else(|e| panic!("{case}: {}", e.0));
+        assert_eq!(r.cursor.at(CHAIN), Index(31), "{case}");
+        assert!(b.disk.objects.borrow().contains(&1000), "{case}: the merge commit");
+        assert_eq!(b.disk.refs.borrow().get("refs/heads/main"), Some(&oid(1000)), "{case}");
+    };
+    let go = |b: &Bed, net: &Net<'_>, chains: &[ChainId]| {
+        block_on(catch_up(&b.disk, &b.store, net, NET, chains, WHOLE, &mut Run::default(), &|| 0))
+    };
+    // A rehydrate, the shard knowing the root only, then the root and the fork.
+    for chains in [&[CHAIN][..], &[CHAIN, FORK][..]] {
+        let b = bed(30, 10, 0);
+        let fork = merged_fork(&b);
+        let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
+        serves(&b, go(&b, &net, chains), &format!("rehydrate of {chains:?}"));
+    }
+    // A catch-up: the disk served both chains with the fork at 4; the fork pushes 505 and the root merges it.
+    let b = bed(30, 10, 0);
+    let fork = fork_log(4);
+    let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
+    go(&b, &net, &[CHAIN, FORK]).unwrap();
+    fork.entries.replace(merged_fork(&b).entries.into_inner());
+    serves(&b, go(&b, &net, &[CHAIN, FORK]), "catch-up after the fork moved");
+    // The fork is deleted after the merge: its group answers nothing, and a new disk rehydrates the root.
+    let b = bed(30, 10, 0);
+    let fork = merged_fork(&b);
+    let net = Net { root: &b.log, fork: &fork, down: Cell::new(true) };
+    serves(&b, go(&b, &net, &[CHAIN, FORK]), "rehydrate after the fork's deletion");
+}
