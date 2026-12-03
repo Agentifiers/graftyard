@@ -3,6 +3,7 @@
 // first connections to a cold container close with no bytes, later ones send graft-sshd's banner.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as nodeCrypto from "node:crypto";
 import * as ssh from "../ssh.mjs";
 
 // A socket whose readable yields `chunks` and whose writable records what it is given.
@@ -563,4 +564,84 @@ test("F175: a hop that stops taking the client's bytes shows as the edge's count
   assert.deepEqual([h.portIn.bytes, h.edgeOut.bytes], [13, 13]);
   assert.match(h.upEnd, /the port closed/);
   assert.equal(h.downEnd, "closed");
+});
+
+// F182: an upload-pack answer through git.graft reaches graft-sshd byte for byte, and one line logs its length and
+// SHA-256 once it ends, from a tee, in any chunking; any other path is passed on with no line.
+test("SshOutbound logs an upload-pack answer's length and SHA-256 and passes it on unchanged", async () => {
+  const parts = ["000dpackfile\n", "0010\u0001PACK\u0000\u0000\u0000\u0002", "0000"];
+  const whole = new TextEncoder().encode(parts.join(""));
+  const env = {
+    EDGE: {
+      fetch: async () => new Response(new ReadableStream({
+        start(c) {
+          for (const p of parts) c.enqueue(new TextEncoder().encode(p));
+          c.close();
+        },
+      }), { status: 200, headers: { "content-type": "application/x-git-upload-pack-result" } }),
+    },
+  };
+  const lines = [];
+  const waits = [];
+  const log = console.log;
+  console.log = (l) => lines.push(l);
+  // workerd's crypto.DigestStream, which Node lacks: a WritableStream whose `digest` resolves at close.
+  const had = crypto.DigestStream;
+  const Digest = class extends WritableStream {
+    constructor(algo) {
+      const { createHash } = nodeCrypto;
+      const h = createHash(algo.replace("-", "").toLowerCase());
+      let done;
+      const p = new Promise((r) => (done = r));
+      super({ write: (c) => h.update(c), close: () => done(new Uint8Array(h.digest()).buffer) });
+      this.digest = p;
+    }
+  };
+  crypto.DigestStream = Digest;
+  try {
+    const ctx = { waitUntil: (p) => waits.push(p) };
+    const r = await ssh.outbound({ host: "git" }, env, new Request("http://git.graft/o/r.git/git-upload-pack", { method: "POST", body: "x" }), ctx);
+    assert.equal(r.headers.get("content-type"), "application/x-git-upload-pack-result");
+    assert.deepEqual(new Uint8Array(await r.arrayBuffer()), whole);
+    await Promise.all(waits);
+    const info = await ssh.outbound({ host: "git" }, env, new Request("http://git.graft/o/r.git/info/refs?service=git-upload-pack"), ctx);
+    await info.arrayBuffer();
+    await Promise.all(waits);
+  } finally {
+    console.log = log;
+    crypto.DigestStream = had;
+  }
+  // A reader that takes one chunk and stops: no chunk past the one it asked for is read from the edge, and the line,
+  // logged at the cancel, counts what passed.
+  let pulled = 0;
+  const slow = { EDGE: { fetch: async () => new Response(new ReadableStream({
+    pull(c) {
+      pulled++;
+      c.enqueue(new Uint8Array(1000).fill(pulled));
+    },
+  }, { highWaterMark: 0 })) } };
+  const waits2 = [];
+  const lines2 = [];
+  console.log = (l) => lines2.push(l);
+  crypto.DigestStream = Digest;
+  try {
+    const r = await ssh.outbound({ host: "git" }, slow, new Request("http://git.graft/o/r.git/git-upload-pack", { method: "POST", body: "x" }), { waitUntil: (p) => waits2.push(p) });
+    const rd = r.body.getReader();
+    assert.equal((await rd.read()).value.byteLength, 1000);
+    await new Promise((d) => setTimeout(d, 20));
+    assert.ok(pulled <= 2, `the edge's body was read ${pulled} chunks ahead of graft-sshd`);
+    await rd.cancel();
+    await Promise.all(waits2);
+  } finally {
+    console.log = log;
+    crypto.DigestStream = had;
+  }
+  assert.equal(lines2.length, 1, lines2.join("\n"));
+  assert.equal(JSON.parse(lines2[0]).end, "cancelled");
+  assert.equal(JSON.parse(lines2[0]).bytes, 1000);
+  const want = [...new Uint8Array(await crypto.subtle.digest("SHA-256", whole))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  assert.equal(lines.length, 1, lines.join("\n"));
+  const v = JSON.parse(lines[0]);
+  assert.deepEqual({ answer: v.answer, path: v.path, status: v.status, bytes: v.bytes, sha256: v.sha256, chunks: v.chunks, end: v.end },
+    { answer: "outbound", path: "/o/r.git/git-upload-pack", status: 200, bytes: whole.byteLength, sha256: want, chunks: parts.map((p) => new TextEncoder().encode(p).byteLength), end: "ok" });
 });

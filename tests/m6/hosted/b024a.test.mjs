@@ -246,3 +246,32 @@ test("the kills alone allow 1 - kills·d / (3 fronts · span): d = 1.8 s at one 
   assert.ok(Math.abs(r.ceilingFromKills - (1 - (144 * 1.8 * S) / (3 * span))) < 1e-12);
   assert.ok(Math.abs(r.ceilingFromKills - 0.999) < 1e-5, String(r.ceilingFromKills));
 });
+
+// d6b's watcher read a port it could not bind (errno 98, still held on the orb) as dead and shaped 9 failures f177.
+// A held port is "busy", not dead; a bound port that gets no banner from github.com:22 is dead.
+test("the port watcher reads a port it cannot bind as busy, not dead", async () => {
+  const { createServer } = await import("node:net");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  // The watcher imports the driver, whose `lib.mjs` reads token files at import: stand-ins, as above.
+  const d = mkdtempSync(`${tmpdir()}/b024a-pw-`);
+  for (const [f, v] of [["tools.token", "t0000000"], ["bed.token", "b0000000"], ["m3.json", "{}"], ["m3-tokens.txt", "member m0000000"], ["app.pem", ""]]) {
+    writeFileSync(`${d}/${f}`, v);
+  }
+  process.env.TOOLS_TOKEN_FILE ??= `${d}/tools.token`;
+  process.env.BED_TOKEN_FILE ??= `${d}/bed.token`;
+  process.env.M3_STATE ??= d;
+  const { probe, deadAnswer } = await import("./b024a-portwatch.mjs");
+  const held = createServer();
+  await new Promise((r) => held.listen(0, "0.0.0.0", r));
+  try {
+    const a = probe(held.address().port);
+    assert.match(a, /^busy:/);
+    assert.equal(deadAnswer(a), false);
+  } finally {
+    held.close();
+  }
+  for (const [a, dead] of [["ok", false], ["eof", false], ["timeout", true], ["err:[Errno 111] Connection refused", true], ["busy:[Errno 98] Address already in use", false]]) {
+    assert.equal(deadAnswer(a), dead, a);
+  }
+});
