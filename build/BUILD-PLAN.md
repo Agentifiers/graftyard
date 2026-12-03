@@ -1706,7 +1706,9 @@ Head 5 (DECISIONS, "`fork-merge-head`"; plant324):
 - **The lifeboat's fork chains.** A git turn catches up the root chain and each held fork chain onto one disk. A fork's fetch is judged on its own chain's index and halt, and served from its namespace (`Ready.view`); a root's beside forks hides them. A root-only network's puller state and URLs keep their bytes.
 - **F159.** A fork's re-join deletes each name its namespace held that no page lists (`ShardIo::ref_names`, the container's `GET /refs?prefix=`).
 
-Left: a required check on a fork's later tip (F195), and slice 2. A fork-head `createPullRequest` came in with fork mode's hosted head (DECISIONS "`fork-mode-hosted`").
+F195 (DECISIONS, "`fork-merge-checks`"; plant325): a fork merge appends, in its own entry, the conclusions on the pinned tip of each required check the base chain never recorded, from the metadata tier.
+
+Left: slice 2. A fork-head `createPullRequest` came in with fork mode's hosted head (DECISIONS "`fork-mode-hosted`").
 
 **Acceptance.**
 

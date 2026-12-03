@@ -1419,7 +1419,7 @@ Every request enters at the Cloudflare data center nearest the client and runs `
 
 1. The merge plan reads the fork head through the fork group's `fresh`, and the base fold through the base group's `fresh`.
 2. The shard on the base leader's site runs `merge-tree`, `commit-tree`, and the tree-diff check (`design/SHARED.md`, "Issues and pull requests"), because `PrSync` and `MergeQueue` keep that shard caught up [inference, `tests/m2/results/m2-wp6.md`]. The pack rides inline in the command (Shape, "Merge queue").
-3. `Merge::decide` runs on the base leader. The review, the `RequiredCheck` from `record_check`, and the merge are all commands on the base group, so they serialize, including within one entry. A review or check committed before the merge's command is in the fold `decide` sees. One committed after it belongs to a merged pull request.
+3. `Merge::decide` runs on the base leader. The review, the check (a `RequiredCheck` from `record_check`, or for the fork's later tip, which the base chain does not guard, a `RequiredCheck` the merge appends in its own entry from the metadata tier's rows; SHARED, "Fork merge"), and the merge are all commands on the base group, so they serialize, including within one entry. A review or check committed before the merge's command is in the fold `decide` sees. One committed after it belongs to a merged pull request.
 4. At the 200, the `Merged` entry, with its inline merge pack, is on two sites.
 5. `gh pr view` and `gh pr list` run at once. Both go to the base leader, and both read its fold at or after the merge, so both show it merged.
 

@@ -1158,8 +1158,8 @@ fn a_fork_merge_lands_the_forks_fresh_head() {
     g.check(oid(201), 10, 1, Some(CheckConclusion::Success));
     let err = g.commit(cmd(&plan, None)).unwrap_err().1;
     assert!(matches!(err, MergeError::Protection(RuleViolation::CheckExpected { .. })), "{err:?}");
-    // Recorded here directly: `record_check` records no `RequiredCheck` for a fork tip the base chain has not seen
-    // (`issue_ops::required` reads `open_head`), which OPEN-QUESTIONS F195 records.
+    // Recorded here directly, as this harness has no metadata tier: a check `record_check` reports on the fork's tip
+    // reaches the merge through `fork_checks` (`crates/git/tests/fork_checks.rs`, F195).
     g.check(oid(202), 11, 1, Some(CheckConclusion::Success));
     assert_eq!(g.commit(cmd(&plan, Some(oid(201)))).unwrap_err().1, MergeError::HeadModified, "`sha` is the tip");
     let out = g.commit(cmd(&plan, Some(oid(202)))).expect("the fresh head merges");

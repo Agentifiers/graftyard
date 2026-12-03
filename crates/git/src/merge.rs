@@ -5,7 +5,7 @@
 //! `decide` is pure. The merge commit and its pack come from the git cache as the command's `MergePlan`, the way a
 //! test merge reaches the chain as an input, and `decide` re-checks the plan on the core tier: the pull request is
 //! open at the plan's head, the base is at the plan's `base_old`, and every rule over the base passes. Only Core is
-//! read, so a merge never waits for a metadata load.
+//! read, except for a fork head's required checks that the base chain never recorded (`fork_checks`).
 
 use graftyard_fold::{MemStore, Read};
 use graftyard_identity::{
@@ -26,7 +26,9 @@ use crate::pack::DurablePack;
 use crate::queue::{QueueMerge, QueueOp};
 use crate::refs::{ObjectId, RefName, RefUpdate};
 use crate::repo::{RepoEvent, RepoFold, RepoScratch};
-use crate::tiers::{RequiredRow, VerdictRow, get_rec, n_key, pull_head, sha_key, unresolved_threads};
+use crate::tiers::{
+    RequiredRow, Timed, VerdictRow, get_rec, n_key, pull_head, sha_key, source_key, unresolved_threads,
+};
 
 /// The repository chain's records that carry `Merge`, `QueueOp`, and `QueueMerge` and the `Merged` and `Queue`
 /// events. A member reads it only once a release enables it (`design/SHARED.md`, "Record formats and the two-release
@@ -374,6 +376,77 @@ pub fn required_on(core: &dyn Read, sha: &ObjectId) -> Vec<RequiredCheckView> {
         .collect()
 }
 
+/// F195: the conclusions on a fork head's planned tip of each check `rules` require that has no `RequiredCheck` row
+/// there. `record_check` appends one only for a SHA the base chain guards (`issue_ops::required`), and a fork's tip
+/// after its pull request opened is not one, so the merge appends them in its own entry from the metadata tier's check
+/// runs and statuses on that tip: the latest per source, as `record_check` would have written them
+/// (`design/SHARED.md`, "Required checks"). A check with no row is all a merge reads Metadata for, and while the
+/// tier loads the merge answers 503 with Retry-After.
+fn fork_checks(
+    v: &RepoView<'_>,
+    meta: bool,
+    rules: &[BranchRule],
+    head: &ObjectId,
+) -> Result<Vec<RepoEvent>, MergeError> {
+    let have = required_on(v.core(), head);
+    let missing: Vec<(&str, Option<AppId>)> = rules
+        .iter()
+        .filter_map(|r| r.protection.as_ref()?.checks.as_ref())
+        .flat_map(|c| c.checks.iter().map(|(n, a)| (&**n, *a)))
+        .filter(|(n, a)| matches!(check_state(n, *a, &have), Err(RuleViolation::CheckExpected { .. })))
+        .collect();
+    if missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !meta {
+        return Err(MergeError::Store(StoreError("the metadata tier is loading".into())));
+    }
+    let wants =
+        |name: &str, app: Option<AppId>| missing.iter().any(|(n, a)| *n == name && a.is_none_or(|a| Some(a) == app));
+    let mut rows: Vec<(Box<str>, RequiredRow)> = Vec::new();
+    let mut keep = |name: &str, row: RequiredRow| {
+        let key = source_key(&row.source);
+        match rows.iter_mut().find(|(n, r)| &**n == name && source_key(&r.source) == key) {
+            Some((_, old)) if old.superseded_by(&row) => *old = row,
+            Some(_) => {}
+            None => rows.push((name.into(), row)),
+        }
+    };
+    for (k, _) in v.meta().prefix("check_run", &[sha_key(head)]) {
+        let Some(Timed { rec: u, .. }) = get_rec::<Timed<crate::issues::CheckRunUpdate>>(v.meta(), "check_run", &k)
+        else {
+            continue;
+        };
+        if wants(&u.name, Some(u.app)) {
+            let done = u.status == crate::issues::CheckStatus::Completed;
+            let source = CheckSource::Run { app: u.app, run: u.run };
+            keep(
+                &u.name,
+                RequiredRow { source, version: u.version, conclusion: if done { u.conclusion } else { None } },
+            );
+        }
+    }
+    for (k, _) in v.meta().prefix("status", &[sha_key(head)]) {
+        let Some(Timed { rec: st, .. }) = get_rec::<Timed<crate::issues::StatusUpdate>>(v.meta(), "status", &k) else {
+            continue;
+        };
+        if wants(&st.context, None) {
+            let source = CheckSource::Status { creator: st.creator };
+            keep(&st.context, RequiredRow { source, version: st.id.0.0 as u64, conclusion: st.state.conclusion() });
+        }
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(name, r)| RepoEvent::RequiredCheck {
+            sha: *head,
+            name,
+            source: r.source,
+            version: r.version,
+            conclusion: r.conclusion,
+        })
+        .collect())
+}
+
 /// The current verdicts on pull request `n`.
 pub fn reviews_of(core: &dyn Read, n: IssueNumber) -> Vec<ReviewView> {
     core.prefix("review_verdict", &[n_key(n)])
@@ -523,11 +596,13 @@ impl Merge {
     }
 
     /// Pure: the core tier with the entry's earlier events, and the deps the leader read once per entry. Re-checks
-    /// the plan's head and base and every rule over the base, so a 409 is never retried into success.
+    /// the plan's head and base and every rule over the base, so a 409 is never retried into success. `meta` says
+    /// whether `v.meta()` is the loaded metadata tier, which only a fork head's unrecorded checks read (`fork_checks`).
     pub fn decide(
         &self,
         v: &RepoView<'_>,
         deps: &[(ChainId, IdentityDep)],
+        meta: bool,
     ) -> Result<(SmallVec<[RepoEvent; 4]>, MergeOut), MergeError> {
         let (user, perm) = authorize(&self.actor, v, deps)?;
         if perm < Some(RepoPermission::Write) {
@@ -538,7 +613,8 @@ impl Merge {
         // A fork head is on the fork's chain, which no dep reads: the planner read it through the fork's `fresh` and
         // pinned it in the plan, so the merge lands that head, and a push to the fork after the plan is not merged
         // (`design/SHARED.md`, "Fork merge"). The head the base chain recorded at open is not the fork's tip.
-        let head = if ph.head.repo == v.repo() { ph.head_sha } else { self.plan.head };
+        let fork = ph.head.repo != v.repo();
+        let head = if fork { self.plan.head } else { ph.head_sha };
         if self.plan.head != head || self.expected_head.is_some_and(|h| h != head) {
             return Err(MergeError::HeadModified);
         }
@@ -559,7 +635,23 @@ impl Merge {
             via: Via::Direct,
         };
         let rules = rules_over(core, &ph.base);
-        protect(core, &rules, &pr, &required_on(core, &head)).map_err(MergeError::Protection)?;
+        // A fork head's checks that the base chain never recorded are appended only when the rules refuse without
+        // them, so every other merge decides and writes as before.
+        let mut required = required_on(core, &head);
+        let mut events: SmallVec<[RepoEvent; 4]> = SmallVec::new();
+        if let Err(e) = protect(core, &rules, &pr, &required) {
+            if !fork {
+                return Err(MergeError::Protection(e));
+            }
+            events.extend(fork_checks(v, meta, &rules, &head)?);
+            required.extend(events.iter().filter_map(|e| match e {
+                RepoEvent::RequiredCheck { name, source, conclusion, .. } => {
+                    Some(RequiredCheckView { name: name.clone(), source: *source, conclusion: *conclusion })
+                }
+                _ => None,
+            }));
+            protect(core, &rules, &pr, &required).map_err(MergeError::Protection)?;
+        }
         gate_holds(core, self.n, head)?;
         let ev = RepoEvent::Merged {
             n: self.n,
@@ -572,7 +664,8 @@ impl Merge {
             engine: self.plan.engine.clone(),
             by: user,
         };
-        Ok((smallvec![ev], MergeOut { merge_commit: self.plan.commit }))
+        events.push(ev);
+        Ok((events, MergeOut { merge_commit: self.plan.commit }))
     }
 }
 
@@ -674,11 +767,11 @@ impl MergeCmd {
         }
     }
 
-    /// Decides on a view of the core tier alone: these commands never read Metadata.
-    pub fn decide_on(&self, v: &RepoView<'_>, deps: &[(ChainId, IdentityDep)]) -> MergeDecision {
+    /// Decides on `v`. Only a fork head's `Merge` reads its metadata tier, which `meta` says is loaded.
+    pub fn decide_on(&self, v: &RepoView<'_>, deps: &[(ChainId, IdentityDep)], meta: bool) -> MergeDecision {
         let n = self.subject();
         match self {
-            MergeCmd::Merge(m) => m.decide(v, deps).map(|(e, o)| (e, MergeCmdOut::Merged(o))).map_err(|e| (n, e)),
+            MergeCmd::Merge(m) => m.decide(v, deps, meta).map(|(e, o)| (e, MergeCmdOut::Merged(o))).map_err(|e| (n, e)),
             MergeCmd::Queue(q) => q.decide(v, deps).map(|e| (e, MergeCmdOut::Queue)).map_err(|e| (n, e)),
             MergeCmd::Land(l) => l.decide(v).map(|(e, o)| (e, MergeCmdOut::Landed(o))),
             MergeCmd::Cursor(through) => {
@@ -718,7 +811,7 @@ impl Command for MergeCmd {
     }
 
     /// `Merged` touches both tiers (`crate::tiers::tier_of`), so a merge's entry is tagged with both, though `decide`
-    /// reads only Core.
+    /// reads only Core but for a fork head's unrecorded checks.
     fn tiers(&self) -> TierSet {
         match self {
             MergeCmd::Queue(_) | MergeCmd::Cursor(_) => TierSet::CORE,
@@ -738,9 +831,13 @@ impl Command for MergeCmd {
     }
 
     fn decide(&self, s: &RepoScratch<'_>, deps: &[(ChainId, IdentityDep)]) -> MergeDecision {
-        let meta = MemStore::default();
-        let v = RepoView::new(s.fold().tiers(), s.core(), &meta, Timestamp(0));
-        self.decide_on(&v, deps)
+        let empty = MemStore::default();
+        let (meta, loaded) = match s.view() {
+            Some((_, m)) => (m, true),
+            None => (&empty as &dyn Read, false),
+        };
+        let v = RepoView::new(s.fold().tiers(), s.core(), meta, Timestamp(0));
+        self.decide_on(&v, deps, loaded)
     }
 
     fn replay(&self, events: &[RepoEvent]) -> MergeCmdOut {

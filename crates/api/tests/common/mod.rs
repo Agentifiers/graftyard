@@ -207,7 +207,7 @@ impl Chain {
         let view = RepoView::new(tiers(), &mem.core, &mem.meta, self.now);
         let wanted: Vec<ChainId> = m.deps(Some(view.owner()), None).into_iter().collect();
         let d: Vec<_> = wanted.iter().map(|c| self.deps.iter().find(|(k, _)| k == c).unwrap().clone()).collect();
-        let (events, out) = m.decide(&view, &d)?;
+        let (events, out) = m.decide(&view, &d, true)?;
         drop(view);
         let tag = events.iter().fold(TierSet::NONE, |t, e| t.union(tier_of(e)));
         self.entry(EntryBody::Events(events.into_vec()), tag);

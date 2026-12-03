@@ -22,10 +22,10 @@ use smallvec::{SmallVec, smallvec};
 use crate::blob::DurableBlob;
 use crate::issues::{AssetId, AssetRecord, LfsLockEvent, LockId, MilestoneEvent, ReleaseRecord, RepoReleaseId};
 use crate::issues::{
-    BODY_MAX, BranchRule, CHECK_RETENTION_MAX, CheckConclusion, CheckRunUpdate, CheckSource, CheckStatus, CommentEvent,
-    CommentId, CommentTarget, Grantee, HeadSpec, IssueCapture, IssueChange, IssueNumber, LABEL_MAX, LabelEvent,
-    LabelId, LabelName, PrCapture, PrState, Protection, RepoSettings, ReviewEvent, ReviewId, ReviewState, StatusId,
-    StatusState, StatusUpdate, TITLE_MAX, Visibility,
+    BODY_MAX, BranchRule, CHECK_RETENTION_MAX, CheckRunUpdate, CheckSource, CheckStatus, CommentEvent, CommentId,
+    CommentTarget, Grantee, HeadSpec, IssueCapture, IssueChange, IssueNumber, LABEL_MAX, LabelEvent, LabelId,
+    LabelName, PrCapture, PrState, Protection, RepoSettings, ReviewEvent, ReviewId, ReviewState, StatusId,
+    StatusUpdate, TITLE_MAX, Visibility,
 };
 use crate::refs::{ObjectId, RefName, RefUpdate};
 use crate::repo::RepoEvent;
@@ -1464,11 +1464,7 @@ impl IssueCmd {
                 let st = StatusUpdate { id: StatusId(DbId(id)), ..st.clone() };
                 let mut evs = one(RepoEvent::Status(st.clone()));
                 if required(v, st.sha, &st.context, None) {
-                    let conclusion = match st.state {
-                        StatusState::Success => Some(CheckConclusion::Success),
-                        StatusState::Error | StatusState::Failure => Some(CheckConclusion::Failure),
-                        StatusState::Pending => None,
-                    };
+                    let conclusion = st.state.conclusion();
                     evs.push(RepoEvent::RequiredCheck {
                         sha: st.sha,
                         name: st.context.clone(),

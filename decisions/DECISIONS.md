@@ -12117,8 +12117,33 @@ Container calls:
 **Evidence.** `crates/git/tests/merge_queue.rs`, `a_fork_merge_lands_the_forks_fresh_head` and `a_merge_planned_before_a_head_or_base_push_is_refused`; `crates/api/tests/surfaces.rs`, `a_fork_heads_rest_merge_checks_sha_against_the_forks_fresh_tip`; plant324.
 
 **Flip.**
-- A required check on a fork's tip: `record_check` commits a `RequiredCheck` only for a SHA the base chain's fold guards (`open_head`), and a fork head's row there is the head at open, so a check on a later fork tip is never required and the merge refuses `CheckExpected` [inference, OPEN-QUESTIONS F195]. If fork pull requests under required checks are a target, the base chain learns a fork's tip on each fork push (a `PrSync` read of the fork's chain), or the planner appends the conclusion as SHARED's "merge planner appends that conclusion" says.
+- A required check on a fork's tip: `record_check` commits a `RequiredCheck` only for a SHA the base chain's fold guards (`open_head`), and a fork head's row there is the head at open, so a check on a later fork tip is never required and the merge refuses `CheckExpected` [inference, OPEN-QUESTIONS F195]. If fork pull requests under required checks are a target, the base chain learns a fork's tip on each fork push (a `PrSync` read of the fork's chain), or the planner appends the conclusion as SHARED's "merge planner appends that conclusion" says. Met: the merge appends it ("`fork-merge-checks`").
 - A reviewed head: a review's verdict names the commit it reviewed, so a rule with `dismiss_stale` counts approvals of the planned tip only. A pull request whose approvals named the head at open needs a review of the fork's tip, which is GitHub's rule too.
+
+### `fork-merge-checks`: a fork merge appends, in its own entry, the conclusions on its pinned tip of the required checks the base chain never recorded, 2026-12-03
+
+**Status.** The lead's ruling (T-01a17bda), 2026-12-03: F195, the merge planner appends the conclusion, not a `PrSync` read of the fork's chain. Built at $0 on branch `f195-fork-checks`. No new event, format or wire number. Not hosted: BF-79 b (`tests/am3/results/fork-hosted-plan.md`) is its hosted row.
+
+**Decision.**
+- **When.** A fork head's `Merge::decide` judges the rules over the base on the core tier's `RequiredCheck` rows for the pinned head first, as before. Only when that refuses does it look further, and only for each required check with no row on the head, which `check_state` calls `CheckExpected`.
+- **What it appends.** For each such check, the latest conclusion on the head from the metadata tier, one per source as `record_check` keys them: a check run of the rule's App (or any App when the rule names none) by run, then version; a status by its id, as `record_status` maps its state. Each is a `RepoEvent::RequiredCheck` before `Merged` in the merge's own entry, and the rules are judged again with them. A refusal commits nothing, so the next merge reads the tier again.
+- **A loading tier.** A merge that needs those rows on a member whose metadata tier is not loaded (`RepoScratch::view` is `None`) refuses `MergeError::Store`, 503 with `Retry-After: 5`, and never judges an empty tier. A same-repository merge, and a fork merge whose checks the base chain recorded, never read Metadata.
+- **No change for any other merge.** A same-repository merge and a fork merge that passes on the core rows decide and write the bytes they did on main. Every `Merge` entry is already tagged with both tiers.
+
+**Why.** SHARED, "Required checks": "the merge planner appends that conclusion as a `RequiredCheck` entry before it plans, idempotent by run and version. A merge never waits on a check that already ran." A fork's tip after its pull request opened is not a SHA the base chain guards (`issue_ops::required` reads `open_head`, which holds the head at open), so `record_check` writes only its metadata row there (OPEN-QUESTIONS F195). The planner's freshness is the fork read it already does for the tip (`fork-merge-head`); the conclusions are the base chain's own metadata rows, so `decide` still reads only its own fold.
+
+**What it beat.**
+- A `PrSync` read of the fork's chain that moves the base chain's `pull_head` and `open_head` on each fork push: a bot command on the base chain for every fork push, the cross-chain fan-out "Fork networks" avoids. The lead ruled it out.
+- The edge appending the rows in a separate command before it plans: a second commit on every fork merge, and a check that lands between that command and the merge would still be missing.
+- Appending on every fork merge, whether or not the core rows pass: it would change the entry bytes of fork merges that already pass.
+
+**Evidence.** `crates/git/tests/fork_checks.rs` on three real members with both tiers: CI's check run and status through `record_check` and `record_status` on the fork's tip, green on the head at open; the merge refuses `CheckExpected` until the tip is green, then merges with two appended `RequiredCheck`s before `Merged`; a failing run, a re-requested run and a newer failed status each refuse; an unloaded metadata tier answers `Store`; every committed entry verifies on a fresh follower. All three fail on main `48681e69`. plant325 catches 8 of 8.
+
+**Replay.** No refusal is new: on main a merge in this state refused `CheckExpected`, which commits nothing, and every committed `Merged` entry passed the rules on core rows alone, so this `decide` takes the same branch on it. A follower's `verify` checks the appended events as any `RequiredCheck` (`Repo::check` refuses none), so committed history replays unchanged and needs no activation point.
+
+**Flip.**
+- A hosted BF-79 b cell whose fork merge waits on `Store` for a loading metadata tier past its row's bound: then the edge's merge plan names the conclusions it read from the fork-side check rows, and `decide` checks them against the tier.
+- A fork's check reported only to the fork's chain, as a fork's own Actions run does: then those conclusions reach the base chain's metadata tier first.
 
 ### `fork-network-read`: on the `o/r` path the edge learns a fork's network from the access rows it already reads; `RepoOwner` carries it for id-only routes, 2026-11-26
 
