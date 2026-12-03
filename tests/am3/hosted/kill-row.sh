@@ -12,7 +12,8 @@
 #                  lf7-day.sh's, as ROW=kill TB=1 (`controller` and `bundles` build the `TaskBox` controller with
 #                  test-faults; `infra` mints the agents deploy token with Secrets Store Write and Containers Write, A54)
 #   taskbox        $K/taskbox.json for `controller`: the App ids, the runner store, the harness image (HARNESS_REPO and
-#                  HARNESS_PUSHES override the harness's repository and push count, for LM-3's batched row)
+#                  HARNESS_PUSHES override the harness's repository and push count, for LM-3's batched row;
+#                  HARNESS_INTERVAL its seconds between pushes and HARNESS_FILE a path each push rewrites, for AM4's A5)
 #                  (tests/am3/hosted/kill/Dockerfile), the install's host, the harness's command, and the secret names
 #                  `agents init` gave (OPEN-QUESTIONS A58)
 #   controller     lf7-day.sh's, with the `TaskBox` (`--test-faults --taskbox`), then again with AGENTS_FRONT once the
@@ -77,7 +78,7 @@ taskbox)
     jq -n --arg a "$app" --arg w "$ws" --arg store $RSTORE --arg host "$EDGE_HOST" --arg p "$P-" --arg img "$img" \
       '{agent_app_id: ($a|tonumber), workspace_app_id: ($w|tonumber), store: $store,
         image: $img, host: $host,
-        harness: ["python3", "/harness.py", $host, "'"${HARNESS_REPO:-m3org/kill-$TAG}"'", "'"${HARNESS_PUSHES:-8}"'", "15"],
+        harness: (["python3", "/harness.py", $host, "'"${HARNESS_REPO:-m3org/kill-$TAG}"'", "'"${HARNESS_PUSHES:-8}"'", "'"${HARNESS_INTERVAL:-15}"'"] + ("'"${HARNESS_FILE:-}"'" | if . == "" then [] else [.] end)),
         secrets: {AGENT_APP_KEY: "\($p)AGENTS_APP_KEY_A", WORKSPACE_APP_KEY: "\($p)WORKSPACE_APP_KEY_A", MODEL_KEY: null}}' \
       >"$K/taskbox.json"
     [ -n "${REAL:-}" ] && jq --arg p "$P-" --arg host "$EDGE_HOST" --arg repo "${HARNESS_REPO:-m3org/kill-$TAG}" \
