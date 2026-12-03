@@ -492,6 +492,14 @@ pub enum RepoEvent {
         reason: Box<str>,
         until: Option<Timestamp>,
     },
+    // M7-WP11's merge rules, format `crate::merge::REPO_FORMAT_RULES`: tag 54.
+    /// Core. Who pushed pull request `n`'s head `head`, from the push's `Refs`, which `PrSync` recorded while `head`
+    /// was still the head (`crate::prsync::PrSync::pushers`). The last-push rule reads it (`pull_pusher`).
+    LastPush {
+        n: crate::issues::IssueNumber,
+        head: crate::refs::ObjectId,
+        pusher: Option<AccountId>,
+    },
 }
 
 impl RepoEvent {
@@ -2233,6 +2241,8 @@ impl Record for RepoEvent {
             RepoEvent::SiteAdmin { admin, action, reason, until } => {
                 return tagged(out, 53, &(admin, action, reason, until));
             }
+            // M7-WP11, `crate::merge::REPO_FORMAT_RULES`: tag 54.
+            RepoEvent::LastPush { n, head, pusher } => return tagged(out, 54, &(n, head, pusher)),
         };
         e.u8(0);
         e.u128(push.0.0);

@@ -822,9 +822,11 @@ impl Family for Repo {
     /// (AM3-WP3), sent once `FormatsEnable` enabled it. 32.29 is a REST issue create or an App's commit status
     /// (`bf77-routes`), sent once `FormatsEnable` enabled it. 32.33 is a title or body edit or an assignment change
     /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. 32.44 is
-    /// M7-WP11's `rest:git` object write and the merge rules' plan, sent once `FormatsEnable` enabled it. 32.45 is
-    /// `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a site day set
-    /// `GRAFTYARD_GC`. `tests::the_site_reads_every_repository_format_on_main` fails for a format left out here. A
+    /// M7-WP11's `rest:git` object write and, as `REPO_FORMAT_RULES`, its merge rules' plan, sent once `FormatsEnable`
+    /// enabled each, and `PrSync`'s `LastPush`, recorded only where a site day set `GRAFTYARD_LAST_PUSH`
+    /// (`crate::prsync`). 32.45 is `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a
+    /// site day set `GRAFTYARD_GC`. `tests::the_site_reads_every_repository_format_on_main` fails for a format left out
+    /// here. A
     /// `test-format` build also reads
     /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -872,6 +874,8 @@ impl Family for Repo {
             git::gc::REPO_FORMAT_GC,
             // M7-WP13: a site admin's unlock, bypass and undelete (`RepoEvent::SiteAdmin`).
             git::repo::REPO_FORMAT_SITE_ADMIN,
+            // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
+            git::merge::REPO_FORMAT_RULES,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]

@@ -380,10 +380,13 @@ fn scan(h: &Rc<Host<Repo>>, d: &mut Dispatcher, repo: RepoId, cursor: Index, app
             Some(c.m.log_base().index.0),
         );
     }
-    git::prsync::scan(d, &fold.core, repo, from, applied, |i| {
-        c.m.entry_at(i).map(|e| (e.clone(), 0)).or_else(|| crate::host::stored_entry_sized::<Repo>(&sql, i))
-    })
-    .map_err(|i| crate::host::err(format!("entry {} is in neither the member nor the stored log", i.0)))
+    // M7-WP11: each head push's pusher rides the batch as `LastPush` only where a site day set `GRAFTYARD_LAST_PUSH`,
+    // once `FormatsEnable` enabled `REPO_FORMAT_RULES`; before that every command keeps 32.3.
+    let pushers = h.env.var("GRAFTYARD_LAST_PUSH").is_ok_and(|v| v.to_string() == "1");
+    let entry =
+        |i| c.m.entry_at(i).map(|e| (e.clone(), 0)).or_else(|| crate::host::stored_entry_sized::<Repo>(&sql, i));
+    git::prsync::scan_pushers(d, &fold.core, repo, from, applied, entry, pushers)
+        .map_err(|i| crate::host::err(format!("entry {} is in neither the member nor the stored log", i.0)))
 }
 
 fn note(h: &Rc<Host<Repo>>, m: String) {
