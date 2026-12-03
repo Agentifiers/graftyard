@@ -13680,7 +13680,11 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
   `customInstructions`, this repository as target and the default branch as base; any other value is UNPROCESSABLE
   naming the field. `createIssue` keeps refusing it: an issue opened with assignees has no `Assigned` entry, so no task
   would start. The GraphQL `Bot.login` has no `[bot]`, as GitHub's documented GraphQL answers show.
-- **Agent App key rotation.** `rotate_steps` gives both keys `[Probe, Switch]`. The probe signs an App JWT with the new
+- **Agent App key rotation.** `rotate_steps` gives `WorkspaceAppKey` `[Probe, Switch]` and `AgentsAppKey` `[Probe,
+  Switch, Hook]`: `Hook`, the lead's F194 ruling (2026-12-03), sends `PATCH /app/hook/config` with `WEBHOOK_SECRET`
+  under the new slot's key and passes only on a 200 that shows the secret set, so the rotation never ends with
+  `graftyard-agent`'s webhook secret cleared. It comes after `Switch`, since the steps up to the switch are a stored
+  format; a rerun sends the same value. The probe signs an App JWT with the new
   slot's key and calls the install's `GET /api/v3/app/hook/config`; only a 200 passes. Holders bind
   `AGENT_APP_KEY_0`/`_1` and `WORKSPACE_APP_KEY_0`/`_1`: the agents `graft-ops` and `graft-agents-front` take the slot
   from their views and drop a cached key on a change, and `graft-controller` takes it from the front's pointer answer

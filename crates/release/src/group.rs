@@ -82,6 +82,10 @@ pub enum RotateStep {
     /// `MintWrapKey`: the old slot's key is retired one cache, one longest token lifetime, and one skew after the
     /// switch.
     Retire,
+    /// `AgentsAppKey`: `graftyard-agent`'s webhook secret set again through the install's `PATCH /app/hook/config`
+    /// under the new slot's key, because the `PutApp` that listed that key cleared it (OPEN-QUESTIONS F194). The
+    /// rotation's last step, so it ends only with the secret set.
+    Hook,
 }
 
 /// A `Rotate`'s steps for `secret`, or why the install's `graft-ops` refuses it by name: a secret another account's
@@ -101,7 +105,9 @@ pub fn rotate_steps(secret: SecretName) -> Result<&'static [RotateStep], &'stati
         SecretName::McpAppKey | SecretName::McpClientSecret | SecretName::InsightsAppKey => Ok(&[Probe, Switch]),
         // The agents account's `graft-ops` alone runs these (`ops::rotate_next` pages in the install's): its probe
         // signs an App JWT with the new slot's key, which the install's edge takes only when the App's record lists it.
-        SecretName::AgentsAppKey | SecretName::WorkspaceAppKey => Ok(&[Probe, Switch]),
+        // `graftyard-agent` alone has a webhook, which the `PutApp` cleared, so its rotation ends by setting it again.
+        SecretName::AgentsAppKey => Ok(&[Probe, Switch, Hook]),
+        SecretName::WorkspaceAppKey => Ok(&[Probe, Switch]),
         SecretName::HostedRunnersAppKey => {
             Err("it lives in the runner account, which holds no Release view: it rotates in that account's store")
         }

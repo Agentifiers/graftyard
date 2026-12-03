@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """AM3-WP6, `Rotate` of `AgentsAppKey` and `WorkspaceAppKey` (LF-19's rotation clause): the agents account's `graft-ops`
 probes the new slot then switches (`crates/release/src/group.rs` `rotate_steps`; `crates/release/src/ops.rs` `next`
-and `rotate_next`), the install's refuses both by name, and every holder reads the active slot
+and `rotate_next`), and `AgentsAppKey`'s then sets `graftyard-agent`'s webhook secret again (F194,
+`workers/ops/src/lib.rs` `app_hook_set`), the install's refuses both by name, and every holder reads the active slot
 (`crates/release/src/agents.rs` `key_bindings` and `AppKeyCache`; `workers/controller/src/lib.rs` `KeySlots`). Plants
 one mutant at a time, runs the tests that guard it, and restores the file byte for byte. Never run it under `timeout`:
 a kill leaves the mutant in place. Run from the repository root:
@@ -21,12 +22,18 @@ AGENTS = 'crates/release/src/agents.rs'
 CTL = 'workers/controller/src/lib.rs'
 REL = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', '--', 'am3', 'bf46']
 CTLT = ['cargo', 'test', '-q', '-p', 'graftyard-controller', '--test', 'intake', 'am3']
-STEPS = '        SecretName::AgentsAppKey | SecretName::WorkspaceAppKey => Ok(&[Probe, Switch]),\n'
+STEPS = '        SecretName::AgentsAppKey => Ok(&[Probe, Switch, Hook]),\n'
+OPSLIB = 'workers/ops/src/lib.rs'
+OPST = ['cargo', 'test', '-q', '-p', 'graftyard-ops', '--lib', 'f194']
 NEXT = '    if let Intent::Rotate { secret, slot } = c.intent.intent {\n        return rotate_next('
 
 MUTANTS = [
     ("an agents App key switches with no probe", GROUP, STEPS,
-     '        SecretName::AgentsAppKey | SecretName::WorkspaceAppKey => Ok(&[Switch]),\n', REL),
+     '        SecretName::AgentsAppKey => Ok(&[Switch, Hook]),\n', REL),
+    ("F194: graftyard-agent's rotation ends at the switch with its webhook secret cleared", GROUP, STEPS,
+     '        SecretName::AgentsAppKey => Ok(&[Probe, Switch]),\n', REL),
+    ("F194: the hook step passes on a 200 that shows no secret", OPSLIB,
+     '        200 if body.get("secret").is_some() => Ok(()),\n', '        200 => Ok(()),\n', OPST),
     ("the agents graft-ops still pages every Rotate it runs", OPS, NEXT,
      '    if let (Account::Agents, Intent::Rotate { secret, .. }) = (w.account, &c.intent.intent) {\n'
      '        return Action::Page(format!("intent {}: the agents graft-ops does not rotate {secret:?}", c.intent.id.0)'

@@ -184,6 +184,35 @@ impl<'a> AgentsLive<'a> {
         crate::app_key_probe(status)
     }
 
+    /// F194's hook step of an `AgentsAppKey` `Rotate`: `PATCH /api/v3/app/hook/config` with `{"secret": <the value of
+    /// WEBHOOK_SECRET>}` under an App JWT of the new slot's key, which sets `graftyard-agent`'s webhook secret the
+    /// operator's `PutApp` cleared. It keeps the record's webhook URL and sends the same value every time, so a rerun
+    /// sets the same secret. The secret and the JWT are never logged.
+    async fn hook(&self, slot: u8) -> std::result::Result<(), String> {
+        let secret = secret(self.env, "WEBHOOK_SECRET").await?;
+        let pem = key_value(self.env, SecretName::AgentsAppKey, slot).await?;
+        let jwt = sign_app_jwt(&app_key(&pem)?, app_id(self.env, SecretName::AgentsAppKey)?, Timestamp(now_ms()));
+        let url = format!("https://{}{HOOK_CONFIG_PATH}", self.anchor.host);
+        let h = Headers::new();
+        h.set("authorization", &format!("Bearer {jwt}")).map_err(|e| e.to_string())?;
+        h.set("accept", "application/vnd.github+json").map_err(|e| e.to_string())?;
+        h.set("content-type", "application/json").map_err(|e| e.to_string())?;
+        h.set("user-agent", "graft-agents-ops").map_err(|e| e.to_string())?;
+        let body = serde_json::json!({ "secret": secret }).to_string();
+        let mut init = RequestInit::new();
+        init.with_method(Method::Patch).with_headers(h).with_body(Some(body.into()));
+        let req = Request::new_with_init(&url, &init).map_err(|e| e.to_string())?;
+        let sent = async {
+            let mut r = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
+            let v: Value = r.json().await.unwrap_or(Value::Null);
+            Ok::<_, String>((r.status_code(), v))
+        };
+        let (status, v) = within(Duration::from_millis(COMMIT_MS), sent)
+            .await
+            .unwrap_or_else(|| Err(format!("no answer within {COMMIT_MS} ms")))?;
+        crate::app_hook_set(status, &v)
+    }
+
     fn url(&self) -> String {
         format!("https://{}{ENTRIES_PATH}", self.anchor.host)
     }
@@ -444,7 +473,8 @@ impl Exec for AgentsLive<'_> {
     }
 
     /// One host step of a `Rotate` of `AgentsAppKey` or `WorkspaceAppKey` (AM3-WP6): the probe (`probe`), a read
-    /// with no write, so safe to repeat. The switch is its `IntentStep` alone: every holder reads the slot from a view.
+    /// with no write, so safe to repeat, and `AgentsAppKey`'s last step, `hook`, which sets the same secret on a
+    /// rerun. The switch is its `IntentStep` alone: every holder reads the slot from a view.
     async fn rotate(
         &mut self,
         _fold: &ReleaseFold,
@@ -456,6 +486,11 @@ impl Exec for AgentsLive<'_> {
             (SecretName::AgentsAppKey | SecretName::WorkspaceAppKey, RotateStep::Probe) => {
                 self.probe(secret, slot).await?;
                 console_log!("graft-agents-ops Rotate {secret:?} slot {slot} probe: the install takes the new key");
+                Ok(())
+            }
+            (SecretName::AgentsAppKey, RotateStep::Hook) => {
+                self.hook(slot).await?;
+                console_log!("graft-agents-ops Rotate AgentsAppKey slot {slot} hook: graftyard-agent's secret is set");
                 Ok(())
             }
             (s, st) => Err(format!("no host step {st:?} for {s:?} in the agents graft-ops")),

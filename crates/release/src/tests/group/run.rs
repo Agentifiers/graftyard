@@ -850,13 +850,13 @@ fn bf46_the_install_graft_ops_leaves_the_agents_secrets_to_the_agents_account() 
 }
 
 /// AM3-WP6 (LF-19's rotation clause): `AgentsAppKey` and `WorkspaceAppKey` probe the new slot, then switch, like the
-/// MCP App key, and their lists up to the switch are a stored format.
+/// MCP App key, and their lists up to the switch are a stored format. `AgentsAppKey` then sets `graftyard-agent`'s
+/// webhook secret again, after the switch, as its last step (F194).
 #[test]
 fn am3_the_agents_app_keys_probe_then_switch() {
-    use crate::RotateStep::{Probe, Switch};
-    for secret in [SecretName::AgentsAppKey, SecretName::WorkspaceAppKey] {
-        assert_eq!(crate::rotate_steps(secret), Ok(&[Probe, Switch][..]), "{secret:?}");
-    }
+    use crate::RotateStep::{Hook, Probe, Switch};
+    assert_eq!(crate::rotate_steps(SecretName::AgentsAppKey), Ok(&[Probe, Switch, Hook][..]));
+    assert_eq!(crate::rotate_steps(SecretName::WorkspaceAppKey), Ok(&[Probe, Switch][..]));
 }
 
 /// AM3-WP6: the agents account's `graft-ops` runs `Rotate` of both agents App keys while the install's sits idle:
@@ -878,13 +878,20 @@ fn am3_the_agents_graft_ops_rotates_both_app_keys_under_the_agents_key() {
         let from = f.g.log.len();
         let log = f.cron(5);
         assert!(f.g.f.current.is_none(), "{secret:?}: {log:?}; pages {:?}", f.pages);
-        assert_eq!(f.rotated.last(), Some(&(secret, 1, crate::RotateStep::Probe)), "{secret:?}");
         assert_eq!(f.g.f.slot(secret), 1, "{secret:?} switched");
         let entries = signers_since(&f, from);
-        assert_eq!(entries.iter().map(|(k, _)| *k).collect::<Vec<_>>(), ["IntentStep", "IntentStep", "IntentDone"]);
+        let kinds: Vec<_> = entries.iter().map(|(k, _)| *k).collect();
+        if secret == SecretName::AgentsAppKey {
+            let hook = [(secret, 1, crate::RotateStep::Probe), (secret, 1, crate::RotateStep::Hook)];
+            assert!(f.rotated.ends_with(&hook), "{:?}", f.rotated);
+            assert_eq!(kinds, ["IntentStep", "IntentStep", "IntentStep", "IntentDone"]);
+        } else {
+            assert_eq!(f.rotated.last(), Some(&(secret, 1, crate::RotateStep::Probe)), "{secret:?}");
+            assert_eq!(kinds, ["IntentStep", "IntentStep", "IntentDone"]);
+        }
         assert!(entries.iter().all(|(_, key)| *key == agents), "{secret:?}: every step under Keys.agents_executor");
     }
-    assert_eq!(f.rotated.len(), 2, "one probe each: {:?}", f.rotated);
+    assert_eq!(f.rotated.len(), 3, "a probe each and AgentsAppKey's hook: {:?}", f.rotated);
     rotate(&mut f, 32, SecretName::AgentsAppKey, 0, &CUSTOMER);
     f.cron(5);
     assert_eq!((f.g.f.slot(SecretName::AgentsAppKey), f.g.f.slot(SecretName::WorkspaceAppKey)), (0, 1));
@@ -914,6 +921,28 @@ fn am3_a_failed_agents_key_probe_pages_and_commits_nothing() {
     rotate(&mut f, 31, SecretName::WorkspaceAppKey, 1, &CUSTOMER);
     f.cron(2);
     assert!(f.pages.iter().any(|p| p.contains("WorkspaceAppKey to slot 1, the active slot")), "{:?}", f.pages);
+}
+
+/// F194: an `AgentsAppKey` hook that fails after the switch pages, run after run, and the intent stays current with
+/// the new slot in force, so the rotation never reports done while `graftyard-agent`'s webhook secret is cleared; the
+/// next run that sets it ends the intent.
+#[test]
+fn f194_an_agents_key_rotation_ends_only_once_the_webhook_secret_is_set_again() {
+    let mut f = Fake::new(G::new());
+    f.account = ops::Account::Agents;
+    rotate(&mut f, 30, SecretName::AgentsAppKey, 1, &CUSTOMER);
+    f.rotate_fails = Some(crate::RotateStep::Hook);
+    for _ in 0..3 {
+        f.cron(5);
+    }
+    assert_eq!(f.g.f.slot(SecretName::AgentsAppKey), 1, "the switch committed before the hook");
+    assert_eq!(f.g.f.current.as_deref().map(|c| c.next), Some(2), "the hook step is still owed");
+    assert!(f.pages.iter().any(|p| p.contains("Hook")), "{:?}", f.pages);
+    f.rotate_fails = None;
+    f.cron(5);
+    assert!(f.g.f.current.is_none(), "done once the hook passed");
+    let kinds: Vec<_> = last_intent_entries(&f).into_iter().map(|e| e.kind()).collect();
+    assert_eq!(kinds, ["IntentStep", "IntentStep", "IntentStep", "IntentDone"]);
 }
 
 /// BF-39's rule for `Rotate`: killed after one to three calls in every run (a view read, a host step, a commit), a `MintWrapKey` rotation still commits each

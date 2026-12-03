@@ -342,8 +342,11 @@ fn rotate_with(cf: &Cf, out: &Path, slug: &str, id: i64) -> Res<()> {
     );
     if spec.hook {
         println!(
-            "the PutApp carries no webhook secret: once it commits, set it again with PATCH /app/hook/config, as after \
-             `--app-ids`"
+            "the PutApp carries no webhook secret, so graftyard-agent's webhook is unsigned from its commit until the \
+             Rotate's last step sets it again through PATCH /app/hook/config: the agents graft-ops must bind \
+             WEBHOOK_SECRET (deploy file \"webhook_secret\": \"{}{AGENTS_WEBHOOK_SECRET}\"); commit the PutApp just \
+             before signing the Rotate",
+            saved.secret_prefix
         );
     }
     println!("then sign Rotate {{secret: {}, slot: 1}}", if spec.hook { "AgentsAppKey" } else { "WorkspaceAppKey" });
