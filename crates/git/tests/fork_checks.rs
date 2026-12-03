@@ -4,6 +4,9 @@
 //! base chain does not guard that SHA. The merge planned at the fork's tip appends those conclusions in its own entry
 //! and judges the rule on them: a pass merges, a failure or a re-run refuses, and every committed entry verifies on a
 //! fresh follower.
+//!
+//! F202: a cross-repository `OpenPr` sent as a member decides it, an `IssueCall`, reads the head repository's `Names`
+//! shard, so a fork in the base's network opens and another network's root refuses `Invalid` (422), not 401.
 
 mod common;
 use common::*;
@@ -270,4 +273,42 @@ fn a_fork_merge_waits_for_the_metadata_tier_only_when_it_needs_it() {
     assert!(matches!(decide(&full), Ok((ref evs, _)) if evs.len() == 3), "two appended rows and `Merged`");
     let r = decide(&cut);
     assert!(matches!(r, Err(RepoErr::Merge { err: MergeError::Store(_), .. })), "{r:?}");
+}
+
+/// F202: the member's own command path. `IssueCall::deps` names the head repository's `Names` shard, so the leader
+/// reads it and `decide` checks the network: a fork of the base opens, another network's root is refused `Invalid`,
+/// which the edge renders 422. Without the shard both were refused `Unauthorized(NotRead(Names(..)))`, rendered 401.
+#[test]
+fn a_cross_repository_pull_request_through_the_member_checks_the_network() {
+    use graftyard_identity::{NameKey, name_shard};
+    use graftyard_types::NetworkId;
+    let mut w = World::new();
+    let owner = AccountId(DbId(OWNER));
+    let other = RepoId(DbId(9));
+    for row in [
+        NamesEvent::RepoOwner { repo: REPO, owner },
+        NamesEvent::ForkOwner { repo: FORK, owner, network: NetworkId::of_root(REPO) },
+        NamesEvent::RepoOwner { repo: other, owner },
+    ] {
+        w.ident.names.apply(&row);
+    }
+    let base_sha = w.get("refs/heads/main").unwrap();
+    let open = |head: RepoId| IssueOp::OpenPr {
+        head: HeadSpec { repo: head, branch: name("refs/heads/f") },
+        base: name("refs/heads/main"),
+        title: "t".into(),
+        body: "".into(),
+        draft: false,
+        head_sha: oid(5),
+        base_sha,
+    };
+    let cmd = issue(user(WRITER), open(FORK));
+    let fold = w.fold();
+    let shard = ChainId::Names(name_shard(&NameKey::Repo(FORK)));
+    let o = w.commit(cmd.clone());
+    assert!(matches!(o, Ok(RepoOut::Issue(ref c)) if matches!(c.out, IssueOut::Number(_))), "{o:?}");
+    let o = w.commit(issue(user(WRITER), open(other)));
+    let refused = IssueErr::Invalid("the head repository is not in the base repository's network");
+    assert!(matches!(o, Err(RepoErr::Issue { ref err, .. }) if *err == refused), "{o:?}");
+    assert!(cmd.deps(&fold).contains(&shard), "the member reads the head repository's `Names` shard");
 }

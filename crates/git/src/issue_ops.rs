@@ -521,6 +521,20 @@ impl<B> IssueOp<B> {
     }
 }
 
+/// A pull request whose head is another repository's branch also reads the `Names` shard of that repository's
+/// `RepoOwner` row, whose network `decide` compares with the base's. A same-repository command's deps are unchanged.
+/// Both `IssueCmd::deps` and the member's `IssueCall::deps` add it (F202).
+pub(crate) fn with_head_names<B>(d: &mut SmallVec<[ChainId; 3]>, op: &IssueOp<B>, repo: graftyard_types::RepoId) {
+    if let IssueOp::OpenPr { head, .. } = op
+        && head.repo != repo
+    {
+        let names = ChainId::Names(graftyard_identity::name_shard(&graftyard_identity::NameKey::Repo(head.repo)));
+        if !d.contains(&names) {
+            d.push(names);
+        }
+    }
+}
+
 /// A command on the repository chain. `request` is the edge's id for the client request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IssueCmd {
@@ -639,17 +653,7 @@ impl IssueCmd {
         {
             d.push(install);
         }
-        // A pull request whose head is another repository's branch also reads the `Names` shard of that repository's
-        // `RepoOwner` row, whose network `decide` compares with the base's. A same-repository command's deps are
-        // unchanged.
-        if let IssueOp::OpenPr { head, .. } = &self.op
-            && head.repo != view.repo()
-        {
-            let names = ChainId::Names(graftyard_identity::name_shard(&graftyard_identity::NameKey::Repo(head.repo)));
-            if !d.contains(&names) {
-                d.push(names);
-            }
-        }
+        with_head_names(&mut d, &self.op, view.repo());
         d
     }
 

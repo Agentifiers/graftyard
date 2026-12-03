@@ -3175,7 +3175,15 @@ async fn rest_narrow(
     };
     let reply = graftyard_api::trust::layer(accept, p, &r, reply);
     c.timing.add("render", rendered);
-    Ok((!rd.dir.picks.missed()).then_some(reply))
+    if rd.dir.picks.missed() {
+        return Ok(None);
+    }
+    // `GET /repos/{o}/{r}` answers here before `repos::repo_route`, so it takes the fork fields here too once forks
+    // are on (F201): the narrow read carries the `fork` row with the access rows.
+    if tail.is_empty() && crate::forks::on(c) {
+        return Ok(Some(crate::forks::with_fork_fields(c, &rd, reply, rd.index).await));
+    }
+    Ok(Some(reply))
 }
 
 /// A command planned over `DurableBlob`s, as it crosses the binding: its blob as the `BlobRef`.

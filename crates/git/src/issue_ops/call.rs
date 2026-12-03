@@ -555,6 +555,7 @@ impl IssueCall {
         {
             d.push(install);
         }
+        super::with_head_names(&mut d, &self.op, fold.tiers().repo);
         d
     }
 
