@@ -903,7 +903,7 @@ fn reactions(url: &str) -> Value {
         "eyes": 0, "rocket": 0 })
 }
 
-fn paged_values(r: &Repo<'_>, path: &str, query: &str, all: Vec<Value>) -> Reply {
+pub(crate) fn paged_values(r: &Repo<'_>, path: &str, query: &str, all: Vec<Value>) -> Reply {
     let page = Page::parse(query);
     let more = all.len() > page.end();
     let items: Vec<Value> = all.into_iter().skip(page.skip()).take(page.per_page).collect();

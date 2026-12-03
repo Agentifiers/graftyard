@@ -1435,6 +1435,45 @@ fn rest_pull_create_is_create_pull_request_s_command_and_renders_the_pull_reques
     keep_rest_as("pull-create-forbidden", "POST", "/repos/{owner}/{repo}/pulls", &forbidden);
 }
 
+/// REST `GET pulls/{n}/files`: the git cache's diff (`/ui/diff`) as GHES `diff-entry` items with their URLs at the
+/// pull request's head, 30 a page by default and `per_page` at most 100, with `Link` while more remain; the base and
+/// head it reads are the pull request's, and an issue's number or a missing one is 404.
+#[test]
+fn rest_pull_files_pages_the_git_cache_s_diff_as_diff_entries() {
+    use graftyard_api::ui::{pull_shas, rest_files};
+    let c = seeded();
+    let (h, dir) = (host(), Dir::new(WRITER));
+    let r = c.repo(0, &h, &dir);
+    let (base, head) = pull_shas(&r, "2").unwrap();
+    assert_eq!((base, head), (oid(1), oid(2)), "pull request 2 is f onto main");
+    assert!(pull_shas(&r, "1").is_none(), "issue 1 is not a pull request");
+    let entry = |i: usize| {
+        json!({ "sha": oid(3).hex(), "filename": format!("src/f {i}.rs"), "status": "modified", "additions": 2,
+            "deletions": 1, "changes": 3, "patch": "@@ -1 +1,2 @@\n-a\n+b\n+c" })
+    };
+    let shard = json!({ "files": (0..75).map(entry).collect::<Vec<_>>(), "truncated": false });
+    let first = rest_files(&r, "2", head, &shard, "");
+    assert_eq!(first.status, 200);
+    let items = first.value().as_array().unwrap();
+    assert_eq!(items.len(), 30);
+    let f = &items[0];
+    assert_eq!(f["filename"], "src/f 0.rs");
+    let at = head.hex();
+    assert_eq!(f["blob_url"], format!("https://ghes.example.com/o/r/blob/{at}/src/f%200.rs"));
+    assert_eq!(f["raw_url"], format!("https://ghes.example.com/o/r/raw/{at}/src/f%200.rs"));
+    assert_eq!(f["contents_url"], format!("https://ghes.example.com/api/v3/repos/o/r/contents/src/f%200.rs?ref={at}"));
+    keep_rest("pull-files", "/repos/{owner}/{repo}/pulls/{pull_number}/files", &first);
+    let link = next(&first).expect("a next page");
+    assert!(link.contains("/pulls/2/files?") && link.contains("page=2"), "{link}");
+    let last = rest_files(&r, "2", head, &shard, "per_page=50&page=2");
+    let items = last.value().as_array().unwrap();
+    assert_eq!((items.len(), &items[0]["filename"]), (25, &json!("src/f 50.rs")));
+    assert_eq!(next(&last), None, "the last page has no next");
+    let many = json!({ "files": (0..150).map(entry).collect::<Vec<_>>(), "truncated": false });
+    let max = rest_files(&r, "2", head, &many, "per_page=500");
+    assert_eq!(max.value().as_array().unwrap().len(), 100, "per_page is at most 100");
+}
+
 /// F264's note: a repository with no `RepoSettings` row (made without settings) names REST's default branch on
 /// GraphQL too, so Renovate does not read it as empty; a row's own default branch wins once written.
 #[test]
@@ -3857,6 +3896,31 @@ fn rest_git_writes_plan_the_cache_job_and_render_201_with_location() {
         "{text}"
     );
     assert!(text.ends_with("\n\nm\n"), "the message is kept as sent: {text:?}");
+    // F266: the default author is the user's verified address, not an added but unverified one; a user with none
+    // verified, or an App, writes the noreply form.
+    {
+        use graftyard_identity::email::{Address, AddressRow, EmailRows};
+        let mut rows = EmailRows::default();
+        let (a, z) = (Address::parse("a-unverified@x.example").unwrap(), Address::parse("mona@x.example").unwrap());
+        rows.addresses.insert(a, AddressRow { verified: None });
+        let host = "ghes.example.com";
+        assert_eq!(g::default_email(Some(&rows), 7, "mona", host), "7+mona@users.noreply.ghes.example.com");
+        rows.addresses.insert(z, AddressRow { verified: Some(Timestamp(1)) });
+        assert_eq!(g::default_email(Some(&rows), 7, "mona", host), "mona@x.example");
+        assert_eq!(g::default_email(None, 9, "bot[bot]", host), "9+bot[bot]@users.noreply.ghes.example.com");
+        let email = g::default_email(Some(&rows), 7, "mona", host);
+        let job = g::plan_write(
+            "commits",
+            &json!({ "message": "m\n", "tree": sha }),
+            &g::Writer { email: &email, login: who.login, at: who.at },
+        )
+        .unwrap();
+        let text = String::from_utf8(raw(&job)).unwrap();
+        assert!(
+            text.contains("\nauthor mona <mona@x.example> 1700000000 +0000\ncommitter mona <mona@x.example>"),
+            "{text}"
+        );
+    }
     // A signature becomes the gpgsig header, each line after the first indented by one space.
     let sig = "-----BEGIN PGP SIGNATURE-----\n\nabc\n-----END PGP SIGNATURE-----\n";
     let job = g::plan_write("commits", &json!({ "message": "m", "tree": sha, "signature": sig }), &who).unwrap();

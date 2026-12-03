@@ -275,12 +275,29 @@ pub fn write_doc(kind: &str) -> &'static str {
     }
 }
 
-/// Who a commit or tag names when the request names no one: the caller's login and noreply email, at the edge's time,
+/// Who a commit names when the request names no author: the caller's login and `default_email`, at the edge's time,
 /// as GitHub writes "the authenticated user and the current date" [doc: GHES 3.22 REST, "Create a commit"].
 pub struct Writer<'a> {
     pub login: &'a str,
     pub email: &'a str,
     pub at: graftyard_types::Timestamp,
+}
+
+/// The email a commit with no `author` names (F266): the caller's verified address, as GitHub authors a web-based git
+/// operation with the user's primary address unless they chose to keep it private [doc: GitHub, "Setting your commit
+/// email address"]; else, for an App (`emails` is `None`) or a user with no verified address,
+/// `{id}+{login}@users.noreply.{host}`. No account here can keep its addresses private yet, and none marks one
+/// primary, so it is the first verified address in order, the one account mail goes to.
+pub fn default_email(
+    emails: Option<&graftyard_identity::email::EmailRows>,
+    id: i64,
+    login: &str,
+    host: &str,
+) -> String {
+    match emails.and_then(|e| e.verified().next()) {
+        Some(a) => a.as_str().to_owned(),
+        None => format!("{id}+{login}@users.noreply.{host}"),
+    }
 }
 
 /// The git cache's job for one write (`containers/git/server/ui.go`, `handleObjects`), as its JSON body.
