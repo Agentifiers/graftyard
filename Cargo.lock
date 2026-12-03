@@ -881,6 +881,7 @@ dependencies = [
  "rsa",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "smallvec",
  "thiserror 2.0.21",

@@ -60,6 +60,7 @@ mod collab;
 mod colo;
 mod export;
 mod forks;
+mod gpg;
 mod hooks;
 mod hosted;
 mod ident;

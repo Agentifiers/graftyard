@@ -347,6 +347,8 @@ fn current() -> (Vec<String>, Vec<String>) {
         id::UserRecord, git::watch::WatcherUpdate, git::inbox::Reason, git::search::Domain,
         // M7-WP9: inside `IdentityEvent::Email` and `IdentityOp::Email` (format 0x14.5).
         id::email::EmailEvent, id::email::EmailOp, id::email::CodeFor, id::email::Delivery,
+        // M7-WP11: inside `IdentityEvent::Gpg` and `IdentityOp::Gpg` (format 0x14.6).
+        id::gpg::GpgEvent, id::gpg::GpgOp,
         // B0-30's metadata split: inside `RepoEvent::Split`.
         git::split::SplitEntry,
         // M4-WP3: the Actions family's stored events and commands (format 0x15.1), and the repository's
