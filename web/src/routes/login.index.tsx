@@ -82,7 +82,7 @@ function PasswordStep({ onNext }: { onNext: (s: Step) => void }) {
             : { kind: "done", login: r.login },
         );
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) setError(e.message);
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setError(e.message);
         else failed("Signing in", e);
       }
     },
@@ -92,12 +92,20 @@ function PasswordStep({ onNext }: { onNext: (s: Step) => void }) {
       icon={Login01Icon}
       title="Sign in to Graftyard"
       footer={
-        <>
-          Signing in on a device or the CLI?{" "}
-          <Link to="/login/device" className="text-primary hover:underline">
-            Enter a code
-          </Link>
-        </>
+        <div className="flex flex-col gap-1">
+          <span>
+            New to Graftyard?{" "}
+            <Link to="/signup" className="text-primary hover:underline">
+              Create an account
+            </Link>
+          </span>
+          <span>
+            Signing in on a device or the CLI?{" "}
+            <Link to="/login/device" className="text-primary hover:underline">
+              Enter a code
+            </Link>
+          </span>
+        </div>
       }
     >
       {error && (
@@ -136,7 +144,17 @@ function PasswordStep({ onNext }: { onNext: (s: Step) => void }) {
           {(field) => (
             <TextField
               field={field}
-              label="Password"
+              label={
+                <span className="flex w-full items-baseline justify-between">
+                  Password
+                  <Link
+                    to="/login/reset"
+                    className="text-primary text-xs font-normal hover:underline"
+                  >
+                    Forgot password?
+                  </Link>
+                </span>
+              }
               type="password"
               autoComplete="current-password"
             />

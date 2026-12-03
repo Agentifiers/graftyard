@@ -515,6 +515,7 @@ pub fn cache_plan(req: &graftyard_git::merge::MergeRequest) -> graftyard_git::me
         up_to_date: true,
         verified: TreeDiffDigest(graftyard_types::Digest([1; 32])),
         engine: EngineVersion("git 2.51".into()),
+        rules: None,
     }
 }
 

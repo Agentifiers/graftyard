@@ -13129,3 +13129,141 @@ Path case and empty segments are ignored, so a path the router serves is never j
 **Flip.**
 - A hosted GC run whose `Collect` is refused for moves on most tries, on a hot repository: then the leader resubmits the same packs at the new count when no object it would drop became reachable, as G6's cheap rerun did.
 - A network chain built for forks: then `Collect` moves there (F229).
+
+### `answer-whole`: an answer crosses an outbound intercept into a container as one body, up to 16 MiB, 2026-12-03
+
+**Status.** Built and tested at $0 on the lead's GO of 2026-12-03, on branch `f182-buffer`. It ships through a site day
+after it merges, then one hosted row of row f182's shape (no kills, six clone workers and one pusher) at a $3 stop for
+2 to 3 h, about 10,000 clones; 0 F182 cases is the pass (the lead, 2026-12-03).
+
+**Decision.**
+- `SshOutbound` (`workers/site/ssh.mjs`, `answerLogged`) reads the edge's upload-pack answer into one buffer until it
+  ends or passes ANSWER_WHOLE (16 MiB [guess]), and answers graft-sshd with that buffer as one body.
+- A longer answer sends what was read as one piece and streams the rest as graft-sshd asks, with no read-ahead. It is
+  not refused: a retry would get the same answer, so a clone over the bound could never succeed over SSH.
+- The task box's Graftyard-host path (`workers/controller/src/taskbox.rs`, the Sandbox's smart HTTP and REST
+  answers, which streamed) does the same through `graftyard_git::outbound::read_answer` with the same bound. Its model
+  and push answers were already read whole.
+- The answer log stays, with `sent: "whole"` or `"stream"`, so the fix's row reads the hops as row f182 did.
+
+**Why.** F182's #3781 (`decisions/OPEN-QUESTIONS.md`, F182) left `SshOutbound` in nine chunks with the shard's digest
+and reached graft-sshd with its last 241-byte chunk ahead of four others, the length unchanged [measured, row f182].
+The hop is the outbound intercept's path back into the container. A body of one piece has no chunks to reorder
+[inference: the hosted fix row measures it]. Row f182's 9,370 `SshOutbound` answers were 4,165 bytes at p50, 16,591
+at p99 and 17,635 at most [measured], so every ls-refs answer, where 4 of the 5 earlier cases fell, crosses whole.
+
+**What it beat.**
+- **Refusing an answer over the bound and retrying.** The same clone would fail on every retry.
+- **Streaming as before with a framing check in graft-sshd that drops the session.** It turns a refused clone into
+  another refused clone; the answer would still arrive reordered.
+- **Waiting for a workerd or Containers fix.** The local workerd bed did not reorder 20,000 answers, and the real
+  intercept does not run on the orb (`proxy-everything` needs `xt_socket`), so there is no repro to file yet. A hosted
+  repro is held until after the fix's row (the lead, 2026-12-03).
+
+**Cost.** Up to 16 MiB of isolate memory per answer in flight on a front or a task box, and the answer's first byte
+waits for its last up to the bound: under 20 KB for every answer row f182 saw.
+
+**Evidence.** `workers/site/tests/ssh.test.mjs`, "F182: an upload-pack answer under the bound crosses the intercept as
+one piece, so a chunk reorder cannot change it": a stand-in intercept moves chunk 9 after chunk 4, as #3781's transport
+did, and the answer must still arrive byte for byte; it fails on the code before this change. The same file's answer-log
+test covers the stream past the bound (the head as one piece, then the rest in order, at most one chunk read ahead).
+`crates/git/tests/outbound.rs`, `an_answer_within_the_bound_is_one_body_and_a_longer_one_streams_after_its_head`.
+`tests/m0carried/plant315.py`: 7 of 7 planted bugs caught.
+
+**Flip.** An F182 case on the fix's row with `sent: "whole"` on its outbound line: then one body is not enough, and
+the next step is the hosted intercept repro. Or a front or task box over its memory under answers near the bound: then
+lower ANSWER_WHOLE toward row f182's measured sizes.
+
+### `site-admin`: a site admin bypasses only under an audited, lapsing unlock, and deletes and undeletes accounts and repositories within 90 days, 2026-12-03
+
+**Status.** M7-WP13's code half on branch `m7-admin`, at $0, for the operator's decision of 2026-12-03 (`FRAME.md`, "the plan's gaps get homes"). Repository format 32.46 (`RepoEvent::SiteAdmin`, tag 53), the next version and tag after main's newest when it merged, as the lead's ruling of 2026-12-03 sets for both (32.45 and tag 52 are M7-WP12's `REPO_FORMAT_GC` and `RepoEvent::Gc`, so no entry of an older format can carry tag 53), and Authz format 0x12.18 (`AuthzEvent::Deleted` and `Undeleted`, `AuthzOp::DeleteAccount`, `UndeleteAccount` and `UndeleteRepo`), 0x12.18 assigned by the lead (T-01a17bda). Neither is enabled on any install until the branch merges. Closes F54's build; hosted BF-85 is F236.
+
+**Decision.**
+- **Who is a site admin.** An admin of the install account's own org, as `SetInstanceAuth` already checked. Each command an `Actor::SiteAdmin` signs reads the install's `Authz` chain as one more dependency (`with_install`), so `decide` checks it fresh, and every follower replays the same check.
+- **The bypass needs an unlock.** A site admin is the plain user they are on a repository until an audited `SiteAdminCmd` unlocks it for at most 2 hours (F234) with a reason. The unlock commits `RepoEvent::SiteAdmin { Unlock }` and a `site_unlock` row. A write under it is decided as an org admin's would be and appends `RepoEvent::SiteAdmin { Bypass }`, with the admin, the unlock's reason and `until`, in the same entry. A write that produces no events appends nothing, and a lapsed unlock or a site admin who lost the role is decided as the plain user. The edge lets an unlocked site admin read the repository through the API and fetch it with git (the read gate's read class), and sends their issue writes as `Actor::SiteAdmin`. A push never takes the bypass (F235, the lead's ruling).
+- **Undelete.** `graftyard admin undelete` posts to `/api/graftyard/v1/admin/repos/{owner}/{name}/undelete` or `/accounts/{login}/undelete` with a reason. A repository's undelete commits on the owner's `Authz` first (`UndeleteRepo`: the name entry `Live` at the next epoch and `Undeleted { repo }`), then the in-band `LifecycleOp::Undelete` drops the chain's tombstone and appends `SiteAdmin { Undelete }`; the finisher owes it (`Owed::Undelete`) if the edge dies between. An account's delete is `Deleted { retain_until }` on its `Authz` chain, within 90 days of the entry; while tombstoned its login resolves to nothing, its repositories hide, and its own commands are refused, and the finisher suspends or restores the account row (`Owed::Account`). After `retain_until` every undelete is refused `RetentionEnded` (409).
+- **The console.** `/stafftools` in `web/`, in the web app's own components, lists accounts and repositories with their deleted state, undeletes with a reason and shows "Restorable until" the date, unlocks or extends an unlock, and shows a repository's site-admin audit. It is served behind Cloudflare Access (F233); every edge route behind it checks the site admin again and answers 404 otherwise.
+
+**Why.** `design/SHARED.md` says a `SiteAdmin` bypasses org and repository permissions and every bypass is audited in the same entry. A standing bypass would make every site admin a silent reader of every private repository; GHES's site admins unlock a repository for a time with a reason, and the unlock entry is the audit of the reads it allows, which have no entry of their own. Recording the bypass on the repository's chain keeps the audit where its history is, so a repository's own owners and the vault see it.
+
+**What it beat.**
+- **A standing bypass for every site admin.** Unaudited reads, and an audit on every write by an admin who did not mean to act as one.
+- **The audit on the install's `Authz` chain.** Two chains per write, so the write and its audit could commit apart, and the repository's owners would not see it.
+- **Undelete as a customer-signed intent, like `RepoRestore`.** SHARED says undelete is an audited site-admin API call, and an intent would need the customer key for a support action that the 90-day window bounds anyway.
+- **One more `RepoEvent` per action.** One `SiteAdmin { action }` event covers the unlock, the bypass and the undelete with one table, `site_admin_log`.
+
+**Evidence.** `crates/identity/tests/site_admin.rs` (5 tests on real members: delete and undelete of a user and an org on day 1 and day 89 and refusal on day 91, non-admins refused, a deleted account's repositories hidden, a repository undelete with the finisher's plan, the account row suspended and restored, and the committed history verified on a fresh follower). `crates/git/tests/lifecycle.rs` (the unlock, the audited bypass and its lapse, an undelete that keeps every ref and entry, and a fresh follower verifying the site-admin history). `wire_tags` and `fold_corpus` pin the new tags with no existing row moved. Screenshots of the console's states, rendered from the web app's mocks.
+
+**Activation.** The new refusals replay on committed history unchanged: a tombstoned account exists only after a 0x12.18 entry, `Actor::SiteAdmin` and `RepoEvent::SiteAdmin` exist only at 32.46, and the repository's rules sit in `decide` for those actors alone, so no entry committed before either format can meet them. The replay tests above verify committed site-admin history on a fresh follower.
+
+**Flip.**
+- **Push.** If a repair ever has to be a push, `Push::decide` takes the unlock under the same `Bypass` audit; the lead ruled it out for BF-85 as a far larger trust surface (F235).
+- **The window.** If operators find 2 hours too short or too long (F234), `UNLOCK_MAX_MS` changes; it is a cap on what the command asks, not a format.
+- **Access.** If Access cannot be set up per install without a request-path call or a paid plan (F233), the console moves behind the install's own sign-in with the site-admin check alone.
+### `email-edge`: the site's `Email` consumer sends beside `Notify` from its own cursor, a routed reply posts under a one-comment session the edge mints, and account mail is sent after its commit, 2026-12-03
+
+**Status.** M7-WP9's hosted-free half on branch `m7-email`, at $0, under the lead's GO of 2026-12-03 for the consumer, the `email()` handler, and the edge's account routes. It builds on "`email-templates`". No format version, R number, or row id was taken: everything rides Identity 0x14.5 and repository 32.41, already assigned, and 32.32's REST comment. Nothing is set up on a zone.
+
+**Decision.**
+- **The consumer** (`workers/site/src/email.rs`) runs on a repository leader's alarm after `activity`, from `consumer_cursor(Email)`, at most 100 entries a round. It mails each reader `inbox::notices` names whose `Identity` delivery is `Email` or `Both` and who has a verified address, at its first one. A send Email Sending refuses for the service or the setup (`SendFailure::Hold`) stops the round with the cursor unmoved and tries again in 30 s; one refused for its message or recipient (`Skip`) is logged and passed. Each sent message's `notice_key` goes into the object's `email_sent` table, cleared once the cursor past it commits, so a held batch sends only what it had not. `activity::own` counts the `Email` cursor's events as the consumers' own, so the cursor commits do not wake each other. Off unless the site variable `GRAFTYARD_EMAIL` is `1`.
+- **The reply** (Email Routing's `email()` event on the edge, `workers/edge/src/mail.rs`) parses the message (`Inbound::parse`), reads the token's account's `Identity` fold, and requires `From` to be one of its verified addresses (`Inbound::author`), as the lead's review asked. It posts `IssueOp::Comment` through `commit_issue_as` with `What::IssueCommentCreated` under a fresh `Credential::Session` for that account. The request id is SHA-256 of the `Message-ID` and the token, so a redelivered reply commits once within `REQUEST_RETENTION`. Every refusal is logged and dropped, never bounced. Only a failed commit throws.
+- **Account mail** (`send_account`) sends `account_mail` from `GRAFTYARD_MAIL_FROM` in `waitUntil` after the commit it reports. M7-WP10's notices call it.
+- **Routes**, under `/_t/ui/` and only once 0x14.5 is enabled and `EMAIL_REPLY_KEY` is set: `POST signup` (the login claim, `after_signup`, `Authz` `Open`, `EmailOp::Add`, the password, a verify code and its mail); `POST login/verify` (`EmailOp::Use`, then `NamesOp::ClaimEmail`, which `Invitee::Email` reads); `POST login/reset` (always 202) and `PUT login/reset` (one entry spends the code and sets the password, then `sessions_not_before` moves to now); `POST settings/emails/verify` (a new link); `GET` and `PUT settings/delivery`. `POST /notifications/unsubscribe/{token}` is RFC 8058's one-click unsubscribe (`EmailOp::Unsubscribe`); its `GET` only shows a confirm button, so a link scanner unsubscribes nobody. Sign-in refuses, 403, an account that has addresses and none verified.
+
+**Why.** A session is the one existing credential that names an account with no key for `check_credential` to read, and the leader still refuses a suspended or signed-out account. An operator credential would post as nobody, and a new credential kind would need a format version for something a session already does. Minting it only after the edge's three checks keeps the token from being a credential by itself. The cursor and `email_sent` keep a mail outage off every commit, as "Stack" requires, and keep a retried batch from mailing twice.
+
+**What it beat.**
+- **A new operator-on-behalf credential.** It needs a repository format and a new `check_credential` arm for the same result.
+- **Mailing from the `Notify` round.** One failing send would hold the `Inbox`.
+- **Suspending the account at signup until verification.** It would make a suspended account's first sign-in look like a ban, and `PutAccount` is the operator's tool for real suspensions. Refusing sign-in while no address is verified is enough, since a new account holds no token.
+- **Unsubscribing on `GET`.** Mail scanners open every link.
+
+**Evidence.** `crates/git/tests/email.rs` (12 tests, including the stranger's-domain reply refused `Unverified` and the `Message-ID` kept). `crates/identity/tests/email.rs` (the operator-only, idempotent `Unsubscribe`). plant343 now catches 8 of 8, adding a `From` left unchecked. The site and the edge pass wasm32 clippy with and without `test-faults`, and edgeboot runs in both modes. Screenshots of the signup, verify, reset and delivery pages in both themes come from the mock app.
+
+**Flip.**
+- **The session as author.** If BF-80 shows a reply posting for a suspended or signed-out account, or the comment's audit needs to say "by email", replies need their own credential kind and a format.
+- **Retries.** If Email Routing does not retry a throwing `email()` event (F214), a failed commit loses the reply, and the handler should forward to an operator mailbox instead.
+- **First verified address.** If people want notification mail at a chosen address, `EmailRows` needs a primary, and the consumer reads it.
+
+### `rest-git-objects`: a `rest:git` object write is a `Push` with a pack and no ref update, in repository format 32.44, 2026-12-03
+
+**Status.** Built and merged at $0 (M7-WP11, branch `m7-m2-surfaces`). Format 32.44 is not enabled on any install yet.
+
+**Decision.** `POST /repos/{o}/{r}/git/blobs`, `trees`, `commits` and `tags` go to the git cache's `POST /objects`. It writes the objects into a quarantine, packs only the new ones, and answers their ids with the pack. The edge stores that pack as a push stores one and commits a `Push` whose `updates` are empty, in format 32.44 (`REPO_FORMAT_OBJECTS`). The objects then reach every shard through the chain's log, as a push's do. A ref still moves only through `POST`/`PATCH /git/refs`, which commits a ref update naming objects already committed.
+
+**Why.** SHARED says objects are written by the git cache as a small pack, with refs through `commit`. A ref update must name objects some committed entry carried, or another shard cannot serve them. An empty-update `Push` keeps the one path by which packs enter the log.
+
+**What it beat.**
+- **Writing the objects to the shard's disk alone.** No other shard would hold them, and a ref write naming them would be refused or served by only one shard.
+- **A new `RepoEvent` for objects.** The existing `Refs` event with no updates already carries a pack.
+
+**Evidence.** `crates/api/tests/surfaces.rs` (`rest_git_`): replies validated against GHES 3.22's schema; `containers/git/server` tests for `/objects`.
+
+**Flip.** If Renovate's `platformCommit` on BF-83 needs a ref write in the same request as its objects, the two are committed in one entry instead.
+
+### `merge-rule-facts`: the code-owner and signature rules read facts the edge puts in the `MergePlan`, and the last-push rule reads a pusher `PrSync` records, 2026-12-03
+
+**Status.** Built at $0 on branch `m7-m2-surfaces` (M7-WP11). Repository format `REPO_FORMAT_RULES` is 32.47 as built: main's newest plus one when it merges, with `RepoEvent::LastPush` at main's last tag plus one (54 as built), both on the lead's ruling of 2026-12-03 and both in one constant each. Not enabled on any install until the branch merges.
+
+**Decision.**
+- **Code owners and signatures.** The edge reads the base's branch rules with the merge's rows. When the format is enabled and a rule asks for code owners or signatures, the edge asks the git cache's `POST /rules` for the base's `CODEOWNERS` lines that own a changed path and for each commit's committer address. It reads the keys of the accounts that verified those addresses, then asks again with the keys, and the git cache runs `git verify-commit` on each commit with only its committer's keys. The edge resolves each line's owners (`@login`, `@org/team`, an address) to accounts with write access and drops a line with none. It puts `RuleFacts { owners, signed }` in the plan. `check_protection` needs an approving review from one account of every owned line, and `signed` for the signature rule. A plan without facts refuses both rules as before.
+- **Last push.** `PrSync` takes each head push's pusher from the push's `Refs` entry and, while that head is still the pull request's head, commits `RepoEvent::LastPush { n, head, pusher }`, which writes the core table `pull_pusher`. The rule needs an approval of the current head by an account other than that pusher. A push with no account (an App's) accepts any account's approval. A pull request with no row for its current head is refused as before. A site records pushers only with `GRAFTYARD_LAST_PUSH=1`, set once the format is enabled.
+
+**Why.** Each rule needs a fact `decide` cannot compute from the fold. The plan is already the git cache's input to `decide`, which the leader trusts as it trusts `up_to_date`, so code owners and signatures ride on it and replay exactly. The last pusher is a fact of the log, not the git cache, and `PrSync` already reads every committed `Refs` entry in order.
+
+**What it beat.**
+- **Gating the pusher row on the push's own format.** Pushes commit at many formats, so the row would be missing for most pushes.
+- **Writing the row from every committed `Refs` entry in `apply`.** It changes what every earlier entry folds to (F88).
+- **A marker in every `Push`.** It changes every push's bytes for one rule.
+- **Matching all `CODEOWNERS` lines through one excludes file.** A directory pattern hides every later line from the paths under it.
+
+**Evidence.**
+- `crates/git/tests/merge_queue.rs`: each rule refuses its case and allows the other on three real members whose followers verify every entry, and a plan from before the format is refused as before.
+- `crates/git/tests/prsync.rs`: a head push records its pusher only where the site records pushers, and a late stale pusher command records nothing.
+- `containers/git/server/rules_test.go`: real GPG, SSH and S/MIME keys made with gpg, ssh-keygen and openssl.
+- `fold_corpus`: every earlier row folds to unchanged digests, including a corpus without `LastPush`.
+- Plants 354 and 355: 10 of 10 planted bugs caught.
+
+**Activation.** The rule changes refuse nothing that was allowed before: with no facts and no pusher row, the three rules refuse as every committed entry saw them refuse. Facts exist only in a `REPO_FORMAT_RULES` `Merge`, and a pusher row only after a `LastPush` entry, so no committed entry can meet the new allow paths.
+
+**Flip.** If GHES counts a code owner's approval only from a reviewer GHES asked for, the edge filters reviewers too. If BF-83 shows an install where verified addresses are not unique to one account, the signature rule needs keys by account rather than by address.

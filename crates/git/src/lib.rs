@@ -52,6 +52,7 @@ pub mod secrets;
 pub mod sequencer;
 pub mod session_log;
 pub mod shard;
+pub mod site_admin;
 pub mod smart;
 pub mod split;
 pub mod standin;

@@ -1595,6 +1595,12 @@ impl ShardHost<'_> {
         self.call(Method::Post, &format!("/objects?net={}", network.0.0), Some(body), &[]).await
     }
 
+    /// The merge rules' facts of a pull request (`POST /rules`, M7-WP11): the base's `CODEOWNERS` lines that own a
+    /// changed path, and whether each commit is signed by a key the body passed for its committer.
+    pub async fn rules(&self, network: NetworkId, body: Vec<u8>) -> Result<Response, StoreError> {
+        self.call(Method::Post, &format!("/rules?net={}", network.0.0), Some(body), &[]).await
+    }
+
     fn cursor_key(network: NetworkId) -> String {
         format!("cursor:{}", network.0.0)
     }

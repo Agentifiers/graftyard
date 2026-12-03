@@ -78,7 +78,7 @@ pub enum ActorId {
 impl ActorId {
     pub fn of(p: &Principal) -> Option<ActorId> {
         match p.actor {
-            Actor::User(u) => Some(ActorId::User(u)),
+            Actor::User(u) | Actor::SiteAdmin(u) => Some(ActorId::User(u)),
             Actor::App { app, installation } => Some(ActorId::App { app, installation }),
             Actor::Anonymous => None,
         }
@@ -546,7 +546,7 @@ pub fn holder_session(
             let s = SessionId::parse(named?, Some(app))?;
             crate::task::task_core(core, &s).filter(|t| t.app == app).map(|_| s)
         }
-        Actor::User(u) => {
+        Actor::User(u) | Actor::SiteAdmin(u) => {
             let s = SessionId::parse(named?, token_app)?;
             let t = crate::task::task_core(core, &s)?;
             let mine = match token_app {

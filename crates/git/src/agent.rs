@@ -552,7 +552,7 @@ pub fn actor_kind(p: &Principal, install: Option<&dyn AuthzRead>) -> ActorKind {
             }
             _ => ActorKind::Bot,
         },
-        Actor::User(_) | Actor::Anonymous => ActorKind::User,
+        Actor::User(_) | Actor::SiteAdmin(_) | Actor::Anonymous => ActorKind::User,
     }
 }
 
@@ -574,7 +574,7 @@ pub fn admit_class(
                 AdmitClass::Bot
             }
         }
-        Actor::User(_) | Actor::Anonymous => {
+        Actor::User(_) | Actor::SiteAdmin(_) | Actor::Anonymous => {
             let flagged = token_app.is_some_and(|a| agent_app(install, a).is_some());
             if flagged || session_header { AdmitClass::Agent } else { AdmitClass::Human }
         }

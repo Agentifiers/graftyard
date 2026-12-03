@@ -556,6 +556,21 @@ enum AdminCmd {
         #[arg(long, default_value = "bootstrap.request.json")]
         out: PathBuf,
     },
+    /// Restores a deleted repository (`owner/name`) or account (`login`) before its `retain_until`, as the site admin
+    /// whose token is in `--token-file`: an audited API call that names the admin and the reason (M7-WP13).
+    Undelete {
+        /// `owner/name` for a repository, or a login for a user or an org.
+        target: String,
+        /// Why; recorded on the chain with the admin's login.
+        #[arg(long)]
+        reason: String,
+        /// The edge's origin, such as `https://git.example.com`.
+        #[arg(long)]
+        edge: String,
+        /// A file holding the site admin's own token.
+        #[arg(long)]
+        token_file: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -946,6 +961,9 @@ fn run(cli: Cli) -> Res<()> {
         }
         Cmd::Admin { cmd: AdminCmd::Bootstrap { account, link_out, out } } => {
             admin::bootstrap(account, &link_out, &out)
+        }
+        Cmd::Admin { cmd: AdminCmd::Undelete { target, reason, edge, token_file } } => {
+            admin::undelete(&target, &reason, &edge, &token_file)
         }
         Cmd::Apps { cmd: AppsCmd::Init { host, app_ids, store, secret_prefix, mcp_origin, out } } => {
             match (host, app_ids) {

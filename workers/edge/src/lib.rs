@@ -50,6 +50,7 @@ use worker::*;
 
 mod actions;
 mod activity;
+mod admin;
 mod agents;
 mod api;
 mod artifacts;
@@ -66,6 +67,7 @@ mod hosted;
 mod ident;
 mod keys;
 mod lifeboat;
+mod mail;
 mod mcp;
 mod oidc;
 mod precreate;
@@ -74,6 +76,7 @@ mod purge;
 mod rcache;
 mod release;
 mod repos;
+mod rules;
 mod secrets;
 mod ssh;
 mod traffic;
@@ -92,7 +95,7 @@ pub(crate) fn now() -> Timestamp {
     Timestamp(Date::now().as_millis())
 }
 
-fn rand10() -> [u8; 10] {
+pub(crate) fn rand10() -> [u8; 10] {
     let mut b = [0u8; 10];
     let crypto: web_sys::Crypto = js_sys::Reflect::get(&js_sys::global(), &"crypto".into()).unwrap().into();
     crypto.get_random_values_with_u8_array(&mut b).unwrap();
@@ -1329,6 +1332,27 @@ fn lean_asked(header: bool, token: Option<&str>, secret: Option<&str>) -> bool {
     header && matches!((token, secret), (Some(t), Some(s)) if t == s)
 }
 
+/// BF-85's retention hook, test installs only: the header that asks for a short `retain_until` (`Ctx::test_retain_ms`).
+const TEST_RETAIN_HEADER: &str = "x-graft-test-retain-ms";
+
+/// The retention `x-graft-test-retain-ms` asks for, honoured only with the bed token and only from 1 ms to 90 days.
+#[cfg_attr(not(feature = "test-faults"), allow(dead_code))]
+fn test_retain_asked(header: Option<&str>, token: Option<&str>, secret: Option<&str>) -> Option<u64> {
+    let ms: u64 = header?.trim().parse().ok()?;
+    let bed = matches!((token, secret), (Some(t), Some(s)) if t == s);
+    (bed && (1..=graftyard_identity::RETAIN_DELETED_MS).contains(&ms)).then_some(ms)
+}
+
+/// How long a delete this request commits keeps its tombstone: 90 days, or a test install's `x-graft-test-retain-ms`.
+pub(crate) fn retain_ms(c: &Ctx<'_>) -> u64 {
+    #[cfg(feature = "test-faults")]
+    if let Some(ms) = c.test_retain_ms {
+        return ms;
+    }
+    let _ = c;
+    graftyard_identity::RETAIN_DELETED_MS
+}
+
 /// The driver's push id from `x-graft-client-push` as the push's log line carries it: at most 64 of
 /// `[A-Za-z0-9._-]`, else none, so a header cannot write anything else into the line.
 #[cfg_attr(not(feature = "test-faults"), allow(dead_code))]
@@ -1826,7 +1850,7 @@ async fn authz_fold(c: &Ctx<'_>, owner: AccountId, record: &PlacementRecord) -> 
 }
 
 /// The owner's `Placement` row on `account_shard(owner)`.
-async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<PlacementRecord>, String> {
+pub(crate) async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<PlacementRecord>, String> {
     let read = async {
         let v = system_read(c, ChainId::Names(account_shard(owner)), json!({ "placement": owner.0.0 })).await?;
         serde_json::from_value(v["placement"].clone()).map_err(|e| e.to_string())
@@ -1837,7 +1861,7 @@ async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<
 /// A `fresh` read of a system chain's group, found by its record in the `Release` view. A shard with no group holds
 /// no rows, so it reads as empty (`null`). A miss under the edge's genesis binding is retried once under the view's
 /// record when the view holds another genesis (`Ctx::rebind`).
-async fn system_read(
+pub(crate) async fn system_read(
     c: &Ctx<'_>,
     chain: ChainId,
     q: serde_json::Value,
@@ -2012,7 +2036,7 @@ struct TokenRow {
 /// The caller, or `None` for no credential or a refused one: a stored token's row read through `fresh` on its
 /// `Tokens` shard, never a cache, or a `ghs_` token verified offline (`ident::stateless`). The leader re-reads the
 /// row, or the `jti` row, at `decide` either way.
-async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
+pub(crate) async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
     if c.ssh_front {
         return ssh::principal(c, req).await;
     }
@@ -2440,6 +2464,11 @@ struct Ctx<'a> {
     /// `advert` mark before any agent loads (`tests/am1/rest/a1.mjs`, `--advert-probe`).
     #[cfg(feature = "test-faults")]
     advert_force: Option<u64>,
+    /// BF-85's day 89 and day 91 on a test install: `x-graft-test-retain-ms: N` with the bed token makes a delete this
+    /// request commits keep its tombstone N ms instead of 90 days (`retain_ms`), so an undelete before and after it runs
+    /// on the members' own clock. A product edge refuses the header (`TEST_RETAIN_HEADER`).
+    #[cfg(feature = "test-faults")]
+    test_retain_ms: Option<u64>,
     /// `authenticate`'s token's App, when it is a user-to-server token.
     token_app: std::cell::Cell<Option<graftyard_identity::AppId>>,
     /// `authenticate`'s token's optional fields: a `github_pat_`'s scope, which REST reads check (`usertok::reaches`).
@@ -2463,6 +2492,9 @@ struct Ctx<'a> {
     /// A write (a push, a REST call other than `GET`, a GraphQL mutation): a read its members shed is asked again,
     /// backing off, within SHED_RETRY_FOR, before the write fails 503 (`spread_read`).
     write: std::cell::Cell<bool>,
+    /// M7-WP13: this request's read gate let a site admin in on a live unlock (`admin::unlocked`), so its issue writes
+    /// go as `Actor::SiteAdmin`. False for every other request.
+    site_admin: std::cell::Cell<bool>,
     /// A REST merge (`api::rest_merge`): its owner's `Authz` reads, the name lookup and the fold, go to the `Authz`
     /// group's leader by `call_opt`, as its rows go to the repository's (`merge-p99`). False for every other request.
     leader_reads: std::cell::Cell<bool>,
@@ -2538,6 +2570,8 @@ impl<'a> Ctx<'a> {
             link_guess: None,
             #[cfg(feature = "test-faults")]
             advert_force: None,
+            #[cfg(feature = "test-faults")]
+            test_retain_ms: None,
             token_app: std::cell::Cell::new(None),
             token_fields: std::cell::RefCell::new(token_fields),
             scope_refused: std::cell::Cell::new(false),
@@ -2546,6 +2580,7 @@ impl<'a> Ctx<'a> {
             read_class: std::cell::Cell::new(false),
             decided: std::cell::Cell::new(false),
             write: std::cell::Cell::new(false),
+            site_admin: std::cell::Cell::new(false),
             leader_reads: std::cell::Cell::new(false),
             timing: api::Timing::default(),
             bound: std::cell::Cell::new(None),
@@ -4900,6 +4935,32 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     }
 }
 
+/// Email Routing's `email()` event (M7-WP9): a reply to a notification, posted as a comment by `mail::inbound`. Only
+/// a failure to commit fails the event, which Email Routing answers with a temporary error so the sender retries.
+#[event(email)]
+async fn email(message: ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+    let cfg = Config::read(&env)?;
+    let sites: SiteTable = serde_json::from_str(&env.var("GRAFTYARD_SITES")?.to_string())?;
+    let anchor = match (env.var("GRAFTYARD_INSTALL"), env.var("GRAFTYARD_CUSTOMER_KEY")) {
+        (Ok(i), Ok(k)) => Anchor::from_vars(&i.to_string(), &k.to_string()).ok(),
+        _ => None,
+    };
+    if let Some(a) = &anchor
+        && let Err(e) =
+            graftyard_lookup::bind_genesis(a, || env.var("GRAFTYARD_GENESIS_SIGNED").ok().map(|v| v.to_string()))
+    {
+        console_error!("{e}");
+    }
+    // Larger than any reply worth posting: the comment keeps `MAX_REPLY` characters of the text above the quote.
+    if message.raw_size() > 1_048_576.0 {
+        console_log!("mail: reply dropped: {} bytes", message.raw_size());
+        return Ok(());
+    }
+    let raw = message.raw_bytes().await?;
+    let c = Ctx::background(&env, &ctx, &cfg, &sites, anchor, 0, None, false);
+    mail::inbound(&c, &message.to(), &raw).await.map_err(Error::RustError)
+}
+
 /// A git request's class, (read-class, write). A fetch, upload-pack's advertisement and its POSTs (a v2 `ls-refs`
 /// among them), is read-class (`Ctx::read_class`): its token, login, `Placement`, and `Authz` may come from `rcache`
 /// within `READ_CACHE`, as an API read's do (`design/DESIGN.md`, "Follower read"). Receive-pack is a write, which reads
@@ -4996,6 +5057,7 @@ async fn serve(
         agent_session: req.headers().has("x-graftyard-agent-session")?,
         read_class: std::cell::Cell::new(false),
         write: std::cell::Cell::new(false),
+        site_admin: std::cell::Cell::new(false),
         leader_reads: std::cell::Cell::new(false),
         timing: api::Timing::default(),
         bound: std::cell::Cell::new(None),
@@ -5066,7 +5128,19 @@ async fn serve(
                 )
             })
             .and_then(|v| v.trim().parse().ok()),
+        #[cfg(feature = "test-faults")]
+        test_retain_ms: test_retain_asked(
+            req.headers().get(TEST_RETAIN_HEADER)?.as_deref(),
+            req.headers().get("x-bed-token")?.as_deref(),
+            env.secret("BED_TOKEN").ok().map(|s| s.to_string()).as_deref(),
+        ),
     };
+    // A product edge never shortens a retention: the test hook's header is refused, not ignored, so a driver pointed at
+    // the wrong edge fails at once instead of deleting for 90 days.
+    #[cfg(not(feature = "test-faults"))]
+    if req.headers().has(TEST_RETAIN_HEADER)? {
+        return text(rid, 400, "x-graft-test-retain-ms is a test-faults header; this edge is a product build\n");
+    }
     // The lifeboat is read-only: a write, the export and release endpoints, a mint, or a test route is 503.
     if graftyard_lookup::lifeboat() && !lifeboat::serves(req.method().as_ref(), &path, url.query().unwrap_or("")) {
         return lifeboat::read_only(&c, &path);
@@ -5103,6 +5177,9 @@ async fn serve(
     if let Some(r) = purge::route(&c, &mut req, &path).await? {
         return agents::respond(&c, r);
     }
+    if let Some(r) = Box::pin(admin::route(&c, &mut req, &path)).await? {
+        return agents::respond(&c, r);
+    }
     if path == usertok::TOKENS_PATH {
         let r = usertok::create_fine_grained(&c, &mut req).await?;
         return agents::respond(&c, r);
@@ -5128,6 +5205,14 @@ async fn serve(
     }
     if let Some(rest) = path.strip_prefix(actions::SERVICES) {
         return actions::serve(&c, req, rest).await;
+    }
+    // RFC 8058's one-click unsubscribe from a notification's `List-Unsubscribe` (M7-WP9); 404 as before until email is
+    // set up. GHES serves no `/notifications/unsubscribe/` page path.
+    if let Some(token) = path.strip_prefix("/notifications/unsubscribe/").filter(|t| !t.contains('/'))
+        && matches!(req.method(), Method::Get | Method::Post)
+        && let Some(r) = mail::unsubscribe(&c, &req, token).await?
+    {
+        return Ok(r);
     }
     if let Some(rest) = path.strip_prefix(actions::VIEWER) {
         return actions::viewer(&c, req, rest).await;
@@ -5345,6 +5430,16 @@ async fn serve(
         } else {
             gate.await
         }?;
+        // M7-WP13 (F235): a fetch the gate refused, by a site admin who holds a live unlock of this repository, goes
+        // through; the unlock entry is its audit. A push never does. Read only on a refusal, so no other fetch pays it.
+        let gate = match (gate, &who) {
+            (Ok(graftyard_identity::Decision::Hidden | graftyard_identity::Decision::Forbidden), Some(w))
+                if read_class && admin::unlocked(&c, w, repo.id, repo.owner).await =>
+            {
+                Ok(graftyard_identity::Decision::Allow)
+            }
+            (g, _) => g,
+        };
         // AGENT_PUSH_BOUND at the read gate: an authenticated push the edge classes Agent, whose gate read its members
         // shed until the bound, answers B0-32's `ng` once git has sent its commands, not 503. The repository resolved,
         // so the `ng` says no more than the 503 did: an unknown repository is 404 before the gate.
@@ -5438,7 +5533,7 @@ mod tests {
         CommitFail, Cut, NO_REPO_OWNER, ReadBasis, Repo, ShardRefusal, beside_rows, bound_at_send, capped, chained,
         client_push_id, commit_result, fivexx_line, gate_ng, git_class, gunzip, lean_asked, ls_refs_at_edge,
         read_basis, reopened, repo_owner_of, route_kind, shard_fail_line, shard_refusal, shard_url, streamed_site,
-        validate_failed, validate_sites, validate_timing, validate_url, warm_first,
+        test_retain_asked, validate_failed, validate_sites, validate_timing, validate_url, warm_first,
     };
 
     /// F169: only a fresh leader read that finds no `RepoOwner` row is the absence the export answers 404, which a
@@ -5564,6 +5659,13 @@ mod tests {
         assert!(!lean_asked(true, Some("guess"), Some("bed")), "a wrong token");
         assert!(!lean_asked(true, None, Some("bed")), "no token");
         assert!(!lean_asked(true, Some("bed"), None), "an install with no bed token");
+        let ms = |h, t| test_retain_asked(h, t, Some("bed"));
+        assert_eq!(ms(Some("86400000"), Some("bed")), Some(86_400_000), "a day, with the bed token");
+        assert_eq!(ms(Some("86400000"), Some("guess")), None, "a wrong token keeps 90 days");
+        assert_eq!(ms(Some("86400000"), None), None, "no token keeps 90 days");
+        assert_eq!(ms(Some("0"), Some("bed")), None, "no zero retention");
+        assert_eq!(ms(Some("7776000001"), Some("bed")), None, "never longer than 90 days");
+        assert_eq!(test_retain_asked(Some("1000"), Some("bed"), None), None, "an install with no bed token");
         assert_eq!(client_push_id(Some("mwm4d2ho-a17-3")).as_deref(), Some("mwm4d2ho-a17-3"));
         assert_eq!(client_push_id(Some("x\", \"end\": 1")), None);
         assert_eq!(client_push_id(Some(&"a".repeat(65))), None);

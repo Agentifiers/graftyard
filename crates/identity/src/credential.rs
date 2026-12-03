@@ -51,6 +51,21 @@ pub enum Actor {
         installation: InstallationId,
     },
     Anonymous,
+    /// SHARED's `SiteAdmin(UserId)`: a user acting as a site admin, which bypasses org and repository permissions
+    /// (`crate::access::permission`). Only an admin of the install's own org, `Authz(Genesis.account)`, read as a
+    /// dependency of the same entry, is one; otherwise the actor is the plain user. Only a repository issue command of
+    /// format 32.46 carries it, and its entry carries the audit event naming the admin (M7-WP13).
+    SiteAdmin(UserId),
+}
+
+impl Actor {
+    /// The account behind a user or a site admin.
+    pub fn user(self) -> Option<UserId> {
+        match self {
+            Actor::User(u) | Actor::SiteAdmin(u) => Some(u),
+            Actor::App { .. } | Actor::Anonymous => None,
+        }
+    }
 }
 
 /// The authenticated caller.
@@ -96,10 +111,7 @@ impl Principal {
 
     /// What the leader re-reads for this caller's commands: the actor's `Account` row and the token's shard row.
     pub fn credential_shard(&self) -> CredentialShard {
-        let account = match self.actor {
-            Actor::User(u) => Some(u.0),
-            Actor::App { .. } | Actor::Anonymous => None,
-        };
+        let account = self.actor.user().map(|u| u.0);
         let key = match &self.credential {
             Credential::Stored(hash) => Some(CredentialKey::Token { shard: shard_of_hash(hash), hash: *hash }),
             Credential::Stateless(c) => Some(CredentialKey::Jti { shard: jti_shard(&c.jti), jti: c.jti.0 }),

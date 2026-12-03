@@ -85,7 +85,14 @@ pub fn permission(p: &Principal, authz: &[&dyn AuthzRead], repo: &dyn RepoAccess
     if let (Actor::App { .. }, Credential::Stateless(c)) = (p.actor, &p.credential) {
         return app_permission(c, authz, repo);
     }
-    let Actor::User(user) = p.actor else { return None };
+    let user = match p.actor {
+        Actor::User(u) => u,
+        // A site admin is `Admin` on every repository while the install's own chain, read among `authz` as a
+        // dependency of the same entry, names them an admin of its org; otherwise they are the user they are.
+        Actor::SiteAdmin(u) if site_admin(authz, u) => return Some(RepoPermission::Admin),
+        Actor::SiteAdmin(u) => u,
+        Actor::App { .. } | Actor::Anonymous => return None,
+    };
     let owner = repo.owner();
     let collab = repo.collaborator(user);
     let Some(a) = authz.iter().find(|a| a.owner() == Some(owner)) else { return collab };
@@ -191,6 +198,12 @@ pub fn token_allows(f: Option<&TokenFields>, needs: &[(&str, Access)], repo: &dy
     } else {
         Decision::Forbidden
     }
+}
+
+/// Whether `user` is a site admin: an admin of the install's own org, `Authz(Genesis.account)`, in the folds read.
+pub fn site_admin(authz: &[&dyn AuthzRead], user: UserId) -> bool {
+    let install = crate::agents::install_account();
+    authz.iter().any(|a| a.owner() == Some(install) && a.is_admin(user))
 }
 
 fn enterprise_member(authz: &[&dyn AuthzRead], enterprise: AccountId, user: UserId) -> bool {

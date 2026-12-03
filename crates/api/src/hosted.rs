@@ -189,6 +189,11 @@ impl TierRows {
                 c.extend(row(core, "pull_head", vec![n_key(n)]));
                 if let Some(ph) = pull_head(core, n) {
                     c.extend(row(core, "ref", vec![ref_key(&ph.base)]));
+                    // The base's branch rules, whose code-owner and signature rules tell the edge to read the plan's
+                    // `RuleFacts` (M7-WP11); a member built before answers without them, and the plan has none.
+                    for r in graftyard_git::merge::rules_over(core, &ph.base) {
+                        c.extend(row(core, "rule", vec![Val::Int(r.id.0)]));
+                    }
                 }
             }
         }

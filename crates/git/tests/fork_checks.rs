@@ -111,6 +111,7 @@ fn merge_at_tip() -> RepoCmd {
         up_to_date: true,
         verified: TreeDiffDigest(Digest([1; 32])),
         engine: EngineVersion("git 2.51".into()),
+        rules: None,
     };
     let m = Merge { n: IssueNumber(1), plan, expected_head: Some(oid(TIP)), actor: user(WRITER) };
     RepoCmd::Merge(Box::new(MergeCall { cmd: MergeCmd::Merge(m), render: serde_json::Value::Null }))

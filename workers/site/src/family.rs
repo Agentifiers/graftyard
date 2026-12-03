@@ -647,6 +647,12 @@ fn repo_read(fold: &git::repo::RepoFold, q: &Value) -> Value {
             "created": git::tiers::created(&*fold.core).is_some(),
             "deleted": git::tiers::deleted(&*fold.core).is_some() });
     }
+    // M7-WP13: the site-admin audit (`site_admin_log`), and the unlock `siteAdmin` names, for the admin console.
+    if let Some(admin) = q.get("siteAdmin") {
+        let unlock = admin.as_i64().and_then(|a| git::tiers::site_unlock(&*fold.core, AccountId(DbId(a))));
+        return json!({ "log": git::tiers::site_admin_log(&*fold.core), "unlock": unlock,
+            "deleted": git::tiers::deleted(&*fold.core).map(|(t, _)| t) });
+    }
     // The `Webhooks` consumer's committed cursor and the applied index, for BF-57's cursor lag.
     if q.get("hookCursor").is_some() {
         return json!({ "cursor": git::hooks::hook_cursor(&*fold.core),
@@ -816,7 +822,11 @@ impl Family for Repo {
     /// (AM3-WP3), sent once `FormatsEnable` enabled it. 32.29 is a REST issue create or an App's commit status
     /// (`bf77-routes`), sent once `FormatsEnable` enabled it. 32.33 is a title or body edit or an assignment change
     /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. 32.44 is
-    /// M7-WP11's `rest:git` object write and the merge rules' plan, sent once `FormatsEnable` enabled it. A
+    /// M7-WP11's `rest:git` object write and, as `REPO_FORMAT_RULES`, its merge rules' plan, sent once `FormatsEnable`
+    /// enabled each, and `PrSync`'s `LastPush`, recorded only where a site day set `GRAFTYARD_LAST_PUSH`
+    /// (`crate::prsync`). 32.45 is `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a
+    /// site day set `GRAFTYARD_GC`. `tests::the_site_reads_every_repository_format_on_main` fails for a format left out
+    /// here. A
     /// `test-format` build also reads
     /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -859,6 +869,13 @@ impl Family for Repo {
             git::repo::REPO_FORMAT_FORK_MODE,
             git::watch::REPO_FORMAT_EMAIL,
             git::repo::REPO_FORMAT_OBJECTS,
+            // M7-WP12: object GC's `RepoEvent::Gc`, which only a leader of this release records itself, on a site whose
+            // `GRAFTYARD_GC` a site day set (`decisions/DECISIONS.md`, "`object-gc`").
+            git::gc::REPO_FORMAT_GC,
+            // M7-WP13: a site admin's unlock, bypass and undelete (`RepoEvent::SiteAdmin`).
+            git::repo::REPO_FORMAT_SITE_ADMIN,
+            // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
+            git::merge::REPO_FORMAT_RULES,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1034,6 +1051,8 @@ impl Family for Repo {
         steps.mark("hookseq").await;
         crate::activity::on_alarm(host).await;
         steps.mark("activity").await;
+        crate::email::on_alarm(host).await;
+        steps.mark("email").await;
         crate::actions_trigger::on_alarm(host).await;
         steps.mark("actions_trigger").await;
         crate::snap::on_alarm(host).await;
@@ -1254,6 +1273,7 @@ impl Family for Repo {
             git::repo::RepoOut::Lifecycle(o) => json!({ "Lifecycle": o }),
             git::repo::RepoOut::Counts(o) => json!({ "Counts": o }),
             git::repo::RepoOut::RunChecks(o) => json!({ "RunChecks": o }),
+            git::repo::RepoOut::SiteAdmin => json!({ "SiteAdmin": true }),
             git::repo::RepoOut::Issue(o) => {
                 let m0 = crate::split::mark();
                 // `leader-render`: a first send's render carries no owner `Authz`; the entry's dependency fills it.
@@ -1305,6 +1325,15 @@ impl Family for Repo {
             }
             RepoErr::Transfer(e) => json!({ "err": format!("{e:?}"), "status": 409 }),
             RepoErr::Lifecycle(e) => json!({ "err": format!("{e:?}"), "status": 409 }),
+            RepoErr::SiteAdmin(e) => {
+                let status = match e {
+                    git::site_admin::SiteAdminErr::Unauthorized(_) => 401,
+                    git::site_admin::SiteAdminErr::Forbidden => 404,
+                    git::site_admin::SiteAdminErr::Invalid => 422,
+                    git::site_admin::SiteAdminErr::Gone => 409,
+                };
+                json!({ "err": format!("{e:?}"), "status": status })
+            }
             RepoErr::Issue { err, render } => {
                 let reply = serde_json::from_value::<graftyard_api::hosted::Render>(render.clone())
                     .map(|r| graftyard_api::hosted::render_err(&r, err))
@@ -1762,8 +1791,8 @@ impl Family for Names {
             _ => refusal(e, 422),
         }
     }
-    /// `{"placement": owner}`, `{"login": key}`, `{"account": id}`, `{"accountLogins": [id, ..]}`, `{"repoOwner": id}`,
-    /// `{"ids": true}`, `{"slug": s}`, `{"app": id}`, `{"client": id}`, `{"installation": id}`.
+    /// `{"placement": owner}`, `{"login": key}`, `{"account": id}`, `{"email": digest hex}`, `{"accountLogins": [id, ..]}`,
+    /// `{"repoOwner": id}`, `{"ids": true}`, `{"slug": s}`, `{"app": id}`, `{"client": id}`, `{"installation": id}`.
     fn read_json(f: &id::NamesFold, q: &Value) -> Value {
         use id::NamesRead;
         let mut out = serde_json::Map::new();
@@ -1777,6 +1806,10 @@ impl Family for Names {
         }
         if let Some(a) = q_id(q, "account") {
             out.insert("account".into(), json!(f.account(a)));
+        }
+        // The account a verified address's digest names (`NameKey::Email`): the signature rule's committer (M7-WP11).
+        if let Some(d) = q.get("email").and_then(Value::as_str).and_then(graftyard_types::Digest::parse_hex) {
+            out.insert("email".into(), json!(f.email(&d)));
         }
         // The logins of the accounts this shard holds, by id: the edge renders other accounts from them (F50).
         if let Some(ids) = q.get("accountLogins").and_then(Value::as_array) {
@@ -1796,6 +1829,10 @@ impl Family for Names {
         }
         if q.get("ids").is_some() {
             out.insert("ids".into(), cursor_json(&f.ids));
+        }
+        // M7-WP9: a verified address's holder by its digest (`email_digest`, hex), for the edge's signup and reset.
+        if let Some(d) = q.get("email").and_then(Value::as_str).and_then(graftyard_types::Digest::parse_hex) {
+            out.insert("email".into(), json!(f.email(&d)));
         }
         // M3's routes to an owner: an App by slug or id, a client id, an installation.
         if let Some(s) = q.get("slug").and_then(Value::as_str).and_then(|s| id::Slug::try_from(s.to_owned()).ok()) {
@@ -1949,6 +1986,9 @@ impl Family for Authz {
             id::AUTHZ_FORMAT_V15,
             id::AUTHZ_FORMAT_V16,
             id::AUTHZ_FORMAT_V17,
+            // M7-WP13's account delete and undelete and repository undelete, which the edge sends only once
+            // `FormatsEnable` enabled it.
+            id::AUTHZ_FORMAT_V18,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's
@@ -2270,5 +2310,62 @@ impl Family for Ids {
     }
     fn source(_join: &Join) -> Source {
         Source::Genesis
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Family, Repo};
+
+    /// Repository formats the site deliberately does not read, each with why. Every other `REPO_FORMAT_*` constant in
+    /// `crates/git/src` must be in `Repo::reads()`: a member refuses an entry in a format it does not read as
+    /// `Unsupported`, and 32.45 (`REPO_FORMAT_GC`) merged without its line here (M7-WP13 found it).
+    const NOT_READ: [(&str, &str); 2] = [
+        ("REPO_FORMAT_V2", "32.2 waits for a release to enable it through FormatsEnable"),
+        ("REPO_FORMAT_TEST", "only a test-format build reads BM-5's format"),
+    ];
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).expect("crates/git/src is readable") {
+            let p = e.expect("a directory entry").path();
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// Every repository format on main is read by the site, so a format merged without its line in `Repo::reads()`
+    /// fails here instead of on a hosted member.
+    #[test]
+    fn the_site_reads_every_repository_format_on_main() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/git/src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let mut found = Vec::new();
+        for f in files {
+            for line in std::fs::read_to_string(&f).expect("a source file").lines() {
+                let Some(rest) = line.trim().strip_prefix("pub const ") else { continue };
+                let Some((name, rest)) = rest.split_once(": Format = Format { family: 0x20, version: ") else {
+                    continue;
+                };
+                let v = rest.trim_end_matches([' ', '}', ';']);
+                let version = match v.strip_prefix("0x") {
+                    Some(h) => u16::from_str_radix(h, 16),
+                    None => v.parse(),
+                }
+                .expect("a literal version");
+                found.push((name.to_owned(), version));
+            }
+        }
+        assert!(found.len() > 40, "the scan found only {found:?}: the constants' form changed");
+        let reads: Vec<u16> = Repo::reads().iter().filter(|f| f.family == 0x20).map(|f| f.version).collect();
+        let missing: Vec<&(String, u16)> =
+            found.iter().filter(|(n, v)| !reads.contains(v) && !NOT_READ.iter().any(|(x, _)| x == n)).collect();
+        assert!(missing.is_empty(), "Repo::reads() lacks {missing:?}");
+        for (name, _) in NOT_READ {
+            assert!(found.iter().any(|(n, _)| n == name), "{name} is no longer a constant; drop it from NOT_READ");
+        }
     }
 }

@@ -5,12 +5,23 @@ import { useForm } from "@tanstack/react-form";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Add01Icon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { api } from "@/api/client";
-import { staffOrgsQuery, staffUsersQuery } from "@/areas/admin/queries";
+import { adminAccountQuery, staffOrgsQuery, staffUsersQuery } from "@/areas/admin/queries";
 import type { StaffOrg } from "@/areas/admin/stafftools-api";
-import { columns, Grid, send, showFieldErrors, TextField, useWrite, when } from "@/areas/admin/ui";
+import { DeleteAccount, DeletedBanner } from "@/areas/admin/undelete";
+import {
+  columns,
+  Grid,
+  send,
+  showFieldErrors,
+  StateBadge,
+  TextField,
+  useWrite,
+  when,
+} from "@/areas/admin/ui";
 import { UserAvatar } from "@/components/github";
 import { PageHeader } from "@/components/panel";
 import { Region } from "@/components/region";
+import { Badge } from "@/components/reui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,12 +35,15 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 
 export const Route = createFileRoute("/stafftools/organizations")({
-  validateSearch: (s: Record<string, unknown>): { q?: string } => ({
+  validateSearch: (s: Record<string, unknown>): { q?: string; org?: string } => ({
     q: typeof s.q === "string" && s.q ? s.q : undefined,
+    org: typeof s.org === "string" && s.org ? s.org : undefined,
   }),
-  loader: ({ context: { queryClient } }) => {
+  loader: ({ context: { queryClient }, location }) => {
     void queryClient.prefetchQuery(staffOrgsQuery());
     void queryClient.prefetchQuery(staffUsersQuery());
+    const org = new URLSearchParams(location.searchStr).get("org");
+    if (org) void queryClient.prefetchQuery(adminAccountQuery(org));
   },
   component: Orgs,
 });
@@ -40,11 +54,12 @@ const ORGS = staffOrgsQuery().queryKey;
 function Orgs() {
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState<StaffOrg>();
+  const { org } = Route.useSearch();
   return (
     <>
       <PageHeader
         title="Organizations"
-        description="Every organization on this instance."
+        description="Every organization on this instance. Pick one to delete or restore it."
         actions={
           <Button size="sm" onClick={() => setCreating(true)}>
             <HugeiconsIcon icon={Add01Icon} strokeWidth={2} data-icon="inline-start" />
@@ -52,9 +67,16 @@ function Orgs() {
           </Button>
         }
       />
-      <Region name="organizations" rows={5}>
-        <OrgGrid onRename={setRenaming} />
-      </Region>
+      <div className="flex flex-col gap-4">
+        <Region name="organizations" rows={5}>
+          <OrgGrid onRename={setRenaming} />
+        </Region>
+        {org && (
+          <Region name="organization account" rows={2}>
+            <OrgAccount key={org} login={org} />
+          </Region>
+        )}
+      </div>
       <Region name="users" fallback={null}>
         <CreateOrg open={creating} onOpenChange={setCreating} />
       </Region>
@@ -65,7 +87,7 @@ function Orgs() {
 
 function OrgGrid({ onRename }: { onRename: (o: StaffOrg) => void }) {
   const { data } = useSuspenseQuery(staffOrgsQuery());
-  const { q = "" } = Route.useSearch();
+  const { q = "", org } = Route.useSearch();
   const navigate = Route.useNavigate();
   const col = columns<StaffOrg>();
   const cols = [
@@ -74,11 +96,12 @@ function OrgGrid({ onRename }: { onRename: (o: StaffOrg) => void }) {
       cell: ({ row }) => (
         <span className="flex items-center gap-2">
           <UserAvatar user={row.original} />
-          {row.original.login === "graftyard" ? (
+          {row.original.login === "graftyard" && !row.original.deleted ? (
             <Link
               to="/orgs/$org"
               params={{ org: row.original.login }}
               className="font-semibold hover:underline"
+              onClick={(e) => e.stopPropagation()}
             >
               {row.original.login}
             </Link>
@@ -86,6 +109,12 @@ function OrgGrid({ onRename }: { onRename: (o: StaffOrg) => void }) {
             <span className="font-semibold">{row.original.login}</span>
           )}
           {row.original.name && <span className="text-muted-foreground">{row.original.name}</span>}
+          {row.original.deleted && (
+            <StateBadge tone="destructive-light">
+              <span title={`Deleted ${when(row.original.deleted.deleted_at)}`}>deleted</span>
+            </StateBadge>
+          )}
+          {row.original.login === org && <Badge size="sm">selected</Badge>}
         </span>
       ),
     }),
@@ -101,7 +130,11 @@ function OrgGrid({ onRename }: { onRename: (o: StaffOrg) => void }) {
           size="xs"
           variant="outline"
           aria-label={`Rename ${row.original.login}`}
-          onClick={() => onRename(row.original)}
+          disabled={!!row.original.deleted}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRename(row.original);
+          }}
         >
           <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={2} />
           Rename
@@ -115,10 +148,31 @@ function OrgGrid({ onRename }: { onRename: (o: StaffOrg) => void }) {
       cols={cols}
       rowId={(o) => String(o.id)}
       search={q}
-      onSearch={(v) => navigate({ search: { q: v || undefined }, replace: true })}
+      onSearch={(v) => navigate({ search: (p) => ({ ...p, q: v || undefined }), replace: true })}
       placeholder="Search organizations"
       empty="No organizations match."
+      onRowClick={(o) => navigate({ search: (p) => ({ ...p, org: o.login }) })}
     />
+  );
+}
+
+// The picked organization's delete, or the banner and undelete once it is deleted.
+function OrgAccount({ login }: { login: string }) {
+  return (
+    <div className="flex flex-col gap-3" data-testid="org-account">
+      <h2 className="flex items-center gap-2 text-sm font-semibold">
+        {login}
+        <Link
+          from={Route.fullPath}
+          search={(p) => ({ ...p, org: undefined })}
+          className="text-muted-foreground ml-auto text-xs font-normal hover:underline"
+        >
+          Close
+        </Link>
+      </h2>
+      <DeletedBanner login={login} />
+      <DeleteAccount login={login} />
+    </div>
   );
 }
 

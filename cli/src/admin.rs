@@ -10,6 +10,9 @@
 //!   session on the account's `Identity` chain. The leader sets its expiry, `SIGN_IN_LINK_TTL` after the entry.
 //! - `mint-key rotate` draws a new signing key and a wrap key, writes the `MintWrapKey` secret's text, and plans the
 //!   new key's `PutVerifyingKey` on `TokenShard(0)`.
+//! - `admin undelete` is not a request file: SHARED calls undelete "an audited site-admin API call, not an intent", so it
+//!   posts to the edge's `/api/graftyard/v1/admin/.../undelete` under the site admin's own token, read from a file, and
+//!   the leader checks the admin and records them with the reason (M7-WP13).
 //! - `mint-key step` says what the rotation does next (`rotation_step`): wait, switch the secret with the customer's
 //!   Wrangler login, or retire the old `kid`, whose `PutVerifyingKey { retired }` it plans.
 
@@ -53,6 +56,40 @@ fn write_secret(path: &Path, text: &str) -> Res<()> {
         .open(path)
         .map_err(|e| format!("{}: {e} (a secret file is never overwritten)", path.display()))?;
     f.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The undelete route for `target`: `owner/name` is a repository, a bare login an account.
+pub fn undelete_path(target: &str) -> Res<String> {
+    let ok = |s: &str| {
+        !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    match target.split_once('/') {
+        Some((o, r)) if ok(o) && ok(r) => Ok(format!("/api/graftyard/v1/admin/repos/{o}/{r}/undelete")),
+        None if ok(target) => Ok(format!("/api/graftyard/v1/admin/accounts/{target}/undelete")),
+        _ => Err(format!("{target}: give owner/name for a repository or a login for an account")),
+    }
+}
+
+/// `graftyard admin undelete`: one POST, whose answer it prints.
+pub fn undelete(target: &str, reason: &str, edge: &str, token_file: &Path) -> Res<()> {
+    let url = format!("{}{}", edge.trim_end_matches('/'), undelete_path(target)?);
+    let token = std::fs::read_to_string(token_file).map_err(|e| format!("{}: {e}", token_file.display()))?;
+    let r = ureq::post(&url)
+        .set("authorization", &format!("token {}", token.trim()))
+        .set("user-agent", "graftyard-cli")
+        .send_json(json!({ "reason": reason }));
+    match r {
+        Ok(r) => {
+            let v: Value = r.into_json().unwrap_or(Value::Null);
+            println!("{target}: restored {v}");
+            Ok(())
+        }
+        Err(ureq::Error::Status(s, r)) => {
+            let v: Value = r.into_json().unwrap_or(Value::Null);
+            Err(format!("{s}: {}", v["message"].as_str().unwrap_or("refused")))
+        }
+        Err(e) => Err(format!("POST {url}: {e}")),
+    }
 }
 
 fn write_request(path: &Path, v: &Value) -> Res<()> {
@@ -196,6 +233,14 @@ mod tests {
             fold.apply(e);
         }
         Ok(evs.into_vec())
+    }
+
+    #[test]
+    fn undelete_names_a_repository_or_an_account() {
+        assert_eq!(undelete_path("acme/raft").unwrap(), "/api/graftyard/v1/admin/repos/acme/raft/undelete");
+        assert_eq!(undelete_path("acme").unwrap(), "/api/graftyard/v1/admin/accounts/acme/undelete");
+        assert!(undelete_path("acme/raft/x").is_err());
+        assert!(undelete_path("../x").is_err());
     }
 
     #[test]

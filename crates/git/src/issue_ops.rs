@@ -580,10 +580,7 @@ pub enum IssueErr {
 }
 
 fn actor_id(p: &Principal) -> Option<AccountId> {
-    match p.actor {
-        Actor::User(u) => Some(u.0),
-        Actor::App { .. } | Actor::Anonymous => None,
-    }
+    p.actor.user().map(|u| u.0)
 }
 
 fn chars(s: &str) -> usize {

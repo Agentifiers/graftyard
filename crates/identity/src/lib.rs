@@ -41,7 +41,7 @@ mod tokens;
 
 pub use access::{
     Decision, ReadAction, RepoAccess, Visibility, WriteAction, app_permission, authorize, authorize_app,
-    authorize_read, authorize_write, permission, token_allows,
+    authorize_read, authorize_write, permission, site_admin, token_allows,
 };
 pub use agents::{AgentApp, AgentKind, SessionId, WorkspaceMode, install_account};
 pub use apps::{
@@ -49,9 +49,10 @@ pub use apps::{
     PermissionSet, RsaPublic, SecretHash, Slug, Url,
 };
 pub use authz::{
-    AccountKind, ActionsRows, ActionsSubstitution, AgentRows, AuthzCmd, AuthzErr, AuthzEvent, AuthzFold, AuthzMore,
-    AuthzOp, AuthzOut, AuthzRead, AuthzScratch, CREATE_INIT_MAX, CodeModeRows, CursorRows, InstallationRow,
-    InstallationState, NameEpoch, OrgRole, OrgRows, RepoEntry, RepoPermission, SubstitutionRows, actions_row,
+    AccountKind, AccountTombstone, ActionsRows, ActionsSubstitution, AgentRows, AuthzCmd, AuthzErr, AuthzEvent,
+    AuthzFold, AuthzMore, AuthzOp, AuthzOut, AuthzRead, AuthzScratch, CREATE_INIT_MAX, CodeModeRows, CursorRows,
+    InstallationRow, InstallationState, NameEpoch, OrgRole, OrgRows, RETAIN_DELETED_MS, RepoEntry, RepoPermission,
+    SITE_ADMIN_REASON_MAX, SubstitutionRows, TombstoneRows, actions_row,
 };
 pub use cache::{IDENTITY_BUDGET_PER_ISOLATE, IdentityCache, Lookup, READ_CACHE, RequestClass};
 pub use credential::{
@@ -128,6 +129,11 @@ pub const AUTHZ_FORMAT_V16: Format = Format { family: 0x12, version: 16 };
 /// AM4-WP3: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode`, an org's `OrgPolicy.code_mode` (`decisions/DECISIONS.md`,
 /// "`codemode-own-lane`"). Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V17: Format = Format { family: 0x12, version: 17 };
+/// M7-WP13: a site admin's account delete and undelete and repository undelete (`AuthzOp::DeleteAccount`,
+/// `UndeleteAccount`, `UndeleteRepo`; `AuthzEvent::Deleted` and `Undeleted`, canonical tags 11 and 12, which M3 kept
+/// for them). Read and enabled on the same terms as version 2. No entry before it holds an account tombstone, so the
+/// refusals it adds bind only entries after its first `Deleted` (`decisions/DECISIONS.md`, "`site-admin`").
+pub const AUTHZ_FORMAT_V18: Format = Format { family: 0x12, version: 18 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.
 pub const NAMES_FORMAT_V3: Format = Format { family: 0x10, version: 3 };

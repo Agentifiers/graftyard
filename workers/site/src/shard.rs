@@ -1946,8 +1946,9 @@ impl DurableObject for GitShard {
             }
             // `rest:git`'s write (`POST /objects`): disk first, as the `rest:git` reads, and again after a catch-up only
             // when the container answers that an object the write names is not here (a previous write's, whose pack
-            // the chain's log brings).
-            "/objects" => {
+            // the chain's log brings). The merge rules' facts (`POST /rules`, M7-WP11) name a base and a head, and read
+            // the same way.
+            "/objects" | "/rules" => {
                 let body = req.bytes().await?;
                 let cursor = CURSORS.with(|m| m.borrow().contains_key(&(obj.clone(), net.0.0)));
                 let rehydrating = host.rehydrating(net).await;
@@ -1955,13 +1956,18 @@ impl DurableObject for GitShard {
                 if on_disk {
                     jobs.start();
                 }
-                let (body, shard, caught_up) = (&body, &host, &caught_up);
+                let (body, shard, caught_up, rules) = (&body, &host, &caught_up, path == "/rules");
                 let r = graftyard_git::read_disk_first(on_disk, |catch_up| async move {
                     if catch_up {
                         caught_up().await?;
                     }
                     let answer = async {
-                        let mut r = shard.objects(net, body.clone()).await.map_err(se)?;
+                        let mut r = if rules {
+                            shard.rules(net, body.clone()).await
+                        } else {
+                            shard.objects(net, body.clone()).await
+                        }
+                        .map_err(se)?;
                         let status = r.status_code();
                         let text = r.text().await?;
                         let missing = graftyard_git::ui_missing(status, &text);
