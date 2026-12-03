@@ -5,6 +5,7 @@
 //                                       [--ops <graft-ops name>] [--var K=V ...] [--web <web/dist/client>]
 //                                       [--upload-only] [--ssh <hostkeys public JSON>] [--ssh-off]
 //                                       [--export-bucket <bucket>] [--email <secrets.json>]
+//                                       [--ring-key <store id>/<secret name>]
 // M7-WP12: `--pages <dataset>` binds the Analytics Engine dataset every `PAGE` writes a point to as `PAGES`
 // (graft-ops' pager reads it), `--traffic <dataset>` the per-request counters and SLO points as `TRAFFIC`
 // (`place_learners` reads it), and `--slo-stream <Basin Pipelines stream id>` the per-minute SLO rows as `SLO_STREAM`.
@@ -88,14 +89,19 @@ const cfg = {
   compatibility_date: "2026-10-01",
   workers_dev: true,
   preview_urls: false,
-  durable_objects: { bindings: sites.flatMap((s) => [["MEMBER", "Member"], ["REGISTRY", "Registry"], ["SHARD", "GitShard"], ["HOOKSEQ", "HookSequencer"], ["SEARCH", "SearchShard"], ["INBOX", "Inbox"], ["LOGRELAY", "LogRelay"], ["BROKER", "RunnerBroker"], ["RATE", "RateCounter"]]
+  // An `Https` site lives in another account: the edge reaches it through `RING_KEY` (`--ring-key`), not a binding.
+  durable_objects: { bindings: sites.filter((s) => !s.link?.https).flatMap((s) => [["MEMBER", "Member"], ["REGISTRY", "Registry"], ["SHARD", "GitShard"], ["HOOKSEQ", "HookSequencer"], ["SEARCH", "SearchShard"], ["INBOX", "Inbox"], ["LOGRELAY", "LogRelay"], ["BROKER", "RunnerBroker"], ["RATE", "RateCounter"]]
     .concat(flag("--ssh") ? [["SSHFRONT", "SshFront"]] : [])
     .filter(([b]) => !(noShard && b === "SHARD")).map(([b, cls]) => ({ name: `${b}_${s.id}`, class_name: cls, script_name: s.script }))) },
-  r2_buckets: sites.map((s) => ({ binding: `BUCKET_${s.id}`, bucket_name: s.bucket }))
+  r2_buckets: sites.filter((s) => !s.link?.https).map((s) => ({ binding: `BUCKET_${s.id}`, bucket_name: s.bucket }))
     .concat(flag("--export-bucket") ? [{ binding: "EXPORT", bucket_name: flag("--export-bucket") }] : []),
   // `--web <dir>`: the web app's build (`npm run build` in web/, `VITE_MOCK_API=false`) as the `ASSETS` binding, with
   // the edge run first, so every path still reaches the edge (design/SHARED.md, "How the edge serves it").
   ...(flag("--web") ? { assets: { directory: resolve(flag("--web")), binding: "ASSETS", run_worker_first: true } } : {}),
+  // `--ring-key <store id>/<secret name>`: the seed the edge signs its calls to `Https` sites with
+  // (crates/lookup/src/ring.rs), a site's ring key in this account.
+  ...(flag("--ring-key") ? { secrets_store_secrets: [
+    { binding: "RING_KEY", store_id: flag("--ring-key").split("/")[0], secret_name: flag("--ring-key").split("/")[1] }] } : {}),
   // `--ops <name>`: the `fetch()` binding to `graft-ops` that mints installation tokens (M3-WP4).
   ...(flag("--ops") ? { services: [{ binding: "OPS", service: flag("--ops") }] } : {}),
   ...((flag("--pages") || flag("--traffic")) ? { analytics_engine_datasets: [

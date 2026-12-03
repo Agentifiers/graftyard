@@ -55,6 +55,7 @@ mod registry;
 mod release;
 mod replace;
 mod retire;
+mod ring;
 mod search;
 mod shard;
 mod snap;
@@ -129,26 +130,34 @@ impl SiteEnv {
         }
     }
 
-    /// The member-class binding for `site`: its own class here, or the other script's class bound with
-    /// `script_name`. Every `get()` passes the site's hint, because only the first call respects it.
-    pub fn member(&self, env: &Env, site: SiteId, do_name: &str) -> Result<Stub> {
-        let region = self.sites.get(site).ok_or_else(|| Error::RustError(format!("unknown site {site:?}")))?.region;
-        env.durable_object(&format!("MEMBER_{}", site.0))?.get_by_name_with_location_hint(do_name, region.hint())
+    /// The member class of `site`: its own class here, the other script's class bound with `script_name`, or a
+    /// signed call through the site's Worker when its link is `Https` (`graftyard_lookup::ring`). Every `get()` passes
+    /// the site's hint, because only the first call respects it.
+    pub fn member(&self, env: &Env, site: SiteId, do_name: &str) -> Result<graftyard_lookup::Link> {
+        graftyard_lookup::Bindings { env, sites: &self.sites }.member(site, do_name)
     }
 
-    pub fn registry(&self, env: &Env, site: SiteId, do_name: &str) -> Result<Stub> {
-        let region = self.sites.get(site).ok_or_else(|| Error::RustError(format!("unknown site {site:?}")))?.region;
-        env.durable_object(&format!("REGISTRY_{}", site.0))?.get_by_name_with_location_hint(do_name, region.hint())
+    pub fn registry(&self, env: &Env, site: SiteId, do_name: &str) -> Result<graftyard_lookup::Link> {
+        graftyard_lookup::Bindings { env, sites: &self.sites }.registry(site, do_name)
     }
 }
 
-/// No public route: `workers_dev` and preview URLs are off, so only this script's own `SITE` binding reaches the handler,
-/// with a `PrSync` first attempt (`prsync::in_band`), an archive promotion (`archive::in_band`), or the SSH front's
-/// host-key slot (`SSH_ACTIVE_PATH`). Anything else is refused.
+/// No public route on a `Binding` site: `workers_dev` and preview URLs are off, so only this script's own `SITE` binding
+/// reaches the handler, with a `PrSync` first attempt (`prsync::in_band`), an archive promotion (`archive::in_band`), or
+/// the SSH front's host-key slot (`SSH_ACTIVE_PATH`). An `Https` site's `ring_host` routes here too, and serves only
+/// signed ring calls (`ring`). Anything else is refused.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     if site_down(&env) {
         return Response::error("site down", 503);
+    }
+    if ring::is_ring(&req.path()) {
+        return ring::handled(req, env, &ctx).await;
+    }
+    // An `Https` site has a public route, which reaches nothing but the ring route: this script's own `SITE` binding
+    // calls `https://site/...`, a host no public request can carry.
+    if ring::public(&env) && req.url()?.host_str() != Some("site") {
+        return Response::error("not found", 404);
     }
     if req.method() == Method::Post && req.path() == prsync::FIRST_PATH {
         return prsync::first_handled(req, env, &ctx).await;

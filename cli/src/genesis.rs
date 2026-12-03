@@ -131,7 +131,15 @@ pub fn genesis(config: &Path, a: GenesisArgs) -> Res<()> {
             drain,
             executor,
             agents_executor: None,
-            ring: SmallVec::new(),
+            // Each `Https` site's key, so the first table already meets the key-before-switch rule.
+            ring: t
+                .sites
+                .iter()
+                .filter_map(|s| match &s.link {
+                    graftyard_types::SiteLink::Https { key, .. } => Some((s.id, KeyId(*key))),
+                    graftyard_types::SiteLink::Binding { .. } => None,
+                })
+                .collect(),
         },
         sites: t.sites.iter().cloned().collect(),
         placements: SYSTEM.iter().map(|c| (*c, record.clone())).collect(),
