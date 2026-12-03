@@ -13342,3 +13342,28 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Evidence.** `check_body` accepts a restore genesis that names its source and a non-zero cutoff and refuses one that does not (`crates/release/src/tests.rs`, `genesis_body_rules`). Before this change it refused every restore genesis, and no committed history holds one, so nothing committed replays differently. `workers/vault/src/restore.rs`, `plan`, skips the source's `Release` chain (`a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds`, `workers/vault/tests/vault.rs`).
 
 **Flip.** If a restore never runs beside a live source, and keeping the source's id would remove real code (token re-minting, export cursor resets), then the restore takes the source's id and anchor instead.
+
+### `email-request-ids`: each command a request commits gets its own request id, and owed mail keeps its repository led, 2026-12-03
+
+**Status.** M7-WP9, found and fixed while running BF-80 hosted on graft-m7e under the lead's GO. It amends "`email-edge`". No format version, R number, or row id was taken.
+
+**Decision.**
+- **One id per command.** An edge route that commits more than one command on one chain gives each its own `RequestId` (`commit_system_as` and `commit_owner_as` in `workers/edge/src/ident.rs`; `rid()` in `workers/edge/src/mail.rs`). Signup, verify, reset and the `Identity` email ops use them. `commit_system` and `commit_owner` keep the request's id for routes that commit one command.
+- **Cloudflare's result shape.** `Inbound::parse` passes a result whose first token is `dmarc=pass`, since Cloudflare writes `dmarc=pass header.from=<domain> policy.dmarc=reject` (`crates/git/src/email.rs`).
+- **A 5xx retries.** The `email()` handler throws when the repository read answers 5xx, so Email Routing returns a temporary 4xx and the sender delivers again. A 4xx is still a drop.
+- **Owed mail keeps a leader.** `crate::email::leader_due` joins `Repo::needs_leader` while the `Email` cursor is behind an entry that is not a consumer's own, so `Host::keep_led` elects a leader with no request. The consumer also arms its next round (`HOLD_MS`) from inside the alarm invocation.
+
+**Why.** A leader takes a request id it already holds as a retry of that request (`design/DESIGN.md`, "Shape", the write path), so signup's second and later commands on one chain joined the first one's row and never committed. The account's `Placement` was never written, and signup answered 404. The parser wanted an exact `dmarc=pass` result that Cloudflare never writes. Every real reply was dropped. Held mail is the one consumer whose work stays owed after the requests stop: `Host::alarm` re-arms only a leader that served in the last 60 s, and nothing campaigns for an idle group. In BF-80's first block the 20 held notices waited from the unblock until an unrelated `git fetch` 5 min 18 s later.
+
+**What it beat.**
+- **A per-command id derived from the request's (`rid` plus an index).** It would keep retries idempotent across a client's retry of the whole request, but signup's later steps already tolerate `RecordExists` and `AlreadyOpened`, and a derived id needs a hash scheme for each route.
+- **Waking the leader from the edge on a timer.** A request path would then exist only to keep a background consumer alive. `keep_led` is the design's tool for leader-only work (split, archive) and needs no request.
+- **A cron that sweeps repositories with owed mail.** It needs a list of such repositories, which no one keeps.
+
+**Evidence.** `tests/m7/results/m7-wp9-bf80.md`: signup answered 201 after the change (404 before); 5 of 5 valid replies posted after the parser fix (0 of 5 before); `crates/git/tests/email.rs` fails 2 tests without it. Block 2 on graft-m7e, after site day 3: with no request to the install after 16:27:39, held rounds ran past the 60 s idle mark, and all 20 held notices arrived 1 min 31 s to 1 min 38 s after the unblock, each once. Site day 2, with the arm-from-alarm half alone, did not hold: its rounds stopped 60 s after the last merge.
+
+**Activation.** No `decide` changed. `leader_due` reads the fold and the stored log only.
+
+**Flip.**
+- **The ids.** If a client's retry of a whole signup must commit nothing new, the ids become derived from the request's id and the step.
+- **The keep-led cost.** If `leader_due` keeps idle repositories led for long (a cursor stuck behind a send that always holds, such as a sending domain removed for good), the consumer moves its cursor past a hold older than a bound and logs the loss.

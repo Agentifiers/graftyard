@@ -1,0 +1,14 @@
+# Forged-header probe (2026-12-03, graft-m7e). Each SMTP submission and its answer; then the stored
+# message's Authentication-Results fields in order, as the edge's email() handler would read them.
+
+probe1 From notifications@mail.graftyard.dev, carrying 'Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=example.com' -> accepted (250)
+probe2 From sink+x@reply.graftyard.dev (envelope notifications@mail.) -> 550 5.6.0 From: header does not match mail from
+probe3 From someone@example.com (envelope notifications@mail.) -> 550 5.6.0 From: header does not match mail from
+probe4 send_raw, From someone@example.com, envelope notifications@mail. -> 400 10202 email.sending.error.email.invalid
+probe5 From and envelope sink+u9@mail.graftyard.dev -> accepted (250)
+probe6 From and envelope someone@example.com -> 550 5.7.1 Not authorized to send from domain example.com
+probe7 From and envelope forger@forged.graftyard.dev -> 550 5.7.1 Email sending not authorized for forged.graftyard.dev
+
+probe1 as stored by the routed sink (sink+p1@reply.graftyard.dev), Authentication-Results in header order:
+  [0] mx.cloudflare.net; dkim=pass header.d=mail.graftyard.dev header.s=cf-bounce header.b=<sig>; dkim=pass header.d=cloudflare-smtp.org header.s=cf2024-1 header.b=<sig>; dmarc=pass header.from=mail.graftyard.dev policy.dmarc=reject; spf=none (mx.cloudflare.net: no SPF records found for postmaster@bg-bdi.cloudflare-smtp.org) smtp.helo=bg-bdi.cloudflare-smtp.org; spf=pass (mx.cloudflare.net: domain of <bounce>@cf-bounce.mail.graftyard.dev designates 104.30.16.138 as permitted sender) smtp.mailfrom=<bounce>@cf-bounce.mail.graftyard.dev; arc=none smtp.remote-ip=104.30.16.138
+  [1] mx.cloudflare.net; dmarc=pass header.from=example.com

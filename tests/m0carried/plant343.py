@@ -34,7 +34,7 @@ MUTANTS = [
      '            if html { escape_html(v, &mut out) } else { out.push_str(v) }\n',
      '            out.push_str(v)\n', GIT),
     ("a DMARC pass from any server counts, so a sender vouches for itself", MAIL,
-     'ar.trim_start().starts_with("mx.cloudflare.net") && ', '', GIT),
+     'ar.trim_start().starts_with("mx.cloudflare.net")\n            && ', '', GIT),
     ("the last Authentication-Results is read, so a pass the sender put under Cloudflare's fail counts", MAIL,
      'let first_ar = msg.headers().iter().find(', 'let first_ar = msg.headers().iter().rev().find(', GIT),
     ("the reply's From is not checked against the account's verified addresses, so a forwarded notice posts as its "

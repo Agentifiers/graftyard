@@ -1519,7 +1519,7 @@ impl Family for Repo {
         crate::split::restored(host);
     }
     fn needs_leader(host: &std::rc::Rc<crate::host::Host<Self>>) -> bool {
-        crate::split::leader_due(host) || crate::archive::leader_due(host)
+        crate::split::leader_due(host) || crate::archive::leader_due(host) || crate::email::leader_due(host)
     }
     async fn fetch_missed(host: &std::rc::Rc<crate::host::Host<Self>>, missed: &Value) -> Result<(), String> {
         crate::split::fetch(host, missed).await
