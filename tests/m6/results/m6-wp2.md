@@ -2,7 +2,7 @@
 
 This file records M6-WP2's hosted rows on `graft-m3f` (`tests/am1/results/install-m3f.md`, the 2026-11-20 04:20Z site day), on branch `ssh-spectrum-worker` (main `f413f2ac` plus native SSH). The design is `design/DESIGN.md`, Shape, "SSH front", and `decisions/DECISIONS.md`, "SSH goes through a Spectrum Worker application to the SSH front (2026-11-19)". Raw logs are in `tests/m6/raw/b024d/`; the drivers are `tests/m6/hosted/ssh-e2e.sh` and `tests/m6/hosted/bf52-ssh-suspend.sh`.
 
-Status: **B0-24d passes** (all four parts). **BF-51 passes**: its client half on 2026-11-20, and its per-replica half in B0-24a d5, where a strict client with one pinned key reached all three fronts with no host-key error ("BF-51 per replica", below). **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below). **B0-24a d4 is NOT MET, stopped early** by the lead after 2.08 h: kills apart 99.84%, no lost push (819/819); its four banner timeouts are F177 ("B0-24a d4", below). **B0-24a d5 is NOT MET** at 99.79% kills apart after 5.63 h, no lost push (2,204/2,204); 9 of its 14 failures are the harness's SSH dialer, and with it fixed the row reads 99.92% [inference] ("B0-24a d5", below). By the lead's two-fails rule no further B0-24a row runs until the operator rules on the gate. Both rows' background classes are likely the client orb's dead source-port band, harness and not product [inference] ("The F177 echo probe", below); a rerun with the band reserved and ports logged scores it.
+Status: **B0-24d passes** (all four parts). **BF-51 passes**: its client half on 2026-11-20, and its per-replica half in B0-24a d5, where a strict client with one pinned key reached all three fronts with no host-key error ("BF-51 per replica", below). **BF-52 passes** both halves hosted: suspension on 2026-11-20 and revocation with 1,000 queued commands on 2026-11-30. **B0-24a on the Spectrum ingress is NOT MET:** stopped at $10 after 17.13 h; kills apart 99.858% against 99.9%; no lost push (6,766/6,766) ("B0-24a on the Spectrum ingress: results", below). **B0-24a d4 is NOT MET, stopped early** by the lead after 2.08 h: kills apart 99.84%, no lost push (819/819); its four banner timeouts are F177 ("B0-24a d4", below). **B0-24a d5 is NOT MET** at 99.79% kills apart after 5.63 h, no lost push (2,204/2,204); 9 of its 14 failures are the harness's SSH dialer, and with it fixed the row reads 99.92% [inference] ("B0-24a d5", below). By the lead's two-fails rule no further B0-24a row runs until the operator rules on the gate. **B0-24a d6 is MET by the FRAME rule** (2026-12-02/03, the operator's $20 row): d6b ran its full 24 h with 143 kills at **99.951%** kills apart, **no lost push (9,535/9,535)**, 99.777% as written; its 14 counted failures are F182 (5), F180 (3), F173 (1) and other (5), at $15.83 ("B0-24a d6", below). Both rows' background classes are likely the client orb's dead source-port band, harness and not product [inference] ("The F177 echo probe", below); a rerun with the band reserved and ports logged scores it.
 
 ## B0-24d, part 1: the Durable Object and container hops (2026-11-20 01:41Z)
 
@@ -816,3 +816,79 @@ The driver's client runs `StrictHostKeyChecking=yes`, `BatchMode=yes` and `UserK
 - **Fronts.** Destroyed. **Key.** Dropped, answered 204.
 - **Later.** An outside connect restarted site c's front. It stays, by the lead's earlier ruling.
 - **Kept.** The site and edge versions stay on d5's. The repositories stay.
+
+## B0-24a d6, the 24 h row from main `5e418c4b` (2026-12-02, `graft-m3f`)
+
+**Verdict: MET by the FRAME rule (d6b).** With the kill class apart, d6b reads **99.951%** (28,611 of the 28,625 sessions outside its 50 kill-class failures) against 99.9%, over 24 h with 143 kills. **No acknowledged push was lost: 9,535 of 9,535** in the group log. As written (every failure counted) it reads 99.777%, between 99% and 99.9%, and the judge calls it `between`. The site and edge day went clean; the first two loop gates failed on the site cron firing after the crons were cleared (F181), and the third held.
+
+### Site and edge day
+
+- **Pre-day versions** (`d6/preday.jsonl`): sites a `9c5b6898`, b `d47f2500`, c `a7a64e09`; edge `3640e71b`; tools edge `1f309117`; crons `[]` on all three sites.
+- **The day** (`day-d6.log`), main `5e418c4b`, `--test-faults --ssh`, 02:06:37Z to 02:27:36Z. The only product change since d5's `a03c926a` is F178 (`crates/git` compose and host, and the edge). The sites link `crates/git`, so they shipped; `containers/` is unchanged, so d5's image digests were reused (gitshard `7212e29a…`, sshfront tail `4a032077dcb3`).
+  - Sites a `0776ec15`, b `759e829a`, c `ac7dd203`, rolled 02:24:04–02:24:24Z. Edge `5f0df03f` at 02:27:20Z (its deploy went through first time). Tools edge `f68c6c5e`.
+  - Crons `[]` on all five scripts; `SSH_KILL=1` on every site; `meta/ssh` slot A; every `ssh_status` 200.
+
+### The loop gates
+
+| Window | Holds | Highest minute | Site a `Member` alarms | Runs over 300/min |
+| --- | --- | --- | --- | --- |
+| 02:28–02:43Z (`d6/gate-first.json`) | no: alarms and a minute over 2,000 | 2,860 at 02:31 | 304, 239, 98 at 02:31–02:33 | 02:31–02:37, max 2,860 |
+| 02:37–02:52Z, rerun on the lead's order (`d6/gate-rerun.json`) | no: alarms | 789 at 02:47 | 28, 97, 19 at 02:46–02:48 | 02:46–02:50, max 789 |
+
+- **Both are the site cron (F181) [measured, `d6/scheduled-events.txt`].** The schedules API read `[]` on all three sites at 02:27Z, 02:45Z and 03:04Z.
+  - The 02:30 slot fired on every site on the day's versions: site a from 02:30:57Z for 316,727 ms wall (1,047 ms CPU), running its sweep (02:32:33Z), fold audit (02:36:12Z) and export feed (02:36:14Z); site b from 02:30:54Z for 71,138 ms; site c from 02:31:00Z for 67,154 ms.
+  - Site a fired again from 02:46:27Z for 189,250 ms (1,149 ms CPU) with the 02:30 slot's `scheduledTime` (02:30:55Z), not the 02:45 slot's; sweep at 02:47:36Z, fold audit at 02:49:35Z. Sites b and c did not, and no site fired at 03:00.
+  - Outside those runs the install sat at 15 to 47 DO requests a minute (02:37–02:45Z and 02:50–03:04Z), with 0 site-a alarms.
+- **No rollback.** The lead ruled the first failure the cron after the clear, which d5's GO allows; the rerun failed on the same cron's second delivery.
+
+### d6a and d6b
+
+- **The third gate, 03:00–03:15Z, held** (`d6/gate-third.json`): 0 site-a alarms, 15–48 requests a minute, no run over 300/min. No cron fired on any site from 02:49:35Z through 03:18:54Z (`d6/scheduled-events.txt`).
+- **d6a**, repo:3932171, 03:19:48.521Z to 04:42:00.903Z, stopped on the lead's order to restart the driver with `--row-cap 20` (the operator's $20 row cap). 1,636 sessions, 3 failed, all in flight at a kill; 543 of 543 acknowledged pushes in the log, read after the stop on sites 0 and 2 (site 1's member answered only to index 14).
+- **d6b**, repo:3932172 (`m3-member/b024a-12020443`), 04:43:39.326Z to 2026-12-03T04:43:40.195Z, `--row-from 02:06:37Z --row-cap 20`; ran to its 24 h end, no stop fired (results below).
+- **Live shapes corrected.** The port watcher hand-binds a failed session's source port; when the bind fails with errno 98 ("Address already in use", the port still held locally) it reads the port as dead, shapes the failure f177 and reserves the port. d6b's #3885 (port 49098) and #4830 (port 53602) were shaped that way. Corrected: **#3885 is the F180 stall shape** (a clone into the 90 s session timeout), and **#4251, #4320 and #4830 are "other"**. #4320 is F182. The two extra reservations are harmless; the watcher stays as it is for the row and the probe is fixed after it.
+- **d6a's shards torn down at 11:03:50–11:03:56Z**, on the lead's order: `INSTALL=graft-m3f KEEP_NETS=3932172 tests/fanout/teardown.py 3932171 3932171`, through the bed kill. `git#0..2#net:3932171` answered 200 each; `git#0..2#net:3932172` were kept. At 11:04:4xZ the Containers API listed each site's `net:3932171` instance as `failed` (stopped) and one running gitshard per site, d6b's, started 04:43:42–04:43:45Z. d6b's 31 sessions from #7561, across the teardown, all succeeded. The row read $6.27 at 11:02Z; three idle shards had run it at about $0.87/h against about $0.54/h for d6b's alone.
+- **Why d6a's shards stayed up [measured, Workers Logs]: the shard's own renewal alarm, as designed.** After 04:42:10Z (the last catch-ups and upload-packs of d6a) no request reached any of the three `net:3932171` shard objects; no prsync warm, cron, or log-tail read did. Each object's only events were its alarm, hourly at 04:42:4x, 05:42:4x … 10:42:4x. That alarm (`ShardHost::on_alarm`, `graftyard_git::shard::renewal`) re-arms the container's 6 h inactivity timeout (`INACTIVITY`) every `RENEW_EVERY` (1 h) until `WARM_FOR` (24 h) after the shard's last client request, so a finished repository's shard runs about 24 h, then up to 6 h more: d6a's would have stopped near 2026-12-03 10:42Z. **Cost line for M6:** one network's three shards billed about $0.33/h idle on graft-m3f here, about $10 over a finished repository's `WARM_FOR` plus `INACTIVITY`; a row that changes repository mid-run tears the old network's shards down by hand.
+- **F182 is a class [measured].** Besides #4320's reordered `ls-refs` answer, d6b's #13533 (16:03:55Z, front a, "bad line length character: !?") broke a pack answer's pkt framing on a stock clone-cache fill from site a's shard, every hop 200 and balanced, graft-sshd exit 0. #4830 (08:46:32Z, front a, "early EOF / invalid index-pack output") shows the same path and outcome and is in the class by [inference]. Two more after 16:45Z, #15618 and #28587, carried a ref line in the wrong place ("The 14 counted failures", below). The rows are in `decisions/OPEN-QUESTIONS.md`, F182.
+- **#8506 is F173's shape.** A fetch at 11:50:33Z answered "the repository lookup failed; retry (authz:…: the leader answered no member's read index: overloaded (unanswered))" at 5.4 s: an `authz` read whose follower read-index batch the leader left unanswered, which a follower answers `overloaded`, F173's `Unanswered` state. Unlike #11081 no leader restart shows: no Member invocation on the three sites ended other than ok from 11:50:30 to 11:50:58Z, and no boot line [measured]. It counts against the gate and is not a new row.
+
+### The row (d6b, with d6a beside it)
+
+| Reading | d6b | d6a |
+| --- | --- | --- |
+| Span | 24.0 h, 04:43:39Z to 04:43:40Z next day, ended on time | 1.37 h, stopped by the lead for the restart |
+| Sessions | 28,675, 64 failed | 1,636, 3 failed |
+| Kills | 143, 0 kill errors; 506 sessions open at the kills; restart p50 7,647 ms, max 46,269 ms | 8; restart p50 6,365 ms |
+| Session time p50 / p99 | clone 4,018 / 5,981 ms (9,532 of 9,558 ok); fetch 3,145 / 4,557 ms (9,544 of 9,559); push 4,179 / 5,631 ms (9,535 of 9,558) | clone 3,980 / 5,542; fetch 3,017 / 4,146; push 4,215 / 5,314 ms |
+| **Gate: FRAME rule, kills apart** | **99.951%**: 50 kill class, 14 counted | **100%**: 3 kill class, 0 counted |
+| As written (judge) | 99.777%, `between`; time classes 50 in flight, 1 after a kill, 13 background | 99.817%, `between` |
+| Pushes | **9,535 acknowledged, 9,535 in the log**; 2 failed pushes found in it (#12638, #23087, both "closed by remote host" after the write committed) | 543 of 543 |
+| Source ports | 0 of 28,675 sessions used a port of the dead set | — |
+| DO requests per minute (watcher) | highest 5-min median 1,427; highest minute 2,044 | — |
+| Row cost | **$15.83**, graft-m3f `prefix_usd` from 02:06:37Z to 05:05:42Z on 3 Dec (`acctcost.py`), d6a and the site day included; the driver's last read $15.66 at 04:41:26Z | in d6b's figure |
+
+- **The kill class** is the scratch classifier's (`classify.js.txt`) by trace, with each kill on the median of three offsets and capped at its `open` (`d6b/classify.json`): 50 sessions, each on the killed front with a kill-shaped error, ending −0.01 to +0.12 s from its kill. Only kill 78's offset was smoothed (raw 9,059 ms, median 8,173 ms).
+- **The push check after the end.** Members 0 and 2 hold every acknowledged push (log through index 9,861, 9,538 refs); member 1 answers only to index 16, as in d6a. The driver's own last pass had already logged all 9,535, so nothing was appended.
+
+### The 14 counted failures
+
+| Sessions | Class | Shape |
+| --- | --- | --- |
+| #4320, #15618, #28587 | **F182, ref lines out of place** [measured] | A clone's `ls-refs` or pack answer carried an `<oid> refs/heads/…` line where it doesn't belong; every hop 200 and balanced, graft-sshd exit 0 |
+| #13533, #4830 | **F182, pack framing** (#13533 [measured], #4830 [inference]) | A pack answer's pkt framing broken mid-stream on a stock fill from site a's shard |
+| #3885, #8616, #17484 | **F180 stall** | A clone into the 90 s session timeout, the front's hops balanced (#17484: front b, 89,906 ms; graft-sshd b `upload-pack … 0 in 1m28.356s`) |
+| #8506 | **F173** | "leader answered no member's read index: overloaded (unanswered)", no leader restart |
+| #12535, #19102 | **other: connect timeout across a kill** | A 45.6–45.8 s connect timeout that spanned a kill and ended 32.7–33.0 s after it; not kill-shaped, so counted |
+| #18093 | **other: front reset** | Front b's `upEnd` read "Durable Object connection closed because the object was reset", 38.9 s before kill 91 (site a) |
+| #4251, #12638 | **other: closed by remote host** | Kill-shaped errors 230 s and 318 s from any kill; #12638 is a push that committed (log index 4,350) |
+
+- **The watcher's f177 labels are the errno-98 mislabel.** It shaped #3885, #4830, #8506, #8616, #12535, #13533, #15618, #17484 and #19102 f177; none used a dead-set port, and each class above replaces its label.
+- **No row of B0-24a has had a host-key failure**: none of d6b's 64.
+
+### Teardown
+
+- **Load and services.** The driver ended on its own at 04:43:40.195Z (`load exit 0`); the watcher's service had exited with it. Both services stopped at 05:03Z and the end-report schedule cleared.
+- **Shards.** `INSTALL=graft-m3f tests/fanout/teardown.py 3932172 3932172`: `git#0..2#net:3932172` answered 200 each.
+- **Fronts.** `/ssh_kill` on all three at 05:04:17–19Z (open 3, 2, 0). **Key.** Dropped, 204.
+- **Checked at 05:05:30Z:** the Containers API listed 0 running instances on all six graft-m3f applications (three gitshard, three sshfront).
+- **Kept.** The site and edge versions stay on d6's. The repositories stay.

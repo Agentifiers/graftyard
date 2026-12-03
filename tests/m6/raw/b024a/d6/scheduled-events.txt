@@ -1,0 +1,17 @@
+site-a 02:32:33 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178655} sweep {"at":1796178753232,"dead":["repo:65577","repo:65578","repo:65579"],"failed":[],"from":null,"h
+site-a 02:36:12 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178655} fold audit {"alarms":0,"at":1796178972106,"chains":[{"chain":"repo:3932169","refold":null,"running":
+site-a 02:36:14 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178655} export feed idle reports=2567 probed=2/2 recovered=0
+site-a 02:36:14 cf-worker-event ok 316727 1047 {"cron": "*/15 * * * *", "scheduledTime": 1796178655} */15 * * * *
+site-a 02:47:36 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178655} sweep {"at":1796179656540,"dead":["repo:65577","repo:65578","repo:65579"],"failed":[],"from":null,"h
+site-a 02:49:35 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178655} fold audit {"alarms":0,"at":1796179775529,"chains":[{"chain":"repo:65582","error":"repo:65582: repo:
+site-a 02:49:36 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178655} export feed idle reports=2567 probed=2/2 recovered=0
+site-a 02:49:36 cf-worker-event ok 189250 1149 {"cron": "*/15 * * * *", "scheduledTime": 1796178655} */15 * * * *
+site-b 02:31:22 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178652} sweep {"at":1796178681907,"dead":[],"failed":[],"from":null,"homesRead":11,"next":null,"now":1796178
+site-b 02:32:05 cf-worker-event ok 71138 179 {"cron": "*/15 * * * *", "scheduledTime": 1796178652} */15 * * * *
+site-b 02:32:05 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178652} fold audit {"alarms":0,"at":1796178725309,"chains":[],"deleted":0,"homed":0,"idle":0,"liveAlarms":0,
+site-c 02:31:21 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178658} sweep {"at":1796178681767,"dead":[],"failed":[],"from":null,"homesRead":12,"next":null,"now":1796178
+site-c 02:32:07 cf-worker-event ok 67154 135 {"cron": "*/15 * * * *", "scheduledTime": 1796178658} */15 * * * *
+site-c 02:32:07 cf-worker None None None {"cron": "*/15 * * * *", "scheduledTime": 1796178658} fold audit {"alarms":0,"at":1796178727741,"chains":[],"deleted":0,"homed":0,"idle":0,"liveAlarms":0,
+fold audit 02:46-02:50: 1 [('02:49:35', 'fold audit {"alarms":0,"at":1796179775529,"chains":[{"chain":"repo:65582","error":"repo:65')]
+sweep 02:46-02:50: 3 [('02:47:36', 'sweep {"at":1796179656540,"dead":["repo:65577","repo:65578","repo:65579"],"failed":[],"fro'), ('02:47:36', 'PUT https://registry/sweep'), ('02:46:29', 'GET https://registry/sweep')]
+now 03:18:54

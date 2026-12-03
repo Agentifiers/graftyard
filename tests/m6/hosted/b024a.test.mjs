@@ -133,7 +133,7 @@ test("a driver started with a relative directory is found by it and exits on por
   mkdirSync(`${home}/rows/d`, { recursive: true });
   writeFileSync(`${home}/rows/d/setup.json`, JSON.stringify({ tag: "t", key: `${home}/none`, known: `${home}/none`, repo: "o/r", chain: "repo:1" }));
   const closed = "http://127.0.0.1:9";
-  const p = spawn(process.execPath, [new URL("./b024a.mjs", import.meta.url).pathname, "load", "rows/d", "--hours", "1"], {
+  const p = spawn(process.execPath, [new URL("./b024a.mjs", import.meta.url).pathname, "load", "rows/d", "--hours", "1", "--row-cap", "20"], {
     cwd: home, stdio: ["ignore", "pipe", "pipe"],
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLOUDFLARE|CF)_/.test(k))), LOG_SITE: "0", ...stand,
       GRAFT_EDGE: closed, GRAFT_TOOLS_EDGE: closed, HOST: "127.0.0.1" },
@@ -146,6 +146,10 @@ test("a driver started with a relative directory is found by it and exits on por
     // It reserves the dead ports first (sudo, as the load does); wait until it is loading, then find it.
     for (let i = 0; i < 100 && !/load start\/resume/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
     assert.match(out, /load start\/resume/);
+    // The row's cost stop is the argument as this process reads it (d6: $20 by the operator's ruling); the install's
+    // and the account's stay fixed.
+    for (let i = 0; i < 50 && !/cost stops/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.match(out, /cost stops: row \$20 from .*install \$40 a UTC day, account \$200 a UTC day/);
     assert.deepEqual(driverPids(`${home}/rows/d`), [p.pid]);
     assert.deepEqual(driverPids(`${home}/rows`), []);
     writeFileSync(`${home}/rows/d/portstop.json`, JSON.stringify({ why: "session #1 failed in the background" }));
@@ -155,6 +159,13 @@ test("a driver started with a relative directory is found by it and exits on por
   } finally {
     p.kill("SIGKILL");
   }
+});
+
+// `--row-cap` sets the row's stop alone; without it the row stops at $10, as every row before d6 did.
+test("the row's cost stop is an argument, $10 unless given, and the other stops are fixed", async () => {
+  const { stops } = await import("./b024a.mjs");
+  assert.deepEqual(stops(), { row: 10, install: 40, account: 200 });
+  assert.deepEqual(stops(20), { row: 20, install: 40, account: 200 });
 });
 
 test("the verdict is the gate's, on both sides of each line", () => {

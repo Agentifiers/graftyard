@@ -1,0 +1,1 @@
+{"started":1796181588521,"endAt":1796267988521,"n":1636,"kills":8,"nextKill":1796186988521,"logFrom":571,"pauses":[],"lastTick":1796186518833,"costFails":0,"rowFrom":"2026-12-02T02:06:37Z","stopped":{"at":1796186519760,"why":"portstop.json: the lead: restart the driver with --row-cap 20 (d6a ends, d6b follows on a fresh repo)"},"checkAfterEnd":true}

@@ -1,0 +1,64 @@
+{"at":"2026-12-02T05:24:12.976Z","n":796,"cls":"inFlightAtKill","ports":[58132]}
+{"at":"2026-12-02T05:33:43.735Z","n":996,"cls":"inFlightAtKill","ports":[60690]}
+{"at":"2026-12-02T06:03:41.706Z","n":1595,"cls":"inFlightAtKill","ports":[52360]}
+{"at":"2026-12-02T07:04:04.956Z","n":2793,"cls":"inFlightAtKill","ports":[52804]}
+{"at":"2026-12-02T07:43:46.292Z","n":3590,"cls":"inFlightAtKill","ports":[34652]}
+{"at":"2026-12-02T08:00:09.205Z","n":3885,"cls":"background","shape":"f177","background":1,"op":"clone","err":"[b024a: session timeout]","probes":[{"port":49098,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T08:17:47.552Z","n":4251,"cls":"background","shape":"other","background":2,"op":"clone","err":"Connection to ssh.graftyard.dev closed by remote host. fatal: the remote end hung up unexpectedly","probes":[{"port":41450,"github":"ok"}]}
+{"at":"2026-12-02T08:21:13.394Z","n":4320,"cls":"background","shape":"other","background":3,"op":"clone","err":"fatal: invalid ls-refs response: 591cde2836f24d9491c7b0043441062ad7cdb7d4e532ca48045c251bc146d50","probes":[{"port":43518,"github":"ok"}]}
+{"at":"2026-12-02T08:33:55.732Z","n":4575,"cls":"inFlightAtKill","ports":[42484]}
+{"at":"2026-12-02T08:46:43.213Z","n":4830,"cls":"background","shape":"f177","background":4,"op":"clone","err":"fatal: early EOF fatal: fetch-pack: invalid index-pack output","probes":[{"port":53602,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T09:13:58.619Z","n":5373,"cls":"inFlightAtKill","ports":[44012]}
+{"at":"2026-12-02T10:13:46.522Z","n":6569,"cls":"inFlightAtKill","ports":[43386]}
+{"at":"2026-12-02T10:23:53.872Z","n":6770,"cls":"inFlightAtKill","ports":[32984]}
+{"at":"2026-12-02T10:43:48.727Z","n":7169,"cls":"inFlightAtKill","ports":[49208]}
+{"at":"2026-12-02T11:13:51.091Z","n":7769,"cls":"inFlightAtKill","ports":[42784]}
+{"at":"2026-12-02T11:50:55.751Z","n":8506,"cls":"background","shape":"f177","background":5,"op":"fetch","err":"ERROR: the repository lookup failed; retry (authz:7100002: the leader answered no member's read index: overloaded (unanswered)) fatal: Could not read from remot","probes":[{"port":36320,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T11:53:51.481Z","n":8567,"cls":"inFlightAtKill","ports":[36958]}
+{"at":"2026-12-02T11:57:52.600Z","n":8616,"cls":"background","shape":"f177","background":6,"op":"clone","err":"[b024a: session timeout]","probes":[{"port":44316,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T12:03:49.122Z","n":8753,"cls":"inFlightAtKill","ports":[35934]}
+{"at":"2026-12-02T12:13:46.781Z","n":8953,"cls":"inFlightAtKill","ports":[58566]}
+{"at":"2026-12-02T12:43:49.696Z","n":9552,"cls":"inFlightAtKill","ports":[48288]}
+{"at":"2026-12-02T13:33:43.728Z","n":10550,"cls":"inFlightAtKill","ports":[43356]}
+{"at":"2026-12-02T14:13:45.905Z","n":11348,"cls":"inFlightAtKill","ports":[51856]}
+{"at":"2026-12-02T14:53:43.612Z","n":12144,"cls":"inFlightAtKill","ports":[45144]}
+{"at":"2026-12-02T15:14:30.568Z","n":12535,"cls":"background","shape":"f177","background":7,"op":"fetch","err":"Connection to UNKNOWN port 65535 timed out fatal: Could not read from remote repository. Please make sure you have the correct access rights and the repository ","probes":[{"port":58504,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T15:19:17.405Z","n":12638,"cls":"background","shape":"other","background":8,"op":"push","err":"Connection to ssh.graftyard.dev closed by remote host. send-pack: unexpected disconnect while reading sideband packet fatal: the remote end hung up unexpectedly","probes":[{"port":59282,"github":"ok"}]}
+{"at":"2026-12-02T15:33:47.334Z","n":12932,"cls":"inFlightAtKill","ports":[46656]}
+{"at":"2026-12-02T16:04:02.917Z","n":13530,"cls":"inFlightAtKill","ports":[36356]}
+{"at":"2026-12-02T16:04:08.028Z","n":13533,"cls":"background","shape":"f177","background":9,"op":"clone","err":"fatal: protocol error: bad line length character: !? fatal: early EOF fatal: fetch-pack: invalid index-pack output","probes":[{"port":45576,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T16:13:56.570Z","n":13729,"cls":"inFlightAtKill","ports":[35550]}
+{"at":"2026-12-02T16:13:56.570Z","n":13730,"cls":"inFlightAtKill","ports":[35566]}
+{"at":"2026-12-02T16:33:43.989Z","n":14128,"cls":"inFlightAtKill","ports":[53666]}
+{"at":"2026-12-02T16:53:41.444Z","n":14527,"cls":"inFlightAtKill","ports":[48870]}
+{"at":"2026-12-02T17:48:33.231Z","n":15618,"cls":"background","shape":"f177","background":10,"op":"clone","err":"fatal: expected 'packfile', received 'eacab43ba2741bc1b2b5b74a8364fafea315afa4 refs/heads/b024a/12638'","probes":[{"port":34416,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T18:03:49.468Z","n":15924,"cls":"inFlightAtKill","ports":[45946]}
+{"at":"2026-12-02T18:43:51.518Z","n":16722,"cls":"inFlightAtKill","ports":[50218]}
+{"at":"2026-12-02T19:14:29.850Z","n":17322,"cls":"inFlightAtKill","ports":[39400]}
+{"at":"2026-12-02T19:14:29.851Z","n":17321,"cls":"inFlightAtKill","ports":[39412]}
+{"at":"2026-12-02T19:23:28.873Z","n":17484,"cls":"background","shape":"f177","background":11,"op":"clone","err":"[b024a: session timeout]","probes":[{"port":38764,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T19:23:49.028Z","n":17507,"cls":"inFlightAtKill","ports":[50844]}
+{"at":"2026-12-02T19:53:17.558Z","n":18093,"cls":"background","shape":"other","background":12,"op":"clone","err":"Connection to ssh.graftyard.dev closed by remote host. fatal: Could not read from remote repository. Please make sure you have the correct access rights and the","probes":[{"port":38350,"github":"ok"}]}
+{"at":"2026-12-02T20:44:31.444Z","n":19102,"cls":"background","shape":"f177","background":13,"op":"fetch","err":"Connection to UNKNOWN port 65535 timed out fatal: Could not read from remote repository. Please make sure you have the correct access rights and the repository ","probes":[{"port":39684,"github":"err:[Errno 98] Address already in use"}]}
+{"at":"2026-12-02T21:13:54.992Z","n":19697,"cls":"inFlightAtKill","ports":[44000]}
+{"at":"2026-12-02T21:24:04.734Z","n":19897,"cls":"inFlightAtKill","ports":[33072]}
+{"at":"2026-12-02T22:03:48.911Z","n":20690,"cls":"inFlightAtKill","ports":[44446]}
+{"at":"2026-12-02T22:43:54.084Z","n":21488,"cls":"inFlightAtKill","ports":[54582]}
+{"at":"2026-12-02T23:23:55.019Z","n":22288,"cls":"inFlightAtKill","ports":[33888]}
+{"at":"2026-12-03T00:03:51.733Z","n":23087,"cls":"inFlightAtKill","ports":[57754]}
+{"at":"2026-12-03T00:23:57.709Z","n":23486,"cls":"inFlightAtKill","ports":[54404]}
+{"at":"2026-12-03T00:43:53.645Z","n":23884,"cls":"inFlightAtKill","ports":[37204]}
+{"at":"2026-12-03T01:03:54.915Z","n":24285,"cls":"inFlightAtKill","ports":[41810]}
+{"at":"2026-12-03T01:13:45.552Z","n":24483,"cls":"inFlightAtKill","ports":[37620]}
+{"at":"2026-12-03T01:53:58.232Z","n":25283,"cls":"inFlightAtKill","ports":[33544]}
+{"at":"2026-12-03T02:03:58.959Z","n":25483,"cls":"inFlightAtKill","ports":[47596]}
+{"at":"2026-12-03T02:13:44.604Z","n":25683,"cls":"inFlightAtKill","ports":[43442]}
+{"at":"2026-12-03T02:33:46.149Z","n":26082,"cls":"inFlightAtKill","ports":[58622]}
+{"at":"2026-12-03T02:33:46.150Z","n":26081,"cls":"inFlightAtKill","ports":[58612]}
+{"at":"2026-12-03T02:43:52.056Z","n":26281,"cls":"inFlightAtKill","ports":[34168]}
+{"at":"2026-12-03T02:43:52.057Z","n":26282,"cls":"inFlightAtKill","ports":[34170]}
+{"at":"2026-12-03T02:53:48.256Z","n":26482,"cls":"inFlightAtKill","ports":[49728]}
+{"at":"2026-12-03T03:14:10.703Z","n":26880,"cls":"inFlightAtKill","ports":[53834]}
+{"at":"2026-12-03T03:14:10.703Z","n":26881,"cls":"inFlightAtKill","ports":[48870]}
+{"at":"2026-12-03T03:43:43.852Z","n":27477,"cls":"inFlightAtKill","ports":[55562]}
+{"at":"2026-12-03T04:39:34.088Z","n":28587,"cls":"background","shape":"other","background":14,"op":"clone","err":"fatal: invalid ls-refs response: b598ab4192c99ac93a8a00044eacab43ba2741bc1b2b5b74a8364fafea315afa","probes":[{"port":33178,"github":"ok"}]}
