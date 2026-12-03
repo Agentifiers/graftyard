@@ -10,6 +10,7 @@
 //! key, derived from the seal key and the kind's prefix, so one kind never opens as another, and an access token
 //! (`gymcp_`) has a prefix no `/api/v3` route knows, so the host refuses it with 401.
 
+pub mod codemode;
 pub mod flow;
 pub mod rpc;
 pub mod tools;

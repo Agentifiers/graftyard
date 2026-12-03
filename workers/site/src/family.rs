@@ -1933,7 +1933,7 @@ impl Family for Authz {
         // `FormatsEnable` enabled it; 0x12.13 `PATCH /app/hook/config`'s `SetAppHook`, likewise; 0x12.14 the Actions
         // App's installation, which `acquirejob` commits only once `FormatsEnable` enabled it (`gh-token`); 0x12.15
         // BF-76's substitution policy, which the edge sends only once `FormatsEnable` enabled it (`pin-map`); 0x12.16
-        // AM3-WP2a's `CreateFork`, likewise.
+        // AM3-WP2a's `CreateFork`, likewise; 0x12.17 AM4-WP3's `SetCodeMode`, likewise.
         vec![
             id::AUTHZ_FORMAT,
             id::AUTHZ_FORMAT_V2,
@@ -1945,6 +1945,7 @@ impl Family for Authz {
             id::AUTHZ_FORMAT_V14,
             id::AUTHZ_FORMAT_V15,
             id::AUTHZ_FORMAT_V16,
+            id::AUTHZ_FORMAT_V17,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's
