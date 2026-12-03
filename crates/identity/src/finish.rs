@@ -38,7 +38,8 @@ use crate::apps::{AppRecord, ClientId, Slug};
 use crate::authz::{AuthzCmd, AuthzFold, AuthzOp, AuthzRead, RepoEntry};
 use crate::identity::{CredentialRef, IdentityCmd, IdentityFold, IdentityOp};
 use crate::names::{
-    Login, LoginRow, NameKey, NamesCmd, NamesOp, NamesRead, RepoName, RepoNameKey, SlugRow, account_shard, name_shard,
+    AccountRow, Login, LoginRow, NameKey, NamesCmd, NamesOp, NamesRead, RepoName, RepoNameKey, SlugRow, account_shard,
+    name_shard,
 };
 use crate::tokens::TokensRead;
 
@@ -290,7 +291,12 @@ pub fn account_suspend(
     if authz.tombstone().is_some() != deleted {
         return None;
     }
-    let row = home.account(account);
+    put_account(account, home.account(account), suspended)
+}
+
+/// The `PutAccount` that sets `account`'s row's `suspended`, keeping its `sessions_not_before`; `None` when the row
+/// already says so, or there is no row and none is to be suspended.
+pub fn put_account(account: AccountId, row: Option<AccountRow>, suspended: bool) -> Option<Step> {
     if row.as_ref().map_or(!suspended, |r| r.suspended == suspended) {
         return None;
     }

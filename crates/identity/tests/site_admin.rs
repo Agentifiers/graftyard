@@ -291,6 +291,46 @@ fn the_finisher_suspends_a_deleted_account_and_restores_it() {
     assert!(!suspended(&mut w));
 }
 
+/// F237, both directions: while a user is deleted its own token is no caller on reads either, and its login shows no
+/// profile; its undelete brings both back. The edge commits `put_account` in band after the delete and the undelete
+/// (`workers/edge/src/admin.rs`, `put_suspended`), and `authenticate` reads the row with the token (`account_acts`),
+/// as `GET /users/{login}` reads the fold (`account_shown`). A suspension the user had before its delete stays.
+#[test]
+fn a_deleted_users_token_and_profile_go_and_come_back_with_it() {
+    use graftyard_identity::edge::{account_acts, account_shown};
+    use graftyard_identity::finish::put_account;
+    let Install { mut w, site, user, .. } = install();
+    let home = ChainId::Names(account_shard(user));
+    let row = |w: &mut World| w.names(home).fresh_leader().account(user);
+    let shown = |w: &mut World| account_shown(&w.authz(user).fresh_leader());
+    assert!(account_acts(row(&mut w).as_ref()) && shown(&mut w), "a live user reads and shows");
+
+    delete(&mut w, site, user, 90).unwrap();
+    assert!(!shown(&mut w), "a deleted login resolves to nothing at once");
+    let step = put_account(user, row(&mut w), true).expect("the delete suspends the row");
+    w.step(step);
+    assert!(!account_acts(row(&mut w).as_ref()), "a deleted user's token reads nothing");
+    assert_eq!(put_account(user, row(&mut w), true), None, "and once is enough");
+
+    undelete(&mut w, site, user).unwrap();
+    assert!(shown(&mut w), "the undelete shows the profile again");
+    let step = put_account(user, row(&mut w), false).expect("the undelete restores the row");
+    w.step(step);
+    assert!(account_acts(row(&mut w).as_ref()), "its token reads again");
+
+    // A user an operator had suspended before the delete is suspended again after its undelete: the tombstone kept it.
+    let op = NamesOp::PutAccount { id: user, suspended: true, sessions_not_before: Timestamp(0) };
+    w.names_cmd(home, NamesCmd { cred: OPS, op }).unwrap();
+    let retain_until = Timestamp(w.authz(user).now.0 + 90 * DAY);
+    let op = AuthzOp::DeleteAccount { retain_until, suspended: true, reason: "INC-78".into() };
+    w.authz_cmd(user, AuthzCmd { cred: as_user(site), op }).unwrap();
+    let kept = AuthzRead::tombstone(&w.authz(user).fresh_leader()).map(|t| t.suspended);
+    undelete(&mut w, site, user).unwrap();
+    assert_eq!(kept, Some(true));
+    assert_eq!(put_account(user, row(&mut w), kept.unwrap()), None, "still suspended: nothing to restore");
+    assert!(!account_acts(row(&mut w).as_ref()));
+}
+
 /// AGENTS.md, Conventions: the rules 0x12.18 adds to a follower's `check` run on committed history. Every entry each
 /// group committed, a history with every earlier kind of org command and the deletes and undeletes above, passes a
 /// fresh follower's `verify` in order. The refusals bind only `Deleted` and `Undeleted` (tags 11 and 12, which no entry

@@ -358,9 +358,10 @@ fn any<V>(_: &V) -> bool {
     true
 }
 
-/// A stored token's row is kept unless it is revoked; its expiry is checked on every use.
+/// A stored token's row is kept unless it is revoked or its account suspended (F237); its expiry is checked on
+/// every use.
 fn usable_row(r: &crate::TokenRow) -> bool {
-    !r.revoked
+    !r.revoked && !r.suspended
 }
 
 /// A `jti`'s revocation read is kept only when it found no revocation.
@@ -447,9 +448,18 @@ mod tests {
 
     #[test]
     fn the_identity_caches_never_keep_a_revocation() {
-        let row = |revoked| crate::TokenRow { account: 1, revoked, fields: None, kind: None, expires: None };
-        assert!(keeps(&TOKENS, row(false)));
-        assert!(!keeps(&TOKENS, row(true)));
+        let row = |revoked, suspended| crate::TokenRow {
+            account: 1,
+            revoked,
+            fields: None,
+            kind: None,
+            expires: None,
+            suspended,
+        };
+        assert!(keeps(&TOKENS, row(false, false)));
+        assert!(!keeps(&TOKENS, row(true, false)));
+        // F237: a deleted or suspended account's row is never kept, so its undelete binds the next read.
+        assert!(!keeps(&TOKENS, row(false, true)));
         assert!(keeps(&JTIS, false));
         assert!(!keeps(&JTIS, true));
     }

@@ -2045,6 +2045,19 @@ struct TokenRow {
     kind: Option<graftyard_identity::TokenKind>,
     #[serde(default)]
     expires: Option<Timestamp>,
+    /// F237: the token's account row is suspended (a site admin's delete suspends it). Not part of the `Tokens`
+    /// answer: read from the account's home `Names` shard with the row, and cached in the same entry.
+    #[serde(default)]
+    suspended: bool,
+}
+
+/// An account's `Account` row, from its home `Names` shard.
+pub(crate) async fn account_row(
+    c: &Ctx<'_>,
+    a: AccountId,
+) -> std::result::Result<Option<graftyard_identity::AccountRow>, String> {
+    let v = system_read(c, ChainId::Names(account_shard(a)), json!({ "account": a.0.0 })).await?;
+    serde_json::from_value(v["account"].clone()).map_err(|e| e.to_string())
 }
 
 /// The caller, or `None` for no credential or a refused one: a stored token's row read through `fresh` on its
@@ -2077,16 +2090,37 @@ pub(crate) async fn authenticate_only(c: &Ctx<'_>, req: &Request) -> Result<Opti
     let hash = tok.hash();
     let at = now();
     // A read-class request may use a usable row up to `READ_CACHE` old (`rcache`); a refused one is read again.
+    // F237: the account row's `suspended` comes with it, in the same entry, so a deleted or suspended account's token
+    // is no caller on reads too. A token's account never changes, so once this isolate has seen the token both rows
+    // are read at once; only its first read here waits for the token row to name the account.
+    let known = rcache::last(&rcache::TOKENS, &hash).map(|r| r.account);
     let read = async {
-        let chain = ChainId::Tokens(tok.shard());
-        let v = system_read(c, chain, json!({ "token": Digest(hash).hex() })).await.map_err(Error::RustError)?;
-        Ok::<_, Error>(serde_json::from_value::<Option<TokenRow>>(v["token"].clone())?)
+        let token = async {
+            let chain = ChainId::Tokens(tok.shard());
+            let v = system_read(c, chain, json!({ "token": Digest(hash).hex() })).await.map_err(Error::RustError)?;
+            Ok::<_, Error>(serde_json::from_value::<Option<TokenRow>>(v["token"].clone())?)
+        };
+        let of = |a: i64| account_row(c, AccountId(DbId(a)));
+        let (row, early) = match known {
+            Some(a) => {
+                let (t, r) = futures_util::future::join(token, of(a)).await;
+                (t?, Some((a, r)))
+            }
+            None => (token.await?, None),
+        };
+        let Some(mut row) = row else { return Ok(None) };
+        let acct = match early {
+            Some((a, r)) if a == row.account => r,
+            _ => of(row.account).await,
+        };
+        row.suspended = !graftyard_identity::edge::account_acts(acct.map_err(Error::RustError)?.as_ref());
+        Ok::<_, Error>(Some(row))
     };
     let (read_class, decided, alone) = (c.read_class.get(), c.decided.get(), c.leader_reads.get());
     let row = rcache::through_bound(&rcache::TOKENS, hash, at, read_class, decided, alone, &c.timing, read).await?;
     // A `ghr_` only refreshes (`usertok`), and a lapsed token is no caller: `decide` sees no clock. Checked on every
     // use, so a cached row lapses at its `expires`.
-    let row = row.filter(|r| !r.revoked && usertok::usable(r.kind, r.expires, now()));
+    let row = row.filter(|r| !r.revoked && !r.suspended && usertok::usable(r.kind, r.expires, now()));
     // An MCP-scoped token (`write` on its row, from `token/scoped`) acts only within its `WriteScope`, whatever route
     // it reaches: outside it, it is no caller, and `refused` answers 403 (FX-24, "the host enforces `WriteScope`").
     let fields = row.as_ref().and_then(|r| r.fields.as_ref());

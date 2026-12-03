@@ -323,6 +323,13 @@ async function teardown() {
     await must(`names:${accountShard(id)}`, { cred: OP, op: { PutAccount: { id, suspended: true, sessions_not_before: Date.now() } } });
   }
   log(`suspended the BF-85 accounts; repositories to purge: ${JSON.stringify(state.repos)}`);
+  // The unlocked `git ls-remote` starts each run's p1 shard, which runs until torn down: run 1's and run 2's billed
+  // until a sweep at 15:42Z. The sweep tears down every shard of the install and fails unless none is left running.
+  execFileSync("python3", ["tests/fanout/teardown.py", "--sweep", "--shardkill"], {
+    cwd: ROOT,
+    stdio: "inherit",
+    env: { ...process.env, INSTALL: "graft-m2b" },
+  });
 }
 
 // After teardown: the repository undeletes' own audit entries (`RepoEvent::SiteAdmin { Undelete }`), read by a site
