@@ -128,6 +128,41 @@ func TestUIResolve(t *testing.T) {
 	}
 }
 
+// A fork's resolve (`refns=`) reads its own namespace: its branch resolves, a root-only branch does not, and the
+// root's resolve does not see the fork's branch.
+func TestUIResolveFork(t *testing.T) {
+	s, wt, push := uiRepo(t)
+	c1 := commitMsg(t, wt, map[string]string{"README.md": "r\n"}, "one")
+	run(t, wt, "", "checkout", "-qb", "feat")
+	c2 := commitMsg(t, wt, map[string]string{"f.txt": "fork\n"}, "two")
+	run(t, wt, "", "checkout", "-q", "main")
+	run(t, wt, "", "push", "-q", repo("7"), c2+":refs/namespaces/8/refs/heads/feat")
+	run(t, wt, "", "branch", "-qD", "feat")
+	push()
+	run(t, repo("7"), "", "symbolic-ref", "refs/namespaces/8/HEAD", "refs/namespaces/8/refs/heads/feat")
+
+	var o resolveOut
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&refns=8&splat=feat/f.txt", &o); code != 200 ||
+		o.Ref != "feat" || o.Path != "f.txt" || o.Kind != "branch" || o.Sha != c2 || o.Type == nil ||
+		*o.Type != "file" || o.DefaultBranch != "feat" {
+		t.Fatalf("fork feat: %d %s", code, body)
+	}
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&refns=8&splat=main/README.md", nil); code != 404 {
+		t.Fatalf("root-only main on the fork: %d %s", code, body)
+	}
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&splat=feat/f.txt", nil); code != 404 {
+		t.Fatalf("fork feat on the root: %d %s", code, body)
+	}
+	o = resolveOut{}
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&splat=main/README.md", &o); code != 200 || o.Sha != c1 ||
+		o.Kind != "branch" || o.DefaultBranch != "main" {
+		t.Fatalf("root main: %d %s", code, body)
+	}
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&refns=x&splat=feat", nil); code != 400 {
+		t.Fatalf("bad refns: %d %s", code, body)
+	}
+}
+
 type summary struct {
 	Sha, Message, Date string
 	Author             struct {

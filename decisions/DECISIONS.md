@@ -12096,7 +12096,29 @@ Container calls:
 - A root ref inside a known fork's namespace (`refs/namespaces/<fork id>/...`, which a push to the root may name) is in the root's fold and API but never on the disk (`fork_ref` answers `None`), so git does not serve it. A client that needs it served flips this to per-repository disks.
 - Composed answers wanted for forked networks: then the chain checks a want against the view's refs.
 - The clone cache wanted for forks: then the key takes the repository for forks only.
-- A re-join after an archive never clears the fork's namespace, so a fork branch deleted inside the archived span stays on the disk until the next rehydrate [inference: rare]. If it turns out not to be rare, the container lists a namespace's refs so `join` can delete the ones the pages miss.
+- A re-join after an archive now lists the fork's namespace on the disk and deletes what its pages miss (head 5, OPEN-QUESTIONS F159). If a namespace grows past what one `GET /refs?prefix=` answers in a catch-up's time, the listing pages.
+
+### `fork-merge-head`: a fork merge plans at the fork's tip read through the fork's own `fresh`, pins it in the plan, and lands it on the base chain alone, 2026-12-03
+
+**Status.** The lead's GO (T-01a17bda), 2026-12-03: B0-02 / AM3-WP2a head 5, branch `forks-h5`, at $0. No new format or wire number. Not hosted.
+
+**Decision.**
+- **The request names the fork.** `merge_request(core, repo, n, method)` sets `MergeRequest::fork` to the pull request's `HeadSpec` when its head is another repository of the network. `head` is still the head the base chain recorded at open.
+- **The planner reads the fork fresh.** For such a request the edge reads the head branch's ref on the fork's chain through the fork's own `fresh` (`refs_page` with the branch as prefix, under the fork owner's record from `repo_by_id`) and calls `MergeRequest::at_tip(tip, sha)`. The request is then planned at that tip. A branch that is gone, or GitHub's `sha` (REST) or `expectedHeadOid` (GraphQL) other than that tip, refuses `HeadModified` (409). REST's `plan_rest_merge` leaves a fork head's `sha` to `at_tip`.
+- **The shard learns the fork's chain.** The merge plan's `/merge` call carries `headfork=` and `headrecord=`. The shard stores the fork as a fork's own call would (`fork_seen`), so its catch-up reads the fork's chain and the fork's commits are on the disk it merges on.
+- **`decide` lands the pinned head.** For a fork head `Merge::decide` takes the plan's head as the head: the rules, the required checks, `AgentGate`, and `Merged { head }` are all judged and written at it. `Merged` goes on the base chain alone, and `also` never deletes the fork's branch. A same-repository head is read from the fold `decide` commits on, as before.
+
+**Why.** SHARED, "Fork merge": "The plan proves it fresh and pins the head SHA, and GitHub's `sha` parameter, when given, must match. The `Merged` entry goes on the base chain alone. A push to the fork between plan and commit is not merged, and the pull request closes merged at the reviewed head." DESIGN, journey 2 step 1: "The merge plan reads the fork head through the fork group's `fresh`." Before this head the base chain's `pull_head.head_sha` for a fork head moved only at `OpenPr`: `write_ref` moves the heads of pull requests from the same repository (`pulls_from(w, self.repo, ..)`), so a push to the fork never moved it. A merge then landed the head recorded at open, not the fork's tip, and `decide` compared the plan with that stale head [code read of main `4d9a6c2a`: `crates/git/src/tiers.rs`, `write_ref`; `crates/git/src/merge.rs`, `merge_request` and `Merge::decide`].
+
+**What it beat.**
+- The fork's head ref as a `deps` read of `Merge` (`IdentityDep::Repo` with a `ref` row): the base leader would read the fork's chain once per entry, a cross-owner read on every fork merge's commit, and `BaseRows` would grow a ref table for one row. Pinning keeps `decide` pure on its own fold. A push to the fork after the plan is a valid later ordering, as SHARED says.
+- Moving the base chain's `pull_head` on each fork push: it needs a writer on the base chain for every fork push, which is the cross-chain fan-out "Fork networks" avoids.
+
+**Evidence.** `crates/git/tests/merge_queue.rs`, `a_fork_merge_lands_the_forks_fresh_head` and `a_merge_planned_before_a_head_or_base_push_is_refused`; `crates/api/tests/surfaces.rs`, `a_fork_heads_rest_merge_checks_sha_against_the_forks_fresh_tip`; plant324.
+
+**Flip.**
+- A required check on a fork's tip: `record_check` commits a `RequiredCheck` only for a SHA the base chain's fold guards (`open_head`), and a fork head's row there is the head at open, so a check on a later fork tip is never required and the merge refuses `CheckExpected` [inference, OPEN-QUESTIONS F195]. If fork pull requests under required checks are a target, the base chain learns a fork's tip on each fork push (a `PrSync` read of the fork's chain), or the planner appends the conclusion as SHARED's "merge planner appends that conclusion" says.
+- A reviewed head: a review's verdict names the commit it reviewed, so a rule with `dismiss_stale` counts approvals of the planned tip only. A pull request whose approvals named the head at open needs a review of the fork's tip, which is GitHub's rule too.
 
 ### `fork-network-read`: on the `o/r` path the edge learns a fork's network from the access rows it already reads; `RepoOwner` carries it for id-only routes, 2026-11-26
 

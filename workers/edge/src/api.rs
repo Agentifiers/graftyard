@@ -1620,16 +1620,46 @@ fn conflict() -> graftyard_git::merge::RuleViolation {
     graftyard_git::merge::RuleViolation::NotUpToDate
 }
 
+/// A fork head's tip, read through the fork's own `fresh` (`design/DESIGN.md`, journey 2, step 1): the request planned
+/// at it, which the plan pins and `Merge::decide` lands, and the fork, whose chain the shard then catches up. GitHub's
+/// `sha`, when given, must match it. A same-repository request is returned as it is, with no read.
+async fn at_fork_tip(
+    c: &Ctx<'_>,
+    req: MergeRequest,
+    sha: Option<graftyard_git::refs::ObjectId>,
+) -> std::result::Result<std::result::Result<(MergeRequest, Option<Repo>), MergeError>, String> {
+    let Some(head) = req.fork.clone() else { return Ok(Ok((req, None))) };
+    let fork = crate::repo_by_id(c, head.repo).await?;
+    let page = crate::refs_page(c, &fork, head.branch.as_bytes(), None)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:?}"))?;
+    let name = head.branch.display();
+    let tip = page
+        .1
+        .refs
+        .iter()
+        .find(|(n, _)| *n == name)
+        .and_then(|(_, o)| graftyard_git::refs::ObjectId::parse_hex(o.as_bytes()));
+    Ok(req.at_tip(tip, sha).map(|r| (r, Some(fork))))
+}
+
 /// `GitCacheShard::merge` on the leader site's shard of the network: the `MergePlan` of `req` (`POST /merge` with
 /// `method` on the shard).
 async fn merge_plan(
     c: &Ctx<'_>,
     repo: &Repo,
     req: &MergeRequest,
+    fork: Option<&Repo>,
 ) -> std::result::Result<std::result::Result<MergePlan, CacheError>, String> {
     let q = graftyard_git::merge_cache::chain_query(req.base_old, &[(req.n, req.head)], req.method);
-    let record = js_sys::encode_uri_component(&serde_json::to_string(&repo.record).map_err(|e| e.to_string())?);
-    let url = format!("{}&{q}&record={record}", crate::shard_at_url("/merge", repo));
+    let uri = |r: &Repo| serde_json::to_string(&r.record).map(|j| String::from(js_sys::encode_uri_component(&j)));
+    let record = uri(repo).map_err(|e| e.to_string())?;
+    let mut url = format!("{}&{q}&record={record}", crate::shard_at_url("/merge", repo));
+    // A fork head's chain, so the shard's catch-up reads it and the fork's commits are on the disk it merges on.
+    if let Some(f) = fork {
+        url.push_str(&format!("&headfork={}&headrecord={}", f.id.0.0, uri(f).map_err(|e| e.to_string())?));
+    }
     // The shard on the leader's site, which the read just before named, as `PrSync` and the `MergeQueue` consumer
     // merge "where the leader is" (`workers/site/src/prsync.rs`): it is the shard `PrSync`'s test merge caught up, and
     // its catch-up reads are local to the leader. The home site's shard, when the leader is elsewhere, caught up
@@ -2051,7 +2081,13 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
                 Ok(req) => req,
                 Err(e) => return Ok(Reply::json(200, e)),
             };
-            let (plan, logins) = futures_util::future::join(merge_plan(c, &rd.repo, &req), read_logins(c, &rd)).await;
+            let (req, fork) = match at_fork_tip(c, req, m.expected_head).await {
+                Ok(Ok(x)) => x,
+                Ok(Err(e)) => return Ok(Reply::json(200, graphql::refused_merge(&p, &e))),
+                Err(e) => return Ok(unavailable(&format!("the head repository: {e}"))),
+            };
+            let (plan, logins) =
+                futures_util::future::join(merge_plan(c, &rd.repo, &req, fork.as_ref()), read_logins(c, &rd)).await;
             let plan = match plan {
                 Ok(Ok(plan)) => plan,
                 Ok(Err(CacheError::Conflict(_))) => {
@@ -2910,7 +2946,12 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 Ok(x) => x,
                 Err(x) => return Ok(x),
             };
-            match merge_plan(c, &rd.repo, &req).await {
+            let (req, fork) = match at_fork_tip(c, req, sha).await {
+                Ok(Ok(x)) => x,
+                Ok(Err(e)) => return Ok(rest::refused_merge(&e)),
+                Err(e) => return Ok(unavailable(&format!("the head repository: {e}"))),
+            };
+            match merge_plan(c, &rd.repo, &req, fork.as_ref()).await {
                 Ok(Ok(plan)) => {
                     let m = graftyard_git::merge::Merge { n, plan, expected_head: sha, actor: who.clone() };
                     commit_merge(c, &rd, MergeCmd::Merge(m), What::RestMerge).await?

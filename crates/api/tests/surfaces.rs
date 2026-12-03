@@ -676,6 +676,47 @@ fn a_merge_plans_from_its_rows_as_from_both_tiers() {
     assert!(rest_on(&core2, &meta2, "2").is_err(), "a merged pull request is refused by number too");
 }
 
+/// A fork head's merge request names the fork, and REST's `sha` is left to the fork's fresh tip (`MergeRequest::at_tip`,
+/// which the edge reads through the fork's `fresh`): the head the base chain recorded at open is not the fork's tip, so
+/// a `sha` other than it plans. A same-repository head still answers 409 here for a `sha` other than its head.
+#[test]
+fn a_fork_heads_rest_merge_checks_sha_against_the_forks_fresh_tip() {
+    use graftyard_git::issues::{HeadSpec, IssueCapture, PrCapture, PrState};
+    use graftyard_git::refs::ObjectId;
+    use graftyard_git::repo::RepoEvent;
+    use graftyard_types::RepoId;
+    let mut c = seeded();
+    let fork = RepoId(DbId(8));
+    let capture = PrCapture {
+        head_sha: oid(5),
+        base_sha: oid(1),
+        state: PrState::Open { draft: false },
+        labels: Vec::new(),
+        issue: IssueCapture {
+            id: DbId(1 << 41),
+            author: None,
+            title: "from the fork".into(),
+            body: "".into(),
+            labels: SmallVec::new(),
+            assignees: SmallVec::new(),
+        },
+        changes_from: None,
+    };
+    let head = HeadSpec { repo: fork, branch: name("refs/heads/f") };
+    let n = IssueNumber(4);
+    let ev = RepoEvent::PrOpened { n, head: head.clone(), base: name("refs/heads/main"), capture };
+    c.entry(EntryBody::Events(vec![ev]), TierSet::CORE.union(TierSet::METADATA));
+    let (h, dir) = (host(), Dir::new(WRITER));
+    let r = c.repo(0, &h, &dir);
+    let sha = |s: ObjectId| json!({ "merge_method": "squash", "sha": s.hex() });
+    let (_, req, given) = graftyard_api::rest::plan_rest_merge(&r, "4", &sha(oid(6))).unwrap();
+    assert_eq!((req.head, req.fork.clone(), given), (oid(5), Some(head), Some(oid(6))));
+    let req = req.at_tip(Some(oid(6)), given).unwrap();
+    assert_eq!(req.head, oid(6), "planned at the fork's fresh tip");
+    let e = graftyard_api::rest::plan_rest_merge(&r, "2", &sha(oid(6))).unwrap_err();
+    assert_eq!(e.status, 409, "a same-repository head's `sha` is checked on the base chain");
+}
+
 /// A fork's network reaches the edge with the access rows it already reads; a root adds no row and no bytes.
 #[test]
 fn access_rows_include_a_forks_network_row_but_no_root_row() {

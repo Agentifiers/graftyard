@@ -12,7 +12,7 @@
 //!   repairs from a sibling. A key it cannot repair alarms with the key and the copy whose entry named it, on every
 //!   pass until a later scrub finds it whole (`pass::scrubbed`).
 //! - **Git.** With `GIT_URL`, after the packs, each network whose copy moved is caught up into `graft-git` with the
-//!   shards' own catch-up (`git`); `GET /git?net=` answers the front whether that network serves.
+//!   shards' own catch-up (`git`); `GET /git?net=&repo=` answers the front whether that repository serves.
 //! - **Decoder.** Daily, or when the release changes, a `LifeboatDecoder` for `LIFEBOAT_RELEASE` signed with the
 //!   host's key, bound to the last digest of the edge's group, which a 409 names.
 //!
@@ -414,17 +414,23 @@ impl DurableObject for Puller {
             // The front's readiness check for a network's git requests (`graftyard_lifeboat::git::ready`).
             (Method::Get, "/git") => {
                 let url = req.url()?;
-                let net = url
-                    .query_pairs()
-                    .find(|(k, _)| k == "net")
-                    .and_then(|(_, v)| v.parse::<i64>().ok())
-                    .map(|n| graftyard_types::NetworkId(graftyard_types::DbId(n)));
+                let id = |name: &str| {
+                    url.query_pairs()
+                        .find(|(k, _)| k == name)
+                        .and_then(|(_, v)| v.parse::<i64>().ok())
+                        .map(graftyard_types::DbId)
+                };
+                let net = id("net").map(graftyard_types::NetworkId);
                 let (Some(net), Ok(g)) = (net, self.env.var("GIT_URL")) else {
                     return Response::error("no git copy", 404);
                 };
+                // A fork's fetch names its repository; a root's names none.
+                let repo = id("repo").map_or(net.root(), graftyard_types::RepoId);
                 let st = self.load().await;
                 let g = g.to_string();
-                Response::from_json(&git::ready(&self.state.storage(), g.trim_end_matches('/'), &st, net, now()).await)
+                Response::from_json(
+                    &git::ready(&self.state.storage(), g.trim_end_matches('/'), &st, net, repo, now()).await,
+                )
             }
             (Method::Post, "/pass") => match self.run().await {
                 Ok(v) => Response::from_json(&v),

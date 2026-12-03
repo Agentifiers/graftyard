@@ -217,6 +217,15 @@ func handleUIResolve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad splat")
 		return
 	}
+	// A fork's call (`refns=`) resolves its own branches and tags, under its namespace, and its own HEAD.
+	refns, ok := refnsParam(w, r)
+	if !ok {
+		return
+	}
+	ns := ""
+	if refns != "" {
+		ns = "refs/namespaces/" + refns + "/"
+	}
 	segs := strings.Split(splat, "/")
 	l := lock(net)
 	l.RLock()
@@ -226,7 +235,7 @@ func handleUIResolve(w http.ResponseWriter, r *http.Request) {
 	args := []string{"for-each-ref", "--format=%(refname)", "--end-of-options"}
 	for i := 1; i <= len(segs); i++ {
 		p := strings.Join(segs[:i], "/")
-		args = append(args, "refs/heads/"+p, "refs/tags/"+p)
+		args = append(args, ns+"refs/heads/"+p, ns+"refs/tags/"+p)
 	}
 	out, err := git(rp, nil, nil, args...)
 	if err != nil {
@@ -240,11 +249,11 @@ func handleUIResolve(w http.ResponseWriter, r *http.Request) {
 	var prefix, kind, sha string
 	for i := len(segs); i >= 1 && sha == ""; i-- {
 		prefix = strings.Join(segs[:i], "/")
-		if refs["refs/heads/"+prefix] {
-			kind, sha = "branch", commitOf(rp, "refs/heads/"+prefix)
+		if refs[ns+"refs/heads/"+prefix] {
+			kind, sha = "branch", commitOf(rp, ns+"refs/heads/"+prefix)
 		}
-		if sha == "" && refs["refs/tags/"+prefix] {
-			kind, sha = "tag", commitOf(rp, "refs/tags/"+prefix)
+		if sha == "" && refs[ns+"refs/tags/"+prefix] {
+			kind, sha = "tag", commitOf(rp, ns+"refs/tags/"+prefix)
 		}
 		if sha == "" && abbrevRe.MatchString(prefix) {
 			kind, sha = "commit", commitByPrefix(rp, prefix)
@@ -265,8 +274,8 @@ func handleUIResolve(w http.ResponseWriter, r *http.Request) {
 		typ = ptr(map[bool]string{true: "dir", false: "file"}[e.typ == "tree"])
 	}
 	var def *string
-	if head, err := git(rp, nil, nil, "symbolic-ref", "-q", "HEAD"); err == nil {
-		def = ptr(strings.TrimPrefix(strings.TrimSpace(string(head)), "refs/heads/"))
+	if head, err := git(rp, nil, nil, "symbolic-ref", "-q", ns+"HEAD"); err == nil {
+		def = ptr(strings.TrimPrefix(strings.TrimSpace(string(head)), ns+"refs/heads/"))
 	}
 	jsonOut(w, map[string]any{"ref": prefix, "path": path, "kind": kind, "sha": sha, "type": typ,
 		"default_branch": def})

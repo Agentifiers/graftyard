@@ -2831,8 +2831,12 @@ func handleRefs(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "%v", err)
 			return
 		}
+		// prefix=: only refs under it, as a fork's re-join lists its namespace (`catchup::join`, F159).
+		prefix := r.URL.Query().Get("prefix")
 		for ref, oid := range refs {
-			fmt.Fprintf(w, "%s %s\n", oid, ref)
+			if strings.HasPrefix(ref, prefix) {
+				fmt.Fprintf(w, "%s %s\n", oid, ref)
+			}
 		}
 		return
 	}

@@ -721,7 +721,7 @@ impl Obj for Edge<'_> {
 /// base's tip and the pull request's head. A pull request that is closed, merged, or a draft is refused here, with
 /// the reply `refused_merge_field` renders for the mutation's root `field`.
 pub fn merge_request(field: &str, m: &PlannedMerge, r: &Repo<'_>) -> Result<MergeRequest, Value> {
-    graftyard_git::merge::merge_request(r.core, m.n, m.method).map_err(|e| refused_merge_field(field, &e))
+    graftyard_git::merge::merge_request(r.core, r.at.id, m.n, m.method).map_err(|e| refused_merge_field(field, &e))
 }
 
 /// The `Merge` command for a planned `mergePullRequest`, from the git cache's plan. Its `decide` re-checks the head,

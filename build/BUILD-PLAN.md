@@ -1699,7 +1699,14 @@ Head 4 (DECISIONS, "`fork-refns`"; plant277 mutants 41 to 60):
 - **Fork fields.** `GET /repos/{o}/{r}` renders `forks_count`, `network_count`, and a fork's `parent` and `source` (a fork of a fork names the root) from one network-chain read once the forks formats are enabled. A repository with no forks keeps main's body and ETag.
 - **Export scope.** A network's packs are covered as on main until it forks, then only by an `Install` export token (`export_token::covers_network`, DECISIONS "`fork-pack-scope`", narrowed by the lead 2026-11-27).
 
-Left: the fork merge's fresh fork head (journey 2's plan, next head), the lifeboat's fork chains (it still catches up the root chain alone, and serves a fork's fetch from the root's refs), `/ui/resolve` on a fork (it resolves against the root's refs), and slice 2.
+Head 5 (DECISIONS, "`fork-merge-head`"; plant324):
+- **The fork merge.** A fork head's merge request names the fork (`MergeRequest::fork`). The edge reads the head branch's tip through the fork's own `fresh`, plans at it (`MergeRequest::at_tip`, where GitHub's `sha` or `expectedHeadOid` must match it, else 409), and passes the fork's chain to the shard's `/merge` (`headfork=`, `headrecord=`), which catches it up. `Merge::decide` lands the pinned head on the base chain alone: a push to the fork after the plan is not merged.
+- **`x-graft-cursor`** names the call's own chain's index, so a fork's fetch reports the fork's cursor. A root-only network's header is unchanged.
+- **`/ui/resolve` on a fork** resolves the fork's branches, tags and default branch from its namespace (`refns=`).
+- **The lifeboat's fork chains.** A git turn catches up the root chain and each held fork chain onto one disk. A fork's fetch is judged on its own chain's index and halt, and served from its namespace (`Ready.view`); a root's beside forks hides them. A root-only network's puller state and URLs keep their bytes.
+- **F159.** A fork's re-join deletes each name its namespace held that no page lists (`ShardIo::ref_names`, the container's `GET /refs?prefix=`).
+
+Left: a required check on a fork's later tip (F195), and slice 2. A fork-head `createPullRequest` came in with fork mode's hosted head (DECISIONS "`fork-mode-hosted`").
 
 **Acceptance.**
 
