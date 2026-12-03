@@ -4259,3 +4259,75 @@ fn gpg_keys_render_ghes_s_gpg_key_from_the_armored_text() {
     keep_rest("gpg_keys_list", "/user/gpg_keys", &graftyard_api::wire::Reply::json(200, json!([v.clone()])));
     keep_rest_as("gpg_key_create", "POST", "/user/gpg_keys", &graftyard_api::wire::Reply::json(201, v));
 }
+
+/// M7-WP13's `rest:enterprise-admin` replies (`graftyard_api::enterprise_admin`, sent by the edge's
+/// `enterprise_admin`): a created user is `simple-user`, a created org `organization-simple`, a rename GHES's 202, an
+/// impersonation token `authorization` whose `scopes` say `repo` whatever was asked (F265), and the suspend, delete and
+/// token-delete routes 204 with no body. A site admin renders `site_admin: true` wherever a `simple-user` names it, from
+/// the install's `Authz` the edge read into the directory; anyone else, and every account where none was read, false.
+#[test]
+fn enterprise_admin_replies_render_ghes_shapes_and_site_admin() {
+    use graftyard_api::enterprise_admin::{
+        authorization, impersonated_by, impersonation_title, organization_simple, rename_queued,
+    };
+    use graftyard_api::hosted::HostedDir;
+    use graftyard_api::wire::{Reply, account_json, simple_user};
+    let h = Host::new("ghes.graftyard.test", false).unwrap();
+    let (admin, user, org) = (AccountId(DbId(7)), AccountId(DbId(42)), AccountId(DbId(43)));
+    let dir = HostedDir {
+        logins: [(7, "root".to_owned()), (42, "mona".to_owned())].into(),
+        site_admins: [7].into(),
+        ..HostedDir::default()
+    };
+    assert_eq!(simple_user(&h, &dir, Some(admin))["site_admin"], json!(true));
+    assert_eq!(simple_user(&h, &dir, Some(user))["site_admin"], json!(false));
+    // No install fold read: false, as every directory before M7-WP13 rendered it.
+    let none = HostedDir { site_admins: Default::default(), ..dir.clone() };
+    assert_eq!(simple_user(&h, &none, Some(admin))["site_admin"], json!(false));
+    keep_rest_as(
+        "ea_create_user",
+        "POST",
+        "/admin/users",
+        &Reply::json(201, account_json(&h, user, "mona", false, false)),
+    );
+    let admin_user = simple_user(&h, &dir, Some(admin));
+    keep_rest_as("ea_create_user_site_admin", "POST", "/admin/users", &Reply::json(201, admin_user));
+    let o = organization_simple(&h, org, "octo-org");
+    assert_eq!(
+        (o["login"].as_str(), o["url"].as_str()),
+        (Some("octo-org"), Some("https://ghes.graftyard.test/api/v3/orgs/octo-org"))
+    );
+    keep_rest_as("ea_create_org", "POST", "/admin/organizations", &Reply::json(201, o));
+    keep_rest_as(
+        "ea_rename_user",
+        "PATCH",
+        "/admin/users/{username}",
+        &Reply::json(202, rename_queued(&h, false, user)),
+    );
+    let r = rename_queued(&h, true, org);
+    assert_eq!(r["url"].as_str(), Some("https://ghes.graftyard.test/api/v3/organizations/43"));
+    keep_rest_as("ea_rename_org", "PATCH", "/admin/organizations/{org}", &Reply::json(202, r));
+    // The token: `repo` whatever the request asked, its last eight and its hash as stored.
+    let tok = graftyard_identity::OpaqueToken::new(graftyard_identity::TokenKind::OAuth, [b'a'; 30]).unwrap();
+    let title = impersonation_title("root", admin);
+    let a =
+        authorization(&h, &tok.text(), &tok.hash(), &title, account_json(&h, user, "mona", false, false), Timestamp(1));
+    assert_eq!(a["scopes"], json!(["repo"]));
+    assert!(a["token"].as_str().unwrap().starts_with("gho_"));
+    assert_eq!(a["token_last_eight"].as_str(), Some(&tok.text()[tok.text().len() - 8..]));
+    assert_eq!(a["hashed_token"].as_str().map(str::len), Some(64));
+    keep_rest_as("ea_impersonate", "POST", "/admin/users/{username}/authorizations", &Reply::json(201, a));
+    // The `DELETE` finds this admin's tokens by the title, and no other admin's, after a rename too.
+    assert!(impersonated_by(&title, admin));
+    assert!(impersonated_by(&impersonation_title("root-renamed", admin), admin));
+    assert!(!impersonated_by(&title, AccountId(DbId(77))));
+    assert!(!impersonated_by("laptop (7)", admin));
+    for (case, method, path) in [
+        ("ea_suspend", "PUT", "/users/{username}/suspended"),
+        ("ea_unsuspend", "DELETE", "/users/{username}/suspended"),
+        ("ea_delete_user", "DELETE", "/admin/users/{username}"),
+        ("ea_end_impersonation", "DELETE", "/admin/users/{username}/authorizations"),
+    ] {
+        keep_rest_as(case, method, path, &Reply::empty(204));
+    }
+}

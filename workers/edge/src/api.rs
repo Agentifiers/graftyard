@@ -557,7 +557,10 @@ pub(crate) async fn read_repo(
             _ => tier_rows(c, &repo, merge).await,
         }
     };
-    let (v, mut authz) = futures_util::future::join(timed(c, "tier", read_rows), read_authz).await;
+    // M7-WP13: the install's `Authz` beside them, for `site_admin` on every user the reply renders; it is cached per
+    // isolate as any owner's is, so it adds no wait to a warm read.
+    let (v, mut authz, install) =
+        futures_util::future::join3(timed(c, "tier", read_rows), read_authz, crate::install_authz(c)).await;
     let v = match v? {
         Ok(v) => v,
         Err(r) => return Ok(Err(shed_reply(c, viewer, r).await)),
@@ -618,6 +621,7 @@ pub(crate) async fn read_repo(
     let mut dir = HostedDir { home: Some(at.clone()), authz, viewer: None, picks, ..HostedDir::default() };
     dir.milestones = c.cfg.enabled.contains(&graftyard_git::issue_ops::call::REPO_FORMAT_MILESTONES);
     dir.viewer = viewer.and_then(|p| p.actor.user()).map(|u| u.0);
+    dir.site_admins = crate::enterprise_admin::site_admins(install.as_ref());
     let meta = TierRows::store(meta);
     let mut rd = Read { repo, at, core, meta, dir, index: rows.index };
     if merge.is_none() {
@@ -998,6 +1002,12 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
         }
         if let Some(r) = crate::activity::route(c, req, host, &segs, &query).await? {
             return Ok(r);
+        }
+        // M7-WP13's `rest:enterprise-admin`: only once 0x14.9 is enabled, and then 404 for anyone but a site admin.
+        if c.cfg.enabled.contains(&graftyard_identity::IDENTITY_FORMAT_V9)
+            && crate::enterprise_admin::ours(&method, &segs)
+        {
+            return Box::pin(crate::enterprise_admin::route(c, req, &segs)).await;
         }
     }
     match e {

@@ -12,6 +12,7 @@
 
 pub mod activity;
 pub mod agents;
+pub mod enterprise_admin;
 pub mod exec;
 pub mod git_objects;
 pub mod gpg_keys;

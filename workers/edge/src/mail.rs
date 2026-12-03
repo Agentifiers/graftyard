@@ -47,13 +47,13 @@ fn reply_key(env: &Env) -> Option<ReplyKey> {
     ReplyKey::from_hex(&env.secret("EMAIL_REPLY_KEY").ok()?.to_string())
 }
 
-const OPERATOR: CredentialShard = CredentialShard::NONE;
+pub(crate) const OPERATOR: CredentialShard = CredentialShard::NONE;
 
 /// Each command these routes commit has its own request id: a signup commits several on one chain (three on its
 /// `Names` account shard, four on its `Identity`), and a leader takes an id it already holds as a retry of that one,
 /// so a shared id commits only the first (graft-m7e's first signups, `tests/m7/results/m7-wp9-bf80.md`). `commit_as`
 /// still re-sends each under its own id after a miss.
-fn rid() -> RequestId {
+pub(crate) fn rid() -> RequestId {
     RequestId(Ulid::new(crate::now(), crate::rand10()))
 }
 
@@ -198,50 +198,11 @@ async fn signup(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
     if !held["email"].is_null() {
         return Ok(field_error("email", "taken", "Email is already in use"));
     }
-    // The commit point: `ClaimLogin` with no account takes the shard's next id.
-    let claim = json!({ "cred": OPERATOR, "op": { "ClaimLogin": { "login": login, "kind": AccountKind::User, "account": null } } });
-    let done = match commit_system_as(c, ChainId::Names(name_shard(&NameKey::Login(login.key()))), rid(), claim).await {
-        Ok(d) => d,
+    let account = match open_account(c, &login, AccountKind::User).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Ok(field_error("login", "taken", "Username is already taken")),
         Err(x) => return Ok(x),
     };
-    if refused(&done).as_deref() == Some("Taken") {
-        return Ok(field_error("login", "taken", "Username is already taken"));
-    }
-    let Some(account) =
-        done.pointer("/ok/out/Account").and_then(Value::as_i64).map(|a| AccountId(graftyard_types::DbId(a)))
-    else {
-        return Ok(unavailable(&format!("the login claim did not commit: {done}")));
-    };
-    let install = graftyard_identity::install_account();
-    let default = match crate::placement(c, install).await {
-        Ok(Some(r)) => r,
-        Ok(None) => return Ok(unavailable("the install account has no placement record")),
-        Err(e) => return Ok(unavailable(&e)),
-    };
-    for step in graftyard_identity::edge::after_signup(account, &login, AccountKind::User, crate::now(), &default) {
-        let (chain, cmd) = match step {
-            graftyard_identity::finish::Step::Names(chain, cmd) => (chain, serde_json::to_value(&cmd)?),
-            graftyard_identity::finish::Step::Identity(chain, cmd) => (chain, serde_json::to_value(&cmd)?),
-            _ => unreachable!("a signup's follow-ups are Names and Identity steps"),
-        };
-        let done = match chain {
-            ChainId::Identity(_) => commit_owner_as(c, chain, account, rid(), cmd).await,
-            _ => commit_system_as(c, chain, rid(), cmd).await,
-        };
-        match done {
-            Ok(d) if refused(&d).is_none_or(|e| e == "RecordExists") => {}
-            Ok(d) => {
-                return Ok(unavailable(&format!("the signup's {chain} step was refused: {}", d["refused"]["err"])));
-            }
-            Err(x) => return Ok(x),
-        }
-    }
-    let open = json!({ "cred": OPERATOR, "op": { "Open": { "kind": AccountKind::User, "enterprise": null } } });
-    match commit_owner_as(c, ChainId::Authz(account), account, rid(), open).await {
-        Ok(d) if refused(&d).is_none_or(|e| e == "AlreadyOpened") => {}
-        Ok(d) => return Ok(unavailable(&format!("the account's Authz was refused: {}", d["refused"]["err"]))),
-        Err(x) => return Ok(x),
-    }
     if let Some(e) = identity_op(c, account, OPERATOR, EmailOp::Add(email.clone()))
         .await
         .unwrap_or_else(|_| Some("unavailable".into()))
@@ -259,6 +220,55 @@ async fn signup(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
         return Ok(x);
     }
     Ok(Reply::json(201, json!({ "login": login.as_str(), "email": email.as_str() })))
+}
+
+/// Opens an account under `login`: the login claim (the commit point, which assigns the account), the signup's
+/// follow-ups (`identity::edge::after_signup`), and the account's `Authz` opened as `kind`. `Ok(None)` when the login is
+/// taken. Each command has its own request id (`rid`). A site admin's `POST /admin/users` and `POST /admin/organizations`
+/// take the same steps (`crate::enterprise_admin`).
+pub(crate) async fn open_account(
+    c: &Ctx<'_>,
+    login: &Login,
+    kind: AccountKind,
+) -> std::result::Result<Option<AccountId>, Reply> {
+    // The commit point: `ClaimLogin` with no account takes the shard's next id.
+    let claim = json!({ "cred": OPERATOR, "op": { "ClaimLogin": { "login": login, "kind": kind, "account": null } } });
+    let done = commit_system_as(c, ChainId::Names(name_shard(&NameKey::Login(login.key()))), rid(), claim).await?;
+    if refused(&done).as_deref() == Some("Taken") {
+        return Ok(None);
+    }
+    let Some(account) =
+        done.pointer("/ok/out/Account").and_then(Value::as_i64).map(|a| AccountId(graftyard_types::DbId(a)))
+    else {
+        return Err(unavailable(&format!("the login claim did not commit: {done}")));
+    };
+    let install = graftyard_identity::install_account();
+    let default = match crate::placement(c, install).await {
+        Ok(Some(r)) => r,
+        Ok(None) => return Err(unavailable("the install account has no placement record")),
+        Err(e) => return Err(unavailable(&e)),
+    };
+    for step in graftyard_identity::edge::after_signup(account, login, kind, crate::now(), &default) {
+        let (chain, cmd) = match step {
+            graftyard_identity::finish::Step::Names(chain, cmd) => (chain, serde_json::to_value(&cmd)),
+            graftyard_identity::finish::Step::Identity(chain, cmd) => (chain, serde_json::to_value(&cmd)),
+            _ => unreachable!("a signup's follow-ups are Names and Identity steps"),
+        };
+        let cmd = cmd.map_err(|e| unavailable(&e.to_string()))?;
+        let done = match chain {
+            ChainId::Identity(_) => commit_owner_as(c, chain, account, rid(), cmd).await?,
+            _ => commit_system_as(c, chain, rid(), cmd).await?,
+        };
+        if refused(&done).is_some_and(|e| e != "RecordExists") {
+            return Err(unavailable(&format!("the {chain} step was refused: {}", done["refused"]["err"])));
+        }
+    }
+    let open = json!({ "cred": OPERATOR, "op": { "Open": { "kind": kind, "enterprise": null } } });
+    let done = commit_owner_as(c, ChainId::Authz(account), account, rid(), open).await?;
+    if refused(&done).is_some_and(|e| e != "AlreadyOpened") {
+        return Err(unavailable(&format!("the account's Authz was refused: {}", done["refused"]["err"])));
+    }
+    Ok(Some(account))
 }
 
 /// The code and account a link's page posts: `{account, code}`.

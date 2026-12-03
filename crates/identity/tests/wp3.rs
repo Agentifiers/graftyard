@@ -583,7 +583,7 @@ fn the_edges_writes_keep_the_account_login_and_identity_in_step() {
     assert_eq!(listed(&mut w, a), [pat]);
     // Rename to "mona": every step, then the rendered login follows.
     let new = Login::parse("mona").unwrap();
-    for s in edge::rename(a, as_user(a), &mona, &new) {
+    for s in edge::rename(a, AccountKind::User, as_user(a), &mona, &new) {
         w.step(s);
     }
     assert_eq!(rendered(&mut w), Some(new.clone()));

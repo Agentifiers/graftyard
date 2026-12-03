@@ -76,6 +76,31 @@ pub async fn list(c: &Ctx<'_>, req: &Request) -> Result<Reply> {
     Ok(Reply::json(200, Value::Array(keys)))
 }
 
+/// Every token on `account`'s `Identity` credential list, read through `fresh`: its hash, kind and title.
+pub(crate) async fn credentials(
+    c: &Ctx<'_>,
+    account: AccountId,
+) -> Result<Vec<([u8; 32], graftyard_identity::TokenKind, String)>> {
+    let Some(record) = crate::placement(c, account).await.map_err(Error::RustError)? else { return Ok(Vec::new()) };
+    let body = json!({ "q": {} }).to_string();
+    let chain = ChainId::Identity(account);
+    let v = match graftyard_lookup::call_opt(&c.bindings(), chain, &record, "/read", body.as_bytes()).await {
+        Ok(Some((v, _, _))) => v["value"].clone(),
+        Ok(None) => return Ok(Vec::new()),
+        Err(e) => return Err(Error::RustError(e)),
+    };
+    Ok(v["credentials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|k| {
+            let hash = graftyard_types::Digest::parse_hex(k["token"].as_str()?)?;
+            let kind = serde_json::from_value(k["kind"].clone()).ok()?;
+            Some((hash.0, kind, k["title"].as_str().unwrap_or("").to_owned()))
+        })
+        .collect())
+}
+
 /// The fingerprints of every SSH key on `account`'s `Identity` fold, read through `fresh`, with or without text.
 pub(crate) async fn listed(c: &Ctx<'_>, account: AccountId) -> Result<Vec<Fingerprint>> {
     let Some(record) = crate::placement(c, account).await.map_err(Error::RustError)? else { return Ok(Vec::new()) };

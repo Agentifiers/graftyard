@@ -528,7 +528,8 @@ async fn seed(c: &Ctx<'_>, req: &Request, host: &Host, path: &str, tab: Option<&
     };
     let mut out: Vec<Value> = Vec::new();
     if let Some(Actor::User(me)) = who.as_ref().map(|w| w.actor)
-        && let Some(login) = crate::ident::login(c, me.0).await
+        && let (Some(login), _) =
+            futures_util::future::join(crate::ident::login(c, me.0), crate::install_authz(c)).await
     {
         out.push(json!([["user"], crate::ident::user_json(c, me.0, &login, false)]));
     }

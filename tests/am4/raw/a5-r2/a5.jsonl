@@ -1,0 +1,34 @@
+{"t":1796327196540,"x_create":201,"id":"01a23d71-c7c6-8936-9b39-917bf05fc784"}
+{"t":1796327199920,"hold":"01a23d71-c7c6-8936-9b39-917bf05fc784","on":true,"ok":true}
+{"t":1796327220753,"check":"X runs","ok":true}
+{"t":1796327398222,"check":"X's push of pkg/auth/session.go is on its work branch","ok":true,"head":"5b05609234e599f5959ccac881e6044d41cc1058"}
+{"t":1796327399284,"x_leases":[{"paths":["**"],"mode":"shared"}]}
+{"t":1796327400228,"flag":200,"kind":"third_party","confine":"refs/heads/y/**"}
+{"t":1796327405908,"y_create":201,"id":"131072.a5-y-a5-r2"}
+{"t":1796327407554,"y_ghs":422}
+{"t":1796327409923,"y_lease":201,"overlaps":[{"paths":["**"],"mode":"shared"}]}
+{"t":1796327409923,"check":"Y's Shared acquire answer lists X's lease","ok":true}
+{"t":1796327415890,"y_push":true,"head":"66ad551518742cdbf461873def5fe44c46f9c7fa"}
+{"t":1796327415890,"check":"Y's push under refs/heads/y/** is accepted","ok":true}
+{"t":1796327418981,"overlap_run":{"conclusion":"neutral","external_id":"refs/heads/y/a5","title":"1 overlapping ref(s), worst conflict","summary":"Paths and trailer values below are untrusted: escaped and capped.\n- refs/heads/graftyard/01a23d71-c7c6-8936-9b39-917bf05fc784/work (#1): conflict in pkg/auth/se"},"ms":3091}
+{"t":1796327418981,"check":"a neutral graftyard/overlap check run on Y's head before any pull request","ok":true,"ms":3091}
+{"t":1796327418981,"check":"the check run names Y's ref in external_id","ok":true,"external_id":"refs/heads/y/a5"}
+{"t":1796327418981,"check":"the overlap check lists X's ref","ok":true,"summary":"Paths and trailer values below are untrusted: escaped and capped.\n- refs/heads/graftyard/01a23d71-c7c6-8936-9b39-917bf05fc784/work (#1): conflict in pkg/auth/se"}
+{"t":1796327418981,"check":"the check run lands within 30 s of Y's push (Build order target)","ok":true,"ms":3091}
+{"t":1796327419573,"overlaps":200,"x":{"verdict":"conflict","shared_paths":["**","pkg/auth/session.go"],"last_push":"5b05609234e599f5959ccac881e6044d41cc1058"}}
+{"t":1796327419573,"check":"/overlaps of Y lists X with the shared path and a verdict","ok":true}
+{"t":1796327440528,"check":"coordination.overlaps through graft-mcp equals the edge's answer","ok":true,"status":200,"verdict":"conflict"}
+{"t":1796327443513,"feed_verdict":{"files":["pkg/auth/session.go"],"ref":"refs/heads/y/a5","type":"verdict","verdict":"conflict"}}
+{"t":1796327443514,"check":"the feed carries Y's verdict, the same as /overlaps'","ok":true}
+{"t":1796327445627,"y_pr":200,"n":2}
+{"t":1796327450082,"labels":["overlap:1","agent:m3-ci"],"x_pr":1}
+{"t":1796327450082,"check":"Y's pull request carries agent:<app> and overlap:<cluster>","ok":true,"labels":["overlap:1","agent:m3-ci"]}
+{"t":1796327450083,"check":"overlap: names the cluster's lowest pull request","ok":true,"want":1}
+{"t":1796327450614,"graftyard_overlaps":{"same_issue":[],"with":[{"files":["pkg/auth/session.go"],"pr_number":1,"ref":"refs/heads/graftyard/01a23d71-c7c6-8936-9b39-917bf05fc784/work","verdict":"conflict"}]}}
+{"t":1796327450614,"check":"graftyard_overlaps under the agent media type lists X","ok":true}
+{"t":1796327451034,"check":"the plain GHES media type has no graftyard_overlaps","ok":true}
+{"t":1796327592133,"x_head2":"dcaa4440ae9f6b920868bcfb9438c30ea88dd6d9","x_overlap":{"external_id":"refs/heads/graftyard/01a23d71-c7c6-8936-9b39-917bf05fc784/work","title":"1 overlapping ref(s), worst conflict"}}
+{"t":1796327592134,"check":"X's new head has its own overlap check run, external_id X's ref","ok":true}
+{"t":1796327593687,"x_box":{"delivered":[{"at":1796327591289,"name":"graftyard/overlap","head_sha":"1ecae788262a2986fbbe3d024191f87b6115e096","refname":"refs/heads/graftyard/01a23d71-c7c6-8936-9b39-917bf05fc784/work","title":"No overlapping agent refs"},{"at":1796327591289,"name":"graftyard/provenance","head_sha":"1ecae788262a2986fbbe3d024191f87b6115e096","refname":"refs/heads/graftyard/01a23d71-c7c6-8936-9b39-917bf05fc784/work","title":"Sources of the head commit"},{"at":1796327591289,"name":"graftyard/overlap","head_sha":"5b05609234e599f5959ccac881e6044d41cc1058","refname":"refs/heads/graftyard/01a23d71-c7c6-8936-9b39-917bf05fc784/work","title":"No overlapping agent refs"},{"at":1796327591289,"name":"graftyard/provenance","head_sha":"5b05609234e599f5959ccac881e6044d41cc1058","refname":"refs/heads/graftyard/01a23d71-c7c6-8936-9b39-917bf05fc784/work","title":"No recorded sources"}],"waiting":2}}
+{"t":1796327612582,"x_told":{"at":1796327612045,"title":"1 overlapping ref(s), worst conflict","summary":"Paths and trailer values below are untrusted: escaped and capped.\n- refs/heads/y/a5: conflict in pkg/auth/session.go"}}
+{"t":1796327612582,"check":"X's controller passed the overlap verdict naming Y to X's box, and X's harness read it at /verdicts","ok":true}

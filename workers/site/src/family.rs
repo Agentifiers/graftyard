@@ -2125,7 +2125,7 @@ impl Family for Identity {
     /// `GRAFTYARD_ACTIVITY` (`crate::activity`). 0x14.4 is AM2-WP1's `McpGrant` rows, sent by the edge only once
     /// 0x14.4 is enabled. 0x14.5 is M7-WP9's email rows (`graftyard_identity::email`), on the same terms, and 0x14.6
     /// M7-WP11's GPG keys (`graftyard_identity::gpg`). 0x14.7 is M7-WP10's second factors (`graftyard_identity::factors`),
-    /// sent by the edge only once 0x14.7 is enabled.
+    /// sent by the edge only once 0x14.7 is enabled. 0x14.9 is M7-WP13's `AdminAudit`, on the same terms.
     fn reads() -> Vec<Format> {
         vec![
             id::IDENTITY_FORMAT,
@@ -2135,6 +2135,7 @@ impl Family for Identity {
             id::IDENTITY_FORMAT_V5,
             id::IDENTITY_FORMAT_V6,
             id::IDENTITY_FORMAT_V7,
+            id::IDENTITY_FORMAT_V9,
         ]
     }
     /// A leader's alarm right after it applies entries runs the `Counts` consumer (`crate::activity`).

@@ -1,0 +1,7 @@
+{"t":1796327890817,"feed_start":200}
+{"t":1796327896928,"y_push2":true,"head":"a972e752d594a35e37742145095ed7b4593bb170"}
+{"t":1796327903125,"feed_verdict":{"files":["pkg/auth/session.go"],"ref":"refs/heads/y/a5","type":"verdict","verdict":"conflict"},"ms":6197,"overlaps_verdict":"conflict","last_push":"dcaa4440ae9f6b920868bcfb9438c30ea88dd6d9"}
+{"t":1796327903125,"check":"the feed carries Y's verdict, conflict, the same as /overlaps'","ok":true}
+{"t":1796327903125,"check":"the feed's verdict names the conflicting file under contents: read","ok":true}
+{"t":1796327904372,"feed_off":200,"verdicts":0,"events":0}
+{"t":1796327904373,"check":"a poll with paths=docs/** gets no verdict for Y (F208)","ok":true}

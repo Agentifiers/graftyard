@@ -436,6 +436,7 @@ async fn installation_of(c: &Ctx<'_>, req: &Request, owner: &str, repo: Option<&
     let Some((id, row, since)) = found else { return Ok(not_found()) };
     let api = format!("https://{}/api/v3", c.cfg.host);
     let org = account.1 == graftyard_identity::AccountKind::Org;
+    crate::install_authz(c).await;
     let selection = match row.repos {
         RepoScope::All => "all",
         RepoScope::Selected(_) => "selected",
@@ -1008,7 +1009,8 @@ pub(crate) async fn account_of(
 }
 
 /// GitHub's `public-user` for an account [inference: profile fields this install does not hold are `null`, and the
-/// counters 0].
+/// counters 0]. `site_admin` is from the install's `Authz` this request read (`crate::install_authz`, M7-WP13): each
+/// route that renders a user reads it first.
 pub(crate) fn user_json(c: &Ctx<'_>, id: AccountId, login: &str, org: bool) -> Value {
     let (api, web) = (format!("https://{}/api/v3", c.cfg.host), format!("https://{}", c.cfg.host));
     let ty = if org { graftyard_wire::NodeType::Organization } else { graftyard_wire::NodeType::User };
@@ -1025,7 +1027,7 @@ pub(crate) fn user_json(c: &Ctx<'_>, id: AccountId, login: &str, org: bool) -> V
         "repos_url": format!("{api}/users/{login}/repos"),
         "events_url": format!("{api}/users/{login}/events{{/privacy}}"),
         "received_events_url": format!("{api}/users/{login}/received_events"),
-        "type": if org { "Organization" } else { "User" }, "site_admin": false,
+        "type": if org { "Organization" } else { "User" }, "site_admin": !org && crate::enterprise_admin::site_admin(c, id),
         "name": null, "company": null, "blog": null, "location": null, "email": null, "hireable": null, "bio": null,
         "public_repos": 0, "public_gists": 0, "followers": 0, "following": 0,
         "created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z",
@@ -1044,7 +1046,8 @@ pub async fn get_user(c: &Ctx<'_>, req: &Request) -> Result<Reply> {
             "rest/users/users#get-the-authenticated-user",
         ));
     };
-    let Some(login) = login_of(c, me.0).await else { return Ok(Reply::not_found()) };
+    let (login, _) = futures_util::future::join(login_of(c, me.0), crate::install_authz(c)).await;
+    let Some(login) = login else { return Ok(Reply::not_found()) };
     Ok(Reply::json(200, user_json(c, me.0, &login, false)).with("x-oauth-scopes", "repo"))
 }
 
@@ -1061,7 +1064,8 @@ pub async fn get_named_user(c: &Ctx<'_>, login: &str) -> Result<Reply> {
             {
                 return Ok(Reply::error(404, "Not Found", "rest/users/users#get-a-user"));
             }
-            let shown = login_of(c, id).await.unwrap_or_else(|| login.to_owned());
+            let (shown, _) = futures_util::future::join(login_of(c, id), crate::install_authz(c)).await;
+            let shown = shown.unwrap_or_else(|| login.to_owned());
             Ok(Reply::json(200, user_json(c, id, &shown, kind == graftyard_identity::AccountKind::Org)))
         }
         None => Ok(Reply::error(404, "Not Found", "rest/users/users#get-a-user")),
@@ -1095,7 +1099,7 @@ async fn org_and_user(
     let Some(who) = crate::authenticate(c, req).await? else {
         return Ok(Err(Reply::error(401, "Requires authentication", "rest")));
     };
-    let (o, u) = futures_util::future::join(account_of(c, org), account_of(c, user)).await;
+    let (o, u, _) = futures_util::future::join3(account_of(c, org), account_of(c, user), crate::install_authz(c)).await;
     let (Some((o, graftyard_identity::AccountKind::Org)), Some((u, _))) =
         (o.map_err(Error::RustError)?, u.map_err(Error::RustError)?)
     else {

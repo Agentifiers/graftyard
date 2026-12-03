@@ -118,8 +118,8 @@ impl mcp::Host for Edge<'_, '_> {
         }
     }
     async fn user_json(&self, a: AccountId) -> Value {
-        let login = crate::ident::login(self.0, a).await.unwrap_or_default();
-        crate::ident::user_json(self.0, a, &login, false)
+        let (login, _) = futures_util::future::join(crate::ident::login(self.0, a), crate::install_authz(self.0)).await;
+        crate::ident::user_json(self.0, a, &login.unwrap_or_default(), false)
     }
 }
 

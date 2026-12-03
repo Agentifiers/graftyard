@@ -57,6 +57,9 @@ pub const IDENTITY_FORMAT_V6: Format = Format { family: 0x14, version: 6 };
 /// M7-WP10: second factors (`crate::factors`): `AddFactor`, `RemoveFactor`, `StartAttempt`, `UseFactor`, `FailAttempt`,
 /// `Confirm` and `HoldForOrg`, with their `IdentityEvent::Factor`. Sent only once `FormatsEnable` enabled it.
 pub const IDENTITY_FORMAT_V7: Format = Format { family: 0x14, version: 7 };
+/// M7-WP13: `IdentityOp::AdminAudit`, a site admin's line on another account's audit log (DECISIONS "`admin-audit`").
+/// Sent only once `FormatsEnable` enabled it.
+pub const IDENTITY_FORMAT_V9: Format = Format { family: 0x14, version: 9 };
 
 /// The audit log keeps this many entries in the fold; the archive keeps them all [guess].
 pub const AUDIT_KEEP: usize = 1_000;
@@ -921,6 +924,27 @@ pub enum IdentityOp {
     FailAttempt {
         hash: [u8; 32],
     },
+    // ---- format 0x14.9 (M7-WP13) ----
+    /// A site admin's `rest:enterprise-admin` action on this account (or, for an org, which has no `Identity` chain,
+    /// on the admin's own), committed by the edge *before* the action, which is refused if this does not commit: a line
+    /// for an action that then fails reads as attempted, and no action goes unaudited (`decisions/DECISIONS.md`,
+    /// "`admin-audit`"). The leader reads the install's `Authz` chain and refuses anyone but a site admin, under the
+    /// admin's own credential. Appends `IdentityEvent::Audit` with `"<action> by <admin login>: <reason>"`.
+    AdminAudit {
+        admin: AccountId,
+        /// The admin's login as the edge read it, for the line; `admin` is what the leader checks.
+        admin_login: Box<str>,
+        action: Box<str>,
+        reason: Box<str>,
+    },
+}
+
+/// The longest action and reason an `AdminAudit` line carries [guess: an action name and a sentence].
+pub const ADMIN_AUDIT_MAX: usize = 512;
+
+/// The line an `AdminAudit` appends: `"<action> by <admin login> (<admin id>): <reason>"`.
+pub fn admin_audit_line(admin: AccountId, admin_login: &str, action: &str, reason: &str) -> Box<str> {
+    format!("{action} by {admin_login} ({}): {reason}", admin.0.0).into()
 }
 
 /// What a committed `IdentityCmd` answers: a grant's row after the entry for the 0x14.4 ops, `Done` for the rest.
@@ -1108,6 +1132,13 @@ impl Record for IdentityCmd {
                 e.u8(36);
                 e.0.extend_from_slice(hash);
             }
+            IdentityOp::AdminAudit { admin, admin_login, action, reason } => {
+                e.u8(37);
+                enc::account(&mut e, *admin);
+                e.str(admin_login);
+                e.str(action);
+                e.str(reason);
+            }
         }
     }
 }
@@ -1144,6 +1175,8 @@ impl IdentityCmd {
             // Only a removal that leaves no factor can break a hold, but which removal that is depends on the fold,
             // so every removal reads the held orgs: an account holds few.
             (IdentityOp::RemoveFactor { .. }, _) => fold.factors().holds.iter().map(|o| ChainId::Authz(*o)).collect(),
+            // Where the site-admin role is.
+            (IdentityOp::AdminAudit { .. }, _) => smallvec![ChainId::Authz(crate::agents::install_account())],
             _ => SmallVec::new(),
         }
     }
@@ -1222,6 +1255,7 @@ impl Command for IdentityCmd {
             | IdentityOp::HoldForOrg { .. }
             | IdentityOp::Confirm { .. }
             | IdentityOp::FailAttempt { .. } => IDENTITY_FORMAT_V7,
+            IdentityOp::AdminAudit { .. } => IDENTITY_FORMAT_V9,
             _ => IDENTITY_FORMAT,
         }
     }
@@ -1245,6 +1279,12 @@ impl Command for IdentityCmd {
         check_credential(&self.cred, Own::Other, deps).map_err(IdentityErr::Unauthorized)?;
         let f = s.fold();
         let account = f.account.ok_or(IdentityErr::NotCreated)?;
+        // Format 0x14.9: a site admin's audit line, on any account's chain, under the admin's own credential. No other
+        // op takes another account's credential, and no entry before 0x14.9 holds this op, so no committed entry meets
+        // this branch.
+        if let IdentityOp::AdminAudit { admin, admin_login, action, reason } = &self.op {
+            return decide_admin_audit(self, s.at, deps, *admin, admin_login, action, reason);
+        }
         // The account itself, or the operator and finishers, who name neither an account nor a key.
         if self.cred.account.is_some_and(|a| a != account) || (self.cred.account.is_none() && !self.cred.is_operator())
         {
@@ -1441,6 +1481,7 @@ impl Command for IdentityCmd {
             | IdentityOp::HoldForOrg { .. }
             | IdentityOp::Confirm { .. }
             | IdentityOp::FailAttempt { .. } => decide_factor(self, f, account, deps),
+            IdentityOp::AdminAudit { .. } => unreachable!("decide's 0x14.9 branch above"),
         }
     }
     fn replay(&self, events: &[IdentityEvent]) -> IdentityOut {
@@ -1715,6 +1756,35 @@ fn decide_factor(
         }
         _ => unreachable!("decide's 0x14.7 arm"),
     }
+}
+
+/// Format 0x14.9's `AdminAudit`: the credential is `admin`'s own and the install's `Authz` chain holds `admin` as an
+/// admin (`crate::access::site_admin`). An empty or oversized field is refused as `Forbidden` too: the edge writes
+/// every field, so neither reaches the leader from a well-formed request.
+fn decide_admin_audit(
+    cmd: &IdentityCmd,
+    at: Timestamp,
+    deps: &[(ChainId, IdentityDep)],
+    admin: AccountId,
+    admin_login: &str,
+    action: &str,
+    reason: &str,
+) -> Result<(SmallVec<[IdentityEvent; 4]>, IdentityOut), IdentityErr> {
+    if cmd.cred.account != Some(admin) {
+        return Err(IdentityErr::Forbidden);
+    }
+    let IdentityDep::Authz(a) = dep(deps, ChainId::Authz(crate::agents::install_account()))? else {
+        return Err(IdentityErr::Forbidden);
+    };
+    if !crate::access::site_admin(&[a], crate::credential::UserId(admin)) {
+        return Err(IdentityErr::Forbidden);
+    }
+    let ok = |s: &str| !s.is_empty() && s.len() <= ADMIN_AUDIT_MAX;
+    if !ok(admin_login) || !ok(action) || !ok(reason) {
+        return Err(IdentityErr::Forbidden);
+    }
+    let line = admin_audit_line(admin, admin_login, action, reason);
+    Ok((smallvec![IdentityEvent::Audit(AuditEvent { action: line, at })], IdentityOut::Done))
 }
 
 /// `SignIn`'s rule, which `UseFactor` shares: the install's `InstanceAuth` takes `method`, and the account is not
