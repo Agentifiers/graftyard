@@ -295,15 +295,20 @@ fn body(v: &Value, t: &InstallToml, keys: &Value) -> Res<ReleaseEntry> {
     })
 }
 
-/// The latest `Keys` from a signed genesis or `Keys` entry file, as the JSON the `Keys` spec merges over.
-fn keys_json(path: &Path) -> Res<Value> {
+/// The `Keys` of a signed genesis or `Keys` entry file.
+pub fn latest_keys(path: &Path) -> Res<graftyard_release::Keys> {
     let e = SignedEntry::decode(&fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let k = match e.body {
-        ReleaseEntry::Genesis(g) => g.keys,
-        ReleaseEntry::Keys(k) => *k,
-        b => return Err(format!("{}: a {}, not a genesis or Keys", path.display(), b.kind())),
-    };
+    match e.body {
+        ReleaseEntry::Genesis(g) => Ok(g.keys),
+        ReleaseEntry::Keys(k) => Ok(*k),
+        b => Err(format!("{}: a {}, not a genesis or Keys", path.display(), b.kind())),
+    }
+}
+
+/// The latest `Keys` from a signed genesis or `Keys` entry file, as the JSON the `Keys` spec merges over.
+fn keys_json(path: &Path) -> Res<Value> {
+    let k = latest_keys(path)?;
     Ok(serde_json::json!({
         "generation": k.generation,
         "customer": k.customer.hex(),

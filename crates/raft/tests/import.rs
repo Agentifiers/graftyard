@@ -219,3 +219,42 @@ fn a_record_rebuilt_from_entry_one_gives_the_same_bootstrap() {
     assert_eq!(codec::to_bytes(&bootstrap::<KvEvent>(CHAIN, &rec).unwrap()), rows[0]);
     assert_eq!(graftyard_raft::import::record_of::<KvEvent>(CHAIN, &rows[1]), None, "entry 2 is no bootstrap");
 }
+
+/// M7-WP7's whole-install restore (`design/DESIGN.md`, "Install operations", Whole-install restore, step 2): the
+/// importer feeds a chain's committed rows to fresh members at the voter addresses the rows' config names, rather than
+/// to a learner. Once the importer's promise lapses, one of them is elected, and the group commits new writes on the
+/// restored fold, each voter holding the source's rows byte for byte.
+#[test]
+fn members_fed_the_committed_rows_at_their_voter_addresses_elect_and_take_writes() {
+    let src = group(21, 25);
+    let rows = committed(&src, A);
+    let (record, voters) = graftyard_raft::import::restore_voters(CHAIN, &rows).unwrap();
+    assert_eq!(record, config(A).record, "entry 1 rebuilds the record every member's config needs");
+    assert_eq!(voters.iter().map(|m| m.site).collect::<Vec<_>>(), SITES, "the last committed config's voters");
+    let mut c = Cluster::new(77);
+    for s in SITES {
+        let mut imp = Importer::new();
+        let mut halt = None;
+        c.on(s, |m, now| {
+            let f = imp.feed(m, now, &rows);
+            halt = f.halt;
+            f.ready
+        });
+        assert_eq!(halt, None, "{s:?}");
+    }
+    // The importer is no member: its answers go nowhere.
+    c.inbox.retain(|e| e.to != IMPORTER && e.from != IMPORTER);
+    for s in SITES {
+        assert_eq!(c.m(s).state().commit, src.m(A).state().commit);
+        assert_eq!(c.m(s).group_fold().fold, src.m(A).group_fold().fold);
+    }
+    c.elect_after_promises(B);
+    put(&mut c, B, 5_000, "after-restore", "1");
+    c.sync(B);
+    let restored = committed(&c, B);
+    assert_eq!(restored[..rows.len()], rows[..], "the source's rows are kept byte for byte");
+    for s in SITES {
+        assert_eq!(c.value(s, "after-restore").as_deref(), Some("1"), "{s:?}");
+        assert_eq!(c.m(s).state().commit, c.m(B).state().commit);
+    }
+}

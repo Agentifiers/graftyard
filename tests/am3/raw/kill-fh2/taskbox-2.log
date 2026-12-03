@@ -1,0 +1,9 @@
+2026-12-03T18:31:25Z
+0c8c362c0
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            BuildKit is currently disabled; enable it by removing the DOCKER_BUILDKIT=0
+            environment-variable.
+
+kill-fh2: digest: sha256:94051e351b6c295e172a431a576aaf9c79238f46dc03934701dce9d207dbc32b size: 1184
+Pushed image: registry.cloudflare.com/<runner-account>/graft-agents-m4a-sandbox:kill-fh2
+{"agent_app_id":3801088,"workspace_app_id":3866624,"store":"<runner-store>","image":"registry.cloudflare.com/<runner-account>/graft-agents-m4a-sandbox@sha256:94051e351b6c295e172a431a576aaf9c79238f46dc03934701dce9d207dbc32b","host":"graft-m4a-edge.<sub>.workers.dev","harness":["python3","/harness.py","graft-m4a-edge.<sub>.workers.dev","m3org/fork-fh2","2","15"],"secrets":{"AGENT_APP_KEY":"graft-agents-m4a-AGENTS_APP_KEY_A","WORKSPACE_APP_KEY":"graft-agents-m4a-WORKSPACE_APP_KEY_A","MODEL_KEY":null},"agents_front":"graft-agents-m4a-front"}

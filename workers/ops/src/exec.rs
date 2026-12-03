@@ -212,6 +212,9 @@ impl Api {
         let d = self.deployment(s).await?;
         let live = ops::upload_source(&d.split).ok_or("a deployment with no versions")?;
         let one = self.api(Method::Get, &format!("/workers/scripts/{name}/versions/{live}"), None, false).await?;
+        if let Some(keys) = view::with(|r| r.fold.keys.clone()) {
+            ops::ring_check_upload(&one["result"], &keys).map_err(|e| format!("{name}: {e}"))?;
+        }
         let meta = ops::upload_metadata(&one["result"], main, tag);
         let form = web_sys::FormData::new().map_err(|e| format!("{e:?}"))?;
         form.append_with_str("metadata", &meta.to_string()).map_err(|e| format!("{e:?}"))?;

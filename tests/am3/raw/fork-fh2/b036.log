@@ -1,0 +1,17 @@
+2026-12-03T18:39:49Z
+0c8c362c0
+row since 2026-12-03T18:18:31Z: graft-m4a $0.16, graft-agents-m4a- $0, graft-runners $0.0, total $0.16 (stop $3.50)
+2026-12-03T18:39:59.685Z {"mode":"fork","was":"in_repo","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+2026-12-03T18:39:59.697Z {"wait_for_dir_ms":45000}
+2026-12-03T18:40:48.774Z {"create":"b036 fork","status":201,"id":"01a23d35-8c67-8ff6-89a9-240552f4eb55","state":"queued"}
+2026-12-03T18:40:51.954Z {"hold":"01a23d35-8c67-8ff6-89a9-240552f4eb55","on":true,"ok":true}
+2026-12-03T18:41:36.860Z {"live":"b036 fork","id":"01a23d35-8c67-8ff6-89a9-240552f4eb55","in_progress":true}
+2026-12-03T18:41:36.860Z {"check":"a live fork-mode task","ok":true}
+2026-12-03T18:41:49.027Z {"push_while_live":"accepted"}
+2026-12-03T18:41:49.027Z {"check":"the workspace token pushes to the fork while the task is live","ok":true}
+2026-12-03T18:41:51.200Z {"hold":"01a23d35-8c67-8ff6-89a9-240552f4eb55","on":false,"ok":true}
+2026-12-03T18:41:53.744Z {"cancel":"01a23d35-8c67-8ff6-89a9-240552f4eb55","status":200}
+2026-12-03T18:47:37.324Z {"fork_push_after_cancel":{"refused: push needs a live task; the token names no task":100}}
+2026-12-03T18:47:37.325Z {"check":"100 of 100 fork pushes after cancel refused","ok":true}
+VERDICT b036 PASS 
+b036 exit 0

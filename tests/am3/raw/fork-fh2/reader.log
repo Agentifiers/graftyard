@@ -1,0 +1,8 @@
+2026-12-03T18:33:50Z
+0c8c362c0
+row since 2026-12-03T18:18:31Z: graft-m4a $0.02, graft-agents-m4a- $0, graft-runners $0.0, total $0.02 (stop $3.50)
+2026-12-03T18:34:07.969Z {"forker":"m3-fork"}
+2026-12-03T18:34:33.148Z {"other_network":"m3org/fork-fh2-x","status":201}
+2026-12-03T18:34:33.149Z {"check":"the second network's root","ok":true}
+VERDICT reader PASS 
+reader exit 0

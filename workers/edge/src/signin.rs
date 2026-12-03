@@ -17,7 +17,8 @@
 //! - **The gate** (`barred`): a member or collaborator without a factor is refused the private repositories of an org
 //!   that requires one, and of a fork of one, from the edge's read of their `Identity` fold, at most `READ_CACHE` old
 //!   (`decisions/OPEN-QUESTIONS.md`, F220).
-//! - **Notices** go through M7-WP9's `crate::mail::send_account` (`notify`).
+//! - **Notices** go through M7-WP9's `crate::mail::send_account`: a new browser's sign-in (`notify`) and a factor change
+//!   (`notify_factor`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -264,6 +265,31 @@ pub(crate) fn notify_sign_in(
         );
     }
     Some(format!("{DEVICE_COOKIE}={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=31536000", secret_hex(16)))
+}
+
+/// The second-factor change notice (M7-WP9's `factor` template) to the account's first verified address, after the
+/// change committed; GitHub mails every 2FA change, so a stolen session cannot change a factor unseen.
+async fn notify_factor(c: &Ctx<'_>, account: AccountId, fold: &IdentityFold, factor: &str, action: &str) {
+    if !crate::mail::enabled(c) {
+        return;
+    }
+    let Some(to) = fold.email().verified().next() else { return };
+    let login = crate::ident::login(c, account).await.unwrap_or_default();
+    let when = graftyard_wire::iso(crate::now());
+    let vars = [
+        ("login", login.as_str()),
+        ("factor", factor),
+        ("action", action),
+        ("when", when.as_str()),
+        ("host", c.cfg.host.as_str()),
+    ];
+    crate::mail::send_account(
+        c,
+        to.as_str(),
+        graftyard_git::email::FACTOR,
+        "Two-factor authentication changed on your account",
+        &vars,
+    );
 }
 
 // ---- settings ----
@@ -543,10 +569,27 @@ async fn settings(c: &Ctx<'_>, req: &mut Request, method: &Method, rest: &[&str]
         }
         _ => return Ok(Reply::not_found()),
     };
+    // M7-WP9's `factor` notice: what changed, as "{factor} {action}" reads ("a security key 'YubiKey 5C' added").
+    let change = |kind: &FactorKind, action: &'static str| -> (String, &'static str) {
+        let factor = match kind {
+            FactorKind::Totp { .. } => "an authenticator app".to_owned(),
+            FactorKind::WebAuthn { name, .. } => format!("a security key '{name}'"),
+            FactorKind::Recovery { .. } => "new recovery codes".to_owned(),
+        };
+        (factor, action)
+    };
+    let notice = match &op {
+        IdentityOp::AddFactor { kind: k @ FactorKind::Recovery { .. }, .. } => change(k, "generated"),
+        IdentityOp::AddFactor { kind, .. } => change(kind, "added"),
+        // The route answered 404 above for an id the rows do not hold.
+        IdentityOp::RemoveFactor { id, .. } => change(&rows.factors[id].kind, "removed"),
+        _ => unreachable!("settings commits only factor changes"),
+    };
     match identity(c, me, who.credential_shard(), op).await {
         Err(x) => Ok(x),
         Ok(Some(e)) => Ok(factor_refusal(&e)),
         Ok(None) => {
+            notify_factor(c, me, &fold, &notice.0, notice.1).await;
             let fold = identity_fold(c, me).await.ok().flatten().unwrap_or(fold);
             Ok(Reply::json(
                 200,

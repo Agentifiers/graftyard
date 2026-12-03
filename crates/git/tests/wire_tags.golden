@@ -578,7 +578,8 @@ git::feed::ActivityEvent 0 Lease 001a3030303030303030303030303030303030303030303
 git::feed::ActivityEvent 1 Task 01000100
 git::feed::ActivityEvent 2 AgentPush 0200010101010101010101010101010101010101010100
 git::feed::ActivityEvent 3 AgentPr 030100016100
-git::feed::ActivityEvent 4 Verdict 040000
+# F208: Verdict's ref paths, an Option at its end. ActivityEvent crosses member to edge only as JSON (`event_json`).
+git::feed::ActivityEvent 4 Verdict 04000000
 git::group::ClassWire 0 human 00
 git::group::ClassWire 1 merge_queue 01
 git::group::ClassWire 2 bot 02

@@ -206,6 +206,31 @@ enum RestoreCmd {
         #[arg(long, default_value = "restore-plan.json")]
         out: PathBuf,
     },
+    /// Restores every chain the vault holds to the cutoff the committed restore genesis names: signs the restore
+    /// manifest with the customer key and posts each chain's rows to the edge, which feeds them to the chain's new
+    /// members and elects. Rerun after a failure; a restored chain answers again from what it holds.
+    Apply {
+        /// The signed restore genesis the install committed.
+        #[arg(long)]
+        genesis: PathBuf,
+        /// The customer's Ed25519 private key: a 64-hex-character seed or a PEM PRIVATE KEY.
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long, default_value = "graft-vault")]
+        bucket: String,
+        /// A local copy of the vault bucket instead of R2.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The edge's base URL (default: https://<zone>).
+        #[arg(long)]
+        edge: Option<String>,
+        #[arg(long, default_value = "restore-apply.json")]
+        out: PathBuf,
+        /// Leave the `Tokens` shards the source lacked uncreated (beds and drills); a later run without it creates
+        /// them.
+        #[arg(long)]
+        no_tokens: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -549,18 +574,36 @@ enum SitesCmd {
         region: String,
         #[arg(long)]
         jurisdiction: Option<String>,
-        /// `binding` (default) or `https` (the account-separated option, not built in Milestone 1).
+        /// `binding` (default) or `https`: the account-separated option, or a managed cell's link to the front's
+        /// sites, whose members reach each other through each site's Worker with Ed25519-signed calls.
         #[arg(long, default_value = "binding")]
         link: String,
         /// The site's own account, with `--link https`.
         #[arg(long)]
         account: Option<String>,
+        /// With `--link https`: the hostname routed to the site's Worker.
+        #[arg(long)]
+        ring_host: Option<String>,
+        /// With `--link https`: the site's ring public key (64 hex digits or an Ed25519 PEM), whose seed is the site's
+        /// `RING_KEY` secret.
+        #[arg(long)]
+        ring_key: Option<PathBuf>,
         /// The site bundle `worker-build --release` wrote.
         #[arg(long, default_value = "workers/site/build")]
         bundle: PathBuf,
         /// The git cache shard's container image in the account's registry, pinned by digest.
         #[arg(long)]
         image: String,
+    },
+    /// Refuses a site table whose `Https` sites name a ring key the latest signed genesis or `Keys` entry does not list
+    /// for them (`decisions/DECISIONS.md`, "`ring-key-switch`"). `workers/site/deploy.mjs` runs it before a deploy.
+    RingCheck {
+        /// The site table to deploy, as `GRAFTYARD_SITES` holds it.
+        #[arg(long)]
+        sites: PathBuf,
+        /// The latest signed genesis or `Keys` entry.
+        #[arg(long)]
+        keys: PathBuf,
     },
     /// Creates one spare site per region, with no members and no warm containers.
     AddSpare {
@@ -836,19 +879,32 @@ fn run(cli: Cli) -> Res<()> {
             }
             Ok(())
         }
-        Cmd::Sites { cmd: SitesCmd::Add { script, region, jurisdiction, link, account, bundle, image } } => {
-            if link != "binding" || account.is_some() {
-                return Err("--link https and --account are the account-separated option: its signed-HTTPS ring \
-                            transport is not built in Milestone 1, so only --link binding in the install's account is"
-                    .into());
-            }
+        Cmd::Sites {
+            cmd: SitesCmd::Add { script, region, jurisdiction, link, account, ring_host, ring_key, bundle, image },
+        } => {
             let spec = sites::SiteSpec {
                 script,
                 region: parse_region(&region)?,
                 jurisdiction: jurisdiction.as_deref().map(parse_jurisdiction).transpose()?,
                 spare: false,
             };
-            sites::add(config, &bundle, &image, vec![spec])
+            match link.as_str() {
+                "binding" if account.is_none() && ring_host.is_none() && ring_key.is_none() => {
+                    sites::add(config, &bundle, &image, vec![spec])
+                }
+                "binding" => Err("--account, --ring-host and --ring-key go with --link https".into()),
+                "https" => {
+                    let need = |o: Option<String>, f: &str| o.ok_or_else(|| format!("--link https needs --{f}"));
+                    let key = read_public_key(&ring_key.ok_or("--link https needs --ring-key")?)?;
+                    let ring =
+                        sites::Ring { account: need(account, "account")?, host: need(ring_host, "ring-host")?, key };
+                    sites::add_https(config, spec, ring)
+                }
+                l => Err(format!("--link {l:?}: binding or https")),
+            }
+        }
+        Cmd::Sites { cmd: SitesCmd::RingCheck { sites, keys } } => {
+            sites::ring_check(&sites, &release::latest_keys(&keys)?)
         }
         Cmd::Sites { cmd: SitesCmd::AddSpare { regions, prefix, bundle, image } } => {
             let specs = regions
@@ -898,6 +954,13 @@ fn run(cli: Cli) -> Res<()> {
                 None => restore::Source::s3_from_env(&bucket)?,
             };
             restore::plan_cmd(&src, restore::parse_cutoff(&cutoff)?, &out)
+        }
+        Cmd::Restore { cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens } } => {
+            let src = match dir {
+                Some(d) => restore::Source::Dir(d),
+                None => restore::Source::s3_from_env(&bucket)?,
+            };
+            restore::apply(config, &src, &genesis, &key, edge.as_deref(), &out, !no_tokens)
         }
         Cmd::Sign { input, out, key, prev } => genesis::sign(&input, &out, &key, prev.as_deref()),
         Cmd::Release { cmd: ReleaseCmd::Entry { spec, out, prev, keys } } => {

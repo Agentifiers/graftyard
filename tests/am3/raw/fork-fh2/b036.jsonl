@@ -1,0 +1,12 @@
+{"t":1796323199684,"mode":"fork","was":"in_repo","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+{"t":1796323199697,"wait_for_dir_ms":45000}
+{"t":1796323248774,"create":"b036 fork","status":201,"id":"01a23d35-8c67-8ff6-89a9-240552f4eb55","state":"queued"}
+{"t":1796323251954,"hold":"01a23d35-8c67-8ff6-89a9-240552f4eb55","on":true,"ok":true}
+{"t":1796323296859,"live":"b036 fork","id":"01a23d35-8c67-8ff6-89a9-240552f4eb55","in_progress":true}
+{"t":1796323296860,"check":"a live fork-mode task","ok":true}
+{"t":1796323309027,"push_while_live":"accepted"}
+{"t":1796323309027,"check":"the workspace token pushes to the fork while the task is live","ok":true}
+{"t":1796323311200,"hold":"01a23d35-8c67-8ff6-89a9-240552f4eb55","on":false,"ok":true}
+{"t":1796323313744,"cancel":"01a23d35-8c67-8ff6-89a9-240552f4eb55","status":200}
+{"t":1796323657324,"fork_push_after_cancel":{"refused: push needs a live task; the token names no task":100}}
+{"t":1796323657325,"check":"100 of 100 fork pushes after cancel refused","ok":true}

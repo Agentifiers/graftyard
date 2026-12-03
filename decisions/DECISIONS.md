@@ -13365,6 +13365,35 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 
 **Flip.** If A5's hosted replay shows the edge round trip and token mint too slow for the 30 s verdict target, the consumer commits on the leader through a command that carries the installation check. If GHES clients read `external_id` on these check runs, the ref moves to `details_url`'s query. If the edge moves to a custom domain on a zone the sites do not serve, or the consumer reaches the edge through a service binding, the flag may no longer be needed: a deploy without it whose consumer still mints a token and posts a row would show that, and the flag would then come off.
 
+### `verdict-feed-paths`: a feed `verdict` carries its ref's `PathSet` paths and matches a filtered poll through them, and the insights consumer looks up the slugs of the pull requests it labels, 2026-12-03
+
+**Status.** The F208 and F207 fixes, branch `am4-f208`, code at $0, on the lead's ruling of 2026-12-03. No repository format: `ActivityEvent` is not a log event and crosses member to edge only as JSON (`event_json`).
+
+**Decision.**
+- **F208.** `ActivityEvent::Verdict` gains `paths: Option<SmallVec<[Box<str>; 8]>>`: the ref's `PathSet` paths in the metadata tier after the `InsightVerdict` entry, the first 8 as `AgentPush` takes them. Both feed builders (`feed::events` and `Ring::feed`) fill it, so `paths()` returns them and `matches` stays a function of the event. A ref with no `PathSet` row gets `None` and matches no filter, as every verdict did before. The rendered JSON is unchanged. A verdict from a member built before has no `paths` in its JSON and reads `None` (`feed::tests::a_verdict_without_paths_still_decodes_and_matches_no_filter`).
+- **F207.** The consumer looked up slugs only for Apps of rows that already had a pull request (`InsightVerdict.pr`) or whose `PathSet.pr` was set. A ref pushed before its pull request opened, as A5's Y, has neither at the open's job, so `slug_of` answered `None` and the label was skipped. `insights::agent_apps` now names the Apps of exactly the pull requests `puts` labels, and the site reads those.
+
+**Why.** `design/AGENT-LAYER.md`, "Activity feed", holds a filtered poll "until an event past `cursor` overlaps `paths`", and `scripts/cost_agents.py` prices half of all pollers (`FEED_ALL_SHARE`) as waking only on events that overlap theirs (`FEED_EARLY`). A5 step 2 has Y poll with its own `paths`.
+
+**What it beat.**
+- **A verdict passes every filter.** Each filtered poller would wake on every verdict in the repository, so the half of pollers the cost line prices at `FEED_EARLY` early returns would wake once per verdict on the group: about one per agent push at A1's rate.
+- **Reading `PathSet` at poll time in `matches`.** It makes `matches` read the fold, and a ring answers from its applied log, where the row may have changed or gone since the entry.
+- **Filling the slug at commit time in `decide`.** Turned down in `insights-consumer` (`decide` reads no `Names`).
+
+**Evidence.**
+- `crates/git/tests/insights.rs`, LF-14 extended: a ring fed every entry answers `paths=pkg/auth/**` with Y's and X's verdicts and not Z's (docs/), `docs/**` with Z's only, a filter no ref touches with none, and no filter with all three. Without the fix the `pkg/auth/**` poll returns none.
+- `a_pull_request_opened_after_its_push_gets_its_agent_label`: Y pushes, then opens its pull request; the open's job, with slugs looked up only for `agent_apps`, labels it `agent:claude`. With the old lookup it gets no `agent:` label.
+- Hosted, before the fix (`tests/am4/results/am4-wp2.md`): an unfiltered poll returned Y's `verdict:conflict` within 11 s, and one with `paths=pkg/auth/**` returned only the push for 111 s; Y's #5 got `overlap:4` and no `agent:`.
+- `wire_tags.golden`: `ActivityEvent::Verdict`'s sample bytes grew by the `None` byte.
+
+**Dependency.** The verdict reads `path_set` on the member that builds the event. Until AM4-WP4 keeps `path_set` rows through a split's slim pass, a split deletes the pre-seed rows on the parent, and a verdict on such a ref reads `None` and reaches only unfiltered polls, as before this fix.
+
+**Activation.** No `decide` changed.
+
+**Flip.**
+- If a verdict should reach a poll whose `paths` overlap the other ref of the pair rather than its own, the event carries the union of both refs' paths.
+- If the feed's verdict rate on one group makes filtered pollers wake more than `FEED_EARLY` prices, the event carries only the conflicting files.
+
 ### `restore-new-install`: a whole-install restore mints a new `InstallId` and a fresh `Release` group, 2026-12-03
 
 **Status.** M7-WP7, decided by the lead (T-01a17bda) on 2026-12-03.
@@ -13381,6 +13410,20 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 
 **Restore generation (the lead, 2026-12-03).** Webhook delivery GUIDs include the install's restore generation (`design/SHARED.md`, "Event fan-out", Delivery identity), which was the constant 1 in `workers/site/src/hookseq.rs`. It now comes from the genesis the `Release` group accepted: `Genesis::restore_generation` is 1 for a plain genesis and, for a restore genesis, a 64-bit hash of the new `InstallId`, never 1. A hash of the id beat a counter (source generation plus one): no genesis records its source's generation, so a counter would need another field, and two restores of one source to one cutoff (a drill and the real one) would take the same number and reuse each other's GUIDs. The hash's collision chance between two installs is 2^-64 [inference]. Evidence: `a_restored_install_never_reuses_a_delivery_guid_of_its_source_or_another_restore` (`crates/git/tests/hooks_gates.rs`) renders one committed log through `plan` under a source and two restores of it and finds three disjoint GUID sets, and the same set again under the same genesis. Flip: if a consumer outside Graftyard must read the generation as a small counter, the genesis carries the source's generation and the restore takes the next one, with the install id in the GUID input to keep two restores apart.
 
+### `restore-manifest`: restored members take the source's rows at their voter names under a customer-signed manifest, 2026-12-03
+
+**Status.** M7-WP7, piece (c), at $0 on branch `m7-restore`.
+
+**Decision.** A whole-install restore creates each chain's members at the voter object names the source's last committed config names, as voters, not learners. The lifeboat's importer feeds them the source's rows from entry 1, and they elect once its promise lapses. Each voter writes its own registry row, as `Routes::join` does, and stores rows only under a restore manifest that the anchor's customer key signs offline (`crates/release/src/restore.rs`): the install, the cutoff, and each chain's index at the cutoff with the SHA-256 of that row. The edge's `POST /api/graftyard/v1/release/restore` takes no token, because the manifest's signature is the credential. A voter takes exactly the manifest's count of rows ending in the row it names, and the importer's `prev` check ties every row below it to that row. A restore genesis creates no system chain at install (`after_genesis`) and skips the `Tokens` precreate loop; `graftyard restore apply` runs that loop after the rows. Restored members skip the bootstrap source check (`check_source`).
+
+**Why.** The rows' configs name the source's members by object name, and the group verifies entry k+1 only after it applies k, so members at any other name would need a config change committed before a single write. Fresh placements would collide with the restored chains: a genesis-time create of `Names`, `Ids`, `Tokens(0)` or `Authz(install)` bootstraps the very object names the rows name, with a different entry 1, and the precreate loop would do the same to every `Tokens` shard the source carried. The bootstrap check reads the genesis's record, which a restored chain's entry 1 does not have, so it would refuse every restored member. The manifest gives the same assurance the check gives a fresh group: the customer chose these rows.
+
+**What it beat.** Learners promoted by a config change, which writes a new entry before the chain is restored and moves the chain past its index at the cutoff, so step 5's index match could not hold. Re-placing every chain under the new genesis's record, which means rewriting entry 1 and breaking the `prev` chain the vault's rows carry. Authorizing the route with an install token, which no restored install has before its `Tokens` chains are back.
+
+**Evidence.** `tests/restorebed` (local workerd, the site's and the edge's own builds): a source install's `tokens:7`, `ids` and a `Names` shard, each written before and after a cutoff, restored into a new install with its own anchor. Each chain answers at the plan's index, rows 1 to the index are the source's byte for byte, the row after the cutoff is absent, the folds read the source's at the cutoff, and each chain leads and commits a new write. The edge refuses a manifest the key did not sign and rows short of the index. `crates/raft/tests/import.rs`, `members_fed_the_committed_rows_at_their_voter_addresses_elect_and_take_writes`; `workers/site/src/lifeboat.rs`, `restore_rows_takes_only_the_manifests_rows_under_the_customers_key`; plant390 (5 of 5).
+
+**Flip.** If a source chain's last config is joint, or names a voter on a site the new install lacks, the restore re-places that chain after its rows import, through the group's own config change, instead of refusing it. If restoring a large install's manifest (one row per chain) is too slow to sign or post, the manifest becomes a Merkle root and each post carries its path.
+
 ### `second-factors`: second factors are `Identity` rows whose spends start the session in one entry, the OAuth pages authorize under the web session, and an org's two-factor requirement is enforced at the edge, 2026-12-03
 
 **Status.** M7-WP10 on branch `m7-signin`, at $0, code and local beds only. Identity format 0x14.7 and Authz format 0x12.19 were assigned by the lead (T-01a17bda), who holds `FormatsEnable` of both on test installs until the branch merges. No repository format, R number or row id was taken. Nothing is set up on a zone.
@@ -13391,7 +13434,7 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - **Step-up.** A factor change and a new password spend a current factor (`Confirm` for the password). A WebAuthn challenge is SHA-256 of the session or the attempt with a purpose word, in 5-minute buckets (current or previous), so the edge keeps no state between a ceremony's two requests.
 - **OAuth pages.** `/login/oauth/authorize` and `/login/device` are the web app's pages. With no session they send the person to `/login?return_to=`. The consent page's `POST` commits `PutCode` under `Credential::Session` and answers the app's redirect with `code` and `state`, or `error=access_denied`; a `redirect_uri` outside the app's callbacks by GitHub's rule (scheme, host and port, a path at or under the callback's, any port on a loopback callback) is refused before the page shows. The device page commits `ApproveCode` under the session; a PAT is refused. The PAT-authenticated test routes are gone.
 - **The org requirement** (`AuthzOp::SetTwoFactorRequired`, 0x12.19, org admins only). GHES's four behaviours: (1) only an owner with a factor turns it on; (2) turning it on removes each outside collaborator without one, under the owner's session (at most 50 repositories); (3) a member without one keeps the membership and the edge refuses them the org's non-public repositories and their forks, 404 as for a stranger; (4) each admin with a factor gets `HoldForOrg`, and `RemoveFactor` reads each held org's `Authz` as a dependency and refuses the last factor of a requiring org's only admin. The membership `PUT` with role admin writes the hold too (F221).
-- **Notices.** A sign-in from a browser with no `__Host-gy_device` cookie sends M7-WP9's `sign-in` template through `crate::mail::send_account` to the first verified address. A factor change sends nothing yet (F218).
+- **Notices.** A sign-in from a browser with no `__Host-gy_device` cookie sends M7-WP9's `sign-in` template through `crate::mail::send_account` to the first verified address. A factor added or removed, and a new recovery set, send M7-WP9's `FACTOR` template the same way (`notify_factor`), with the login, the factor, the action, the time and the host (F218).
 - **Sessions** (`GET` and `DELETE /_t/ui/settings/sessions`, added after BF-82). The list is the `Identity` fold's open sessions less those `sessions_not_before` or the cookie's 14 days already ended, newest first, the caller's marked; revoke commits `SignOut`, refused for the session in use. The fold keeps no device, address or last use, so a row shows its sign-in method and start; the page leaves the rest out rather than show invented values.
 
 **Why.** A spend that starts the session in the same entry cannot leave a used code without a session or a session from a code used twice, and every follower's `verify` refuses the same replays. Checking the code or the signature on the edge keeps `decide` pure: it sees only the step, the counter, or the hash. A session-only consent page is the one credential a browser holds; a PAT on it would let a script approve an app without the person. Enforcing the requirement at the edge from a read at most `READ_CACHE` old needs no change to every repository `decide`, which the lead ruled enough for launch (F220).
@@ -13484,6 +13527,32 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Flip.**
 - **The tier outgrows its cap with the kept rows.** If a parent's `path_set` and `provenance` rows bring the slimmed tier near `CHILD_GROUP_AT`, prune `provenance` rows for heads no ref names, which insights never reads.
 - **Search wants the slimmed text without the child.** If a fetch per document round costs too much on a split repository, index on the child (G13's other option).
+
+### `ring-key-switch`: a ring call names its key, a site accepts any key the latest `Keys.ring` lists, and a site switches to a key only once `Keys` lists it, 2026-12-03
+
+**Status.** M7-WP3, carrying M7-WP2's build, ruled by the lead (T-01a17bda) on 2026-12-03.
+
+**Decision.**
+- **The call.** A caller with no binding to a site whose link is `Https` posts the member call to `https://{ring_host}/_graftyard/ring/{class}/{object}{path}` (`crates/lookup/src/ring.rs`, `Link`). It sends its ring public key, the time, and an Ed25519 signature over a domain tag and the length-prefixed key, target host, time, method, path with query, and the body's SHA-256 (`crates/release/src/ring.rs`). The site Worker answers 401 unless the key is listed, the time is within 30 s of its own clock, and the signature verifies. Then it forwards the call to its own binding, and only to a class it binds (`workers/site/src/ring.rs`).
+- **Which keys.** A site accepts every key the `Release` view's latest `Keys.ring` lists. An isolate whose view holds no `Keys` yet (cold, or a `Release` group that has not elected) accepts the `Https` keys of its own `GRAFTYARD_SITES`. The rule below keeps those keys inside `Keys.ring`.
+- **Callers.** A site script signs with its own site's seed (`RING_KEY`, Secrets Store). The edge and `graft-ops` in the install account bind one of that account's site keys. A caller is named by its key, not a site id, because a managed cell's table and the front's table number each other's sites differently.
+- **Key before switch.** `graftyard sites ring-check`, which `workers/site/deploy.mjs` runs on any table with an `Https` site, refuses a table whose `Https` site names a key that the latest signed genesis or `Keys` entry does not list for that site. `graft-ops` refuses to upload a site version whose `GRAFTYARD_SITES` breaks the rule against its view (`ops::ring_check_upload`). `graftyard genesis` lists each `Https` site's key in the first `Keys`. The rotation order is: a `Keys` entry adding the new key beside the old, then the site day that switches the site, then a `Keys` entry dropping the old key.
+
+**Why.** Committed `Keys` reach every site's view before any site signs with the new key, so no peer refuses a call during a rotation. The design states that order ("Install operations", Rotation runbook). The rule is a CLI and site-day check, not a refusal in `Release`'s `decide`, because no `Release` entry sets a site's link. The table lives in each script's `GRAFTYARD_SITES` and changes only by a site day. A refusal in `decide` could see only `Keys` and not the table it guards. Signing the target host and the body digest means a captured call cannot be replayed against another site, object, or body. A replay of the same call within the skew repeats a member call, which members already tolerate from retried binding calls.
+
+**What it beat.**
+- **A refusal in `decide`** of a `Keys` entry that drops a key some site still uses. The group does not hold the site table, so it would need a new `Release` entry kind to carry it.
+- **Naming the caller by site id** (B0-17's `from`). A managed front and its cells number sites independently.
+- **Signing only the headers.** A body swapped in flight would then pass.
+
+**Evidence.**
+- `crates/release/src/ring.rs` has 4 tests. They cover the skew bound on both sides; refusal of another host, body, path, method, an unlisted key, and a listed key carrying another key's signature; routes round-tripping with percent-encoded names; and `switch_check` and `ring_check_upload` refusing an unlisted key or a key claimed by another site.
+- `cli/src/sites.rs`, `an_https_site_is_recorded_and_never_bound_or_probed`.
+- `tests/ringbed/run.sh` runs the site's own build as three workerd processes, one per account, each binding only its own classes with every site `Https`. A test-register group elected, committed two puts, and both followers reached the leader's commit index over signed calls alone. The Python-signed checks passed: listed key answered; unlisted key, changed body, a time 31 s old, a call signed for another host, and an unsigned call each answered 401. No wasm trap.
+
+**Activation.** Nothing committed changes: no `Release` refusal is added, and no installed table has an `Https` site.
+
+**Flip.** If a `Release` entry ever sets a site's link (for example a `SiteLink` change carried by `ReplaceMember`), the rule moves into that entry's `decide`, against the `Keys` in the same fold. If B0-17's hosted overhead rises past the option's 60 ms p50 bound, the account-separated option is withdrawn and only managed cells keep the link.
 
 ### `am3-wp6-items`: how AM3-WP6 builds the agent-layer items left without a package, 2026-12-03
 

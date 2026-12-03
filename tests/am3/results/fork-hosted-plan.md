@@ -125,3 +125,46 @@ namespaces, 0 `graft-runners` Sandboxes, and the shard sweep found no container 
 
 **Cost.** By `fork-row.sh fh1 cost` from 11:17Z: graft-m4a **$2.59** after teardown. The agents prefix read $0.05 before
 teardown and $0.00 after its scripts were deleted. Total about **$2.64**, under the $3.50 stop.
+
+## Results, row `fh2` (2026-12-03)
+
+The lead's GO: rerun on graft-m4a from main `0c8c362c`, which has F201, F202 (B0-02's `f195-fork-checks`) and F203.
+BF-79 b waits for B0-02's handover and was not run. Raw logs are in `tests/am3/raw/fork-fh2/` and
+`tests/am3/raw/kill-fh2/`; the days' logs are in `tests/m4/raw/wp3/fork/fh2/`.
+
+**Insights was off for this row.** The lead chose option (a): main lacked AM4's F206 fix, and the Insights/Notify
+cursor loop would skew A3 and L0-12. So the site day ran without `--insights`. It dropped `GRAFTYARD_INSIGHTS`,
+`GRAFTYARD_EDGE_ORIGIN` and the `INSIGHTS_APP_KEY_A` binding, and kept the store secret
+`graft-m4a-INSIGHTS_APP_KEY_A`. `deploy.mjs` sets the `global_fetch_strictly_public` flag only with `--insights`, so
+the sites lost it too. The next AM4 day re-adds both; AM4 took graft-m4a back at 19:20Z.
+
+**Versions.**
+
+| Piece | Version |
+| --- | --- |
+| Site day (18:18Z), test-faults, every other live flag kept (`AGENT_CI`, `ARTIFACTS_V4`, `REUSABLE`, `SECRETS_BRANCH`, `SECRETS_WAIT`) | sites a/b/c `aa178d72` / `212797d1` / `6404679a`; shard image rebuilt from `containers/git` at `0c8c362c`, `graft-m4a-gitshard@sha256:40badd3e…` |
+| Edge day (18:21Z), `ADDFMT` empty | edge `68507d95`; `FORMATS_ENABLED` 56, unchanged; the plain-var binding diff was empty; `edgever` exit 0 |
+| Agents half | controller `992bbc7a`; Apps 3801088 / 3866624 as before; Release Keys entry 1452 (`agents_executor`); sandbox image `kill-fh2` |
+
+**Lines.**
+
+| Line | Verdict | Numbers |
+| --- | --- | --- |
+| Second network's root (`reader`) | PASS | `m3org/fork-fh2-x` 201 |
+| BF-79 a (`forks`, f0–f9) | **PASS** | 10 of 10 creates 202 with `fork: true` and parent `m3org/fork-fh2`; every fork holds the base's branches after its finish; `GET .../forks` lists all 10; **`forks_count` 0 → 10, and a fork's `GET` reads `fork: true` and its parent (F201 fixed hosted)**; no pack under any fork's network prefix (base network 29 packs); 10 of 10 clones match the base's `main` |
+| BF-79 b | not run | waits for B0-02's handover |
+| B0-36 fork | **PASS** | the workspace token's push to the fork while the task is live: accepted (F203 fixed hosted); after cancel, **100 of 100** fork pushes refused, each `push needs a live task; the token names no task` |
+| A3 fork | **FAIL on F273 only** | the delivery named `fork`; the workspace fork `m3org-agents/fork-fh2` was made and is listed in the base's network; the task's Shared lease on the base was held by `graftyard-agent` (3801088); draft #2 opened on the base (F202 fixed hosted: no 401), cross-repository by GraphQL `isCrossRepository: true`, with its work branch only on the workspace fork; the task completed, and no lease was left after. Failed: REST renders draft #2's `head.repo` as `m3org/fork-fh2`, so the driver's head check reads false (F273) |
+| L0-12 Graftyard-run (run 2) | **PASS** | **100 of 100** fork pushes refused, each naming `l012/<tag>/** is leased Exclusive by user 7100002`. Run 1 failed before any push: the driver asked for m3-member's Exclusive lease with no task, and the host answered 422 `An Exclusive lease needs a live task`. `fork.mjs l012` now holds it through an external task of m3-ci's, as `inrepo.mjs` does |
+
+**F273, found in this row.** A fork pull request's REST `head` names the base. `webhooks::pull_request_simple` builds
+`head` and `base` with one closure over the base repository and owner, and GraphQL `headRepository` reads null because
+a pull read's directory has no head repository. See OPEN-QUESTIONS F273.
+
+**Teardown (19:08–19:11Z).** `fork-row.sh fh2 teardown` exit 0. It deleted f0–f9, `m3org/fork-fh2-x`,
+`m3org-agents/fork-fh2` and `m3org/fork-fh2`, set the org back to `in_repo`, and revoked m3-fork's PAT. The agents
+half's container application and its scripts are gone. Afterwards there were no `TaskBox` namespaces, 0
+`graft-runners` Sandboxes, and no shard container (sweep exit 0, shardkill deleted).
+
+**Cost.** By `fork-row.sh fh2 cost` from 18:18Z: graft-m4a **$0.81** after teardown, the agents prefix and
+`graft-runners` $0.00. That is under the $3.50 stop.

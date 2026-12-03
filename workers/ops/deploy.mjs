@@ -10,7 +10,8 @@
 // Cron Trigger. The file holds `{"sites": <sites.json path>, "anchor": <install.toml path>, "scripts": {"site/0":
 // "<name>", ..., "edge": "<name>"}, "deploy_token": <secret name>, "executor_key": <secret name>, "drain_key": <secret
 // name>, "releases": <release bucket>, "gate": "pending", "step_dwell_ms": n, "first_day_ms": n}`; the last three are
-// optional, and the dwells are for test installs only. BF-39's `"test_faults": true` builds the test-faults Worker and
+// optional, as is `"ring_key": <secret name>`, the seed it signs its calls to `Https` sites with, and the dwells are
+// for test installs only. BF-39's `"test_faults": true` builds the test-faults Worker and
 // takes `"ops_kill": n`, `"step_min_entries": n`, `"rotate_published_ms": n` (BF-46: `MintWrapKey`'s publish wait) and
 // `"cron"`, each ignored without it, and M6-WP1's `"recover_ms": n` (`OPS_RECOVER_MS`, the recovery window). M6-WP1's
 // `"workflows": "<name>"` binds the Workflows script (`workers/workflows/deploy.mjs`) as the service `WORKFLOWS`.
@@ -102,6 +103,7 @@ if (executor) {
     { binding: "EXECUTOR_KEY", store_id: storeId, secret_name: executor.executor_key },
     ...(executor.drain_key ? [{ binding: "DRAIN_KEY", store_id: storeId, secret_name: executor.drain_key }] : []),
     ...(executor.read_token ? [{ binding: "READ_TOKEN", store_id: storeId, secret_name: executor.read_token }] : []),
+    ...(executor.ring_key ? [{ binding: "RING_KEY", store_id: storeId, secret_name: executor.ring_key }] : []),
   );
   for (const [base, names] of Object.entries(executor.slots ?? {})) {
     const bases = ["DEPLOY_TOKEN", "READ_TOKEN", "MINT_WRAP_KEY", "MCP_APP_KEY", "MCP_CLIENT_SECRET", "INSIGHTS_APP_KEY"];
@@ -111,7 +113,8 @@ if (executor) {
     names.forEach((n, i) => cfg.secrets_store_secrets.push({ binding: `${base}_${i}`, store_id: storeId, secret_name: n }));
   }
   cfg.durable_objects = {
-    bindings: sites.flatMap((s) => [["MEMBER", "Member"], ["REGISTRY", "Registry"]]
+    // An `Https` site lives in another account and is reached through `ring_key`'s `RING_KEY`, not a binding.
+    bindings: sites.filter((s) => !s.link?.https).flatMap((s) => [["MEMBER", "Member"], ["REGISTRY", "Registry"]]
       .map(([b, cls]) => ({ name: `${b}_${s.id}`, class_name: cls, script_name: s.script }))),
   };
   if (executor.workflows) cfg.services = [{ binding: "WORKFLOWS", service: executor.workflows }];

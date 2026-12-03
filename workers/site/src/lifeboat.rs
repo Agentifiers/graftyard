@@ -19,9 +19,10 @@
 use std::rc::Rc;
 
 use graftyard_raft::import::{Halt, IMPORTER, Importer, record_of};
-use graftyard_types::{AccountId, ChainId, MemberKind};
+use graftyard_types::{AccountId, ChainId, MemberKind, SiteId};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use worker::*;
 
 use crate::family::Family;
@@ -119,6 +120,67 @@ pub async fn import<F: Family>(h: &Rc<Host<F>>, rows: Vec<Vec<u8>>) -> Result<Va
     Ok(json!({ "halt": null, "held": held(h) }))
 }
 
+/// `POST /restore`'s body (`design/DESIGN.md`, "Install operations", Whole-install restore, step 2): a restored chain's
+/// committed rows from entry 1, hex, the restore manifest the customer signed (`graftyard_release::restore`), hex, and
+/// what a repository's join needs beyond entry 1.
+#[derive(Deserialize)]
+pub struct RestoreReq {
+    pub chain: ChainId,
+    pub rows: Vec<String>,
+    pub manifest: String,
+    #[serde(default)]
+    pub owner: Option<AccountId>,
+}
+
+/// The join a restored voter on `site` takes: entry 1's record, as every member's config needs it to rebuild entry 1,
+/// and this site's voter of the last committed config among `rows`, at its own object name. `None` when the config
+/// names no voter here.
+pub fn restore_join(
+    chain: ChainId,
+    owner: Option<AccountId>,
+    site: SiteId,
+    rows: &[Vec<u8>],
+) -> std::result::Result<Join, String> {
+    let (record, voters) = graftyard_raft::import::restore_voters(chain, rows)?;
+    let me = voters
+        .into_iter()
+        .find(|m| m.site == site)
+        .ok_or_else(|| format!("{chain}'s config names no voter on site {}", site.0))?;
+    Ok(Join {
+        chain,
+        me,
+        record,
+        peers: Vec::new(),
+        owner,
+        genesis: None,
+        #[cfg(feature = "test-faults")]
+        no_claim: false,
+    })
+}
+
+/// Checks `req` against this script's anchor before any row is stored: the manifest is the customer's, for this
+/// install and the cutoff its restore genesis names, and the last row is the one it names for the chain, by index and
+/// SHA-256. The importer's `prev` check then ties every row below it to that one. Answers the rows.
+pub fn restore_rows(
+    req: &RestoreReq,
+    anchor: &graftyard_release::Anchor,
+    cutoff: graftyard_types::Timestamp,
+) -> std::result::Result<Vec<Vec<u8>>, String> {
+    let m = unhex(&req.manifest).ok_or("the manifest is not hex")?;
+    let m = graftyard_release::restore::RestoreManifest::verify(&m, &anchor.customer)?;
+    if m.install != anchor.install || m.cutoff != cutoff {
+        return Err("the manifest is for another install or cutoff".into());
+    }
+    let (index, sum) = m.chain(req.chain).ok_or_else(|| format!("the manifest names no {}", req.chain))?;
+    let rows: Vec<Vec<u8>> =
+        req.rows.iter().map(|r| unhex(r).ok_or("a row is not hex")).collect::<std::result::Result<_, _>>()?;
+    let last = rows.last().ok_or("no rows")?;
+    if rows.len() as u64 != index.0 || graftyard_types::Digest(sha2::Sha256::digest(last).into()) != sum {
+        return Err(format!("the rows are not the manifest's {} rows ending in its row", index.0));
+    }
+    Ok(rows)
+}
+
 /// The last entry the copy holds.
 pub fn held<F: Family>(h: &Host<F>) -> u64 {
     h.core.borrow().as_ref().map_or(0, |c| c.m.state().commit.0)
@@ -127,4 +189,52 @@ pub fn held<F: Family>(h: &Host<F>) -> u64 {
 /// The rows of a body, decoded from hex.
 pub fn rows_of(req: &ImportReq) -> Result<Vec<Vec<u8>>> {
     req.rows.iter().map(|r| unhex(r).ok_or_else(|| err("a row is not hex"))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use graftyard_release::restore::RestoreManifest;
+    use graftyard_release::{Anchor, InstallId, public_key};
+    use graftyard_types::{ChainId, Digest, Index, Timestamp, TokenShard, Ulid};
+    use sha2::{Digest as _, Sha256};
+
+    use super::{RestoreReq, restore_rows};
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// `POST /restore` stores rows only under the customer's manifest for this install and cutoff, and only the
+    /// manifest's count of rows ending in the row it names: a short, long or altered set is refused, and so is a
+    /// manifest another key signed or one for another install or cutoff.
+    #[test]
+    fn restore_rows_takes_only_the_manifests_rows_under_the_customers_key() {
+        let (seed, chain) = ([5u8; 32], ChainId::Tokens(TokenShard(7)));
+        let anchor = Anchor { install: InstallId(Ulid(9 << 80)), customer: public_key(&seed) };
+        let cutoff = Timestamp(1_800_000_000_000);
+        let rows: Vec<Vec<u8>> = (1..=4u8).map(|i| vec![i; 40]).collect();
+        let m = |install, cutoff, n: usize| RestoreManifest {
+            install,
+            cutoff,
+            chains: vec![(chain, Index(n as u64), Digest(Sha256::digest(&rows[n - 1]).into()))],
+        };
+        let req = |m: &RestoreManifest, key: &[u8; 32], rows: &[Vec<u8>]| RestoreReq {
+            chain,
+            rows: rows.iter().map(|r| hex(r)).collect(),
+            manifest: hex(&m.sign(key)),
+            owner: None,
+        };
+        let good = m(anchor.install, cutoff, 3);
+        assert_eq!(restore_rows(&req(&good, &seed, &rows[..3]), &anchor, cutoff), Ok(rows[..3].to_vec()));
+        let refused = |r: RestoreReq| restore_rows(&r, &anchor, cutoff).is_err();
+        assert!(refused(req(&good, &seed, &rows[..2])), "one row short");
+        assert!(refused(req(&good, &seed, &rows)), "one row past the index");
+        assert!(refused(req(&good, &seed, &[rows[0].clone(), rows[2].clone()])), "the named last row, one row missing");
+        let mut altered = rows[..3].to_vec();
+        altered[2][0] ^= 1;
+        assert!(refused(req(&good, &seed, &altered)), "the last row is not the one the manifest names");
+        assert!(refused(req(&good, &[6; 32], &rows[..3])), "another key signed it");
+        assert!(refused(req(&m(InstallId(Ulid(8 << 80)), cutoff, 3), &seed, &rows[..3])), "another install");
+        assert!(refused(req(&m(anchor.install, Timestamp(cutoff.0 + 1), 3), &seed, &rows[..3])), "another cutoff");
+    }
 }

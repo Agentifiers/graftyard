@@ -86,7 +86,11 @@ fn lost_by_var(env: &Env, name: &str) -> bool {
 }
 
 /// The stub of shard `k` on its site, under its domain's jurisdiction.
-pub fn stub(env: &Env, sites: &graftyard_types::SiteTable, k: &Key) -> std::result::Result<Stub, String> {
+pub fn stub(
+    env: &Env,
+    sites: &graftyard_types::SiteTable,
+    k: &Key,
+) -> std::result::Result<graftyard_lookup::Link, String> {
     let site = k.site(sites, &[]).ok_or("the domain has no site")?;
     let j = k.domain.jurisdiction().map(|j| match j {
         graftyard_types::Jurisdiction::Eu => "eu",
