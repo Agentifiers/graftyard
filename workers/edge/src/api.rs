@@ -1025,6 +1025,7 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
             }
             (Method::Get, ["user"]) => crate::ident::get_user(c, req).await,
             (Method::Get, ["users", login]) => crate::ident::get_named_user(c, login).await,
+            (Method::Get, ["orgs", org]) => crate::ident::get_org(c, req, org).await,
             (m @ (Method::Get | Method::Put | Method::Delete), ["orgs", org, "memberships", user]) => {
                 crate::ident::membership(c, req, m.clone(), org, user).await
             }

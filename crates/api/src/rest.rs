@@ -2724,3 +2724,42 @@ pub fn issue_labels_refused(e: &graftyard_git::issue_ops::IssueErr) -> Reply {
         _ => Reply::error(422, "Validation Failed", ISSUE_LABELS_DOC),
     }
 }
+
+/// `rest:orgs` `GET /orgs/{org}`: GHES's `organization-full` from the org's `Authz` fold. The fold keeps no profile
+/// (name, description, blog, location, email) and no creation time, so those are null (`name` absent: 3.22 never
+/// lets it be null) and the ids-era timestamp, as
+/// `GET /users/{login}` renders them; `public_repos` is 0 there too, since visibility is each repository's own row and
+/// counting it would read every repository. A member (`member`) also sees `two_factor_requirement_enabled` and
+/// `default_repository_permission` from the org's policy, which GitHub shows only inside the org.
+pub fn org_full(h: &crate::wire::Host, org: &str, a: &graftyard_identity::AuthzFold, member: bool) -> Value {
+    use graftyard_identity::{AuthzRead as _, RepoPermission};
+    let id = a.owner.map(|o| o.0.0).unwrap_or_default();
+    let (api, web) = (h.api(), h.web());
+    let mut v = json!({
+        "login": org, "id": id, "node_id": crate::wire::NodeId::top(NodeType::Organization, id).encode(),
+        "url": format!("{api}/orgs/{org}"), "repos_url": format!("{api}/orgs/{org}/repos"),
+        "events_url": format!("{api}/orgs/{org}/events"), "hooks_url": format!("{api}/orgs/{org}/hooks"),
+        "issues_url": format!("{api}/orgs/{org}/issues"),
+        "members_url": format!("{api}/orgs/{org}/members{{/member}}"),
+        "public_members_url": format!("{api}/orgs/{org}/public_members{{/member}}"),
+        "avatar_url": format!("{web}/identicons/{org}.png"), "description": null,
+        "company": null, "blog": null, "location": null, "email": null, "is_verified": false,
+        "has_organization_projects": false, "has_repository_projects": false,
+        "public_repos": 0, "public_gists": 0, "followers": 0, "following": 0,
+        "html_url": format!("{web}/{org}"), "type": "Organization",
+        "created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z", "archived_at": null,
+    });
+    if member {
+        let p = a.policy();
+        let base = match p.base_permission {
+            None => "none",
+            Some(RepoPermission::Read | RepoPermission::Triage) => "read",
+            Some(RepoPermission::Write | RepoPermission::Maintain) => "write",
+            Some(RepoPermission::Admin) => "admin",
+        };
+        let m = v.as_object_mut().expect("object");
+        m.insert("two_factor_requirement_enabled".into(), json!(p.two_factor_required));
+        m.insert("default_repository_permission".into(), json!(base));
+    }
+    v
+}

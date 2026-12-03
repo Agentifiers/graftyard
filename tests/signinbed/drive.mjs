@@ -4,7 +4,8 @@
 //   1. the owner cannot require two factors without one (GHES), and a password signs in an account with no factor;
 //   2. a TOTP factor is added under the session and the first one answers 16 recovery codes;
 //   3. a password then owes a second step: no session, a wrong code counts, a recovery code and a TOTP code each sign
-//      in once and a replay of either is refused;
+//      in once and a replay of either is refused; the sessions list marks the current one, revokes another (its
+//      cookie then signs nothing in) but not the one in use; `GET /orgs/sorg` shows the policy to members only;
 //   4. members and collaborators read the private repository; the owner turns the requirement on; the collaborator
 //      without a factor is removed (GHES), the member stays a member but is refused the repository (404), the owner
 //      still reads it;
@@ -185,6 +186,32 @@ check(totpReplay.status === 422, `the same TOTP step again: ${totpReplay.status}
 const forged = await step("0".repeat(40), { code: codes[2] });
 check(forged.status === 422, `an attempt the password never started: ${forged.status}`);
 
+// ---- 3b. the sessions list and revoke ----
+const sid = (cookie) => cookie?.split("=")[1]?.split(".")[1];
+const list = await ui("GET", "settings/sessions", { cookie: ownerCookie });
+const rows = Array.isArray(list.json) ? list.json : [];
+const ids = rows.map((s) => s.id);
+const current = rows.filter((s) => s.current).map((s) => s.id);
+check(list.status === 200 && [owner.cookie, sessionOf(byRecovery), ownerCookie].every((c) => ids.includes(sid(c))) && current.join() === sid(ownerCookie),
+  `sessions: ${list.status}, ${ids.length} listed, the current one marked ${current.length === 1}`);
+const self = await ui("DELETE", `settings/sessions/${sid(ownerCookie)}`, { cookie: ownerCookie });
+check(self.status === 422, `revoking the session in use: ${self.status}`);
+const revoked = await ui("DELETE", `settings/sessions/${sid(sessionOf(byRecovery))}`, { cookie: ownerCookie });
+const gone = await ui("GET", "settings/security", { cookie: sessionOf(byRecovery) });
+const relist = await ui("GET", "settings/sessions", { cookie: ownerCookie });
+check(revoked.status === 204 && gone.status === 401 && !(Array.isArray(relist.json) ? relist.json : [{ id: sid(sessionOf(byRecovery)) }]).some((s) => s.id === sid(sessionOf(byRecovery))),
+  `another session revoked: ${revoked.status}, its cookie then ${gone.status}`);
+const twice = await ui("DELETE", `settings/sessions/${sid(sessionOf(byRecovery))}`, { cookie: ownerCookie });
+check(twice.status === 422, `the same session again: ${twice.status}`);
+
+// ---- 3c. GET /orgs/{org} ----
+const orgAs = (pat) => http("GET", "/api/v3/orgs/sorg", { pat });
+const [asOwner, asCollab, aUser] = [await orgAs(pats[OWNER]), await orgAs(pats[COLLAB]), await http("GET", "/api/v3/orgs/sowner", { pat: pats[OWNER] })];
+check(asOwner.status === 200 && asOwner.json?.login === "sorg" && asOwner.json?.id === ORG && asOwner.json?.two_factor_requirement_enabled === false,
+  `GET /orgs/sorg as its owner: ${asOwner.status}, 2FA required ${asOwner.json?.two_factor_requirement_enabled}`);
+check(asCollab.status === 200 && !("two_factor_requirement_enabled" in (asCollab.json ?? {})), `as an outsider: ${asCollab.status}, no policy fields`);
+check(aUser.status === 404, `GET /orgs/{user}: ${aUser.status}`);
+
 // ---- 4. the org requirement ----
 const before = [await repo(pats[MEMBER]), await repo(pats[COLLAB])];
 check(before.every((r) => r.status === 200), `before: member ${before[0].status}, collaborator ${before[1].status}`);
@@ -198,6 +225,8 @@ const view = await ui("GET", "orgs/sorg/two-factor", { cookie: ownerCookie });
 check(view.json?.required === true && view.json?.members_without?.includes("smember") && !view.json?.members_without?.includes("sowner"),
   `owner's view: required ${view.json?.required}, without [${view.json?.members_without}]`);
 await sleep(11_000); // a REST read may decide on the owner's Authz up to READ_CACHE old (F220)
+const orgOn = await orgAs(pats[OWNER]);
+check(orgOn.json?.two_factor_requirement_enabled === true, `GET /orgs/sorg after: 2FA required ${orgOn.json?.two_factor_requirement_enabled}`);
 const after = { member: await repo(pats[MEMBER]), collab: await repo(pats[COLLAB]), owner: await repo(pats[OWNER]) };
 const stillMember = await http("GET", "/api/v3/orgs/sorg/memberships/smember", { pat: pats[OWNER] });
 const collabs = await http("GET", "/api/v3/repos/sorg/priv/collaborators", { pat: pats[OWNER] });
