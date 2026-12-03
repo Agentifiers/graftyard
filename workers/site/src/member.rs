@@ -1929,10 +1929,15 @@ impl<F: Family> Routes<F> {
     async fn record(&self, body: RecordReq<F>) -> Result<Response> {
         use graftyard_raft::{Fold as _, Scratch as _};
         let rid = host::rid_from(&body.rid)?;
+        let format = match body.format {
+            Some(f) => f,
+            None => *F::reads().first().ok_or_else(|| err("the family reads no format"))?,
+        };
         {
             let core = self.host.core.borrow();
             let core = core.as_ref().ok_or_else(|| err("member not joined"))?;
             let mut s = core.m.group_fold().fold.scratch();
+            s.set_format(format);
             for ev in &body.events {
                 if let Err(why) = s.check(ev) {
                     return self.reply(json!({ "refused": why.to_string() }));
@@ -1940,10 +1945,6 @@ impl<F: Family> Routes<F> {
                 s.apply(ev);
             }
         }
-        let format = match body.format {
-            Some(f) => f,
-            None => *F::reads().first().ok_or_else(|| err("the family reads no format"))?,
-        };
         let rx = self.host.wait_recorded(rid);
         let r = self.host.input(|m, t| m.record(t, rid, format, body.events))?;
         if let Err(e) = r {
@@ -1952,7 +1953,10 @@ impl<F: Family> Routes<F> {
         self.host.served();
         match within(Duration::from_secs(10), rx).await {
             Some(Ok(Ok(index))) => self.reply(json!({ "recorded": index.0 })),
-            Some(Ok(Err(nl))) => self.reply(json!({ "error": host::call_error_json(&CallError::NotLeader(nl)) })),
+            Some(Ok(Err(raft::RecordError::NotLeader(nl)))) => {
+                self.reply(json!({ "error": host::call_error_json(&CallError::NotLeader(nl)) }))
+            }
+            Some(Ok(Err(raft::RecordError::Refused(why)))) => self.reply(json!({ "refused": why.to_string() })),
             Some(Err(_)) => Response::error("member reset", 503),
             None => self.reply(json!({ "busy": true })),
         }

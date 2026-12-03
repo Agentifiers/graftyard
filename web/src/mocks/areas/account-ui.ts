@@ -762,7 +762,7 @@ export const handlers = [
   http.delete("/settings/sessions/{id}", async ({ params, response }) => {
     const fault = await gate("account-session-revoke");
     if (fault) return response.untyped(fault);
-    const i = db.sessions.findIndex((s) => s.id === Number(params.id));
+    const i = db.sessions.findIndex((s) => s.id === params.id);
     if (i < 0)
       return response.untyped(
         invalid("Session", "id", "missing", "That session has already ended"),

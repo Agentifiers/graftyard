@@ -276,7 +276,7 @@ async fn commit(h: &Rc<Host<Repo>>, k: u8) -> Result<()> {
     h.served();
     match crate::host::within(std::time::Duration::from_secs(10), rx).await {
         Some(Ok(Ok(_))) => Ok(()),
-        Some(Ok(Err(nl))) => Err(format!("not leader: {}", crate::host::nl_json(&nl)).into()),
+        Some(Ok(Err(e))) => Err(format!("not recorded: {}", crate::host::record_error_json(&e)).into()),
         Some(Err(_)) => Err("member reset".into()),
         None => Err("the fanout entry did not commit in 10 s".into()),
     }

@@ -719,7 +719,7 @@ pub async fn open_pr(h: &Rc<Host<Repo>>, body: &Value) -> Result<Value> {
     h.served();
     match crate::host::within(std::time::Duration::from_secs(10), rx).await {
         Some(Ok(Ok(index))) => Ok(json!({ "recorded": index.0 })),
-        Some(Ok(Err(nl))) => Ok(json!({ "error": crate::host::nl_json(&nl) })),
+        Some(Ok(Err(e))) => Ok(json!({ "error": crate::host::record_error_json(&e) })),
         _ => Ok(json!({ "busy": true })),
     }
 }

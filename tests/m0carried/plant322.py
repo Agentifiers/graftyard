@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """AM3-WP6's audit fields (`crates/git/src/audit.rs`, `actor`; `crates/git/src/repo.rs`, `Push::decide`): a push
-under repository format 32.53 writes `RepoEvent::Audit` with GHES 3.22's `actor_is_agent`, `agent_session_id`,
+under repository format 32.54 writes `RepoEvent::Audit` with GHES 3.22's `actor_is_agent`, `agent_session_id`,
 `actor_is_bot` and `programmatic_access_type`. Each mutant breaks one decisive line: the bot flag from the token's
 App instead of the actor, the `X-Graftyard-Agent-Session` bit ignored, the session taken from the token's claim
 before `decide` verified it live, a classic PAT mapped to the fine-grained text, an installation token given no

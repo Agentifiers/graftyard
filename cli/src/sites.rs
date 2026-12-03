@@ -11,8 +11,8 @@
 //!    others, and carries the trust anchor (`GRAFTYARD_INSTALL`, `GRAFTYARD_CUSTOMER_KEY`).
 //! 4. The latency check from each new site: a member object on the new site joins a probe chain and takes the median
 //!    of 20 binding round trips to each other voter (the site script's own `/join`). A pair under `MIN_PAIR_RTT` is
-//!    measured once more with a new member generation, and then refuses the site, whose script and bucket are
-//!    deleted. Nothing else has changed yet.
+//!    measured once more with a new member generation, and then refuses the site, whose container application,
+//!    script, and bucket are deleted (`rollback`). Nothing else has changed yet.
 //! 5. Phase two for the existing sites, then the pairs no new site is in.
 //!
 //! Each version carries what `workers/site/deploy.mjs` deploys: the `GitShard` container class with `--image` (bound
@@ -232,7 +232,7 @@ impl<'a> Deployer<'a> {
             self.bundle.files.iter().map(|(n, ct, b)| Module { name: n, content_type: ct, bytes: b }).collect();
         self.cf.put_script(&site.script, &meta, &modules)?;
         self.cf.put_schedules(&site.script, &[SWEEP_CRON])?;
-        self.ensure_container_app(site)?;
+        ensure_container_app(self.cf, site)?;
         if !self.exists(&site.script) {
             self.listed.push((site.script.clone(), Some(MIGRATION_TAG.into())));
         }
@@ -248,34 +248,83 @@ impl<'a> Deployer<'a> {
         self.note(format!("phase {phase}: deployed {} binding [{}]", site.script, names.join(", ")));
         Ok(())
     }
+}
 
-    /// The `GitShard` class's Durable Object-managed container application, created once the upload made its
-    /// namespace, as wrangler does (`POST /containers/applications`, keyed by the namespace id).
-    fn ensure_container_app(&self, site: &Site) -> Res<()> {
-        let shard = format!("SHARD_{}", site.id.0);
-        let bindings = self.cf.bindings(&site.script)?;
-        let ns = bindings
-            .iter()
-            .find(|b| b["name"] == json!(shard))
-            .and_then(|b| b["namespace_id"].as_str())
-            .ok_or_else(|| format!("{}: the uploaded version has no {shard} namespace", site.script))?;
-        match self.cf.container_app(ns)? {
-            Some(app) if app["name"] == json!(container_name(site)) => Ok(()),
-            Some(app) => Err(format!(
-                "{}: the container application of namespace {ns} is named {}, not {}",
-                site.script,
-                app["name"],
-                container_name(site)
-            )),
-            None => {
-                self.cf.create_container_app(&json!({
-                    "name": container_name(site),
-                    "scheduling_policy": "durable_object",
-                    "durable_objects": { "namespace_id": ns },
-                }))?;
-                self.note(format!("{}: created container application {}", site.script, container_name(site)));
-                Ok(())
+/// The `GitShard` class's Durable Object-managed container application, created once the upload made its namespace, as
+/// wrangler does (`POST /containers/applications`, keyed by the namespace id). An application of the site's name whose
+/// namespace is not this script's is a stray of an earlier run whose rollback did not finish (`decisions/OPEN-QUESTIONS.md`,
+/// F267): its namespace is fixed at creation and went with the deleted script, so it cannot be reused and is deleted
+/// before the new one is created.
+fn ensure_container_app(cf: &Cf, site: &Site) -> Res<()> {
+    let note = |line: String| println!("  {line}");
+    let shard = format!("SHARD_{}", site.id.0);
+    let bindings = cf.bindings(&site.script)?;
+    let ns = bindings
+        .iter()
+        .find(|b| b["name"] == json!(shard))
+        .and_then(|b| b["namespace_id"].as_str())
+        .ok_or_else(|| format!("{}: the uploaded version has no {shard} namespace", site.script))?;
+    match cf.container_app(ns)? {
+        Some(app) if app["name"] == json!(container_name(site)) => Ok(()),
+        Some(app) => Err(format!(
+            "{}: the container application of namespace {ns} is named {}, not {}",
+            site.script,
+            app["name"],
+            container_name(site)
+        )),
+        None => {
+            for id in apps_named(cf, &container_name(site))? {
+                retry(|| cf.delete_container_app(&id))?;
+                note(format!("{}: deleted stray container application {} ({id})", site.script, container_name(site)));
             }
+            cf.create_container_app(&json!({
+                "name": container_name(site),
+                "scheduling_policy": "durable_object",
+                "durable_objects": { "namespace_id": ns },
+            }))?;
+            note(format!("{}: created container application {}", site.script, container_name(site)));
+            Ok(())
+        }
+    }
+}
+
+/// The ids of the account's container applications named `name`.
+fn apps_named(cf: &Cf, name: &str) -> Res<Vec<String>> {
+    Ok(cf
+        .container_apps()?
+        .iter()
+        .filter(|a| a["name"] == json!(name))
+        .filter_map(|a| a["id"].as_str().map(String::from))
+        .collect())
+}
+
+/// Undoes what a failed `sites add` created for the new sites, in the order that leaves nothing behind: each site's
+/// container application first (it names the script's Durable Object namespace, and deleting the script does not
+/// delete it), then the script, then the bucket unless Terraform owns it. A site with no bucket yet created nothing.
+/// Each step is attempted even when an earlier one failed, and each failure is printed.
+fn rollback(cf: &Cf, new: &[Site], owned: bool) {
+    let gone = |r: Res<()>| r.or_else(|e| if e.contains("HTTP 404") { Ok(()) } else { Err(e) });
+    for s in new.iter().filter(|s| !s.bucket.is_empty()) {
+        match apps_named(cf, &container_name(s)) {
+            Ok(ids) => {
+                for id in ids {
+                    if let Err(e) = gone(retry(|| cf.delete_container_app(&id))) {
+                        eprintln!("warning: could not delete container application {}: {e}", container_name(s));
+                    }
+                }
+            }
+            Err(e) => eprintln!("warning: could not list container applications for {}: {e}", s.script),
+        }
+        if let Err(e) = gone(retry(|| cf.delete_script(&s.script))) {
+            eprintln!("warning: could not delete {}: {e}", s.script);
+        }
+        if !owned {
+            println!("  rolled back {}; bucket {} stays with Terraform", s.script, s.bucket);
+            continue;
+        }
+        match retry(|| cf.delete_bucket(&s.bucket, s.jurisdiction.map(jurisdiction_name))) {
+            Ok(()) => println!("  rolled back {}, its container application, and bucket {}", s.script, s.bucket),
+            Err(e) => eprintln!("warning: could not delete bucket {}: {e}", s.bucket),
         }
     }
 }
@@ -576,25 +625,7 @@ pub fn add(config: &Path, bundle_dir: &Path, image: &str, specs: Vec<SiteSpec>) 
     let cf = Cf::from_env(&t.account)?;
     let bundle = Bundle::read(bundle_dir, image)?;
 
-    // Undoes what this run created for the new sites: their scripts, if any, and their buckets unless Terraform owns
-    // them.
-    let rollback = |new: &[Site]| {
-        for s in new.iter().filter(|s| !s.bucket.is_empty()) {
-            if let Err(e) =
-                retry(|| cf.delete_script(&s.script)).or_else(|e| if e.contains("HTTP 404") { Ok(()) } else { Err(e) })
-            {
-                eprintln!("warning: could not delete {}: {e}", s.script);
-            }
-            if !owned {
-                println!("  rolled back {}; bucket {} stays with Terraform", s.script, s.bucket);
-                continue;
-            }
-            match retry(|| cf.delete_bucket(&s.bucket, s.jurisdiction.map(jurisdiction_name))) {
-                Ok(()) => println!("  rolled back {} and bucket {}", s.script, s.bucket),
-                Err(e) => eprintln!("warning: could not delete bucket {}: {e}", s.bucket),
-            }
-        }
-    };
+    let rollback = |new: &[Site]| rollback(&cf, new, owned);
 
     // 1. Buckets.
     let mut new = new;
@@ -847,6 +878,99 @@ mod tests {
         assert_eq!(migration("s0", Some("v2")).unwrap(), None);
         assert!(migration("s0", Some("v9")).is_err());
         assert!(Bundle::read(Path::new("/nonexistent"), "git:latest").is_err_and(|e| e.contains("by digest")));
+    }
+
+    /// A stub account for `rollback` and `ensure_container_app`: logs each request as "METHOD path" and answers from
+    /// `apps` (name, id, namespace) for the container application list and lookups; every delete succeeds.
+    fn account(
+        apps: Vec<(&'static str, &'static str, &'static str)>,
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> (Cf, std::sync::mpsc::Receiver<crate::genesis::tests::Seen>) {
+        let (url, rx) = crate::genesis::tests::serve(64, move |seen| {
+            let mut it = seen.line.split(' ');
+            let (m, p) = (it.next().unwrap_or(""), it.next().unwrap_or("").split("/accounts/a").nth(1).unwrap_or(""));
+            log.lock().unwrap().push(format!("{m} {p}"));
+            let ok = |r: Value| (200, json!({ "success": true, "result": r }).to_string());
+            match (m, p) {
+                ("GET", "/containers/applications") => ok(Value::Array(
+                    apps.iter()
+                        .map(|(n, id, ns)| json!({ "name": n, "id": id, "durable_objects": { "namespace_id": ns } }))
+                        .collect(),
+                )),
+                ("GET", p) if p.starts_with("/containers/applications/") => {
+                    let ns = p.rsplit('/').next().unwrap_or("");
+                    match apps.iter().find(|(_, _, n)| *n == ns) {
+                        Some((n, id, _)) => ok(json!({ "name": n, "id": id })),
+                        None => (
+                            404,
+                            json!({ "success": false, "errors": [{ "code": 1000, "message": "not found" }] })
+                                .to_string(),
+                        ),
+                    }
+                }
+                ("GET", "/workers/scripts/s2/settings") => ok(json!({ "bindings": [
+                    { "type": "durable_object_namespace", "name": "SHARD_2", "class_name": "GitShard", "namespace_id": "ns-new" },
+                ] })),
+                _ => ok(json!({})),
+            }
+        });
+        (Cf::with(&url, "a", "t"), rx)
+    }
+
+    /// F267: graft-m7s's failed join left `graft-m7s-site-c-gitshard` behind, and the retry was refused for its name.
+    /// The rollback now deletes the application before the script and the bucket, found by name since the namespace
+    /// goes with the script; a site with no bucket created nothing and is not touched.
+    #[test]
+    fn a_rollback_deletes_the_container_application_then_the_script_then_the_bucket() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (cf, _rx) =
+            account(vec![("s2-gitshard", "app-2", "ns-old"), ("s1-gitshard", "app-1", "ns-1")], log.clone());
+        let mut planned = site(3, Region::Wnam, false);
+        planned.bucket = String::new();
+        rollback(&cf, &[site(2, Region::Apac, false), planned], true);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "GET /containers/applications",
+                "DELETE /containers/applications/app-2",
+                "DELETE /workers/scripts/s2?force=true",
+                "DELETE /r2/buckets/b2",
+            ]
+        );
+        // On a mode install Terraform owns the bucket: the application and the script still go.
+        log.lock().unwrap().clear();
+        rollback(&cf, &[site(2, Region::Apac, false)], false);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "GET /containers/applications",
+                "DELETE /containers/applications/app-2",
+                "DELETE /workers/scripts/s2?force=true"
+            ]
+        );
+    }
+
+    /// A retry finds the stray application by name (its namespace was the deleted script's) and deletes it before it
+    /// creates the new script's; one already on the new namespace is kept and nothing is created.
+    #[test]
+    fn a_retry_deletes_a_stray_application_of_the_same_name_and_creates_its_own() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (cf, _rx) = account(vec![("s2-gitshard", "app-old", "ns-old")], log.clone());
+        ensure_container_app(&cf, &site(2, Region::Apac, false)).unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "GET /workers/scripts/s2/settings",
+                "GET /containers/applications/ns-new",
+                "GET /containers/applications",
+                "DELETE /containers/applications/app-old",
+                "POST /containers/applications",
+            ]
+        );
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (cf, _rx2) = account(vec![("s2-gitshard", "app-new", "ns-new")], log.clone());
+        ensure_container_app(&cf, &site(2, Region::Apac, false)).unwrap();
+        assert_eq!(*log.lock().unwrap(), ["GET /workers/scripts/s2/settings", "GET /containers/applications/ns-new"]);
     }
 
     #[test]

@@ -368,35 +368,27 @@ export function setRecoveryCodes(codes: string[]) {
 // The secret a setup handed out, until the person confirms it with a code.
 export const pendingTwoFactor = { secret: "" };
 
+// As the edge lists them: its id, how it signed in, and when (no device, place, or last use).
 const sessions: Session[] = [
   {
-    id: id(),
+    id: String(id()),
     kind: "web",
-    device: "Chrome on Linux",
-    location: "Lisbon, Portugal",
-    ip: "198.51.100.23",
+    device: "Browser, password sign-in",
     signed_in_at: ago(40),
-    last_active_at: now(),
     current: true,
   },
   {
-    id: id(),
+    id: String(id()),
     kind: "web",
-    device: "Firefox on macOS",
-    location: "Porto, Portugal",
-    ip: "203.0.113.51",
+    device: "Browser, password sign-in",
     signed_in_at: ago(60 * 24 * 4 + 30),
-    last_active_at: ago(60 * 26),
     current: false,
   },
   {
-    id: id(),
-    kind: "mobile",
-    device: "GitHub Mobile on iPhone",
-    location: "Lisbon, Portugal",
-    ip: "198.51.100.77",
-    signed_in_at: ago(60 * 24 * 15),
-    last_active_at: ago(60 * 3),
+    id: String(id()),
+    kind: "web",
+    device: "Browser, OpenID Connect sign-in",
+    signed_in_at: ago(60 * 24 * 11),
     current: false,
   },
 ];

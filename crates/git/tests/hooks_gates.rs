@@ -683,3 +683,60 @@ fn a_forks_copied_refs_send_no_push_webhook() {
     assert_eq!(pushes(vec![genesis, refs.clone()]), 0, "a fork's copied refs are not a push");
     assert_eq!(pushes(vec![refs]), 1);
 }
+
+/// `restore-new-install`: an install restored from this one takes its restore generation from its own genesis
+/// (`Genesis::restore_generation`), so the same committed log, rendered by the source and by two restores of it, names
+/// three disjoint sets of delivery GUIDs, and a rebuild under one genesis names the same set again.
+#[test]
+fn a_restored_install_never_reuses_a_delivery_guid_of_its_source_or_another_restore() {
+    use graftyard_release::{Genesis, InstallId, KeyId, Keys, RestoreFrom, RestoreSource};
+    let genesis = |install: u128, restore: Option<RestoreFrom>| Genesis {
+        install: InstallId(Ulid(install)),
+        account: OWNER,
+        keys: Keys {
+            generation: 0,
+            customer: KeyId([1; 32]),
+            vendor: None,
+            release: KeyId([3; 32]),
+            drain: KeyId([4; 32]),
+            executor: KeyId([5; 32]),
+            agents_executor: None,
+            ring: smallvec![],
+        },
+        sites: smallvec![],
+        placements: smallvec![],
+        evaluation: false,
+        restore,
+    };
+    let from = |cutoff| Some(RestoreFrom { source: RestoreSource::Vault { account: "vault".into() }, cutoff });
+    let source = genesis(1 << 80, None);
+    // Two restores of the same source to the same cutoff, as a drill and the real one would be: only the new install
+    // ids differ.
+    let a = genesis(2 << 80, from(Timestamp(20_000)));
+    let b = genesis(3 << 80, from(Timestamp(20_000)));
+    assert_eq!(source.restore_generation(), GEN, "a plain genesis is generation 1, as every install so far");
+
+    let mut w = World::new(&[3]);
+    for n in 1..=4 {
+        w.push_round_robin(n);
+        w.step();
+    }
+    let guids = |g: &Genesis| -> BTreeSet<Guid> {
+        let grp = &w.groups[0];
+        let m = grp.m(grp.leader().unwrap());
+        let core = &m.group_fold().fold.core;
+        (1..=m.state().applied.0)
+            .flat_map(|i| {
+                plan(core, grp.repo, g.restore_generation(), m.entry_at(Index(i)).unwrap(), &[], |_, _| {
+                    Some(b"{}".to_vec())
+                })
+            })
+            .map(|r| r.guid)
+            .collect()
+    };
+    let (s, ra, rb) = (guids(&source), guids(&a), guids(&b));
+    // 3 pings and 4 pushes to 3 hooks.
+    assert_eq!((s.len(), ra.len(), rb.len()), (15, 15, 15));
+    assert!(s.is_disjoint(&ra) && s.is_disjoint(&rb) && ra.is_disjoint(&rb), "a restore reused a GUID");
+    assert_eq!(guids(&a), ra, "a rebuild under the same genesis derives the same GUIDs");
+}

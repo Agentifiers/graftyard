@@ -104,6 +104,7 @@
 //	POST /promote?net=N              body: SHA-256s of ingested packs, one per line. Answers one complete (not thin)
 //	                                 pack of every object those packs brought, named by its tree entry where there is one
 //	                                 so pack-objects can group delta candidates by name
+//	POST /gc?net=N&part=live|cruft   object GC's two packs over "root", "gen" and "drop" lines (gc.go)
 //	POST /have?net=N                 body: SHA-256s, one per line. {"have": [...]}: those already ingested, so a
 //	                                 resumed rehydrate skips them
 //	GET  /info-refs?net=N            upload-pack's advertisement, in the protocol the git-protocol header asks for
@@ -3895,6 +3896,7 @@ func mux() *http.ServeMux {
 	m.HandleFunc("/refs", handleRefs)
 	m.HandleFunc("/promote", handlePromote)
 	m.HandleFunc("POST /roll", handleRoll)
+	m.HandleFunc("POST /gc", handleGc)
 	m.HandleFunc("/have", handleHave)
 	m.HandleFunc("/info-refs", func(w http.ResponseWriter, r *http.Request) { upload(w, r, true) })
 	m.HandleFunc("/upload-pack", func(w http.ResponseWriter, r *http.Request) { upload(w, r, false) })

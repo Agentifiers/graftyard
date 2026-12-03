@@ -1226,7 +1226,7 @@ impl DurableObject for GitShard {
         // rehydrate of a hot group's tail outlasts the push (`tests/am1/results/b0-30.md`, "Why it crossed"), and the
         // first shard validates the push itself. Either way the catch-up goes on in the background.
         // `/catchup` too: the edge's probe before a streamed pack (`validate_streamed`) asks it with `next=1`.
-        if matches!(path.as_str(), "/validate" | "/info-refs" | "/upload-pack" | "/promote" | "/catchup") {
+        if matches!(path.as_str(), "/validate" | "/info-refs" | "/upload-pack" | "/promote" | "/catchup" | "/gc") {
             let follows = q(&url, "next").is_some();
             let rehydrating = follows && host.rehydrating(net).await;
             let pool_cold = path == "/validate" && q(&url, "pool").is_some() && !host.warm(net).await.unwrap_or(false);
@@ -1740,6 +1740,19 @@ impl DurableObject for GitShard {
                     })
                     .collect::<Result<_>>()?;
                 host.roll(net, &sums).await.map_err(se)
+            }
+            // A GC run's two packs (`graftyard_git::gc`): `?part=live|cruft`, the body `RunInputs::shard_body`'s, after
+            // a catch-up past the run's read. 204 for a cruft part with no object.
+            "/gc" => {
+                if let Err(r) = caught_up().await {
+                    return r;
+                }
+                let part = q(&url, "part").unwrap_or_default();
+                let body = req.text().await?;
+                match host.gc(net, &part, body).await.map_err(se)? {
+                    Some(r) => Ok(r),
+                    None => Response::empty().map(|r| r.with_status(204)),
+                }
             }
             "/fsck" => Response::from_json(&host.fsck(net).await.map_err(se)?),
             // The `.idx` of a pack this shard's `/validate` kept aside, for the archive's promotion to store with it.

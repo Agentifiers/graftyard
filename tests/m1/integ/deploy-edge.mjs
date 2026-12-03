@@ -4,7 +4,7 @@
 //                                       [--anchor <install.toml>] [--genesis-signed <genesis.signed>] [--no-shard]
 //                                       [--ops <graft-ops name>] [--var K=V ...] [--web <web/dist/client>]
 //                                       [--upload-only] [--ssh <hostkeys public JSON>] [--ssh-off]
-//                                       [--export-bucket <bucket>]
+//                                       [--export-bucket <bucket>] [--email <secrets.json>]
 // M7-WP12: `--pages <dataset>` binds the Analytics Engine dataset every `PAGE` writes a point to as `PAGES`
 // (graft-ops' pager reads it), `--traffic <dataset>` the per-request counters and SLO points as `TRAFFIC`
 // (`place_learners` reads it), and `--slo-stream <Basin Pipelines stream id>` the per-minute SLO rows as `SLO_STREAM`.
@@ -12,6 +12,8 @@
 // failure is known only from a log line, and the 5xx why-logs and error lines are counted in the points in full.
 // `--export-bucket <bucket>` binds the install's export bucket as `EXPORT`, which `GET export/batches` lists
 // (workers/edge/src/export.rs); the site deploy's flag of the same name creates it.
+// `--email <secrets.json>` binds Email Sending as `EMAIL` (account mail, M7-WP9) and uploads the file's secrets
+// (`EMAIL_REPLY_KEY`) with the version; `GRAFTYARD_MAIL_FROM` goes in with `--var`.
 // `--genesis` (test-faults only) is the test install's stand-in for the Release view; `--anchor` sets the trust anchor
 // a product edge accepts the Release group's genesis against. `--genesis-signed` (with `--anchor`) writes the committed
 // signed genesis into GRAFTYARD_GENESIS_SIGNED, hex, after checking its SHA-256 is install.toml's `genesis` digest,
@@ -100,6 +102,7 @@ const cfg = {
     ...(flag("--pages") ? [{ binding: "PAGES", dataset: flag("--pages") }] : []),
     ...(flag("--traffic") ? [{ binding: "TRAFFIC", dataset: flag("--traffic") }] : []),
   ] } : {}),
+  ...(flag("--email") ? { send_email: [{ name: "EMAIL" }] } : {}),
   ...(flag("--slo-stream") ? { pipelines: [{ binding: "SLO_STREAM", stream: flag("--slo-stream") }] } : {}),
   // The version that ran, which the edge reports to `graft-front` (M5-WP2).
   version_metadata: { binding: "VERSION" },
@@ -118,5 +121,6 @@ const cfg = {
   observability: { enabled: true, ...(flag("--log-sample") ? { head_sampling_rate: logSample(flag("--log-sample")) } : {}) },
 };
 writeFileSync(join(gen, `${name}.jsonc`), JSON.stringify(cfg, null, 2));
-const cmd = flags.includes("--upload-only") ? ["versions", "upload"] : ["deploy"];
+const cmd = [...(flags.includes("--upload-only") ? ["versions", "upload"] : ["deploy"]),
+  ...(flag("--email") ? ["--secrets-file", resolve(flag("--email"))] : [])];
 execFileSync("npx", ["--prefix", join(root, "tests/m0"), "wrangler", ...cmd, "-c", `${name}.jsonc`], { cwd: gen, stdio: "inherit" });

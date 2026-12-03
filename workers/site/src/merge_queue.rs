@@ -462,8 +462,9 @@ pub fn read_json(fold: &git::repo::RepoFold, base: &Value) -> Value {
 
 /// Test installs: records events on the leader as `crate::prsync::open_pr` does, for what no client route sets yet:
 /// `{"record": [RepoEvent..]}` (a branch rule and the repository settings for the gates). The fold checks each.
+/// `format` is the entry's: 32.1, or `GcEvent::Windows`'s `REPO_FORMAT_GC_GUARD` (`{"gcWindows": ..}`).
 #[cfg(feature = "test-faults")]
-pub async fn record(h: &Rc<Host<Repo>>, events: &Value) -> Result<Value> {
+pub async fn record(h: &Rc<Host<Repo>>, events: &Value, format: graftyard_raft::Format) -> Result<Value> {
     use graftyard_raft::{Fold as _, Scratch as _};
     let events: Vec<git::repo::RepoEvent> =
         serde_json::from_value(events.clone()).map_err(|e| Error::RustError(e.to_string()))?;
@@ -471,6 +472,7 @@ pub async fn record(h: &Rc<Host<Repo>>, events: &Value) -> Result<Value> {
         let core = h.core.borrow();
         let c = core.as_ref().ok_or_else(|| crate::host::err("not joined"))?;
         let mut s = c.m.group_fold().fold.scratch();
+        s.set_format(format);
         for ev in &events {
             if let Err(why) = s.check(ev) {
                 return Ok(json!({ "refused": why.to_string() }));
@@ -482,13 +484,13 @@ pub async fn record(h: &Rc<Host<Repo>>, events: &Value) -> Result<Value> {
         (0x5244u128 << 112) | u128::from(now_ms()) << 16 | u128::from(js_sys::Math::random().to_bits() as u16),
     ));
     let rx = h.wait_recorded(rid);
-    if let Err(e) = h.input(|m, t| m.record(t, rid, git::repo::REPO_FORMAT_V1, events))? {
+    if let Err(e) = h.input(|m, t| m.record(t, rid, format, events))? {
         return Ok(json!({ "error": crate::host::call_error_json(&e) }));
     }
     h.served();
     match crate::host::within(std::time::Duration::from_secs(10), rx).await {
         Some(Ok(Ok(index))) => Ok(json!({ "recorded": index.0 })),
-        Some(Ok(Err(nl))) => Ok(json!({ "error": crate::host::nl_json(&nl) })),
+        Some(Ok(Err(e))) => Ok(json!({ "error": crate::host::record_error_json(&e) })),
         _ => Ok(json!({ "busy": true })),
     }
 }

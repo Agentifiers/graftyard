@@ -87,6 +87,10 @@ pub async fn on_alarm(h: &Rc<Host<Repo>>) {
     if !start(&key, leadership) {
         return;
     }
+    // Armed here, inside the alarm invocation, so `Host::alarm` sets it again before it returns: an idle leader's alarm
+    // is otherwise not re-armed, and one armed only from the task below can be lost as the invocation ends. A round
+    // that ends sooner arms sooner; one that empties the backlog leaves this alarm to find nothing.
+    h.arm_in(HOLD_MS);
     let w = Rc::downgrade(h);
     spawn_local(async move {
         let Some(h) = w.upgrade() else { return };
@@ -105,6 +109,29 @@ pub async fn on_alarm(h: &Rc<Host<Repo>>) {
             }
         }
     });
+}
+
+/// Whether this member's group owes mail (`Family::needs_leader`, so `Host::keep_led` elects a leader for it): the
+/// `Email` cursor is behind an entry that is not a consumer's own cursor. Only a leader sends, and a reset leader comes
+/// back a follower that no request may reach: in BF-80's block on graft-m7e, 20 held merge notices waited from the
+/// unblock until an unrelated fetch elected a leader (`tests/m7/results/m7-wp9-bf80.md`). A gap of more than `OWN_GAP`
+/// entries is owed without reading them; a smaller one is read, since the cursor's own entry and `Notify`'s and
+/// `Search`'s always follow a finished round.
+pub fn leader_due(h: &Rc<Host<Repo>>) -> bool {
+    const OWN_GAP: u64 = 8;
+    if !enabled(&h.env) {
+        return false;
+    }
+    let (cursor, applied) = {
+        let core = h.core.borrow();
+        let Some(c) = core.as_ref() else { return false };
+        let fold = &c.m.group_fold().fold;
+        (git::tiers::consumer_cursor(&*fold.core, Consumer::Email), c.m.state().applied)
+    };
+    if cursor >= applied {
+        return false;
+    }
+    applied.0 - cursor.0 > OWN_GAP || entries(h, cursor, applied).is_ok_and(|es| !es.iter().all(own))
 }
 
 enum Round {

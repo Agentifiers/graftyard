@@ -71,6 +71,19 @@ pub async fn system_record(env: &Env, chain: ChainId) -> Result<PlacementRecord,
     graftyard_lookup::system_record(&Bindings { env, sites: &site.sites }, &anchor, chain).await
 }
 
+/// The install's restore generation (`Genesis::restore_generation`), from the genesis the `Release` group accepted,
+/// which this isolate keeps once read. A test install that runs no `Release` group is generation 1.
+pub async fn restore_generation(env: &Env) -> Result<u64, String> {
+    let site = crate::SiteEnv::read(env).map_err(|e| e.to_string())?;
+    #[cfg(feature = "test-faults")]
+    if site.genesis_shortcut(ChainId::Ids).is_some() {
+        return Ok(1);
+    }
+    let Some(anchor) = anchor(env) else { return Ok(1) };
+    let g = graftyard_lookup::genesis(&Bindings { env, sites: &site.sites }, &anchor).await?;
+    Ok(g.restore_generation())
+}
+
 /// A system chain's record from the genesis alone, for a bootstrap join's check (`graftyard_lookup::source_record`).
 pub async fn source_record(env: &Env, chain: ChainId) -> Result<PlacementRecord, String> {
     let site = crate::SiteEnv::read(env).map_err(|e| e.to_string())?;

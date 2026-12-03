@@ -1028,6 +1028,7 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
             }
             (Method::Get, ["user"]) => crate::ident::get_user(c, req).await,
             (Method::Get, ["users", login]) => crate::ident::get_named_user(c, login).await,
+            (Method::Get, ["orgs", org]) => crate::ident::get_org(c, req, org).await,
             (m @ (Method::Get | Method::Put | Method::Delete), ["orgs", org, "memberships", user]) => {
                 crate::ident::membership(c, req, m.clone(), org, user).await
             }
@@ -2681,6 +2682,16 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
         (Method::Get, ["issues", n, "labels"]) => rest::list_issue_labels(&r, n, query),
         (Method::Get, ["issues", n, "events"]) => rest::list_issue_events(&r, n, query),
         (Method::Get, ["issues", n, "timeline"]) => rest::list_timeline(&r, n, query),
+        // The pull request's diff from the merge base, as the web app's `pulls/{n}/files` reads it from the git cache.
+        (Method::Get, ["pulls", n, "files"]) => match graftyard_api::ui::pull_shas(&r, n) {
+            Some((base, head)) => {
+                match crate::ui::shard_json(c, &rd, "diff", &[("base", base.hex()), ("head", head.hex())]).await {
+                    Ok(x) => graftyard_api::ui::rest_files(&r, n, head, &x, query),
+                    Err(x) => x,
+                }
+            }
+            None => Reply::not_found(),
+        },
         (Method::Get, ["pulls", n, "reviews"]) => rest::list_reviews(&r, n, query),
         (Method::Get, ["pulls", n, "comments"]) => rest::list_review_comments(&r, n, query),
         (Method::Get, ["commits", reference, "check-runs"]) => rest::list_check_runs_for_ref(&r, reference, query),
@@ -3498,8 +3509,8 @@ impl Archiver for ShardArchiver<'_> {
 }
 
 /// `POST /git/{blobs,trees,commits,tags}` (format 32.44): the git cache writes the object (`/objects`, disk first),
-/// and its pack commits as a `Push` with no ref update; the 201 renders once that entry committed. A commit or tag that
-/// names no author or tagger is the caller's, by login and noreply email, at the edge's time.
+/// and its pack commits as a `Push` with no ref update; the 201 renders once that entry committed. A commit that names
+/// no author is the caller's, by login and `default_email`, at the edge's time.
 async fn write_object(
     c: &Ctx<'_>,
     rd: &Read,
@@ -3520,7 +3531,17 @@ async fn write_object(
         Actor::App { app, .. } => app.0.0,
         Actor::Anonymous => 0,
     };
-    let email = format!("{id}+{login}@users.noreply.{}", c.cfg.host);
+    // F266: the caller's verified address (`default_email`). Only a commit that names no author writes it (a tag
+    // without a tagger has none), so only it reads the caller's `Identity` fold.
+    let defaulted = kind == "commits" && body["author"].is_null();
+    let fold = match who.actor {
+        Actor::User(u) | Actor::SiteAdmin(u) if defaulted => match crate::ui::identity_fold(c, u.0).await {
+            Ok(f) => f,
+            Err(e) => return Ok(unavailable(&format!("the caller's identity: {e}"))),
+        },
+        _ => None,
+    };
+    let email = g::default_email(fold.as_ref().map(|f| f.email()), id, &login, &c.cfg.host);
     let writer = g::Writer { login: &login, email: &email, at: crate::now() };
     let job = match g::plan_write(kind, body, &writer) {
         Ok(j) => j,

@@ -1,0 +1,12 @@
+{
+  "name": "graftyard-bf82",
+  "private": true,
+  "description": "BF-82 under Playwright against a hosted edge (build/BUILD-PLAN.md, M7-WP10). Never shipped.",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0"
+  }
+}

@@ -825,7 +825,7 @@ impl Family for Repo {
     /// M7-WP11's `rest:git` object write and, as `REPO_FORMAT_RULES`, its merge rules' plan, sent once `FormatsEnable`
     /// enabled each, and `PrSync`'s `LastPush`, recorded only where a site day set `GRAFTYARD_LAST_PUSH`
     /// (`crate::prsync`). 32.45 is `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a
-    /// site day set `GRAFTYARD_GC`. 32.53 is a push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`,
+    /// site day set `GRAFTYARD_GC`. 32.54 is a push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`,
     /// sent once `FormatsEnable` enabled it. `tests::the_site_reads_every_repository_format_on_main` fails for a format
     /// left out here. A `test-format` build also reads BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -871,6 +871,9 @@ impl Family for Repo {
             // M7-WP12: object GC's `RepoEvent::Gc`, which only a leader of this release records itself, on a site whose
             // `GRAFTYARD_GC` a site day set (`decisions/DECISIONS.md`, "`object-gc`").
             git::gc::REPO_FORMAT_GC,
+            // M7-WP12, `REPO_FORMAT_GC_GUARD`: GC's window hook (`GcEvent::Windows`, test-faults sites only) and the push form that
+            // carries `walked`.
+            git::gc::REPO_FORMAT_GC_GUARD,
             // M7-WP13: a site admin's unlock, bypass and undelete (`RepoEvent::SiteAdmin`).
             git::repo::REPO_FORMAT_SITE_ADMIN,
             // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
@@ -1198,7 +1201,16 @@ impl Family for Repo {
             }
             #[cfg(feature = "test-faults")]
             "/bench_seed" if body.get("record").is_some() => {
-                Some(crate::merge_queue::record(host, &body["record"]).await)
+                Some(crate::merge_queue::record(host, &body["record"], git::repo::REPO_FORMAT_V1).await)
+            }
+            // Test installs (BF-84, BF-87): the GC window hook, `{"gcWindows": {"cruft_keep_ms": .., "ref_log_keep_ms":
+            // .., "consumed_keep_ms": .., "every_ms": ..}}`, recorded as `GcEvent::Windows` in `REPO_FORMAT_GC_GUARD`. A product build
+            // has no `/bench_seed`, so no product install can hold a `gc_windows` row (`decisions/DECISIONS.md`,
+            // "`object-gc`").
+            #[cfg(feature = "test-faults")]
+            "/bench_seed" if body.get("gcWindows").is_some() => {
+                let ev = json!([{ "Gc": { "Windows": body["gcWindows"] } }]);
+                Some(crate::merge_queue::record(host, &ev, git::gc::REPO_FORMAT_GC_GUARD).await)
             }
             #[cfg(feature = "test-faults")]
             "/bench_seed" if body.get("prsyncFirstFor").is_some() => {
@@ -1494,12 +1506,17 @@ impl Family for Repo {
         }
     }
     /// A `Promoted` names its pack too, so the sweeper repairs its marker as any other (`crate::archive`).
+    /// A GC run's live and cruft packs too: one whose marker put failed is marked from this row, never taken for an
+    /// orphan and deleted.
     fn row_packs(events: &[git::repo::RepoEvent]) -> Value {
-        let promoted = events.iter().filter_map(|ev| match ev {
-            git::repo::RepoEvent::Promoted(p) => Some(p.pack.clone()),
-            _ => None,
+        let own = events.iter().flat_map(|ev| match ev {
+            git::repo::RepoEvent::Promoted(p) => vec![p.pack.clone()],
+            git::repo::RepoEvent::Gc(git::gc::GcEvent::Collect(c)) => {
+                std::iter::once(c.live.clone()).chain(c.cruft.clone()).collect()
+            }
+            _ => Vec::new(),
         });
-        json!(git::repo::packs_of(events).into_iter().chain(promoted).collect::<Vec<_>>())
+        json!(git::repo::packs_of(events).into_iter().chain(own).collect::<Vec<_>>())
     }
     fn archived(e: &raft::LogEntry<Self::Ev>) -> Vec<ArchivedRange> {
         let raft::EntryBody::Events(evs) = &e.body else { return Vec::new() };
@@ -1523,7 +1540,7 @@ impl Family for Repo {
         crate::split::restored(host);
     }
     fn needs_leader(host: &std::rc::Rc<crate::host::Host<Self>>) -> bool {
-        crate::split::leader_due(host) || crate::archive::leader_due(host)
+        crate::split::leader_due(host) || crate::archive::leader_due(host) || crate::email::leader_due(host)
     }
     async fn fetch_missed(host: &std::rc::Rc<crate::host::Host<Self>>, missed: &Value) -> Result<(), String> {
         crate::split::fetch(host, missed).await
@@ -2351,6 +2368,13 @@ mod tests {
 
     /// Every repository format on main is read by the site, so a format merged without its line in `Repo::reads()`
     /// fails here instead of on a hosted member.
+    /// The GC window hook rides `/bench_seed` alone: a product build does not route it, so no product install records
+    /// `GcEvent::Windows` or holds a `gc_windows` row (`decisions/DECISIONS.md`, "`object-gc`").
+    #[test]
+    fn only_a_test_faults_site_routes_the_gc_window_hook() {
+        assert_eq!(Repo::route_paths().contains(&"/bench_seed"), cfg!(feature = "test-faults"));
+    }
+
     #[test]
     fn the_site_reads_every_repository_format_on_main() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/git/src");

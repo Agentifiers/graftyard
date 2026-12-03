@@ -323,6 +323,7 @@ impl ArchiveHost for SiteHost<'_> {
             range: Some((from.0, to.0)),
             warm,
             roll: false,
+            gc: None,
         };
         in_band(&self.h.env, &p).await
     }
@@ -347,8 +348,56 @@ impl ArchiveHost for SiteHost<'_> {
             range: Some((from.0, to.0)),
             warm: true,
             roll: true,
+            gc: None,
         };
         in_band(&self.h.env, &p).await
+    }
+
+    fn gc_plan(&self, now: Timestamp) -> git::gc::Plan {
+        let on = git::gc::enabled(self.h.env.var("GRAFTYARD_GC").ok().map(|v| v.to_string()).as_deref());
+        let core = self.h.core.borrow();
+        let Some(c) = core.as_ref() else { return git::gc::Plan::Wait };
+        let fold = &c.m.group_fold().fold;
+        let ChainId::Repo(repo) = c.join.chain else { return git::gc::Plan::Wait };
+        // A fork's chain is never a network's only member (F229). A root's forks are on the network chain, which step
+        // 3 reads before it turns expiry on; with expiry off here, a root's count changes nothing.
+        let members = if git::tiers::network(&*fold.core, repo).root() == repo { 1 } else { 2 };
+        // Expiry waits for the push guard (`Push::walked`, step 3), which this release does not send yet.
+        git::gc::plan(&*fold.core, now, on, members, false)
+    }
+
+    fn gc_inputs(&self, expire: Vec<Index>) -> Option<git::gc::RunInputs> {
+        let core = self.h.core.borrow();
+        let c = core.as_ref().filter(|c| c.m.role() == Role::Leader)?;
+        let fold = &c.m.group_fold().fold;
+        let refs = fold.refs().into_iter().map(|(_, o)| o);
+        Some(git::gc::RunInputs::read(&*fold.core, c.m.state().applied, refs, expire))
+    }
+
+    /// Both parts in new invocations of this site script (`in_band`), as a promotion's: each pack is validated and
+    /// placed through `PackStore::place_promoted`.
+    async fn gc_run(
+        &self,
+        inputs: &git::gc::RunInputs,
+        request: RequestId,
+    ) -> std::result::Result<Option<(PackRef, Option<PackRef>)>, String> {
+        let (chain, record) = self.chain()?;
+        let network = self.network();
+        let body = inputs.shard_body();
+        let part = |name: &str| Promote {
+            chain,
+            record: record.clone(),
+            network,
+            sums: Vec::new(),
+            request,
+            range: None,
+            warm: false,
+            roll: false,
+            gc: Some((name.to_owned(), body.clone())),
+        };
+        let Some(live) = in_band(&self.h.env, &part("live")).await? else { return Ok(None) };
+        let cruft = in_band(&self.h.env, &part("cruft")).await?;
+        Ok(Some((live, cruft)))
     }
 
     fn wall_ms(&self) -> u64 {
@@ -402,7 +451,7 @@ impl ArchiveHost for SiteHost<'_> {
         self.recorded_ms.set(self.recorded_ms.get() + (now_ms() - t0));
         match r {
             Some(Ok(Ok(index))) => Ok(index),
-            Some(Ok(Err(nl))) => Err(format!("not leader: {}", crate::host::nl_json(&nl))),
+            Some(Ok(Err(e))) => Err(format!("not recorded: {}", crate::host::record_error_json(&e))),
             Some(Err(_)) => Err("member reset".into()),
             None => Err("the record did not commit in 10 s".into()),
         }
@@ -433,6 +482,10 @@ struct Promote {
     /// Ask the shard to roll these stored packs rather than promote a log range's packs.
     #[serde(default)]
     roll: bool,
+    /// Object GC's part (`live` or `cruft`) with the run's `/gc` body (`graftyard_git::gc::RunInputs::shard_body`),
+    /// rather than a promotion or a roll. Not warm: the run's leader starts the network's shard, as a due range does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gc: Option<(String, String)>,
 }
 
 /// Runs a promotion's shard calls and its placement in a new invocation of this site script, through its own `SITE`
@@ -470,7 +523,11 @@ pub async fn promote_handled(mut req: Request, env: Env, ctx: &Context) -> Resul
         };
         console_log!(
             "{} {:?}{}: {} packs, {bytes} B in {} ms, wasm {mem0:.1} -> {:.1} MB{}",
-            if p.roll { "roll" } else { "promotion" },
+            match (&p.gc, p.roll) {
+                (Some(_), _) => "gc",
+                (None, true) => "roll",
+                (None, false) => "promotion",
+            },
             p.range,
             if matches!(r, Ok(None)) { " skipped, every shard stopped" } else { "" },
             p.sums.len(),
@@ -491,9 +548,13 @@ async fn promote(env: &Env, p: &Promote) -> std::result::Result<Option<PackRef>,
     let site = SiteEnv::read(env).map_err(|e| e.to_string())?;
     let ChainId::Repo(repo) = p.chain else { return Err("not a repository chain".into()) };
     let sums = p.sums.iter().map(|s| s.hex()).collect::<Vec<_>>();
-    // `/promote` takes its JSON list; `/roll` takes the same oldest-first checksums one hex string per line.
-    let body =
-        if p.roll { sums.join("\n").into_bytes() } else { serde_json::to_vec(&sums).map_err(|e| e.to_string())? };
+    // `/promote` takes its JSON list; `/roll` takes the same oldest-first checksums one hex string per line; `/gc` its
+    // run's lines.
+    let body = match (&p.gc, p.roll) {
+        (Some((_, b)), _) => b.clone().into_bytes(),
+        (None, true) => sums.join("\n").into_bytes(),
+        (None, false) => serde_json::to_vec(&sums).map_err(|e| e.to_string())?,
+    };
     // This site's shard first, then each other Full site's of the record while the one before answers anything
     // but a 200 or the pack's 422 (`git::promote_sites`, `git::promote_moves_on`): after a reset this site's shard
     // rehydrates the tail for half an hour, and every promotion meanwhile answered 503 warming, so archiving
@@ -523,6 +584,7 @@ async fn promote(env: &Env, p: &Promote) -> std::result::Result<Option<PackRef>,
         match promote_on(env, &site, p, at, &body, i + 1 < sites.len(), &store, s).await {
             Ok(r) => return r.map(Some),
             Err((SKIPPED, _)) => skipped += 1,
+            Err((EMPTY, _)) => return Ok(None),
             Err((status, e)) if git::promote_moves_on(status) => last = e,
             Err((_, e)) => return Err(e),
         }
@@ -550,7 +612,9 @@ async fn promote_on(
     // A promotion's `wait`: a shard still catching up answers 503 "warming" after it and goes on in the background
     // (`git::promote_sites`), shorter when another site's shard follows (`git::promote_wait_s`). A roll takes no wait
     // or `next`: it is already warm, and its path otherwise follows the same calls.
-    let path = if p.roll {
+    let path = if let Some((part, _)) = &p.gc {
+        format!("/gc?part={part}&wait={}&", git::promote_wait_s(next))
+    } else if p.roll {
         "/roll?".to_string()
     } else {
         format!("/promote?wait={}&{}", git::promote_wait_s(next), if next { "next=1&" } else { "" })
@@ -596,6 +660,8 @@ async fn shard(
 
 /// The status `shard_call` gives a warm call's `skipped` answer (no HTTP status is 1): the shard's container is stopped.
 const SKIPPED: u16 = 1;
+/// The status `shard_call` gives a GC cruft part the shard answered 204: no object is left, so no pack.
+const EMPTY: u16 = 2;
 
 /// Site `at`'s git cache shard of the network, whose catch-up reads the group through the record: its answer, body
 /// unread, or `Err((status, body))` for an answer other than 200, status 0 for a failed call and `SKIPPED` for a warm
@@ -628,6 +694,10 @@ async fn shard_call(
     init.with_method(Method::Post).with_body(body);
     let req = Request::new_with_init(&url, &init).map_err(|e| fail(e.to_string()))?;
     let mut r = stub.fetch_with_request(req).await.map_err(|e| fail(e.to_string()))?;
+    // A GC run's cruft part with nothing left unreachable: no pack.
+    if r.status_code() == 204 && p.gc.is_some() {
+        return Err((EMPTY, format!("shard {path}: no object")));
+    }
     if r.status_code() != 200 {
         return Err((
             r.status_code(),
@@ -695,7 +765,20 @@ mod tests {
         let p = Promoted { from: Index(1), to: Index(5), pack: pack.clone() };
         let v = Repo::row_packs(&[RepoEvent::Promoted(p)]);
         let named: Vec<PackRef> = serde_json::from_value(v).unwrap();
-        assert_eq!(named, vec![pack]);
+        assert_eq!(named, vec![pack.clone()]);
+        // A GC run's live and cruft packs, so one whose marker put failed is never swept as an orphan.
+        let cruft =
+            PackRef::Stored { id: PackId(Ulid(8 << 80)), checksum: Digest([8; 32]), bytes: 80, sites: SiteSet(3) };
+        let c = graftyard_git::gc::Collect {
+            read_at: Index(4),
+            moves: 1,
+            consumed: vec![],
+            live: pack.clone(),
+            cruft: Some(cruft.clone()),
+            expire: vec![],
+        };
+        let v = Repo::row_packs(&[RepoEvent::Gc(graftyard_git::gc::GcEvent::Collect(Box::new(c)))]);
+        assert_eq!(serde_json::from_value::<Vec<PackRef>>(v).unwrap(), vec![pack, cruft]);
         // A push's row still names its own pack alone.
         let push = RepoEvent::Refs { push: RequestId(Ulid(1)), actor: None, updates: vec![], pack: None };
         assert_eq!(Repo::row_packs(&[push]), serde_json::json!([]));

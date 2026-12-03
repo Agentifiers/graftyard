@@ -249,9 +249,10 @@ async fn record_as(h: &Rc<Host<Repo>>, x: SplitEntry) -> std::result::Result<Ind
     h.served();
     match crate::host::within(std::time::Duration::from_secs(10), rx).await {
         Some(Ok(Ok(i))) => Ok(i),
-        Some(Ok(Err(nl))) => {
+        Some(Ok(Err(graftyard_raft::RecordError::NotLeader(nl)))) => {
             Err(NotRecorded::NotLeader(crate::host::call_error_json(&graftyard_raft::CallError::NotLeader(nl))))
         }
+        Some(Ok(Err(graftyard_raft::RecordError::Refused(why)))) => Err(other(format!("refused: {why}"))),
         Some(Err(_)) => Err(other("member reset".into())),
         None => Err(other("the split entry did not commit in 10 s".into())),
     }

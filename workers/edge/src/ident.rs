@@ -147,7 +147,9 @@ pub async fn commit_system(c: &Ctx<'_>, chain: ChainId, cmd: Value) -> std::resu
     commit_system_as(c, chain, c.rid, cmd).await
 }
 
-/// `commit_system` under `rid`, for a request that commits on several shards that may be one shard.
+/// `commit_system` under `rid`. A request that commits more than one command on a chain gives each its own id: a
+/// leader takes a request id it already holds as a retry, so the second command joins the first's row and never
+/// commits (M7-WP9's signup committed only the first of its three `Names` steps so).
 pub async fn commit_system_as(
     c: &Ctx<'_>,
     chain: ChainId,
@@ -171,6 +173,17 @@ pub async fn commit_owner(
     owner: AccountId,
     cmd: Value,
 ) -> std::result::Result<Value, Reply> {
+    commit_owner_as(c, chain, owner, c.rid, cmd).await
+}
+
+/// `commit_owner` under `rid`, for a request's second and later commands on one chain (`commit_system_as`).
+pub async fn commit_owner_as(
+    c: &Ctx<'_>,
+    chain: ChainId,
+    owner: AccountId,
+    rid: graftyard_types::RequestId,
+    cmd: Value,
+) -> std::result::Result<Value, Reply> {
     let record = match crate::placement(c, owner).await {
         Ok(Some(r)) => r,
         Ok(None) => return Err(Reply::not_found()),
@@ -180,7 +193,7 @@ pub async fn commit_owner(
     if let Err(e) = graftyard_lookup::create(&b, chain, &record, &json!({})).await {
         return Err(crate::api::unavailable(&e));
     }
-    graftyard_lookup::commit_as(&b, chain, &record, c.rid, cmd).await.map_err(|e| crate::api::unavailable(&e))
+    graftyard_lookup::commit_as(&b, chain, &record, rid, cmd).await.map_err(|e| crate::api::unavailable(&e))
 }
 
 /// GitHub's level name for an `Access`.
@@ -1053,6 +1066,23 @@ pub async fn get_named_user(c: &Ctx<'_>, login: &str) -> Result<Reply> {
         }
         None => Ok(Reply::error(404, "Not Found", "rest/users/users#get-a-user")),
     }
+}
+
+/// `GET /orgs/{org}`: the org's `organization-full` from its `Authz` fold (`graftyard_api::rest::org_full`). A user
+/// account, or an org without a fold, is 404, as GHES answers; a member also sees the org's policy.
+pub async fn get_org(c: &Ctx<'_>, req: &Request, org: &str) -> Result<Reply> {
+    let doc = "rest/orgs/orgs#get-an-organization";
+    let Some((o, graftyard_identity::AccountKind::Org)) = account_of(c, org).await.map_err(Error::RustError)? else {
+        return Ok(Reply::error(404, "Not Found", doc));
+    };
+    let Some(a) = authz_of(c, o).await.map_err(Error::RustError)? else {
+        return Ok(Reply::error(404, "Not Found", doc));
+    };
+    let who = crate::authenticate(c, req).await?;
+    let member = matches!(who.map(|w| w.actor), Some(graftyard_identity::Actor::User(u)) if a.role(u).is_some());
+    let shown = login_of(c, o).await.unwrap_or_else(|| org.to_owned());
+    let host = graftyard_wire::Host::new(&c.cfg.host, false).map_err(|e| Error::RustError(e.to_string()))?;
+    Ok(Reply::json(200, graftyard_api::rest::org_full(&host, &shown, &a, member)))
 }
 
 /// The org and the user an `/orgs/{org}/...{username}` path names, with the caller, or the reply to send.

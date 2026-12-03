@@ -2,7 +2,9 @@
 //! `Start` on and never before it, its prune and watermark, and `verify`'s guards on a `Collect`, each run on a fold
 //! applied entry by entry as every member and every refold applies committed history.
 
-use graftyard_git::gc::{self, CRUFT_KEEP_MS, Collect, GcEvent, REF_LOG_KEEP_MS, REPO_FORMAT_GC};
+use graftyard_git::gc::{
+    self, CRUFT_KEEP_MS, Collect, GcEvent, REF_LOG_KEEP_MS, REPO_FORMAT_GC, REPO_FORMAT_GC_GUARD, Windows,
+};
 use graftyard_git::refs::{ObjectId, RefName, RefUpdate};
 use graftyard_git::repo::{RepoEvent, RepoFold};
 use graftyard_git::{PackId, PackRef, Promoted};
@@ -48,7 +50,14 @@ impl Chain {
     }
 
     fn check(&self, at: u64, ev: GcEvent) -> Result<(), Box<str>> {
-        self.fold.scratch_at(Timestamp(at), graftyard_raft::TierSet::CORE).check(&RepoEvent::Gc(ev))
+        self.check_in(at, REPO_FORMAT_GC, ev)
+    }
+
+    /// `verify`'s check of `ev` in an entry of `format`.
+    fn check_in(&self, at: u64, format: Format, ev: GcEvent) -> Result<(), Box<str>> {
+        let mut s = self.fold.scratch_at(Timestamp(at), graftyard_raft::TierSet::CORE);
+        s.set_format(format);
+        s.check(&RepoEvent::Gc(ev))
     }
 }
 
@@ -228,7 +237,58 @@ fn the_plan_expires_only_where_every_guard_holds() {
 fn a_blob_goes_only_after_the_window_unreferenced() {
     use graftyard_git::gc::blob_deletable;
     let first = Timestamp(DAY);
-    assert!(!blob_deletable(first, Timestamp(DAY + REF_LOG_KEEP_MS - 1), false));
-    assert!(blob_deletable(first, Timestamp(DAY + REF_LOG_KEEP_MS), false));
-    assert!(!blob_deletable(first, Timestamp(DAY + 2 * REF_LOG_KEEP_MS), true), "named again, kept");
+    let keep = REF_LOG_KEEP_MS;
+    assert!(!blob_deletable(first, Timestamp(DAY + REF_LOG_KEEP_MS - 1), false, keep));
+    assert!(blob_deletable(first, Timestamp(DAY + REF_LOG_KEEP_MS), false, keep));
+    assert!(!blob_deletable(first, Timestamp(DAY + 2 * REF_LOG_KEEP_MS), true, keep), "named again, kept");
+}
+
+/// The test-faults window hook (`GcEvent::Windows`): refused below the GC guard format and for a window of 0 or over its constant;
+/// once committed, `verify`'s cruft and first-window guards, `ref_log`'s prune and the plan all read the shorter
+/// windows, and a chain without the row keeps the constants.
+#[test]
+fn the_window_hook_shortens_every_rule_and_never_lengthens_one() {
+    const MIN: u64 = 60_000;
+    let w = Windows { cruft_keep_ms: 2 * MIN, ref_log_keep_ms: 5 * MIN, consumed_keep_ms: MIN, every_ms: MIN };
+    let mut c = Chain::new();
+    let old = c.check_in(DAY, REPO_FORMAT_GC, GcEvent::Windows(w)).unwrap_err();
+    assert!(old.contains("need format"), "{old}");
+    assert_eq!(c.check_in(DAY, REPO_FORMAT_GC_GUARD, GcEvent::Windows(w)), Ok(()));
+    let longer = Windows { cruft_keep_ms: CRUFT_KEEP_MS + 1, ..w };
+    assert!(c.check_in(DAY, REPO_FORMAT_GC_GUARD, GcEvent::Windows(longer)).is_err(), "never longer than the constant");
+    assert!(c.check_in(DAY, REPO_FORMAT_GC_GUARD, GcEvent::Windows(Windows::DEFAULT)).is_ok(), "the constants hold");
+    let off = Windows { every_ms: 0, ..w };
+    assert!(c.check_in(DAY, REPO_FORMAT_GC_GUARD, GcEvent::Windows(off)).is_err(), "no window of 0");
+    assert_eq!(gc::windows(&*c.fold.core), Windows::DEFAULT, "no row: the constants");
+
+    let main = main_ref();
+    c.apply(DAY, REPO_FORMAT_GC_GUARD, vec![RepoEvent::Gc(GcEvent::Windows(w))]);
+    assert_eq!(gc::windows(&*c.fold.core), w);
+    c.apply(DAY, REPO_FORMAT_GC, vec![RepoEvent::Gc(GcEvent::Start)]);
+    c.push(DAY, &main, None, Some(oid(1)));
+    c.push(DAY + MIN, &main, Some(oid(1)), Some(oid(2)));
+    c.apply(
+        DAY + MIN,
+        REPO_FORMAT_GC,
+        vec![RepoEvent::Promoted(Promoted { from: Index(1), to: Index(4), pack: pack(1) })],
+    );
+    c.apply(DAY + 2 * MIN, REPO_FORMAT_GC, vec![RepoEvent::Gc(collect(5, 2, &[1], 10, Some(11), &[]))]);
+    let generation = 6;
+    // Both pushes after `Start` are moves, the first from no value.
+    // The plan waits `every_ms`, not a day, and expires only past `ref_log_keep_ms` from `Start`.
+    use graftyard_git::gc::{Plan, plan};
+    assert_eq!(plan(&*c.fold.core, Timestamp(DAY + 3 * MIN - 1), true, 1, true), Plan::Wait);
+    assert_eq!(plan(&*c.fold.core, Timestamp(DAY + 4 * MIN), true, 1, true), Plan::Run { expire: vec![] });
+    assert_eq!(plan(&*c.fold.core, Timestamp(DAY + 5 * MIN), true, 1, true), Plan::Run { expire: vec![Index(6)] });
+    // `verify`: the generation is 2 minutes old at day + 4 min, but GC started under 5 minutes before.
+    let consumed = [10, 11];
+    assert!(c.check(DAY + 4 * MIN, collect(6, 2, &consumed, 12, None, &[generation])).is_err());
+    assert!(c.check(DAY + 5 * MIN - 1, collect(6, 2, &consumed, 12, None, &[generation])).is_err());
+    assert_eq!(c.check(DAY + 5 * MIN, collect(6, 2, &consumed, 12, None, &[generation])), Ok(()));
+    // `ref_log`: the value `oid(1)` replaced at day + 1 min is pruned 5 minutes on, not 35 days.
+    assert_eq!(gc::ref_log(&*c.fold.core, &main).len(), 2);
+    c.apply(DAY + 6 * MIN - 1, REPO_FORMAT_GC, vec![]);
+    assert_eq!(gc::ref_log(&*c.fold.core, &main).len(), 1, "the move at day 1 is 5 minutes old");
+    c.apply(DAY + 6 * MIN, REPO_FORMAT_GC, vec![]);
+    assert!(gc::ref_log(&*c.fold.core, &main).is_empty());
 }

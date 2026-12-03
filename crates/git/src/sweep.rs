@@ -142,13 +142,15 @@ pub const CONSUMED_KEEP: u64 = 7 * 86_400_000;
 /// answer is on the list (`shard_cursors`, `Some(Index(u64::MAX))` for a shard with no disk for the network), and every
 /// answer holds a cursor at or past the roll's entry, so no shard still serves from the consumed packs. Not called yet:
 /// the sweeper's deletion of consumed packs is G9's remainder.
+/// `keep_ms` is `CONSUMED_KEEP`, or a test install's shorter window (`crate::gc::Windows`).
 pub fn consumed_deletable(
     rolled_at: Timestamp,
     now: Timestamp,
+    keep_ms: u64,
     shard_cursors: &[Option<Index>],
     compacted_index: Index,
 ) -> bool {
-    now.0.saturating_sub(rolled_at.0) >= CONSUMED_KEEP
+    now.0.saturating_sub(rolled_at.0) >= keep_ms
         && !shard_cursors.is_empty()
         && shard_cursors.iter().all(|c| c.is_some_and(|i| i >= compacted_index))
 }
@@ -933,17 +935,29 @@ mod tests {
     fn consumed_packs_wait_out_the_keep_and_every_shard_past_the_roll() {
         let (rolled, at) = (Timestamp(T0), Index(90));
         // 7 days minus 1 ms: kept whatever the shards answer.
-        assert!(!consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP - 1), &[Some(at)], at));
+        assert!(!consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP - 1), CONSUMED_KEEP, &[Some(at)], at));
         // Exactly the keep, every shard at or past the roll's entry.
-        assert!(consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), &[Some(at), Some(Index(89 + 10))], at));
+        assert!(consumed_deletable(
+            rolled,
+            Timestamp(T0 + CONSUMED_KEEP),
+            CONSUMED_KEEP,
+            &[Some(at), Some(Index(89 + 10))],
+            at
+        ));
         // One shard still behind the roll's entry.
-        assert!(!consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), &[Some(at), Some(Index(89))], at));
+        assert!(!consumed_deletable(
+            rolled,
+            Timestamp(T0 + CONSUMED_KEEP),
+            CONSUMED_KEEP,
+            &[Some(at), Some(Index(89))],
+            at
+        ));
         // A shard that could not answer holds the deletion.
-        assert!(!consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), &[Some(at), None], at));
+        assert!(!consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), CONSUMED_KEEP, &[Some(at), None], at));
         // No shard was asked at all.
-        assert!(!consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), &[], at));
+        assert!(!consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), CONSUMED_KEEP, &[], at));
         // A shard with no disk for the network is past every roll, as the caller passes it.
-        assert!(consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), &[Some(Index(u64::MAX))], at));
+        assert!(consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), CONSUMED_KEEP, &[Some(Index(u64::MAX))], at));
     }
 
     #[test]
