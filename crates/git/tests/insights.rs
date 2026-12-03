@@ -242,6 +242,38 @@ fn lf14_repeats_add_nothing_a_moved_head_is_refused_and_verdicts_sit_at_their_ro
         let verdicts = out.iter().filter(|e| matches!(e, graftyard_git::feed::ActivityEvent::Verdict { .. })).count();
         assert_eq!(verdicts > 0, rows.contains(i), "entry {i}: a verdict event only at an InsightVerdict index");
     }
+
+    // F208: a poll with `paths` wakes on a verdict only for a ref whose `PathSet` paths it overlaps. Z works apart, in
+    // docs/. A serving member's ring, fed every entry as a member is, answers each poll.
+    let z1 = agent_push(&mut w, "refs/heads/claude/z", 300, &["docs/readme.md"]);
+    put(&mut w, row("claude/z", z1, vec![]), None).unwrap();
+    let f = w.fold();
+    let mut ring = graftyard_git::feed::Ring::default();
+    let l = w.repo.leader();
+    for e in w.repo.members[l.0 as usize].log().iter().filter(|e| e.index.0 > from) {
+        let evs: &[RepoEvent] = match &e.body {
+            EntryBody::Events(evs) => evs,
+            _ => &[],
+        };
+        ring.feed(REPO, &owner, &f.core, &f.meta, (e.index, e.at, evs));
+    }
+    let verdict_refs = |filter: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = ring
+            .past(graftyard_types::Index(from), filter)
+            .into_iter()
+            .filter_map(|(_, _, e)| match e {
+                graftyard_git::feed::ActivityEvent::Verdict { refname, .. } => Some(refname.display().to_string()),
+                _ => None,
+            })
+            .collect();
+        v.dedup();
+        v
+    };
+    let (x, y, z) = ("refs/heads/claude/x", "refs/heads/claude/y", "refs/heads/claude/z");
+    assert_eq!(verdict_refs(&["pkg/auth/**"]), [y, x], "pkg/auth/** wakes on Y's and X's verdicts, not Z's");
+    assert_eq!(verdict_refs(&["docs/**"]), [z], "docs/** wakes only on Z's");
+    assert!(verdict_refs(&["web/**"]).is_empty(), "a filter no ref touches wakes on none");
+    assert_eq!(verdict_refs(&[]), [y, x, z], "an unfiltered poll gets every verdict");
 }
 
 /// The row is only `graftyard-insights`': another App with `checks: write`, and a user, are refused.
@@ -427,6 +459,30 @@ fn lf16_clusters_take_the_lowest_number_and_labels_follow_as_prs_close() {
     assert!(nine.is_empty(), "9 is in no cluster: {nine:?}");
     assert_eq!(cluster_of(&mut w, "claude/c"), None);
     assert!(labels_on(&mut w, 9).contains(&"agent:claude".to_owned()), "agent: stays");
+}
+
+/// F207: a ref pushed before its pull request opened (A5's Y) gets `agent:<app>` from the job its pull request's open
+/// gives. The consumer looks up only the Apps `agent_apps` names, as on the site; its `PathSet.pr` is still empty.
+#[test]
+fn a_pull_request_opened_after_its_push_gets_its_agent_label() {
+    let mut w = world();
+    agent_push(&mut w, "refs/heads/claude/x", 100, &["pkg/auth/session.go"]);
+    let y = agent_push(&mut w, "refs/heads/claude/y", 200, &["pkg/auth/session.go"]);
+    let before = last_index(&w);
+    let n = number(&open_pr(&mut w, app(CLAUDE), "refs/heads/claude/y", true));
+    let f = leader_fold(&w);
+    let jobs: Vec<InsightJob> =
+        entries_after(&w, before).iter().flat_map(|(_, evs)| insights::jobs(REPO, evs, &*f.core, &*f.meta)).collect();
+    assert_eq!(jobs.iter().map(|j| (&j.refname, j.head)).collect::<Vec<_>>(), [(&rf("claude/y"), Some(y))]);
+    let j = insights::plan_job(&jobs[0], &*f.core, &*f.meta, true).unwrap();
+    assert_eq!(j.own.pr, None, "the row was written before the pull request opened");
+    let own = insights::own_row(&j, None, &*f.core, &*f.meta);
+    let looked_up = insights::agent_apps(REPO, Some(own.clone()), &*f.core, &*f.meta);
+    let slug = |a: AppId| looked_up.contains(&a).then(|| "claude".to_owned());
+    for p in insights::puts(REPO, Some(own), &*f.core, &*f.meta, slug) {
+        put(&mut w, p.row, p.agent.as_deref()).expect("commits");
+    }
+    assert!(labels_on(&mut w, n).contains(&"agent:claude".to_owned()), "{:?}", labels_on(&mut w, n));
 }
 
 /// `clusters` against an independent all-pairs union-find, over random rows that mix literal and wildcard globs and

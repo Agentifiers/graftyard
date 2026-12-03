@@ -288,7 +288,7 @@ pub fn event_json(r: &Repo<'_>, e: &ActivityEvent, at: Timestamp, contents: bool
             }
             v
         }
-        ActivityEvent::Verdict { refname, verdict } => {
+        ActivityEvent::Verdict { refname, verdict, .. } => {
             let mut v = json!({ "type": "verdict", "ref": refname.display(), "verdict": verdict.as_str() });
             if let (true, graftyard_git::predict::Verdict::Conflict { files }) = (contents, verdict) {
                 v["files"] = json!(files.iter().map(|p| &**p).collect::<Vec<_>>());

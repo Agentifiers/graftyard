@@ -72,13 +72,16 @@ impl PrAction {
 
 /// One feed event, with its free text raw: the API renders `intent` and `title` through the trust view. `Verdict` comes
 /// only from an `InsightVerdict` row (AM4-WP2), so every one sits at that row's index: the worst of its overlap check.
+/// Its `paths` are its ref's `PathSet` paths at that entry, as `AgentPush` carries them, so a poll with `paths` wakes
+/// on a verdict only for a ref under them (F208); a ref with no `PathSet` row has none and matches no filter, as does a
+/// verdict from a member built before that fix (serde reads a missing `Option` field as `None`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ActivityEvent {
     Lease { lease: Lease, change: LeaseChange },
     Task { task: SessionId, state: TaskApiState },
     AgentPush { refname: RefName, head: ObjectId, paths: SmallVec<[Box<str>; 8]> },
     AgentPr { pr: IssueNumber, action: PrAction, title: Box<str>, author: Option<graftyard_types::AccountId> },
-    Verdict { refname: RefName, verdict: crate::predict::Verdict },
+    Verdict { refname: RefName, verdict: crate::predict::Verdict, paths: Option<SmallVec<[Box<str>; 8]>> },
 }
 
 impl ActivityEvent {
@@ -91,12 +94,15 @@ impl ActivityEvent {
         serde_json::from_value(v.clone()).ok()
     }
 
-    /// The paths the event names, for a poll's `paths` filter: a lease's globs, an agent push's paths. `None` for an
-    /// event with no paths (a task or a pull request), which a filtered poll never returns.
+    /// The paths the event names, for a poll's `paths` filter: a lease's globs, an agent push's paths, a verdict's ref's
+    /// paths. `None` for an event with no paths (a task, a pull request, a verdict on a ref with no `PathSet` row), which
+    /// a filtered poll never returns.
     pub fn paths(&self) -> Option<Vec<&str>> {
         match self {
             ActivityEvent::Lease { lease, .. } => Some(lease.scope.paths.iter().map(|g| g.as_str()).collect()),
-            ActivityEvent::AgentPush { paths, .. } => Some(paths.iter().map(|p| &**p).collect()),
+            ActivityEvent::AgentPush { paths, .. } | ActivityEvent::Verdict { paths: Some(paths), .. } => {
+                Some(paths.iter().map(|p| &**p).collect())
+            }
             _ => None,
         }
     }
@@ -280,6 +286,17 @@ pub fn ring_floor(held: &[(Index, Timestamp)]) -> Index {
 
 // ---- events from one entry ----
 
+/// A row's `Verdict` event, with its ref's `PathSet` paths from the metadata tier after the entry (`ActivityEvent`).
+fn verdict_event(meta: &dyn Read, v: &crate::insights::InsightVerdict) -> ActivityEvent {
+    let set: Option<crate::agent::PathSet> =
+        crate::tiers::get_rec(meta, "path_set", &[crate::tiers::ref_key(&v.refname)]);
+    ActivityEvent::Verdict {
+        refname: v.refname.clone(),
+        verdict: v.verdict(),
+        paths: set.map(|p| p.paths.iter().take(8).cloned().collect()),
+    }
+}
+
 /// The lease rows held at `at`, by id.
 fn held(v: &LeaseView<'_>) -> std::collections::BTreeMap<LeaseId, LeaseRow> {
     v.live().into_iter().map(|r| (r.lease.id, r)).collect()
@@ -324,9 +341,7 @@ pub fn events(
                 head: p.head,
                 paths: p.paths.iter().take(8).cloned().collect(),
             }),
-            RepoEvent::InsightVerdict(v) => {
-                out.push(ActivityEvent::Verdict { refname: v.refname.clone(), verdict: v.verdict() })
-            }
+            RepoEvent::InsightVerdict(v) => out.push(verdict_event(after.1, v)),
             RepoEvent::AgentMeta { n, .. } => {
                 let title =
                     crate::tiers::get_rec::<crate::tiers::IssueRow>(after.1, "issue", &[crate::tiers::n_key(*n)]);
@@ -450,9 +465,7 @@ impl Ring {
                     head: p.head,
                     paths: p.paths.iter().take(8).cloned().collect(),
                 }),
-                RepoEvent::InsightVerdict(v) => {
-                    out.push(ActivityEvent::Verdict { refname: v.refname.clone(), verdict: v.verdict() })
-                }
+                RepoEvent::InsightVerdict(v) => out.push(verdict_event(meta, v)),
                 RepoEvent::AgentMeta { n, .. } => {
                     let row =
                         crate::tiers::get_rec::<crate::tiers::IssueRow>(meta, "issue", &[crate::tiers::n_key(*n)]);
@@ -715,6 +728,16 @@ mod tests {
         let mut bad = s.clone().into_bytes();
         bad[1] = b'A';
         assert_eq!(FeedCursor::decode(std::str::from_utf8(&bad).unwrap()), None, "version 0");
+    }
+
+    /// A verdict from a member built before F208's fix has no `paths` in its JSON: the edge still reads it, and it
+    /// matches no filter, as then.
+    #[test]
+    fn a_verdict_without_paths_still_decodes_and_matches_no_filter() {
+        let old = serde_json::json!({ "Verdict": { "refname": [114, 101, 102, 115], "verdict": "Clean" } });
+        let e = ActivityEvent::from_json(&old).expect("decodes");
+        assert!(matches!(e, ActivityEvent::Verdict { paths: None, .. }));
+        assert!(e.matches(&[]) && !e.matches(&["**"]));
     }
 
     #[test]

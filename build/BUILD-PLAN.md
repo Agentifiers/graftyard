@@ -1962,7 +1962,8 @@ It also carries LM-4's "A5 and A6 pass on a seeded repository".
 - `workers/site/deploy.mjs --insights <store>[/<secret>] --edge-origin <origin>` turns the consumer on. It is a site day, after `FormatsEnable` enables 32.48.
 - **Native.** LF-14, LF-15 (1,000 agent pushes across a real leader change) and LF-16 pass in `crates/git/tests/insights.rs`. LF-11's key half passes in `cli/src/apps.rs`: the stored insights key signs a JWT the insights record verifies, and no agents account is named. plant336 catches 11 of 11. Edgeboot and ctlboot pass in both modes.
 - **Hosted, row r1 on graft-m4a (2026-12-03, $0.74)** (`tests/am4/results/am4-wp2.md`). LF-11 passes: the MCP flow and the overlap check runs work with both keys in the install account and none in the agents account. LM-4's A5 passes except two clauses: Y's pull request has no `agent:` label (`decisions/OPEN-QUESTIONS.md`, F207), and a feed poll with `paths` never returns a `verdict` (F208). The overlap run reached Y's head in 8.2 s, and F146 delivered X's verdict to its harness. A6 passes except `graftyard_provenance` on the commit read, which AM3-WP6 owns (A47). The row found F206, the `Insights` and `Notify` consumers waking each other, fixed here.
-- **Left.** F208's fix and its native test, F207's check of the test App's record, then A5's `y` and `feed` lines again on a site day with `--insights`.
+- **F208 and F207 fixed (branch `am4-f208`, $0)** (`decisions/DECISIONS.md`, "`verdict-feed-paths`"). A feed `verdict` carries its ref's `PathSet` paths and matches a filtered poll through them; LF-14's native test now polls with `paths`. The consumer looks up the slug of every pull request it labels, so a ref pushed before its pull request opened gets `agent:`.
+- **Left.** A5's `y` and `feed` lines again on graft-m4a, on a site day from main with `--insights`.
 
 ### AM4-WP3. Code Mode behind `OrgPolicy.code_mode`
 

@@ -351,7 +351,7 @@ pub struct InsightVerdict { pub refname: RefName, pub head: Oid, pub pr: Option<
 /// polls/s at 10 s, not 2,500/s at 2 s as in LF-12 `r27`'s 243,147 such 429s]. A full member gets that 429 at once (feed
 /// calls fell 45 to 55%). Members report peak held, refusals, and reads, and `place_learners` adds learners until held
 /// plus refused fit in half of FEED_HELD_MAX each, up to MAX_LEARNERS [measured, LF-12]. A serving member answers from its
-/// applied log with no read-index call and holds a poll until an event past `cursor` overlaps `paths` or `wait` ends, then
+/// applied log with no read-index call and holds a poll until an event past `cursor` overlaps `paths` (a `Verdict` through its ref's `PathSet` paths at its entry, none with no row [DECISIONS, `verdict-feed-paths`]) or `wait` ends, then
 /// waits FEED_BATCH; one with no `paths` returns on any event and batches for FEED_BATCH_ALL. Polls need `contents: read`,
 /// take at most FEED_POLLS per token and client IP at once, and count toward LEARNER_AT's read rate; the serving member
 /// counts FEED_POLLS over its held polls, across isolates [measured, M0-WP13, L0-15]. `Expired` comes at the first entry
@@ -361,7 +361,7 @@ pub struct InsightVerdict { pub refname: RefName, pub head: Oid, pub pr: Option<
 pub enum ActivityEvent { Lease { lease: Lease, intent: TrustView /* replaces lease.intent */, change: LeaseChange },
                          Task { task: SessionId, state: TaskApiState },
                          AgentPush { refname: RefName, head: Oid, paths: SmallVec<[Box<str>; 8]> },
-                         Verdict { refname: RefName, verdict: Verdict /* worst of the four; AM4, with InsightVerdict */ },
+                         Verdict { refname: RefName, verdict: Verdict /* worst of 4 */, paths: Option<SmallVec<[Box<str>; 8]>> },
                          AgentPr { pr: PrNumber, action: PrAction, title: TrustView } }
 pub enum PrAction { Opened, Readied, Closed, Merged }
 pub enum LeaseChange { Acquired, Released, Expired }
