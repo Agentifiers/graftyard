@@ -638,6 +638,10 @@ pub enum What {
     /// `protected-branch` object, or 204 for a delete.
     Protection {
         branch: String,
+        /// `POST` (`Some(true)`) or `DELETE` (`Some(false)`) `/protection/required_signatures` (M7-WP11): 200 with
+        /// `protected-branch-admin-enforced`, or 204. Absent from every other protection write, which keeps its bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signatures: Option<bool>,
     },
     /// `POST /repos/{o}/{r}/issues`: 201 with the pinned `issue` object and `Location` (`bf77-routes`).
     IssueCreated,
@@ -824,7 +828,10 @@ pub fn render_ok(render: &Render, acked: &Acked<IssueOut>, core: &dyn Read, meta
         What::CheckRunCreated { id } => WireReply::of(&crate::rest::check_run_created(acked, &r, *id)),
         // GitHub's 201 carries `{}`, and go-gh decodes every non-204 body, so an empty one fails `gh secret set`
         // [measured: gh 2.102.1, "unexpected end of JSON input"].
-        What::Protection { branch } => WireReply::of(&crate::protection::saved(acked, &r, branch)),
+        What::Protection { branch, signatures: Some(on) } => {
+            WireReply::of(&crate::protection::signatures_saved(&r, branch, *on))
+        }
+        What::Protection { branch, signatures: None } => WireReply::of(&crate::protection::saved(acked, &r, branch)),
         What::IssueCreated => WireReply::of(&crate::rest::issue_created(acked, &r)),
         What::IssueAssigned { n, created } => WireReply::of(&crate::rest::issue_assigned(&r, *n, *created)),
         What::IssueCommentCreated { n } => WireReply::of(&crate::rest::issue_comment_created(acked, &r, *n)),

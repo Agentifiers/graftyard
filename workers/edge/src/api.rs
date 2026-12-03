@@ -2949,7 +2949,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 return Ok(Reply::error(404, "Not Found", graftyard_api::protection::DOC));
             }
             let branch = branch.join("/");
-            let what = What::Protection { branch: branch.clone() };
+            let what = What::Protection { branch: branch.clone(), signatures: None };
             let plan = match method {
                 Method::Get => Err(graftyard_api::protection::get(&r, &branch)),
                 Method::Put => graftyard_api::protection::plan_put(&r, &branch, &body(req.bytes().await?)),
@@ -2957,6 +2957,39 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
             };
             match plan {
                 Ok(op) => commit_issue(c, &rd, &who, to_wire(op), what).await?,
+                Err(x) => x,
+            }
+        }
+        // `required_signatures` (M7-WP11's signature rule), once `REPO_FORMAT_RULES` is enabled, so a client that does
+        // not opt in gets the 404 it got before: admin only, as the protection route; a `POST` or `DELETE` commits the
+        // branch's rule with only `signatures` changed.
+        (
+            method @ (Method::Get | Method::Post | Method::Delete),
+            ["branches", branch @ .., "protection", "required_signatures"],
+        ) if !branch.is_empty() && c.cfg.enabled.contains(&graftyard_git::merge::REPO_FORMAT_RULES) => {
+            use graftyard_api::protection as p;
+            let who = match need(&who) {
+                Ok(w) => w,
+                Err(x) => return Ok(x),
+            };
+            let access = graftyard_git::issue_ops::Access { repo: rd.repo.id, owner: rd.repo.owner, core: &rd.core };
+            let folds: Vec<&dyn graftyard_identity::AuthzRead> =
+                rd.dir.authz.iter().map(|a| a as &dyn graftyard_identity::AuthzRead).collect();
+            if graftyard_identity::permission(&who, &folds, &access) != Some(graftyard_identity::RepoPermission::Admin)
+            {
+                return Ok(Reply::error(404, "Not Found", p::DOC_SIGNATURES));
+            }
+            let branch = branch.join("/");
+            let on = method == Method::Post;
+            let plan = match method {
+                Method::Get => Err(p::get_signatures(&r, &branch)),
+                _ => p::plan_signatures(&r, &branch, on),
+            };
+            match plan {
+                Ok(op) => {
+                    let what = What::Protection { branch, signatures: Some(on) };
+                    commit_issue(c, &rd, &who, to_wire(op), what).await?
+                }
                 Err(x) => x,
             }
         }
