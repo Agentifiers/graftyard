@@ -471,6 +471,10 @@ pub enum RepoEvent {
     /// Metadata. A milestone defined or deleted, or an issue's milestone set (`crate::tiers`, the `milestone`,
     /// `issue_milestone` and `milestone_issue` tables).
     Milestones(crate::issues::MilestoneEvent),
+    // M7-WP12's object GC (`crate::gc::REPO_FORMAT_GC`): tag 52.
+    /// Core. GC's start on this chain, which turns on `ref_log`, or one GC run (`crate::gc`), committed by the leader in
+    /// an entry of its own.
+    Gc(crate::gc::GcEvent),
 }
 
 impl RepoEvent {
@@ -695,6 +699,29 @@ fn compactions(core: &(impl Read + ?Sized)) -> Vec<Compacted> {
             _ => panic!("row compacted has no record"),
         })
         .collect()
+}
+
+/// The chain's stored pack set a GC run may consume: its promotions no roll consumed, its rolls' produced packs, the
+/// last `Collect`'s live pack and its cruft generations, minus every pack an earlier `Collect` consumed.
+pub fn gc_packs(core: &(impl Read + ?Sized)) -> Vec<PackId> {
+    let rolls = compactions(core);
+    let consumed: BTreeSet<PackId> = rolls.iter().flat_map(|c| c.consumed.iter().copied()).collect();
+    let promoted = core.scan("promoted_log", &[], usize::MAX).into_iter().filter_map(|(_, row)| match row.first() {
+        Some(Val::Blob(b)) => postcard::from_bytes::<Promoted>(b).ok()?.pack.stored_id(),
+        _ => None,
+    });
+    let produced = rolls.iter().filter_map(|c| c.produced.stored_id());
+    let live = crate::gc::last(core).and_then(|(p, _, _)| p.stored_id());
+    let cruft = crate::gc::cruft(core).into_iter().filter_map(|(_, r)| r.pack.stored_id());
+    let mut out: Vec<PackId> = promoted
+        .chain(produced)
+        .chain(live)
+        .chain(cruft)
+        .filter(|id| !consumed.contains(id) && !crate::gc::gone(core, *id))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// `verify`'s rule for a roll: it consumes at least the two oldest unconsumed promotions, in order, and replaces
@@ -928,6 +955,7 @@ impl Scratch for RepoScratch<'_> {
             RepoEvent::Refs { .. } | RepoEvent::Merged { .. } | RepoEvent::Queue(_) => ev.updates(),
             RepoEvent::Promoted(p) => return check_promoted(promoted.as_ref(), p),
             RepoEvent::Compacted(c) => return check_compacted(&self.core, c),
+            RepoEvent::Gc(g) => return crate::gc::check(&self.core, g, self.at, &gc_packs(&self.core)),
             RepoEvent::Archived(a) => {
                 let prev: Option<Archived> = get_rec(&self.core, "archived", &[]);
                 return check_archived(self.base.repo, prev.as_ref(), promoted.as_ref(), a);
@@ -2186,6 +2214,8 @@ impl Record for RepoEvent {
             }
             // Milestones, 32.37: tag 51.
             RepoEvent::Milestones(m) => return tagged(out, 51, m),
+            // M7-WP12, `REPO_FORMAT_GC`: tag 52.
+            RepoEvent::Gc(g) => return tagged(out, 52, g),
         };
         e.u8(0);
         e.u128(push.0.0);

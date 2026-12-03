@@ -17,6 +17,7 @@ pub mod controller;
 pub mod email;
 pub mod export;
 pub mod feed;
+pub mod gc;
 pub mod group;
 pub mod hooks;
 pub mod inbox;

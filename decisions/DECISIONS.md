@@ -13067,3 +13067,40 @@ Path case and empty segments are ignored, so a path the router serves is never j
 **Evidence.** `crates/identity/tests/access.rs`, `an_mcp_scoped_token_acts_only_within_its_write_scope` (merges, reviews, `/merges`, auto-merge, ref `PATCH`, by id and in other spellings, refused at `Write` and served at `WriteApproveMerge`; token mints, keys, git, repository creates out of reach). `workers/mcp/tests/wp2a.rs`, `the_hosts_write_scope_check_passes_every_call_a_tool_makes_within_its_scope`: every tool's edge calls pass at the tool's own `needs`, so no tool loses a call. `bash tests/edgeboot/run.sh` and `PRODUCT=1 bash tests/edgeboot/run.sh`. Hosted: LF-18 step 7b, 100 approve and merge calls sent straight to the edge with a `Write`-scoped token.
 
 **Flip.** If `graft-mcp` gains a tool that calls a route outside this reach: add the route to `rest_need` with the level the tool's `needs` names, in the same change, and the wp2a test fails until then. If a client other than `graft-mcp` needs a scoped token: this rule is for `token/scoped`'s `graftyard_write` alone and would need its own.
+
+### `object-gc`: GC on each repository chain, with `ref_log` from a `Start` entry and both sides of the read-index guard, 2026-12-03
+
+**Status.** The lead's rulings (T-01a17bda), 2026-12-03: option A, the push guard as SHARED says it, on single-chain networks only; one repository format for all of GC, `REPO_FORMAT_GC`, which takes main's newest plus one when it merges (versions follow merge order, as positions do; 32.42 was retired unused, as 27 was); `RepoEvent::Gc` at the next position after main's last, tag 52. Built on branch `m7-ops` at $0 in steps. Step 1, the fold half, is built: `RepoEvent::Gc(GcEvent)`, the `ref_log` core tables, `verify`'s guards, and the leader's pure plan (`crates/git/src/gc.rs`). Not built yet: the leader's run (the shard's repack into live and cruft packs), the sweeper's deletion of consumed packs and of unreferenced blobs, and the push form that carries `walked`. No leader records `Gc` until a site day sets `GRAFTYARD_GC`, and none expires an object until the push guard is enabled too.
+
+**Decision.**
+- **Start.** `GcEvent::Start` turns GC on for one chain. From the next entry every ref move (a push, a merge, a queue ref, a release tag, a test merge) writes the value it replaced to `ref_log`, keyed by ref and the index that replaced it, and counts one move in `gc_moves`. A write that leaves the value unchanged is no move. Before `Start`, nothing is written, so every entry committed on any release folds to the digests its members kept (`fold_corpus.golden`: every earlier row unchanged). The activation point is the fold's own `gc_start` row, not a time or a format, so no committed entry can meet the new rows.
+- **Prune.** A `ref_log` value leaves once `RESTORE_WINDOW` (35 days) has passed since the entry that replaced it, not since it was set, and the ref's `ref_log_pruned` watermark names the newest pruned index, so a restore below it refuses rather than read an absent ref (`tests/m0/results/m0-wp8.md`, `wp8-win-r1`).
+- **Collect.** One GC run reads the roots (`ref` plus `ref_log`) and the pack set, writes the live objects to one pack and the newly unreachable ones to one cruft generation, and commits `Collect { read_at, moves, consumed, live, cruft, expire }`. `verify` refuses it when:
+  - `moves` is not the fold's `gc_moves`, which means a ref moved after the read (SHARED's "decide refuses it if any ref changed after it"; G6's guard, 0 losses in 145 raced trials with it);
+  - it consumes a pack outside the chain's stored pack set;
+  - a cruft generation is consumed without expiring, or expired without being consumed;
+  - a generation it expires is under 14 days old, or GC started under 35 days ago.
+- **Plan.** The leader runs once a day per chain. It expires generations only on a network with one member chain, only past GC's first 35 days, and only once the push guard is enabled.
+- **The push side (`REPO_FORMAT_GC`, step 3).** A push that names objects it does not send carries `walked`, the disk's chain cursor that `/validate` answers. `decide` refuses such a push when `walked` is below the chain's newest expiring `Collect` (`gc_expired`). A push in an older form counts as `walked = 0`, so after the first expiring `Collect` a thin push from an old edge is refused, not trusted. This is safe because expiry starts no earlier than `Start` plus 35 days, well after the edge day. The refusal can meet committed history only after an expiring `Collect`, and none can commit before this release, so `gc_expired` is its activation point.
+- **Blobs.** A blob no `lfs_object` row or release asset names is deleted from the buckets 35 days after the sweeper first finds it unreferenced, and its row is dropped if it is named again (`gc::blob_deletable`).
+
+**Why.** SHARED makes GC the only deleter of objects and requires both sides of the guard. Option B, which drops each shard's disk at an expiring run and rescues from expired packs, shrinks the push-side window but does not close it: a writer's crafted thin push validated on a stale disk could commit a ref to an object no pack holds. The lead ruled out B for that reason, and C because it leaves BF-84's object line with no path forward.
+
+**What it beat.**
+- **Gating `ref_log` on the entry format:** a `REPO_FORMAT_GC` entry on a chain without `Start` would then write rows a member reading only the event's own rules could not tell apart; the fold row is one bit every member already holds.
+- **Reading `ref_log` at the `Collect`'s index:** a fold holds only the current rows, so the guard compares a move count instead, which needs no history.
+- **Tag 54 with placeholder variants at 52 and 53:** postcard stores a variant by position, and the lead ruled that positions follow merge order.
+
+**Evidence.** `crates/git/tests/gc.rs`, six tests:
+- `ref_log_records_moves_only_after_start`: pre-`Start` history folds equal to a release without GC.
+- `ref_log_prunes_by_replacement_time_and_keeps_a_watermark`
+- `verify_guards_every_collect`
+- `cruft_expires_only_fourteen_days_after_its_run`
+- `the_plan_expires_only_where_every_guard_holds`
+- `a_blob_goes_only_after_the_window_unreferenced`
+
+`fold_corpus` holds `Gc 45` and every earlier row unchanged. `tests/m0carried/plant361.py` catches 10 of 10 mutants.
+
+**Flip.**
+- A hosted GC run whose `Collect` is refused for moves on most tries, on a hot repository: then the leader resubmits the same packs at the new count when no object it would drop became reachable, as G6's cheap rerun did.
+- A network chain built for forks: then `Collect` moves there (F229).
