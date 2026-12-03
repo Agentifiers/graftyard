@@ -235,7 +235,8 @@ const WARMING_KEY: &str = "warming";
 /// The error of a catch-up stopped or refused by `/teardown` (`graftyard_git::CatchUps::tear_down`).
 const TORN: &str = "the shard was torn down";
 /// The container's read-only routes for the web app (`containers/git/server/ui.go`), forwarded as `/ui/<route>`.
-const UI_ROUTES: [&str; 8] = ["resolve", "tree", "blame", "diff", "compare", "readme", "commits", "blob"];
+const UI_ROUTES: [&str; 10] =
+    ["resolve", "tree", "blame", "diff", "compare", "readme", "commits", "blob", "raw", "object"];
 
 /// The shard container's instance type when the site sets no `SHARD_INSTANCE`: the 50-developer tier's
 /// (`design/DESIGN.md`, Shape, `HOT_POOL`). A site day sets the tier's size, `standard-4` at 2,000 developers, which
@@ -1876,10 +1877,11 @@ impl DurableObject for GitShard {
             }
             // The web app's private reads (`design/SHARED.md`, "Frontend and native app", the `/_t/ui/*` API): a
             // tree, blame, diff, compare, README, or ref resolution of a commit the cache holds once it caught up.
-            // A tree or a blob at a named commit answers from the disk first and waits for a catch-up only when the
-            // container answers that the commit is not here (`graftyard_git::read_on`, `disk-first-reads`): Actions
-            // dispatch reads a push's workflows this way, and on B0-35 m57 every one waited out a catch-up whose
-            // lookup found no leader. The other routes resolve refs or are the web app's, and catch up first.
+            // A tree, a blob, a raw file (`raw-content`) at a named commit, or a `rest:git` object by id answers
+            // from the disk first and waits for a catch-up only when the container answers that the commit is not
+            // here (`graftyard_git::read_on`, `disk-first-reads`): Actions dispatch reads a push's workflows this
+            // way, and on B0-35 m57 every one waited out a catch-up whose lookup found no leader. The other routes
+            // resolve refs or are the web app's, and catch up first.
             p if p.strip_prefix("/ui/").is_some_and(|r| UI_ROUTES.contains(&r)) => {
                 let q: String = url
                     .query_pairs()
@@ -1887,7 +1889,7 @@ impl DurableObject for GitShard {
                     .map(|(k, v)| format!("{k}={}", js_sys::encode_uri_component(&v)))
                     .collect::<Vec<_>>()
                     .join("&");
-                if !matches!(&p[4..], "tree" | "blob") {
+                if !matches!(&p[4..], "tree" | "blob" | "raw" | "object") {
                     if let Err(r) = caught_up().await {
                         return r;
                     }
@@ -1907,7 +1909,13 @@ impl DurableObject for GitShard {
                     }
                     let answer = async {
                         let mut r = shard.ui(net, route, q).await.map_err(se)?;
-                        let (status, body) = (r.status_code(), r.text().await?);
+                        let status = r.status_code();
+                        // `raw`'s and `object`'s 200 is bytes with the container's headers beside them (a blob id
+                        // and binary flag, or an object's type), passed on as the container sent them.
+                        if matches!(route, "raw" | "object") && status == 200 {
+                            return Ok((r, false));
+                        }
+                        let body = r.text().await?;
                         let missing = graftyard_git::ui_missing(status, &body);
                         let h = Headers::new();
                         h.set("content-type", if status == 200 { "application/json" } else { "text/plain" })?;

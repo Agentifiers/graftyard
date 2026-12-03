@@ -990,3 +990,122 @@ func handleUIBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, map[string]any{"path": p, "sha": e.oid, "size": e.size, "text": string(content)})
 }
+
+// rawMaxBytes: the largest file /ui/raw serves [guess]. The edge holds a file's bytes once in its 128 MB isolate, as it
+// holds an archive, so a larger one answers 422 and is read through `rest:repos` contents or a clone.
+const rawMaxBytes = 25 << 20
+
+// handleUIRaw is `raw-content`'s read (design/SHARED.md, "Surfaces, tiers, and oracles"): the bytes of the file at
+// path at commit, with its blob id in x-graft-oid and x-graft-binary 1 when git's own test calls it binary
+// (isBinary), which the edge's content type follows. A symlink answers its target, as its blob holds it; a directory
+// or a submodule is not a file and answers 404.
+func handleUIRaw(w http.ResponseWriter, r *http.Request) {
+	net, rp, ok := netParam(w, r, true)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	c, p := q.Get("commit"), q.Get("path")
+	if !hexRe.MatchString(c) || p == "" || !uiPath(p) {
+		fail(w, 400, "bad commit or path")
+		return
+	}
+	l := lock(net)
+	l.RLock()
+	defer l.RUnlock()
+	if commitOf(rp, c) == "" {
+		fail(w, 404, "no commit %s", c)
+		return
+	}
+	e, ok, err := entryAt(rp, c, p)
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	if !ok || e.typ != "blob" {
+		fail(w, 404, "%s is not a file at %s", p, c)
+		return
+	}
+	if e.size > rawMaxBytes {
+		fail(w, 422, "%s is over %d bytes", p, rawMaxBytes)
+		return
+	}
+	content, err := git(rp, nil, nil, "cat-file", "blob", e.oid)
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	w.Header().Set("content-type", "application/octet-stream")
+	w.Header().Set("content-length", strconv.Itoa(len(content)))
+	w.Header().Set("x-graft-oid", e.oid)
+	if isBinary(rp, c, p, content) {
+		w.Header().Set("x-graft-binary", "1")
+	}
+	w.Write(content)
+}
+
+// objectMaxBytes: the largest object /ui/object answers, `rest:git`'s blob limit [doc: GHES 3.22 REST, "Get a blob":
+// "This API supports blobs up to 100 megabytes in size"].
+const objectMaxBytes = 100 << 20
+
+// handleUIObject is `rest:git`'s read of one object by id (design/SHARED.md, "Surfaces, tiers, and oracles"): its raw
+// bytes as git stores them, with its type in x-graft-type, except a tree, which answers `ls-tree -l -z` of it (with
+// `-r -t` for `recursive=1`), so REST gets each blob's size. An id the disk lacks answers "no commit ", which the
+// shard reads as missing and catches up for.
+func handleUIObject(w http.ResponseWriter, r *http.Request) {
+	net, rp, ok := netParam(w, r, true)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	id := q.Get("oid")
+	if !hexRe.MatchString(id) {
+		fail(w, 400, "bad oid")
+		return
+	}
+	l := lock(net)
+	l.RLock()
+	defer l.RUnlock()
+	// A tree read of a commit reads the commit's tree, as GitHub's "Get a tree" takes either; the answer's
+	// x-graft-oid names the tree.
+	spec := id
+	if q.Get("peel") == "tree" {
+		spec = id + "^{tree}"
+	}
+	meta, err := git(rp, nil, strings.NewReader(spec+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)")
+	f := strings.Fields(string(meta))
+	if err == nil && len(f) != 3 && spec != id {
+		// No tree under it: a blob or a tag of one is "not a tree", and an id the disk lacks is missing.
+		if t, _ := git(rp, nil, nil, "cat-file", "-t", id); len(t) > 0 {
+			fail(w, 422, "%s is not a tree or a commit", id)
+			return
+		}
+	}
+	if err != nil || len(f) != 3 {
+		fail(w, 404, "no commit %s", id)
+		return
+	}
+	id, typ := f[0], f[1]
+	if size, _ := strconv.ParseInt(f[2], 10, 64); size > objectMaxBytes {
+		fail(w, 422, "%s is over %d bytes", id, objectMaxBytes)
+		return
+	}
+	var body []byte
+	if typ == "tree" {
+		args := []string{"ls-tree", "-l", "-z"}
+		if q.Get("recursive") == "1" {
+			args = append(args, "-r", "-t")
+		}
+		body, err = git(rp, nil, nil, append(args, "--end-of-options", id)...)
+	} else {
+		body, err = git(rp, nil, nil, "cat-file", typ, id)
+	}
+	if err != nil {
+		fail(w, 500, "%v", err)
+		return
+	}
+	w.Header().Set("content-type", "application/octet-stream")
+	w.Header().Set("x-graft-type", typ)
+	w.Header().Set("x-graft-oid", id)
+	w.Write(body)
+}
