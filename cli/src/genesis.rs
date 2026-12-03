@@ -7,7 +7,8 @@ use std::path::Path;
 
 use graftyard_identity::validate_record;
 use graftyard_release::{
-    Bound, Genesis, KeyId, Keys, ReleaseEntry, SignedEntry, accept_genesis, check_genesis, public_key,
+    Bound, Genesis, KeyId, Keys, ReleaseEntry, RestoreFrom, RestoreSource, SignedEntry, accept_genesis, check_genesis,
+    public_key,
 };
 use graftyard_types::{ChainId, MemberKind, PlacementChecks, PlacementName, PlacementRecord, SiteId, SystemChain};
 use serde_json::Value;
@@ -84,6 +85,9 @@ pub struct GenesisArgs<'a> {
     pub vendor_key: Option<&'a Path>,
     pub sites: Option<Vec<SiteId>>,
     pub offline_keys: bool,
+    /// A restore genesis's source and cutoff (`graftyard genesis --restore-from`): the new install restores into its
+    /// own `InstallId`, which `init` minted (`decisions/DECISIONS.md`, "`restore-new-install`").
+    pub restore: Option<RestoreFrom>,
 }
 
 pub fn genesis(config: &Path, a: GenesisArgs) -> Res<()> {
@@ -132,7 +136,7 @@ pub fn genesis(config: &Path, a: GenesisArgs) -> Res<()> {
         sites: t.sites.iter().cloned().collect(),
         placements: SYSTEM.iter().map(|c| (*c, record.clone())).collect(),
         evaluation: t.evaluation,
-        restore: None,
+        restore: a.restore,
     };
     let entry = SignedEntry::unsigned(
         Bound { install: anchor.install, group: ChainId::Release, prev: None, parent: None },
@@ -195,7 +199,27 @@ fn describe(g: &Genesis) -> String {
             r.home.0
         );
     }
+    if let Some(r) = &g.restore {
+        let from = match &r.source {
+            RestoreSource::Vault { account } => format!("the vault in account {account}"),
+            RestoreSource::Lifeboat { host } => format!("the lifeboat at {host}"),
+        };
+        s += &format!(
+            "restore from {from} to cutoff {} ms, restore generation {}\n",
+            r.cutoff.0,
+            g.restore_generation()
+        );
+    }
     s
+}
+
+/// `--restore-from`'s value: `vault:<account>` or `lifeboat:<host>`.
+pub fn parse_restore_source(s: &str) -> Res<RestoreSource> {
+    match s.split_once(':') {
+        Some(("vault", a)) if !a.is_empty() => Ok(RestoreSource::Vault { account: a.into() }),
+        Some(("lifeboat", h)) if !h.is_empty() => Ok(RestoreSource::Lifeboat { host: h.into() }),
+        _ => Err(format!("--restore-from {s:?}: vault:<account> or lifeboat:<host>")),
+    }
 }
 
 /// Offline: no network, no install.toml. A genesis: refuses a key that is not the genesis's own customer key, then
@@ -564,7 +588,14 @@ pub(crate) mod tests {
     pub(crate) fn make_genesis(dir: &Path, config: &Path, out: &str) -> std::path::PathBuf {
         let release = key_file(dir, "release.pub", &[3; 32], true);
         let out = dir.join(out);
-        let args = GenesisArgs { out: &out, release_key: &release, vendor_key: None, sites: None, offline_keys: true };
+        let args = GenesisArgs {
+            out: &out,
+            release_key: &release,
+            vendor_key: None,
+            sites: None,
+            offline_keys: true,
+            restore: None,
+        };
         genesis(config, args).unwrap();
         out
     }
@@ -605,6 +636,43 @@ pub(crate) mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// M7-WP7: `genesis --restore-from --cutoff` writes a restore genesis for the new install's own id, which signs
+    /// and is accepted by that install's anchor and names a restore generation other than 1; a malformed source is
+    /// refused before anything is written.
+    #[test]
+    fn a_restore_genesis_is_the_new_installs_and_names_its_source_and_cutoff() {
+        use graftyard_types::Timestamp;
+        let dir = scratch();
+        let customer = [7; 32];
+        let config = install_toml(&dir, &customer);
+        let t = InstallToml::load(&config).unwrap();
+        let release = key_file(&dir, "release.pub", &[3; 32], true);
+        let out = dir.join("restore.unsigned");
+        let from = RestoreFrom { source: parse_restore_source("vault:acme-vault").unwrap(), cutoff: Timestamp(1_800) };
+        let args = GenesisArgs {
+            out: &out,
+            release_key: &release,
+            vendor_key: None,
+            sites: None,
+            offline_keys: true,
+            restore: Some(from.clone()),
+        };
+        genesis(&config, args).unwrap();
+        let signed = dir.join("restore.signed");
+        sign(&out, &signed, &key_file(&dir, "customer.key", &customer, false), None).unwrap();
+        let g = accept_genesis(&t.anchor().unwrap(), &fs::read(&signed).unwrap()).unwrap();
+        assert_eq!((g.install, g.restore.clone()), (t.anchor().unwrap().install, Some(from)));
+        assert_ne!(g.restore_generation(), 1);
+        for bad in ["vault:", "lifeboat", "s3:acme", ""] {
+            assert!(parse_restore_source(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parse_restore_source("lifeboat:boat.acme.example"),
+            Ok(RestoreSource::Lifeboat { host: "boat.acme.example".into() })
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// M7-WP1: a mode install's genesis follows its mode (self-hosted: `Keys { vendor: None }`; BYOC: the vendor's
     /// key), and `seal` refuses until the genesis committed and the executor file names every script.
     #[test]
@@ -623,7 +691,14 @@ pub(crate) mod tests {
         let release = key_file(&dir, "release.pub", &[3; 32], true);
         let vendor = key_file(&dir, "vendor.pub", &[4; 32], true);
         let out = dir.join("g");
-        let args = |v| GenesisArgs { out: &out, release_key: &release, vendor_key: v, sites: None, offline_keys: true };
+        let args = |v| GenesisArgs {
+            out: &out,
+            release_key: &release,
+            vendor_key: v,
+            sites: None,
+            offline_keys: true,
+            restore: None,
+        };
         assert!(genesis(&config, args(Some(&vendor))).is_err_and(|e| e.contains("names no vendor key")));
         genesis(&config, args(None)).unwrap();
         let ReleaseEntry::Genesis(g) = SignedEntry::decode(&fs::read(&out).unwrap()).unwrap().body else { panic!() };
@@ -710,7 +785,14 @@ pub(crate) mod tests {
         t.save(&config).unwrap();
         let release = key_file(&dir, "release.pub", &[3; 32], true);
         let out = dir.join("g");
-        let args = GenesisArgs { out: &out, release_key: &release, vendor_key: None, sites: None, offline_keys: true };
+        let args = GenesisArgs {
+            out: &out,
+            release_key: &release,
+            vendor_key: None,
+            sites: None,
+            offline_keys: true,
+            restore: None,
+        };
         assert!(genesis(&config, args).is_err_and(|e| e.contains("no round-trip measurement")));
         let args = GenesisArgs {
             out: &out,
@@ -718,6 +800,7 @@ pub(crate) mod tests {
             vendor_key: None,
             sites: Some(vec![SiteId(0), SiteId(1), SiteId(3)]),
             offline_keys: true,
+            restore: None,
         };
         assert!(genesis(&config, args).is_err());
         fs::remove_dir_all(&dir).unwrap();

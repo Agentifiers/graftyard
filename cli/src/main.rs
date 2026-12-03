@@ -14,6 +14,7 @@ mod lifeboat;
 mod oidc;
 mod placement;
 mod release;
+mod restore;
 mod runners;
 mod sites;
 mod ssh;
@@ -93,6 +94,18 @@ enum Cmd {
         /// Do not write the drain and executor private keys anywhere (tests only: the keys are then lost).
         #[arg(long)]
         offline_keys: bool,
+        /// A restore genesis: the source the restored chains come from, `vault:<account>` or `lifeboat:<host>`. The
+        /// install is the new one `init` minted, never the source's (`decisions/DECISIONS.md`, "restore-new-install").
+        #[arg(long, requires = "cutoff")]
+        restore_from: Option<String>,
+        /// The restore's cutoff: ms since the epoch, or an RFC 3339 UTC time such as 2026-12-03T09:00:00Z.
+        #[arg(long, requires = "restore_from")]
+        cutoff: Option<String>,
+    },
+    /// A whole-install restore from the vault (`cli/src/restore.rs`).
+    Restore {
+        #[command(subcommand)]
+        cmd: RestoreCmd,
     },
     /// Signs a genesis or any other `Release` entry offline. Needs no network and no install.toml.
     Sign {
@@ -172,6 +185,25 @@ enum Cmd {
         /// The edge's base URL (default: https://<zone>).
         #[arg(long)]
         edge: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum RestoreCmd {
+    /// Reads the vault bucket and writes each chain's index at the cutoff, its rows' start, the packs they need, and
+    /// the chains that cannot reach the cutoff. Reads with VAULT_S3_URL, VAULT_S3_KEY_ID and VAULT_S3_SECRET, a read
+    /// token for the vault bucket, or from a local copy of the bucket (--dir).
+    Plan {
+        /// The cutoff: ms since the epoch, or an RFC 3339 UTC time such as 2026-12-03T09:00:00Z.
+        #[arg(long)]
+        cutoff: String,
+        #[arg(long, default_value = "graft-vault")]
+        bucket: String,
+        /// A local copy of the vault bucket instead of R2.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[arg(long, default_value = "restore-plan.json")]
+        out: PathBuf,
     },
 }
 
@@ -801,10 +833,17 @@ fn run(cli: Cli) -> Res<()> {
             let out = out.unwrap_or_else(|| PathBuf::from(format!("placement-{owner}.request.json")));
             placement::set(config, &owner, &name, &sites, home.as_deref(), &out)
         }
-        Cmd::Genesis { out, release_key, vendor_key, sites, offline_keys } => {
+        Cmd::Genesis { out, release_key, vendor_key, sites, offline_keys, restore_from, cutoff } => {
             let t = InstallToml::load(config)?;
             let sites =
                 sites.map(|s| s.iter().map(|x| placement::parse_site(&t, x)).collect::<Res<Vec<_>>>()).transpose()?;
+            let restore = match (restore_from, cutoff) {
+                (Some(from), Some(cutoff)) => Some(graftyard_release::RestoreFrom {
+                    source: genesis::parse_restore_source(&from)?,
+                    cutoff: restore::parse_cutoff(&cutoff)?,
+                }),
+                _ => None,
+            };
             genesis::genesis(
                 config,
                 genesis::GenesisArgs {
@@ -813,8 +852,16 @@ fn run(cli: Cli) -> Res<()> {
                     vendor_key: vendor_key.as_deref(),
                     sites,
                     offline_keys,
+                    restore,
                 },
             )
+        }
+        Cmd::Restore { cmd: RestoreCmd::Plan { cutoff, bucket, dir, out } } => {
+            let src = match dir {
+                Some(d) => restore::Source::Dir(d),
+                None => restore::Source::s3_from_env(&bucket)?,
+            };
+            restore::plan_cmd(&src, restore::parse_cutoff(&cutoff)?, &out)
         }
         Cmd::Sign { input, out, key, prev } => genesis::sign(&input, &out, &key, prev.as_deref()),
         Cmd::Release { cmd: ReleaseCmd::Entry { spec, out, prev, keys } } => {

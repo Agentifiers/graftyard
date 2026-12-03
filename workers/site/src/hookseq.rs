@@ -53,10 +53,6 @@ use crate::family::Repo;
 use crate::host::Host;
 use crate::{SiteEnv, now_ms};
 
-/// The install's restore generation, which every delivery GUID includes (`design/SHARED.md`, "Event fan-out",
-/// Delivery identity). An install restored through a new genesis starts at the next one [inference: no restore is
-/// built yet, so every install is generation 1].
-pub const GENERATION: u64 = 1;
 /// Entries one batch renders at most [guess].
 const BATCH_ENTRIES: u64 = 200;
 /// Rendered bytes one batch sends at most [guess: under the 32 MiB a Durable Object request body may be].
@@ -454,7 +450,10 @@ async fn round(
                 Some(c.m.log_base().index.0),
             );
         }
-        render(h, repo, &dir, start, through, &apps)?
+        // Every delivery GUID includes the install's restore generation, from its genesis (`Genesis::restore_generation`;
+        // `decisions/DECISIONS.md`, "`restore-new-install`"), so a restored install never reuses its source's GUIDs.
+        let generation = crate::release::restore_generation(&h.env).await?;
+        render(h, repo, &dir, generation, start, through, &apps)?
     } else {
         // Nothing new to render, but the store still takes the chain's hooks as they are: an empty list would read
         // as every hook deleted.
@@ -665,6 +664,7 @@ fn render(
     h: &Rc<Host<Repo>>,
     repo: RepoId,
     dir: &HostedDir,
+    generation: u64,
     from: Index,
     through: Index,
     apps: &[git::sequencer::AppTarget],
@@ -695,7 +695,7 @@ fn render(
             None => crate::host::stored_entry::<Repo>(&sql, Index(i))
                 .ok_or_else(|| format!("entry {i} is in neither the member nor the stored log"))?,
         };
-        let planned = plan(&fold.core, repo, GENERATION, &e, apps, |w, installation| {
+        let planned = plan(&fold.core, repo, generation, &e, apps, |w, installation| {
             let row = w.target.and_then(|t| hook_row(&fold.core, t).map(|r| (t, r)));
             let v = payload(&view, w, row.as_ref().map(|(t, r)| (*t, r)), e.at)?;
             let v = match installation {
