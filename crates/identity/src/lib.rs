@@ -48,8 +48,8 @@ pub use apps::{
 };
 pub use authz::{
     AccountKind, ActionsRows, ActionsSubstitution, AgentRows, AuthzCmd, AuthzErr, AuthzEvent, AuthzFold, AuthzMore,
-    AuthzOp, AuthzOut, AuthzRead, AuthzScratch, CREATE_INIT_MAX, CursorRows, InstallationRow, InstallationState,
-    NameEpoch, OrgRole, OrgRows, RepoEntry, RepoPermission, SubstitutionRows, actions_row,
+    AuthzOp, AuthzOut, AuthzRead, AuthzScratch, CREATE_INIT_MAX, CodeModeRows, CursorRows, InstallationRow,
+    InstallationState, NameEpoch, OrgRole, OrgRows, RepoEntry, RepoPermission, SubstitutionRows, actions_row,
 };
 pub use cache::{IDENTITY_BUDGET_PER_ISOLATE, IdentityCache, Lookup, READ_CACHE, RequestClass};
 pub use credential::{
@@ -123,6 +123,9 @@ pub const AUTHZ_FORMAT_V15: Format = Format { family: 0x12, version: 15 };
 /// AM3-WP2a: `AuthzOp::CreateFork` and `AuthzEvent::ForkCreate`, a fork's create with its parent and network
 /// (`build/BUILD-PLAN.md`, AM3-WP2a). Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V16: Format = Format { family: 0x12, version: 16 };
+/// AM4-WP3: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode`, an org's `OrgPolicy.code_mode` (`decisions/DECISIONS.md`,
+/// "`codemode-own-lane`"). Read and enabled on the same terms as version 2.
+pub const AUTHZ_FORMAT_V17: Format = Format { family: 0x12, version: 17 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.
 pub const NAMES_FORMAT_V3: Format = Format { family: 0x10, version: 3 };

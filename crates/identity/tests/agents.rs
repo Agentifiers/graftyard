@@ -237,3 +237,56 @@ fn actions_substitution_withdraw_survives_the_edge_to_site_json() {
     let back: AuthzOp = serde_json::from_str(r#"{"SetActionsSubstitution":{"tags":true}}"#).unwrap();
     assert_eq!(back, AuthzOp::SetActionsSubstitution { tags: Some(true), pin_map: None });
 }
+
+/// AM4-WP3 (`codemode-own-lane`): an org admin's `SetCodeMode` turns `OrgPolicy.code_mode` on and off at format 0x12.17,
+/// a repeat writes no event, and it survives an M3 `SetPolicy` and `SetOrgAgents`. A member who is not an admin and a
+/// user account are refused. A fold holding a substitution policy and no Code Mode row keeps BF-76's bytes, and every
+/// member folds the same value.
+#[test]
+fn code_mode_is_an_org_admins_switch_off_by_default_and_keeps_older_folds_bytes() {
+    use graftyard_identity::{AUTHZ_FORMAT_V17, ActionsSubstitution};
+    let mut w = World::default();
+    let (owner, admin, member) = (acct(0, 4, 1), acct(0, 4, 2), acct(0, 4, 3));
+    org(&mut w, owner, admin);
+    let op = AuthzOp::SetMember { user: UserId(member), role: Some(OrgRole::Member) };
+    w.authz_cmd(owner, AuthzCmd { cred: OPS, op }).unwrap();
+    let op = NamesOp::PutAccount { id: member, suspended: false, sessions_not_before: Timestamp(0) };
+    w.names_cmd(ChainId::Names(account_shard(member)), NamesCmd { cred: OPS, op }).unwrap();
+    let set = |on| AuthzOp::SetCodeMode { on };
+    assert_eq!(graftyard_raft::Command::format(&AuthzCmd { cred: OPS, op: set(true) }), AUTHZ_FORMAT_V17);
+    let sub = AuthzOp::SetActionsSubstitution { tags: Some(true), pin_map: None };
+    w.authz_cmd(owner, AuthzCmd { cred: as_user(admin), op: sub }).unwrap();
+    let before: AuthzFold = w.authz(owner).fresh_leader();
+    assert!(!before.policy().code_mode, "off until an admin sets it");
+    // BF-76's bytes: the substitution part with no Code Mode part after it.
+    let s = &before.actions().more;
+    assert_eq!(codec::to_bytes(s), codec::to_bytes(&(ActionsSubstitution { tags: true, pin_map: None },)));
+    assert_eq!(refused(w.authz_cmd(owner, AuthzCmd { cred: as_user(member), op: set(true) })), AuthzErr::Forbidden);
+    w.authz_cmd(owner, AuthzCmd { cred: as_user(admin), op: set(true) }).unwrap();
+    let count = |w: &mut World| {
+        let evs = w.authz(owner).committed_events(common::A);
+        evs.iter().filter(|e| matches!(e, AuthzEvent::CodeMode { .. })).count()
+    };
+    let n = count(&mut w);
+    w.authz_cmd(owner, AuthzCmd { cred: as_user(admin), op: set(true) }).unwrap();
+    assert_eq!(count(&mut w), n, "a repeat writes no event");
+    let op = AuthzOp::SetPolicy(OrgPolicy { base_permission: Some(RepoPermission::Read), ..OrgPolicy::default() });
+    w.authz_cmd(owner, AuthzCmd { cred: as_user(admin), op }).unwrap();
+    let op = AuthzOp::SetOrgAgents { enabled: Some(true), workspace: None };
+    w.authz_cmd(owner, AuthzCmd { cred: as_user(admin), op }).unwrap();
+    let f: AuthzFold = w.authz(owner).fresh_leader();
+    let p = f.policy();
+    assert_eq!((p.code_mode, p.agents_enabled, p.base_permission), (true, true, Some(RepoPermission::Read)));
+    assert_eq!(f.actions().more.substitution, ActionsSubstitution { tags: true, pin_map: None }, "kept");
+    let back: AuthzFold = codec::from_bytes(&codec::to_bytes(&f)).unwrap();
+    assert_eq!(back, f);
+    w.authz_cmd(owner, AuthzCmd { cred: as_user(admin), op: set(false) }).unwrap();
+    let g = w.authz(owner);
+    g.settle(&mut |c| panic!("{c}"));
+    for m in [common::A, common::B, common::C] {
+        assert!(!g.m(m).group_fold().fold.policy().code_mode, "{m:?}");
+    }
+    let user = acct(0, 4, 9);
+    w.authz_cmd(user, AuthzCmd { cred: OPS, op: AuthzOp::Open { kind: AccountKind::User, enterprise: None } }).unwrap();
+    assert_eq!(refused(w.authz_cmd(user, AuthzCmd { cred: OPS, op: set(true) })), AuthzErr::NotAnOrg);
+}

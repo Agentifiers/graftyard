@@ -130,6 +130,8 @@ id::AuthzEvent 19 OrgVariable 13016100
 # BF-76: an org's Actions substitution policy (0x12.15).
 id::AuthzEvent 20 ActionsSubstitution 140000
 id::AuthzEvent 21 ForkCreate 15016101610201610202
+# AM4-WP3: an org's Code Mode switch (0x12.17).
+id::AuthzEvent 22 CodeMode 1600
 id::AuthzOp 0 Open 000000
 id::AuthzOp 1 SetMember 010200
 id::AuthzOp 2 SetGrant 02020200
@@ -171,6 +173,7 @@ id::AuthzOp 37 DeleteOrgVariable 250161
 id::AuthzOp 38 SetAppHook 26020000
 id::AuthzOp 39 SetActionsSubstitution 270000
 id::AuthzOp 40 CreateFork 28016101610202
+id::AuthzOp 41 SetCodeMode 2900
 id::IdentityEvent 0 Created 0001610001
 id::IdentityEvent 1 Credential 0100000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityEvent 2 Sso 0200020101010101010101010101010101010101010101010101010101010101010101

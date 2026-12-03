@@ -444,10 +444,10 @@ pub struct ToolError { pub status: u16, pub message: Box<str>, pub retry_after_s
 /// a 5 KB cap, no redirects, the install's own zones denied, and HTTP caching, and `/authorize` is rate-limited per IP.
 pub struct Consent { pub client: Url, pub redirect_hosts: SmallVec<[Hostname; 2]>, pub localhost_only: bool,
                      pub repos: SmallVec<[RepoId; 4]>, pub tools: ToolsetMask, pub write: WriteScope }
-/// Opt-in route `/codemode`. search() and execute() run model code in a Dynamic Worker whose only capability is
-/// `codemode.request()`, bound to `upstream` and passed through the same tool deny-list as `call`. It serves a token
-/// only while every repository's owner is an org with `OrgPolicy.code_mode` on, read through `GET /orgs/{org}/agents`
-/// with the `Graftyard MCP` client credentials and cached 60 s [guess]. User-owned repositories never get it.
+/// Opt-in route `/codemode` on our own 2026-07-28 lane, not `openApiMcpServer()` (DECISIONS "`codemode-own-lane`").
+/// search() and execute() run model code in a Dynamic Worker whose only capability is `codemode.request()`, bound to
+/// `upstream` and passed through `call`'s tool deny-list. Served only while the repositories' owner is an org with
+/// `OrgPolicy.code_mode` on, read via `GET /orgs/{org}/agents` with MCP client credentials, cached 60 s [guess].
 pub struct CodeMode { pub spec: &'static OpenApi /* ghes-3.22 */ }
 // Release control. `Pointers` gains `mcp` and `controller`, set only by the pre-signed undos `McpPointer { pin }` and
 // `ControllerPointer { pin }`, and `Intent` gains `McpRoll { release }` and `ControllerRoll { release }`
@@ -987,7 +987,7 @@ Rows added after the final pass, by the implementability walk (`history/review/w
 - We accept that `decide` refuses ready-for-review for agents, so a human marks every Graftyard-run agent PR ready. Confined third-party Apps may still create non-draft PRs.
 - We accept `ci: Approve` as the default, as GitHub does, so agents see CI without a click only where a repository opts into `AutoReadOnly`. The controller's in-Sandbox test run covers Graftyard-run agents.
 - We accept that third-party agents reading plain REST get raw `body` text, because changing it would break GHES.
-- We accept Code Mode off by default, because it costs $0.06 a session and `openApiMcpServer()` still returns an SDK v1 server on the legacy handler [doc, rechecked 2026-12-03, `decisions/OPEN-QUESTIONS.md` A7] (https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/).
+- We accept Code Mode off by default, because it costs $0.06 a session. We serve it on `graft-mcp`'s own 2026-07-28 lane and do not use `openApiMcpServer()`, which still returns an SDK v1 server on the legacy handler [doc, rechecked 2026-12-03, `decisions/OPEN-QUESTIONS.md` A7] (https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/; `decisions/DECISIONS.md`, "`codemode-own-lane`").
 - We accept a small authorization server in `graft-mcp` with one grant row per client in the user's `Identity` group, instead of `workers-oauth-provider`, whose grants live in KV and whose scopes are advertised but not enforced (`research/agents.md` 6.3).
 - We accept session logs in packs, so a purge is a retention command plus GC and completes only after the vault's 35-day lock.
 - We accept composed clone-cache misses, which keep an A1-class network at k = 1 per warm site with 0 extra warm shards ($0 a month) at both 5 pushes a task and A1's rate by git CPU [measured constants, `tests/m0/results/m0-wp9.md`, B0-34]; the shard's per-network validate lock no longer caps it, since `fanout` validates one network's pushes concurrently, 39/s on 1 vCPU [measured, container bench, `tests/am1/results/fanout.md`], though no hosted 500-agent run has passed yet, and `mergeable: null` for polls past the test-merge budget during base churn.
@@ -1017,7 +1017,7 @@ Rows added after the final pass, by the implementability walk (`history/review/w
 - Does the `ghr_` refresh token survive `DELETE /applications/{client_id}/token` on the unscoped `ghu_` on GHES [unverified]? `graft-mcp` keeps the unscoped token sealed until the next refresh either way, so the answer gates nothing.
 - Does git surface the `ng` reason and wait before retrying? git prints `remote:` lines and the rejected ref, but no client reads `retry after <n>s`, so harnesses retry on their own schedule [inference].
 - Does GHES allow a second fork of a repository in the same org, and do customers allow private forks into a workspace org [unverified]?
-- When will `openApiMcpServer()` serve SDK v2 on 2026-07-28 [unverified]?
+- Code Mode does not wait for `openApiMcpServer()` to serve SDK v2 on 2026-07-28: `graft-mcp` serves `search()` and `execute()` on its own 2026-07-28 lane (`decisions/DECISIONS.md`, "`codemode-own-lane`"), and adopts `openApiMcpServer()` only if Cloudflare ships it on SDK v2 with the same deny-list (A7).
 - Do `gh`, VS Code, and JetBrains render a Bot in `suggestedActors` on an enterprise host? `gh` already refuses `@copilot` there (`research/agents.md` 1.2) [unverified for other bots].
 - The Sandbox credential pattern and the Artifacts example disagree about where tokens live (`research/agents.md` 6.7). This design follows the outbound-intercept page. Milestone 0 measured it: 0 of 800 containment attempts succeeded, and none of the three secret values appeared in 1,787 files and 52 MB of the sandbox's environment and `/proc` [measured, `tests/m0/results/m0-wp14.md`, L0-02]. The harness CA must be trusted in the template, because the intercept terminates TLS with a per-container CA.
 - Sandboxes stop after 6 hours without activity, and code inside does not count (`research/agents.md` 6.6). Each `TaskBox` alarm renews its container's timeout. An alarm runs at least once and retries a thrown handler only 6 times, so the host catches the error and sets the next alarm itself [doc, https://developers.cloudflare.com/durable-objects/api/alarms/].

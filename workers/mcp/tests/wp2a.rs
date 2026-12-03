@@ -553,34 +553,65 @@ fn overlaps_and_provenance_are_one_get_each_with_the_ref_in_the_query() {
     assert!(!got.contains(&"provenance.why".into()), "{got:?}");
 }
 
-// ---- Code Mode (AM4-WP3) ----
+// ---- Code Mode (AM4-WP3, LF-18 natively) ----
 
-/// `/codemode` stays off for every token while Code Mode cannot serve 2026-07-28 (OPEN-QUESTIONS A7), even when the
-/// org's policy reads `code_mode: true`: refused with no edge call, behind the same door as `/`.
-#[test]
-fn codemode_is_refused_for_every_token_with_no_edge_call() {
-    let b = Bed::new();
-    *b.rest.borrow_mut() = Some(Box::new(|_: &str, path: &str, _: &[(&str, String)], _: &[u8]| {
-        (path == "/api/graftyard/v1/orgs/acme/agents").then(|| Answer {
-            status: 200,
-            headers: Vec::new(),
-            body: json!({ "agents_enabled": true, "code_mode": true }).to_string().into_bytes(),
-        })
+/// The edge's `GET /orgs/{org}/agents` for `graft-mcp`: answers `code_mode` from `on` for `acme` with the right client
+/// credentials, 404 for `alice` (a user), and counts each read.
+fn org_policy(b: &Bed, on: Rc<RefCell<bool>>) -> Rc<RefCell<u32>> {
+    let reads = Rc::new(RefCell::new(0));
+    let n = reads.clone();
+    let basic = b.basic(bed::CLIENT_SECRET);
+    let inner = b.rest.borrow_mut().take();
+    *b.rest.borrow_mut() = Some(Box::new(move |m: &str, path: &str, h: &[(&str, String)], body: &[u8]| {
+        let auth = h.iter().find(|(k, _)| *k == "authorization").map(|(_, v)| v.clone());
+        let answer =
+            |status: u16, v: Value| Some(Answer { status, headers: Vec::new(), body: v.to_string().into_bytes() });
+        match path {
+            "/api/graftyard/v1/orgs/acme/agents" | "/api/graftyard/v1/orgs/alice/agents" => {
+                *n.borrow_mut() += 1;
+                if auth.as_deref() != Some(basic.as_str()) {
+                    return answer(401, json!({ "message": "Requires the Graftyard MCP client credentials" }));
+                }
+                if path.contains("alice") {
+                    return answer(404, json!({ "message": "Not Found" }));
+                }
+                answer(200, json!({ "agents_enabled": true, "workspace": "fork", "code_mode": *on.borrow() }))
+            }
+            _ => inner.as_ref().and_then(|f| f(m, path, h, body)),
+        }
     }));
-    let code = json!({ "code": "return await codemode.request(\"GET\", \"/api/v3/repos/acme/mono\")" });
-    for write in [WriteScope::Read, WriteScope::Write, WriteScope::WriteApproveMerge] {
-        let r = rpc_at(&b, "/codemode", &token(write, &all()), &code);
-        assert_eq!((r.status, body(&r)["error"].as_str()), (403, Some("code_mode_off")), "{write:?}");
-    }
-    let r = rpc_at(&b, "/codemode", "gymcp_forged", &code);
-    assert_eq!(r.status, 401);
-    assert!(r.header("www-authenticate").is_some_and(|h| h.contains("oauth-protected-resource")));
-    assert!(b.calls.borrow().is_empty(), "{:?}", b.calls.borrow());
+    reads
 }
 
-fn rpc_at(b: &Bed, path: &str, bearer: &str, body: &Value) -> Resp {
-    let h =
-        vec![("authorization".into(), format!("Bearer {bearer}")), ("content-type".into(), "application/json".into())];
+fn code_token(repos: &[&str], write: WriteScope) -> String {
+    let t = McpToken {
+        aud: Url(format!("{ORIGIN}/").into()),
+        sub: 7,
+        client: Url(CIMD.into()),
+        grant: "7.1".into(),
+        repos: repos.iter().map(|r| (*r).to_owned()).collect(),
+        tools: ToolsetMask::DEFAULT,
+        write,
+        upstream: UPSTREAM.into(),
+        exp: u64::MAX,
+    };
+    Sealer::new(vec![[0x5a; 32]]).unwrap().seal(Sealed::Access, &t, [1; 12])
+}
+
+/// A 2026-07-28 request to `path`, with its envelope and headers.
+fn modern_at(b: &Bed, path: &str, bearer: &str, method: &str, mut params: Value) -> Resp {
+    params["_meta"] = meta();
+    let name = params["name"].as_str().map(str::to_owned);
+    let mut h = vec![
+        ("authorization".to_owned(), format!("Bearer {bearer}")),
+        ("content-type".to_owned(), "application/json".to_owned()),
+        ("mcp-protocol-version".to_owned(), "2026-07-28".to_owned()),
+        ("mcp-method".to_owned(), method.to_owned()),
+    ];
+    if let Some(n) = name {
+        h.push(("mcp-name".to_owned(), n));
+    }
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     b.serve(Req {
         method: "POST".into(),
         path: path.into(),
@@ -588,4 +619,146 @@ fn rpc_at(b: &Bed, path: &str, bearer: &str, body: &Value) -> Resp {
         body: body.to_string().into_bytes(),
         ..Req::default()
     })
+}
+
+/// LF-18's rows natively: `/codemode` for an org repository with `code_mode` off, then on, then off again, and for a
+/// user's repository. Off and the user's repository are refused before any Dynamic Worker runs; on serves both lanes
+/// with `search` and `execute`; turning it off refuses within `POLICY_TTL_MS` and not before the cached read lapses.
+#[test]
+fn lf18_codemode_follows_the_org_switch_within_60_s_and_never_serves_a_user_repository() {
+    use graftyard_mcp::codemode::Run;
+    // LF-18's bound, not the crate's constant, so a longer cache fails here.
+    const POLICY_TTL_MS: u64 = 60_000;
+    let b = Bed::new();
+    let on = Rc::new(RefCell::new(false));
+    let reads = org_policy(&b, on.clone());
+    let tok = code_token(&["acme/mono"], WriteScope::Write);
+    let list = |b: &Bed| modern_at(b, "/codemode", &tok, "tools/list", json!({}));
+    let r = list(&b);
+    assert_eq!((r.status, body(&r)["error"].as_str()), (403, Some("code_mode_off")), "off");
+    // On: the next read after the cached `false` lapses serves.
+    *on.borrow_mut() = true;
+    assert_eq!(list(&b).status, 403, "the cached read holds until it lapses");
+    b.now.set(b.now.get() + POLICY_TTL_MS);
+    let r = list(&b);
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let listed = body(&r);
+    let names: Vec<&str> =
+        listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["search", "execute"]);
+    assert_eq!(body(&r)["result"]["resultType"], "complete");
+    *b.run_out.borrow_mut() = Some(Box::new(|_| json!({ "ok": true, "result": { "n": 3 } })));
+    let r = modern_at(
+        &b,
+        "/codemode",
+        &tok,
+        "tools/call",
+        json!({ "name": "execute", "arguments": { "code": "return 1" } }),
+    );
+    let res = &body(&r)["result"];
+    assert_eq!((res["isError"].as_bool(), res["content"][0]["text"].as_str()), (None, Some(r#"{"n":3}"#)));
+    let call = json!({ "name": "search", "arguments": { "code": "return spec.operations.length" } });
+    let legacy = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call });
+    let r = b.serve(Req {
+        method: "POST".into(),
+        path: "/codemode".into(),
+        headers: vec![
+            ("authorization".into(), format!("Bearer {tok}")),
+            ("content-type".into(), "application/json".into()),
+        ],
+        body: legacy.to_string().into_bytes(),
+        ..Req::default()
+    });
+    assert_eq!(r.status, 200, "the 2025-11-25 lane serves too");
+    match &b.runs.borrow()[..] {
+        [Run::Execute { code, bearer }, Run::Search { .. }] => {
+            assert_eq!((code.as_str(), bearer.as_str()), ("return 1", tok.as_str()))
+        }
+        other => panic!("{other:?}"),
+    }
+    // Off again: served until the read lapses, refused from then on, and never later than POLICY_TTL_MS.
+    *on.borrow_mut() = false;
+    b.now.set(b.now.get() + POLICY_TTL_MS - 1);
+    assert_eq!(list(&b).status, 200, "inside the read's 60 s");
+    b.now.set(b.now.get() + 1);
+    assert_eq!(list(&b).status, 403, "refused once 60 s have passed since the read");
+    let ran = b.runs.borrow().len();
+    let r = modern_at(&b, "/codemode", &tok, "tools/call", json!({ "name": "execute", "arguments": { "code": "x" } }));
+    assert_eq!(r.status, 403);
+    assert_eq!(b.runs.borrow().len(), ran, "no Dynamic Worker runs while off");
+    // A user's repository: refused, whatever any org says, and no Worker runs.
+    *on.borrow_mut() = true;
+    let mine = code_token(&["alice/dots"], WriteScope::WriteApproveMerge);
+    let r = modern_at(&b, "/codemode", &mine, "tools/call", json!({ "name": "execute", "arguments": { "code": "x" } }));
+    assert_eq!((r.status, body(&r)["error"].as_str()), (403, Some("code_mode_off")));
+    assert_eq!(b.runs.borrow().len(), ran);
+    // Each org read is one edge call a minute at most, with the client credentials.
+    assert_eq!(*reads.borrow(), 4, "off, on, off again, and the user's owner");
+    // The door is `/`'s.
+    let r = modern_at(&b, "/codemode", "gymcp_forged", "tools/list", json!({}));
+    assert_eq!(r.status, 401);
+    assert!(r.header("www-authenticate").is_some_and(|h| h.contains("oauth-protected-resource")));
+}
+
+/// `codemode.request()`'s deny-list and its call: a refused request never reaches the edge; an allowed one goes with
+/// the scoped `upstream` under the trust view, and text comes back as the view shows it.
+#[test]
+fn codemode_request_applies_calls_deny_list_and_the_trust_view() {
+    use graftyard_mcp::codemode::{Request, deny, request};
+    let b = Bed::new();
+    let seen = edge(&b);
+    let write = code_token(&["acme/mono"], WriteScope::Write);
+    let t = |s: &str| Sealer::new(vec![[0x5a; 32]]).unwrap().open::<McpToken>(Sealed::Access, s).unwrap();
+    let (w, read, all) = (
+        t(&write),
+        t(&code_token(&["acme/mono"], WriteScope::Read)),
+        t(&code_token(&["acme/mono"], WriteScope::WriteApproveMerge)),
+    );
+    let approve = json!({ "event": "approve" });
+    for (m, p, body, tok) in [
+        ("POST", "/api/graphql", None, &all),
+        ("GET", "/api/v3/user", None, &all),
+        ("GET", "/api/v3/repos/acme/other/issues", None, &all),
+        ("GET", "/api/v3/repos/acme/mono/../other/issues", None, &all),
+        ("GET", "/api/v3/repos/acme/mono/contents/a//b", None, &all),
+        ("GET", "/api/v3/repos/acme/mono%2F..%2Fother/issues", None, &all),
+        ("HEAD", "/api/v3/repos/acme/mono", None, &all),
+        ("POST", "/api/v3/repos/acme/mono/issues", None, &read),
+        ("POST", "/api/v3/repos/acme/mono/pulls/2/reviews", Some(&approve), &w),
+        ("POST", "/api/v3/repos/acme/mono/pulls/2/reviews/9/events", Some(&approve), &w),
+        ("PUT", "/api/v3/repos/acme/mono/pulls/2/merge", None, &w),
+        ("POST", "/api/v3/repos/acme/mono/merges", None, &w),
+        ("PUT", "/api/v3/repos/acme/mono/pulls/2/auto-merge", None, &w),
+        ("PATCH", "/api/v3/repos/acme/mono/git/refs/heads/main", None, &w),
+    ] {
+        assert!(deny(m, p, body, tok).is_some(), "{m} {p} {:?}", tok.write);
+    }
+    for (m, p, body, tok) in [
+        ("GET", "/api/v3/repos/acme/mono/issues?state=open", None, &read),
+        ("GET", "/api/v3/repos/ACME/Mono/pulls/2", None, &read),
+        ("POST", "/api/v3/repos/acme/mono/issues", None, &w),
+        ("POST", "/api/v3/repos/acme/mono/pulls/2/reviews", Some(&json!({ "event": "COMMENT" })), &w),
+        ("POST", "/api/v3/repos/acme/mono/git/refs", None, &w),
+        ("POST", "/api/graftyard/v1/repos/acme/mono/leases", None, &w),
+        ("PUT", "/api/v3/repos/acme/mono/pulls/2/merge", None, &all),
+        ("POST", "/api/v3/repos/acme/mono/pulls/2/reviews", Some(&approve), &all),
+    ] {
+        assert_eq!(deny(m, p, body, tok), None, "{m} {p} {:?}", tok.write);
+    }
+    let r = |m: &str, p: &str, body: Option<Value>| Request { method: m.into(), path: p.into(), body };
+    let got = futures_executor::block_on(request(&b, &write, &r("put", "/api/v3/repos/acme/mono/pulls/2/merge", None)));
+    assert_eq!((got["status"].as_u64(), got["body"]["refused_by"].as_str()), (Some(403), Some("graft-mcp deny-list")));
+    assert!(seen.borrow().is_empty(), "a refused request makes no edge call");
+    let got = futures_executor::block_on(request(&b, &write, &r("GET", "/api/v3/repos/acme/mono/issues", None)));
+    assert_eq!(got["status"], 200);
+    let (visible, _) = visible(HOSTILE);
+    assert_eq!(got["body"][0]["body"].as_str(), Some(visible.as_str()), "the trust view, never the raw text");
+    let s = seen.borrow();
+    let auth = s[0].2.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str());
+    let accept = s[0].2.iter().find(|(k, _)| k == "accept").map(|(_, v)| v.as_str());
+    assert_eq!((auth, accept), (Some(format!("Bearer {UPSTREAM}").as_str()), Some(AGENT_MEDIA_TYPE)));
+    drop(s);
+    let got =
+        futures_executor::block_on(request(&b, "gymcp_forged", &r("GET", "/api/v3/repos/acme/mono/issues", None)));
+    assert_eq!(got["status"], 401);
 }

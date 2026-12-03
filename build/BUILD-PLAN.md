@@ -1942,9 +1942,14 @@ It also carries LM-4's "A5 and A6 pass on a seeded repository".
 
 LM-4 enables it only if it serves 2026-07-28.
 
-**Flip condition.** Code Mode stays off unless it serves MCP spec 2026-07-28 (LM-4). `openApiMcpServer()` does not: `@cloudflare/codemode` 0.5.6 returns an SDK v1 server, whose newest protocol is 2025-11-25 [doc, read 2026-12-03] (`decisions/OPEN-QUESTIONS.md`, A7). Whether Code Mode may come from `graft-mcp`'s own 2026-07-28 lane instead is A69, for the lead.
+**Flip condition.** Code Mode stays off unless it serves MCP spec 2026-07-28 (LM-4). `openApiMcpServer()` does not: `@cloudflare/codemode` 0.5.6 returns an SDK v1 server, whose newest protocol is 2025-11-25 [doc, read 2026-12-03] (`decisions/OPEN-QUESTIONS.md`, A7). The lead ruled that `graft-mcp`'s own 2026-07-28 lane meets the condition (A69; `decisions/DECISIONS.md`, "`codemode-own-lane`"), so Code Mode is built there and adopts `openApiMcpServer()` only if Cloudflare ships it on SDK v2.
 
-**Built so far (branch `am4-codemode`, code only, $0).** `/codemode` behind the same token door as `/`, refusing every call with 403 `code_mode_off` and making no edge call, for any org (`workers/mcp/src/flow.rs`, `code_mode`; `workers/mcp/tests/wp2a.rs`). `org_agents.code_mode` stays `false` and its `PATCH` stays refused (`crates/api/src/agents.rs`). LF-18's "refused while off" and "refused for the user repository" hold; its "served while on" waits for A69.
+**Built (branch `am4-codemode`, code and local beds, $0).**
+- `/codemode` on both of `graft-mcp`'s lanes with `search` and `execute`, each a new Dynamic Worker with `globalOutbound: null`; `execute`'s only binding is `codemode.request()`, through `call`'s deny-list and the trust view (`workers/mcp/src/codemode.rs`, `entry.mjs`). `search` reads GHES 3.22's repository operations, pinned by `workers/mcp/spec.py`.
+- The org gate with its 60 s cache, read with the `Graftyard MCP` client credentials from a new `GET /orgs/{org}/agents` path on the edge that reads fresh (`workers/edge/src/agents.rs`, `org_for_mcp`).
+- `org_agents.code_mode`: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode` in Authz format 0x12.17, org admin only, and the `PATCH` that commits it.
+- Checks: LF-18's rows natively (`workers/mcp/tests/wp2a.rs`), the switch on real members (`crates/identity/tests/agents.rs`), and `bash tests/codemodebed/run.sh` (graft-mcp's own build in local workerd, 14 checks, about 4 minutes). Plant 340 (`tests/m0carried/plant340.py`).
+- Left: LF-18 hosted, after the lead's GO on its plan and once the branch is on main (no `FormatsEnable` of 0x12.17 on a test install before).
 
 ### AM4-WP4. AM4 gate
 
