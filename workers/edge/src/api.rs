@@ -1847,6 +1847,13 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
     if graftyard_lookup::lifeboat() && gq.is_mutation().unwrap_or(true) {
         return Ok(Reply::error(503, "the lifeboat is read-only", "graphql"));
     }
+    // What an MCP-scoped token needs for this request: the highest need of its root fields (`authenticate`).
+    let mutation = gq.is_mutation().unwrap_or(true);
+    c.gql_need.set(gq.roots().ok().and_then(|roots| {
+        roots.iter().try_fold(graftyard_identity::WriteScope::Read, |most, (f, a)| {
+            Some(most.max(graftyard_identity::WriteScope::graphql_need(mutation, f, a.get("input"))?))
+        })
+    }));
     // gh's `repo create` without a README: `createRepository(input:)` names no repository yet (`crate::repos`).
     if let Ok(roots) = gq.roots()
         && let [(field, args)] = roots.as_slice()
@@ -1924,7 +1931,11 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
     };
     let (who, found) =
         futures_util::future::join(timed(c, "auth", authenticate(c, req)), timed(c, "resolve", find)).await;
-    let Some(who) = who? else { return Ok(Reply::json(401, json!({ "message": "Bad credentials", "status": "401" }))) };
+    let Some(who) = who? else {
+        let r = crate::refused(c);
+        let m = r.value()["message"].clone();
+        return Ok(Reply::json(r.status, json!({ "message": m, "status": r.status.to_string() })));
+    };
     let (owner, name, rd, found) = match found? {
         None => {
             let viewer = match who.actor {
@@ -2318,7 +2329,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
     // A credential the edge refuses (revoked, lapsed, unknown) is 401, as on GitHub, not an anonymous caller whom the
     // read gate would answer 404 on a private repository.
     if who.is_none() && crate::token_of(req)?.is_some() {
-        return Ok(Reply::error(401, "Bad credentials", "rest"));
+        return Ok(crate::refused(c));
     }
     let ahead = kept_ahead(&found, guess.as_ref().map(|(g, _)| g), ahead)
         .map(|(rows, authz)| (guess.as_ref().expect("kept only with a guess").1, rows, authz));

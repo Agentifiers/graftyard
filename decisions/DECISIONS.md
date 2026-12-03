@@ -12970,3 +12970,25 @@ restore that finds a config index past 0 on one of its members.
 **Evidence.** `crates/api/tests/surfaces.rs`, `a_hosted_fork_head_plans_the_forks_repository_and_tip`; `crates/git/tests/fork_mode.rs`, `the_task_s_own_app_holds_its_shared_lease_on_the_base_without_push` (a read-only agent holds Shared; Exclusive refused; another App refused; a final task's lease lapses); `crates/api/tests/task_api.rs`, `the_graftyard_task_payload_is_what_the_controller_starts_from` (no Authz names no mode, both modes render and read back); `tests/m0carried/plant329.py`, 12 of 12 caught. The edge's `fork_head_tip` is wasm only and is covered by wasm32 clippy and both edgeboots, not by plants.
 
 **Flip.** If a mixed-version group shows a member that refuses the task App's Shared acquire after another member accepted it (a follower on a release without `task_app` replaying the entry): gate the rule behind a repository format. If an org needs the controller's draft to open from a fork the agent token's read gate denies for another reason than the fork: read the head under the workspace token instead.
+
+### `mcp-scope-at-edge`: the edge refuses an MCP-scoped token outside its `WriteScope` on every route, at `authenticate`, 2026-12-03
+
+**Status.** Asked by the lead (T-01a17bda) before LF-18: FX-24 says "the host enforces `WriteScope` from the scoped token's row", and nothing on the edge or in any `decide` read `TokenFields.write`. Only `graft-mcp`'s tool table and `codemode::deny` enforced it, so the scoped `ghu_` that `CodeModeCap` seals, sent straight to the edge, would have approved and merged at `Write`. Built at $0 on branch `am4-codemode`, after its merge. Plant 341.
+
+**Decision.** `graftyard_identity::scope_allows` decides from the token row's `write`, and the edge's `authenticate` runs it on every request before it returns a caller, so no route is missed: a refused token is no caller, and REST and GraphQL answer 403 (`crate::refused`). A row without `write` (a PAT, an unscoped `ghu_`, a session) is not limited by it. The need of a request (`WriteScope::rest_need`, `WriteScope::graphql_need`):
+- `GET` and `HEAD` on a repository path (`/api/v3/repos/{o}/{r}/...`, `/api/v3/repositories/{id}/...`, `/api/graftyard/v1/repos/{o}/{r}/...`) and `GET /api/v3/user` need `Read`, as does a GraphQL query.
+- `WriteApproveMerge`: any REST pull request review write (the edge serves none; decided before the body is read, so no `event` is trusted), a merge, auto-merge, `POST /merges`, `PATCH git/refs/...`; GraphQL `mergePullRequest`, `enablePullRequestAutoMerge`, `enqueuePullRequest`, `mergeBranch`, `updateRef(s)`, and a review whose `event` is not `COMMENT` or `REQUEST_CHANGES`. The list is `codemode::deny`'s.
+- Any other repository write, or GraphQL mutation, needs `Write`.
+- Every other route, `createRepository`, and a GraphQL request that does not parse are out of reach at any scope: `graft-mcp` calls none of them, and each (a token mint, a key, a push, a repository create) is a way around the scope.
+Path case and empty segments are ignored, so a path the router serves is never judged as a lesser one.
+
+**Why.** FX-24 and L0-15's Code Mode half: the property is the host's, and step 7 of LF-18 went through `codemode::deny`, so it tested `graft-mcp` and not the host. `authenticate` is the one place every edge route reads the token row (`c.token_fields`), so a check there needs no route to remember it.
+
+**What it beat.**
+- A check in each write handler (merge, review, ref update): the REST and GraphQL surfaces, the agents routes, and git each have their own, and a route added later would have to remember it.
+- A refusal in the repository chain's `decide`: it would also hold on a follower, but `decide` sees `TokenFields` only through `stored_fields`, a new refusal there needs replay over committed history and an activation point, and the edge already refuses before any command is built.
+- Limiting the scoped token to the paths alone, with no write levels: a `Write` token could still merge.
+
+**Evidence.** `crates/identity/tests/access.rs`, `an_mcp_scoped_token_acts_only_within_its_write_scope` (merges, reviews, `/merges`, auto-merge, ref `PATCH`, by id and in other spellings, refused at `Write` and served at `WriteApproveMerge`; token mints, keys, git, repository creates out of reach). `workers/mcp/tests/wp2a.rs`, `the_hosts_write_scope_check_passes_every_call_a_tool_makes_within_its_scope`: every tool's edge calls pass at the tool's own `needs`, so no tool loses a call. `bash tests/edgeboot/run.sh` and `PRODUCT=1 bash tests/edgeboot/run.sh`. Hosted: LF-18 step 7b, 100 approve and merge calls sent straight to the edge with a `Write`-scoped token.
+
+**Flip.** If `graft-mcp` gains a tool that calls a route outside this reach: add the route to `rest_need` with the level the tool's `needs` names, in the same change, and the wp2a test fails until then. If a client other than `graft-mcp` needs a scoped token: this rule is for `token/scoped`'s `graftyard_write` alone and would need its own.

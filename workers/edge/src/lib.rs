@@ -1957,6 +1957,15 @@ pub(crate) fn token_of(req: &Request) -> Result<Option<String>> {
     })
 }
 
+/// The REST answer to a token `authenticate` refused: 403 for an MCP-scoped token outside its `WriteScope`, else 401.
+pub(crate) fn refused(c: &Ctx<'_>) -> graftyard_wire::Reply {
+    if c.scope_refused.get() {
+        graftyard_wire::Reply::error(403, "This token's graftyard_write does not allow this request", "graftyard/mcp")
+    } else {
+        graftyard_wire::Reply::error(401, "Bad credentials", "rest")
+    }
+}
+
 #[derive(Clone, Deserialize)]
 struct TokenRow {
     account: i64,
@@ -2002,6 +2011,13 @@ async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
     // A `ghr_` only refreshes (`usertok`), and a lapsed token is no caller: `decide` sees no clock. Checked on every
     // use, so a cached row lapses at its `expires`.
     let row = row.filter(|r| !r.revoked && usertok::usable(r.kind, r.expires, now()));
+    // An MCP-scoped token (`write` on its row, from `token/scoped`) acts only within its `WriteScope`, whatever route
+    // it reaches: outside it, it is no caller, and `refused` answers 403 (FX-24, "the host enforces `WriteScope`").
+    let fields = row.as_ref().and_then(|r| r.fields.as_ref());
+    if !graftyard_identity::scope_allows(fields, req.method().as_ref(), &req.path(), c.gql_need.get()) {
+        c.scope_refused.set(true);
+        return Ok(None);
+    }
     c.token_app.set(row.as_ref().and_then(|r| r.fields.as_ref()?.app));
     c.token_fields.replace(row.as_ref().and_then(|r| r.fields.clone()));
     Ok(row.map(|r| Principal {
@@ -2398,6 +2414,11 @@ struct Ctx<'a> {
     token_app: std::cell::Cell<Option<graftyard_identity::AppId>>,
     /// `authenticate`'s token's optional fields: a `github_pat_`'s scope, which REST reads check (`usertok::reaches`).
     token_fields: std::cell::RefCell<Option<graftyard_identity::TokenFields>>,
+    /// `authenticate` refused an MCP-scoped token outside its `WriteScope` (`graftyard_identity::scope_allows`).
+    scope_refused: std::cell::Cell<bool>,
+    /// A GraphQL request's need of an MCP-scoped token, the highest `WriteScope::graphql_need` of its root fields, set
+    /// before `authenticate`; `None` refuses one.
+    gql_need: std::cell::Cell<Option<graftyard_identity::WriteScope>>,
     /// The request sent `X-Graftyard-Agent-Session`, which classes a user token's commands Agent and grants nothing.
     agent_session: bool,
     /// A read-class request (a REST `GET` or a GraphQL query on `api`, a git fetch, `git_class`): its token, name,
@@ -2487,6 +2508,8 @@ impl<'a> Ctx<'a> {
             advert_force: None,
             token_app: std::cell::Cell::new(None),
             token_fields: std::cell::RefCell::new(token_fields),
+            scope_refused: std::cell::Cell::new(false),
+            gql_need: std::cell::Cell::new(None),
             agent_session: false,
             read_class: std::cell::Cell::new(false),
             decided: std::cell::Cell::new(false),
@@ -4856,6 +4879,8 @@ async fn serve(
         colo: colo_id(&req),
         token_app: std::cell::Cell::new(None),
         token_fields: std::cell::RefCell::new(None),
+        scope_refused: std::cell::Cell::new(false),
+        gql_need: std::cell::Cell::new(None),
         agent_session: req.headers().has("x-graftyard-agent-session")?,
         read_class: std::cell::Cell::new(false),
         write: std::cell::Cell::new(false),

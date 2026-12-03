@@ -79,7 +79,7 @@ pub use tokens::{
     OpaqueToken, RedrawExhausted, RepoScope, SHARDS_PER_FAMILY, SIGN_IN_LINK_TTL, ScopeSet, SshKeyRow, TOKEN_SHARDS,
     TokenError, TokenFields, TokenKind, TokenRow, TokensCmd, TokensErr, TokensEvent, TokensFold, TokensMore, TokensOp,
     TokensRead, TokensScratch, VerifyingKeyRow, WriteScope, code_hash, draw_device_code, draw_secret, draw_secret_on,
-    family_of, fingerprint_shard, jti_shard, lifeboat_shard, shard_of_hash, token_shard,
+    family_of, fingerprint_shard, jti_shard, lifeboat_shard, scope_allows, shard_of_hash, token_shard,
 };
 
 use graftyard_raft::Format;

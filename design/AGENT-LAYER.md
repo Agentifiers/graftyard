@@ -426,7 +426,7 @@ pub struct McpRefresh { pub sub: UserId, pub aud: Url, pub client: Url, pub gran
 /// `X-Graftyard-User-Token`, so the host, not `graft-mcp`, resolves the user. `token/scoped` from `Graftyard MCP` without
 /// a live `graftyard_grant` of that user and a `graftyard_write` within the grant gets 422.
 pub struct McpGrant { pub id: GrantId, pub client: Url, pub redirect_hosts: SmallVec<[Hostname; 2]>, pub generation: u32 }
-/// The host enforces it from the scoped token's `Tokens` row, and `graft-mcp` also hides approve and merge tools without it.
+/// The host enforces it from the scoped token's `Tokens` row on every route (`scope_allows` at the edge's `authenticate`), and `graft-mcp` also hides the tools.
 /// Without `WriteApproveMerge` the deny-list refuses APPROVE reviews, PR merges, `POST /merges`, auto-merge, and ref updates that
 /// would merge an agent PR; `codemode.request()` takes repository REST paths only [measured, `tests/m0/results/m0-wp13.md`, L0-15].
 pub enum WriteScope { Read, Write, WriteApproveMerge }
