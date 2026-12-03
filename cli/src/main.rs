@@ -205,6 +205,31 @@ enum RestoreCmd {
         #[arg(long, default_value = "restore-plan.json")]
         out: PathBuf,
     },
+    /// Restores every chain the vault holds to the cutoff the committed restore genesis names: signs the restore
+    /// manifest with the customer key and posts each chain's rows to the edge, which feeds them to the chain's new
+    /// members and elects. Rerun after a failure; a restored chain answers again from what it holds.
+    Apply {
+        /// The signed restore genesis the install committed.
+        #[arg(long)]
+        genesis: PathBuf,
+        /// The customer's Ed25519 private key: a 64-hex-character seed or a PEM PRIVATE KEY.
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long, default_value = "graft-vault")]
+        bucket: String,
+        /// A local copy of the vault bucket instead of R2.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// The edge's base URL (default: https://<zone>).
+        #[arg(long)]
+        edge: Option<String>,
+        #[arg(long, default_value = "restore-apply.json")]
+        out: PathBuf,
+        /// Leave the `Tokens` shards the source lacked uncreated (beds and drills); a later run without it creates
+        /// them.
+        #[arg(long)]
+        no_tokens: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -893,6 +918,13 @@ fn run(cli: Cli) -> Res<()> {
                 None => restore::Source::s3_from_env(&bucket)?,
             };
             restore::plan_cmd(&src, restore::parse_cutoff(&cutoff)?, &out)
+        }
+        Cmd::Restore { cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens } } => {
+            let src = match dir {
+                Some(d) => restore::Source::Dir(d),
+                None => restore::Source::s3_from_env(&bucket)?,
+            };
+            restore::apply(config, &src, &genesis, &key, edge.as_deref(), &out, !no_tokens)
         }
         Cmd::Sign { input, out, key, prev } => genesis::sign(&input, &out, &key, prev.as_deref()),
         Cmd::Release { cmd: ReleaseCmd::Entry { spec, out, prev, keys } } => {

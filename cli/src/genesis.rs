@@ -395,7 +395,17 @@ pub fn install(config: &Path, genesis: &Path, edge: Option<&str>) -> Res<()> {
     }
     t.genesis = Some(ours);
     t.save(config)?;
-    let failed = precreate_tokens(&edge, &bytes);
+    // A restore's `Tokens` shards come from the source's rows first; `restore apply` creates the rest after them.
+    if SignedEntry::decode(&bytes).is_ok_and(|e| matches!(&e.body, ReleaseEntry::Genesis(g) if g.restore.is_some())) {
+        println!("a restore genesis: run `graftyard restore apply`, which creates the Tokens shards the source lacks");
+        return Ok(());
+    }
+    tokens_or_err(&edge, &bytes)
+}
+
+/// Creates every `Tokens` shard's group (`precreate_tokens`) and reports the ranges that did not start.
+pub fn tokens_or_err(edge: &str, bytes: &[u8]) -> Res<()> {
+    let failed = precreate_tokens(edge, bytes);
     if !failed.is_empty() {
         let first: Vec<String> = failed.iter().take(5).map(|(f, e)| format!("from {f}: {e}")).collect();
         return Err(format!(

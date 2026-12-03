@@ -577,6 +577,9 @@ impl DurableObject for Member {
         if let (Method::Post, "/import") = (req.method(), url.path()) {
             return self.import(req).await;
         }
+        if let (Method::Post, "/restore") = (req.method(), url.path()) {
+            return self.restore(req).await;
+        }
         if let (Method::Post, "/join") = (req.method(), url.path()) {
             let join: Join = req.json().await?;
             if let Some(why) = crate::retire::refusal(crate::retire::at(&self.state.storage().sql())) {
@@ -685,6 +688,81 @@ impl Member {
             if !joined {
                 return Response::error("entry 1 rebuilds no placement record", 422);
             }
+            *self.hosts.borrow_mut() = Some(h);
+        }
+        let h = self.hosts.borrow().clone().expect("built above");
+        let v = each!(&h, x => crate::lifeboat::import(x, rows).await)?;
+        Response::from_json(&v)
+    }
+}
+
+impl Member {
+    /// `POST /restore` (`crate::lifeboat::RestoreReq`; `design/DESIGN.md`, "Install operations", Whole-install restore,
+    /// step 2): a restored chain's voter on this site, joined from the rows' entry 1 and last config, and fed the rows by
+    /// the importer, only under the customer's manifest for this install's restore genesis. Its group elects once the
+    /// importer's promise lapses. Answers what the member holds, or the halt.
+    async fn restore(&self, mut req: Request) -> Result<Response> {
+        let body: crate::lifeboat::RestoreReq = req.json().await?;
+        let site = SiteEnv::read(&self.env)?;
+        let Some(anchor) = crate::release::anchor(&self.env) else {
+            return Response::error("this site script has no trust anchor", 409);
+        };
+        let b = graftyard_lookup::Bindings { env: &self.env, sites: &site.sites };
+        let cutoff = match graftyard_lookup::genesis(&b, &anchor).await {
+            Ok(g) => match g.restore {
+                Some(r) => r.cutoff,
+                None => return Response::error("this install's genesis is no restore genesis", 409),
+            },
+            Err(e) => return Response::error(format!("no genesis: {e}"), 503),
+        };
+        let rows = match crate::lifeboat::restore_rows(&body, &anchor, cutoff) {
+            Ok(r) => r,
+            Err(e) => return Response::error(e, 422),
+        };
+        if self.hosts.borrow().is_none() {
+            let probe = Join {
+                chain: body.chain,
+                me: MemberRef::new(body.chain, site.id, graftyard_types::MemberKind::Full, 0, 1),
+                record: PlacementRecord {
+                    name: graftyard_types::PlacementName::Solo,
+                    sites: Default::default(),
+                    home: site.id,
+                    generation: 1,
+                    moving_from: None,
+                    at: Timestamp(0),
+                },
+                peers: Vec::new(),
+                owner: body.owner,
+                genesis: None,
+                #[cfg(feature = "test-faults")]
+                no_claim: false,
+            };
+            let Some(h) = Hosted::build(self.state.clone(), self.env.clone(), &probe) else {
+                return Response::error(format!("no member family hosts {}", body.chain), 400);
+            };
+            let join = match crate::lifeboat::restore_join(body.chain, body.owner, site.id, &rows) {
+                Ok(j) => j,
+                Err(e) => return Response::error(e, 422),
+            };
+            // The registry row `Routes::join` writes, before anything is stored: a restored voter that the source moved
+            // off its bootstrap name is found only through it, and without it a lookup would create a second group.
+            let row = RegistryRow {
+                chain: join.chain,
+                do_name: join.me.do_name.clone(),
+                generation: join.me.generation,
+                sites: join.record.sites.clone(),
+            };
+            let mut put = RequestInit::new();
+            put.with_method(Method::Put).with_body(Some(serde_json::to_string(&row)?.into()));
+            let reg = MemberRegistry::for_chain(site.id, join.chain);
+            let res = site
+                .registry(&self.env, site.id, &reg.do_name())?
+                .fetch_with_request(Request::new_with_init("https://registry/row", &put)?)
+                .await?;
+            if res.status_code() >= 300 {
+                return Response::error(format!("registry write failed: {}", res.status_code()), 502);
+            }
+            each!(&h, x => Routes { host: x.clone() }.store_join(&join))?;
             *self.hosts.borrow_mut() = Some(h);
         }
         let h = self.hosts.borrow().clone().expect("built above");

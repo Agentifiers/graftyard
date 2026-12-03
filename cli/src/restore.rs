@@ -18,7 +18,18 @@ use graftyard_vault::restore::{Plan, plan};
 use graftyard_vault::{STATE_KEY, VaultState};
 use serde_json::{Value, json};
 
-use crate::config::{Res, now};
+use graftyard_identity::NamesEvent;
+use graftyard_raft::{EntryBody, LogEntry};
+use graftyard_release::InstallId;
+use graftyard_release::accept_genesis;
+use graftyard_release::restore::RestoreManifest;
+use graftyard_types::{AccountId, ChainId, Digest, Index, RepoId};
+use sha2::{Digest as _, Sha256};
+
+use crate::config::{InstallToml, Res, hex, now, read_private_key};
+
+/// The edge's restore route (`workers/edge/src/restore.rs`).
+pub const RESTORE_PATH: &str = "/api/graftyard/v1/release/restore";
 
 /// The prefixes the planner reads: the feed objects and entry pages hold the rows; only the snapshot keys are needed.
 const READ: [&str; 2] = ["feed/", "entries/"];
@@ -212,6 +223,137 @@ pub fn plan_cmd(src: &Source, cutoff: Timestamp, out: &Path) -> Res<()> {
     Ok(())
 }
 
+/// The order chains are restored in: `Names` first, whose `RepoOwner` rows name each repository's owner, then every
+/// chain but the repositories, then the repositories, whose members check their owner (`design/DESIGN.md`, Shape,
+/// `bootstrap`).
+fn restore_order(c: &ChainId) -> u8 {
+    match c {
+        ChainId::Names(_) => 0,
+        ChainId::Repo(_) | ChainId::RepoMeta(_) | ChainId::Network(_) => 2,
+        _ => 1,
+    }
+}
+
+/// Each repository's owner, from the plan's `Names` rows (`RepoOwner` and `ForkOwner`).
+pub fn owners(p: &Plan) -> BTreeMap<RepoId, AccountId> {
+    let mut out = BTreeMap::new();
+    for (c, cp) in &p.chains {
+        if !matches!(c, ChainId::Names(_)) {
+            continue;
+        }
+        for row in &cp.rows {
+            let Ok(e) = graftyard_raft::codec::from_bytes::<LogEntry<NamesEvent>>(row) else { continue };
+            let EntryBody::Events(evs) = e.body else { continue };
+            for ev in evs {
+                if let NamesEvent::RepoOwner { repo, owner } | NamesEvent::ForkOwner { repo, owner, .. } = ev {
+                    out.insert(repo, owner);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The manifest the customer signs for `p` (`graftyard_release::restore`): every chain the plan restores, with its
+/// index at the cutoff and the SHA-256 of that row. Refuses a plan with a stuck chain, and (step 2's rule) a chain
+/// whose rows do not start at entry 1: restoring one from a snapshot is not built yet.
+pub fn manifest(p: &Plan, install: InstallId, cutoff: Timestamp) -> Res<RestoreManifest> {
+    let mut chains = Vec::new();
+    for (c, cp) in &p.chains {
+        if let Some(why) = &cp.stuck {
+            return Err(format!("{c} cannot be restored to the cutoff: {why}"));
+        }
+        if cp.first != Index(1) {
+            return Err(format!(
+                "{c} starts from a snapshot at {}: a snapshot restore is not built yet",
+                cp.first.0 - 1
+            ));
+        }
+        let last = cp.rows.last().ok_or_else(|| format!("{c} has no rows"))?;
+        chains.push((*c, cp.index(), Digest(Sha256::digest(last).into())));
+    }
+    Ok(RestoreManifest { install, cutoff, chains })
+}
+
+/// `graftyard restore apply`: plans the restore from the vault to the cutoff the held restore genesis names, signs the
+/// manifest with the customer key, and posts each chain's rows to the edge, `Names` first and repositories last. Writes
+/// each chain's answer to `out` as it goes. A chain already restored answers again from what its members hold, so a
+/// failed run is run again.
+pub fn apply(
+    config: &Path,
+    src: &Source,
+    genesis: &Path,
+    key: &Path,
+    edge: Option<&str>,
+    out: &Path,
+    tokens: bool,
+) -> Res<()> {
+    let t = InstallToml::load(config)?;
+    let anchor = t.anchor()?;
+    let g = accept_genesis(&anchor, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
+        .map_err(|e| format!("{}: {e}", genesis.display()))?;
+    let cutoff = g.restore.as_ref().map(|r| r.cutoff).ok_or("the genesis is no restore genesis")?;
+    let seed = read_private_key(key)?;
+    if graftyard_release::public_key(&seed) != anchor.customer {
+        return Err(format!("{} is not install.toml's customer key", key.display()));
+    }
+    let (p, _) = read_plan(src, cutoff)?;
+    let m = manifest(&p, anchor.install, cutoff)?;
+    let signed = hex(&m.sign(&seed));
+    let owners = owners(&p);
+    let edge = edge.map(String::from).unwrap_or_else(|| format!("https://{}", t.zone));
+    let mut order: Vec<(&ChainId, &graftyard_vault::restore::ChainPlan)> = p.chains.iter().collect();
+    order.sort_by_key(|(c, _)| (restore_order(c), **c));
+    // The signed manifest heads the report, so the operator keeps what the customer key signed.
+    let mut report = serde_json::Map::from_iter([("manifest".to_string(), json!(signed))]);
+    let mut failed = 0;
+    for (c, cp) in order {
+        let owner = match c {
+            ChainId::Repo(r) | ChainId::RepoMeta(r) => owners.get(r).copied(),
+            ChainId::Network(n) => owners.get(&n.root()).copied(),
+            _ => None,
+        };
+        let body = json!({
+            "chain": c,
+            "manifest": signed,
+            "rows": cp.rows.iter().map(|r| hex(r)).collect::<Vec<_>>(),
+            "owner": owner,
+        });
+        let (status, v) = post(&format!("{}{RESTORE_PATH}", edge.trim_end_matches('/')), &body)?;
+        if status != 200 {
+            failed += 1;
+        }
+        println!("{c}: {status} index {} leader {}", cp.index().0, v["leader"]);
+        report.insert(c.to_string(), json!({ "status": status, "answer": v }));
+        fs::write(out, serde_json::to_vec_pretty(&report).expect("json"))
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+    }
+    if failed > 0 {
+        return Err(format!(
+            "{failed} of {} chains are not restored yet; {} lists them, run apply again",
+            p.chains.len(),
+            out.display()
+        ));
+    }
+    println!("restored {} chains to cutoff {} ms", p.chains.len(), cutoff.0);
+    // Every `Tokens` shard the source lacked: a restored shard's group answers the create's probe and is left as is.
+    if !tokens {
+        println!("--no-tokens: the Tokens shards the source lacked are not created; run apply again without it");
+        return Ok(());
+    }
+    crate::genesis::tokens_or_err(&edge, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
+}
+
+fn post(url: &str, body: &Value) -> Res<(u16, Value)> {
+    let r = ureq::post(url).set("user-agent", "graftyard-cli").send_json(body.clone());
+    let (status, r) = match r {
+        Ok(r) => (r.status(), r),
+        Err(ureq::Error::Status(s, r)) => (s, r),
+        Err(e) => return Err(format!("{url}: {e}")),
+    };
+    Ok((status, r.into_json().unwrap_or(Value::Null)))
+}
+
 #[cfg(test)]
 mod tests {
     use graftyard_git::export::{self, ChangeBatch, ExportObject};
@@ -304,6 +446,66 @@ mod tests {
         assert!(
             first.headers.iter().any(|(k, v)| k == "authorization" && v.starts_with("AWS4-HMAC-SHA256 Credential=k/"))
         );
+    }
+
+    /// The manifest names each chain's index at the cutoff and its last row's SHA-256, under the customer key; a stuck
+    /// chain or one that starts from a snapshot is refused. `owners` reads each repository's owner from `Names` rows,
+    /// a fork's from its `ForkOwner` row.
+    #[test]
+    fn the_manifest_names_each_chains_last_row_and_owners_come_from_names_rows() {
+        use graftyard_identity::NamesEvent;
+        use graftyard_types::{AccountId, DbId, NetworkId, RepoId};
+        use graftyard_vault::restore::{ChainPlan, Plan};
+        let id = |b: u32| DbId::pack(0, b, 1).unwrap();
+        let (root, fork) = (RepoId(id(10)), RepoId(id(11)));
+        let (alice, bob) = (AccountId(id(20)), AccountId(id(21)));
+        let names_row = codec::to_bytes(&LogEntry::<NamesEvent> {
+            term: Term(1),
+            index: Index(1),
+            prev: Digest([0; 32]),
+            format: Format { family: 0x10, version: 4 },
+            tiers: TierSet::CORE,
+            at: Timestamp(60_000),
+            requests: Default::default(),
+            extend: None,
+            body: EntryBody::Events(
+                [
+                    NamesEvent::RepoOwner { repo: root, owner: alice },
+                    NamesEvent::ForkOwner { repo: fork, owner: bob, network: NetworkId(root.0) },
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        });
+        let cp = |first: u64, rows: Vec<Vec<u8>>| ChainPlan {
+            snapshot: vec![],
+            first: Index(first),
+            rows,
+            packs: vec![],
+            stuck: None,
+        };
+        let names = ChainId::Names(graftyard_types::NameShard(7));
+        let tokens = ChainId::Tokens(TokenShard(3));
+        let mut p = Plan::default();
+        p.chains.insert(names, cp(1, vec![names_row.clone()]));
+        p.chains.insert(tokens, cp(1, vec![row(1, 1), row(2, 2), row(3, 3)]));
+        assert_eq!(owners(&p), BTreeMap::from([(root, alice), (fork, bob)]));
+
+        let seed = [7u8; 32];
+        let install = InstallId(graftyard_types::Ulid(42));
+        let m = manifest(&p, install, Timestamp(120_000)).unwrap();
+        let signed = m.sign(&seed);
+        let back = RestoreManifest::verify(&signed, &graftyard_release::public_key(&seed)).unwrap();
+        assert_eq!(back.chain(tokens), Some((Index(3), Digest(Sha256::digest(row(3, 3)).into()))));
+        assert_eq!(back.chain(names), Some((Index(1), Digest(Sha256::digest(&names_row).into()))));
+        assert!(RestoreManifest::verify(&signed, &graftyard_release::public_key(&[8; 32])).is_err());
+
+        let mut snap = p.clone();
+        snap.chains.insert(tokens, cp(3, vec![row(3, 3)]));
+        assert!(manifest(&snap, install, Timestamp(1)).is_err_and(|e| e.contains("starts from a snapshot at 2")));
+        let mut stuck = p.clone();
+        stuck.chains.get_mut(&tokens).unwrap().stuck = Some("entry 2 is not in the vault".into());
+        assert!(manifest(&stuck, install, Timestamp(1)).is_err_and(|e| e.contains("entry 2 is not in the vault")));
     }
 
     #[test]

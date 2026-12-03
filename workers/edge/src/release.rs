@@ -351,6 +351,11 @@ async fn submit(
 /// `precreate::TOKENS_PATH` (R20), and every other `Names` shard is created on first use from the same genesis
 /// record, as the lookup finds no group (`graftyard_lookup::create`).
 async fn after_genesis(c: &Ctx<'_>, g: &graftyard_release::Genesis) -> Value {
+    // A restore genesis's `Names`, `Ids`, `Tokens` and `Authz(account)` come from the source's rows
+    // (`crate::restore`), whose members sit at the very object names a create here would bootstrap.
+    if g.restore.is_some() {
+        return json!([{ "restore": "the system chains come from `graftyard restore apply`" }]);
+    }
     let b = c.bindings();
     let mut steps = Vec::new();
     let account = g.account;
