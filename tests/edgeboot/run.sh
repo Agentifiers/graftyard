@@ -104,6 +104,17 @@ for i in "${!reqs[@]}"; do
       || { echo "  FAIL: no cold-guess path (resolve_guess 2 and beside_rows)"; ok=0; }
   fi
 done
+# BF-85's retention hook: a product edge refuses `x-graft-test-retain-ms` with 400 before any read, so a driver pointed
+# at it never deletes for 90 days by mistake; a test-faults edge takes it with the bed token and goes on (401 here, no
+# token for the delete itself).
+c=$(curl -s -m 30 -X DELETE -o "$B/body" -w '%{http_code}' -H 'x-bed-token: edgeboot-bed' \
+  -H 'x-graft-test-retain-ms: 86400000' "http://127.0.0.1:$P/api/graftyard/v1/admin/accounts/o")
+echo "DELETE /api/graftyard/v1/admin/accounts/o with x-graft-test-retain-ms: $c $(head -c 100 "$B/body" | tr -d '\n')"
+if [ -n "${PRODUCT:-}" ]; then
+  { [ "$c" = 400 ] && grep -q 'test-faults header' "$B/body"; } || { echo "  FAIL: a product edge must refuse it"; ok=0; }
+else
+  [ "$c" = 401 ] || { echo "  FAIL: a test-faults edge takes it and asks a token"; ok=0; }
+fi
 # LM-3: the controller-count route stores nothing without a graftyard-agent App JWT: no token, or one that names no
 # App, is 401 before any read (`release::errors`, `ident::graftyard_agent`).
 for auth in "" "Bearer not.a.jwt"; do

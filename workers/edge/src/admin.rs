@@ -189,7 +189,7 @@ async fn delete_account(
     };
     let Some((id, _, _)) = account_fold(c, login).await? else { return Ok(Reply::not_found()) };
     let was = suspended(c, id).await?;
-    let retain_until = Timestamp(crate::now().0 + RETAIN_DELETED_MS);
+    let retain_until = Timestamp(crate::now().0 + crate::retain_ms(c));
     let op = graftyard_identity::AuthzOp::DeleteAccount { retain_until, suspended: was, reason };
     Ok(match commit_authz(c, who, id, op).await? {
         Ok(_) => Reply::empty(204),
