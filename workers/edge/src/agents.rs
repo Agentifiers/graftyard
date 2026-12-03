@@ -898,8 +898,14 @@ async fn feed_members(c: &Ctx<'_>, repo: &crate::Repo) -> Vec<(graftyard_types::
             graftyard_raft::GroupConfig::Joint { new, .. } => new,
         };
         out.extend(p.learners().iter().map(|l| (l.site, l.do_name.to_string(), true)));
+        // A `Solo` group's one voter leads and serves the feed (evaluation installs; the member route agrees).
+        let alone =
+            p.voters().len() == 1 && p.learners().is_empty() && matches!(cfg, graftyard_raft::GroupConfig::Normal(_));
         out.extend(
-            p.voters().iter().filter(|l| !leading.contains(&l.site)).map(|l| (l.site, l.do_name.to_string(), false)),
+            p.voters()
+                .iter()
+                .filter(|l| alone || !leading.contains(&l.site))
+                .map(|l| (l.site, l.do_name.to_string(), false)),
         );
     }
     FEED_MEMBERS.with(|f| f.borrow_mut().insert(repo.id.0.0, (now, out.clone())));

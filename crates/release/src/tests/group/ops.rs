@@ -100,6 +100,7 @@ impl Ops {
                 self.started.push(*spec);
                 self.moves = ops::MoveRun::Running;
             }
+            Action::StartLeave { .. } => self.moves = ops::MoveRun::Running,
             Action::Idle => {}
         }
         a

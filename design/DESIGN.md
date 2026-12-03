@@ -967,11 +967,11 @@ pub enum Intent { SiteDay { target: DayTarget, release: ReleaseId }, ContainerDa
 /// `graftyard sites add` creates the new sites on the current release, and a site day for the existing site and an
 /// `EdgeRoll` bind them. `graft-ops`'s first step runs the latency check to each new site. The commit adds `sites` to
 /// the `Release` view, swaps each system chain's record (old one in `moving_from`), and clears `evaluation`, so
-/// `Placement::solo` refuses from then. `graft-ops` moves, one `IntentStep` each, a site per one-site `Joint`
-/// [inference, BF-30]: `Release`, then `Ids`, `Names`, and `Tokens`. It then writes `default` as the install's default
-/// record and over each owner record named `Solo`, one owner at a time [guess], which starts that owner's move Workflow
-/// ("Sites and placement"). It commits `IntentDone` when every owner's `moving_from` is clear. The Workflows script
-/// defines no member class, so its day skips drain and undrain.
+/// `Placement::solo` refuses from then, and a body leaving a record `Solo` is refused (DECISIONS, `leave-evaluation`).
+/// `graft-ops` moves, one `IntentStep` each, a site per one-site `Joint` [inference, BF-30]: `Release`, `Ids`, `Names`,
+/// `Tokens` (each step clears its `moving_from`), then writes `default` over the install's default record and each
+/// owner record named `Solo`, one at a time [guess], and moves them ("Sites and placement"). `IntentDone` follows every
+/// owner's `FinishMove`. The Workflows script defines no member class, so its day skips drain and undrain.
 pub enum DayTarget { Site(SiteId), Workflows, Containers(SiteId) /* undo of a `ContainerDay`: shards return to `git_prev` */ }
 /// Each rotatable secret has two Secrets Store slots, both bound at install, so `Rotate` switches slots with no new
 /// script version: each holder reads the slot from its `Release` view (Rotation runbook). The agents `graft-ops` holds

@@ -22,6 +22,17 @@ pub const ZERO_ACKS: u64 = 24 * 3_600_000;
 /// carrying the rule on every graft-m6a member. Entries before it replay under the old rule, so m6aL2's restore
 /// (committed between its `SiteLost` and the drain) stays in every replica's history.
 pub const RESTORE_GATE_FROM: Timestamp = Timestamp(1_795_780_800_000);
+/// The first entry time at which the group checks a `LeaveEvaluation`'s body (`check_leave`), 2026-12-04T00:00Z. No
+/// `LeaveEvaluation` committed before it: one needs the evaluation flag, and no install before it had one, so this only
+/// keeps the rule's arrival the same on every member and replica (`decisions/DECISIONS.md`, "`leave-evaluation`").
+pub const LEAVE_RULES_FROM: Timestamp = Timestamp(1_796_342_400_000);
+/// `LeaveEvaluation`'s steps after its commit, in order: one move per system chain, then the owners
+/// (`design/DESIGN.md`, Shape, `Intent::LeaveEvaluation`). The `IntentStep` of a system chain's move clears that
+/// chain's `moving_from` in the view, so lookups stop walking to the `Solo` record.
+pub const LEAVE_STEPS: [Option<graftyard_types::SystemChain>; 5] = {
+    use graftyard_types::SystemChain::{Ids, Names, Release, Tokens};
+    [Some(Release), Some(Ids), Some(Names), Some(Tokens), None]
+};
 /// The longest an uncommitted `StaleMode` is honored after it arrives (Shape, "The read path") [guess].
 pub const STALE_MAX: u64 = 24 * 3_600_000;
 /// `ROLL_STEPS` for the scripts that roll by percentage ("Install operations", Site day): the share of requests the
@@ -342,6 +353,33 @@ impl ReleaseFold {
     fn known_site(&self, s: SiteId) -> Result<&graftyard_types::Site, Refusal> {
         let g = self.genesis.as_ref().expect("installed");
         g.sites.iter().find(|x| x.id == s).ok_or_else(|| refuse(format!("site {} is not in the install", s.0)))
+    }
+
+    /// `LeaveEvaluation`'s body (`design/DESIGN.md`, Shape, `Intent::LeaveEvaluation`): no undo, since nothing it moves
+    /// is a deployment; new sites with ids, scripts, and buckets the install does not hold; one `Tri`-like record per
+    /// system chain and a default, each passing genesis's record rules on the sites it leaves without the flag, so none
+    /// is `Solo`; and each system record a generation above the one it replaces, so a lookup or a create holding the
+    /// old record never claims the new one's generation (BF-10's claim).
+    fn check_leave(&self, l: &crate::types::LeaveEvaluation, undo: bool) -> Result<(), String> {
+        if undo {
+            return Err("a LeaveEvaluation carries no undo".into());
+        }
+        let g = self.genesis.as_ref().expect("installed");
+        if l.sites.is_empty() {
+            return Err("a LeaveEvaluation adds the sites it moves to".into());
+        }
+        let mut sites = g.sites.clone();
+        sites.extend(l.sites.iter().cloned());
+        crate::check_sites(&sites)?;
+        crate::check_system_records(&l.placements, &sites, false)?;
+        crate::check_record("the default", &l.default, &sites, false)?;
+        for (c, new) in &l.placements {
+            let old = g.placement(*c).ok_or_else(|| format!("the genesis places no {c:?}"))?;
+            if new.generation <= old.generation {
+                return Err(format!("{c:?}'s record takes generation {} or above", old.generation + 1));
+            }
+        }
+        Ok(())
     }
 
     /// The intent, current or halted under a `ReplaceMember`, that `id` names.
@@ -809,6 +847,12 @@ impl ReleaseFold {
             Intent::LeaveEvaluation(_) if !self.genesis.as_ref().expect("installed").evaluation => {
                 return Err(refuse("LeaveEvaluation needs the evaluation flag"));
             }
+            // Only from LEAVE_RULES_FROM; no LeaveEvaluation committed before it, since no install before it had the
+            // evaluation flag, so every replica replays the same history either way (`decisions/DECISIONS.md`,
+            // "`leave-evaluation`").
+            Intent::LeaveEvaluation(l) if at >= LEAVE_RULES_FROM => {
+                self.check_leave(l, !i.undo.is_empty()).map_err(refuse)?;
+            }
             _ => {}
         }
         self.check_undo_list(i.id, &signer, &i.undo)
@@ -911,6 +955,13 @@ impl ReleaseFold {
                     && rotate_steps(*secret).ok().and_then(|s| s.get(usize::from(c.next))) == Some(&RotateStep::Switch)
                 {
                     self.slots.insert(*secret, (*slot, at));
+                }
+                if let (IntentState::Running { .. }, Intent::LeaveEvaluation(_)) = (c.state, &c.intent.intent)
+                    && let Some(Some(chain)) = LEAVE_STEPS.get(usize::from(c.next))
+                    && let Some(g) = self.genesis.as_mut()
+                    && let Some((_, r)) = g.placements.iter_mut().find(|(x, _)| x == chain)
+                {
+                    r.moving_from = None;
                 }
                 c.next += 1;
                 c.before = c.since;

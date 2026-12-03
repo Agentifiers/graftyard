@@ -153,6 +153,9 @@ impl flow::Env for Live {
     fn policy_cached(&self, org: &str, now: u64) -> Option<Policy> {
         POLICY.with(|c| c.borrow().get(&org.to_ascii_lowercase()).filter(|(_, until)| *until > now).map(|(p, _)| *p))
     }
+    fn evaluation(&self) -> bool {
+        view::with(|r| r.fold.genesis.as_ref().is_some_and(|g| g.evaluation))
+    }
     fn policy_keep(&self, org: &str, p: Policy, until: u64) {
         POLICY.with(|c| {
             let mut c = c.borrow_mut();
