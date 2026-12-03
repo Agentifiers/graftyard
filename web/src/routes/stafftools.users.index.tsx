@@ -94,26 +94,30 @@ const cols = [
     header: "Email",
     cell: ({ getValue }) => getValue() || "None",
   }),
-  col.accessor((u) => (u.suspended_at ? "suspended" : u.site_admin ? "site admin" : "active"), {
-    id: "status",
-    header: "Status",
-    cell: ({ getValue }) => {
-      const v = getValue();
-      return (
-        <StateBadge
-          tone={
-            v === "suspended"
-              ? "destructive-light"
-              : v === "site admin"
-                ? "info-light"
-                : "success-light"
-          }
-        >
-          {v}
-        </StateBadge>
-      );
+  col.accessor(
+    (u) =>
+      u.deleted ? "deleted" : u.suspended_at ? "suspended" : u.site_admin ? "site admin" : "active",
+    {
+      id: "status",
+      header: "Status",
+      cell: ({ getValue }) => {
+        const v = getValue();
+        return (
+          <StateBadge
+            tone={
+              v === "deleted" || v === "suspended"
+                ? "destructive-light"
+                : v === "site admin"
+                  ? "info-light"
+                  : "success-light"
+            }
+          >
+            {v}
+          </StateBadge>
+        );
+      },
     },
-  }),
+  ),
   col.accessor((u) => (u.two_factor ? "on" : "off"), { id: "2fa", header: "2FA" }),
   col.accessor("created_at", {
     header: "Created",
@@ -132,7 +136,7 @@ function UserGrid() {
       : filter === "suspended"
         ? !!u.suspended_at
         : filter === "active"
-          ? !u.suspended_at
+          ? !u.suspended_at && !u.deleted
           : true,
   );
   return (

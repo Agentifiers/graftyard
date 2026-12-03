@@ -1,5 +1,6 @@
 import createClient from "openapi-fetch";
 import { waitForMocks, type Schemas } from "@/api/client";
+import type { Tombstone } from "./graftyard-admin-api";
 
 // The private stafftools reads under /_t/ui/stafftools. GHES 3.22 REST has no site-admin
 // index of users, organizations, or repositories with suspension, LDAP, and lock state, no
@@ -20,6 +21,8 @@ export type StaffUser = Schemas["simple-user"] & {
   ldap_synced_at: string | null;
   two_factor: boolean;
   public_repos: number;
+  // Set while the account is tombstoned and restorable (M7-WP13).
+  deleted: Tombstone | null;
 };
 
 export type StaffOrg = Schemas["organization-simple"] & {
@@ -28,11 +31,14 @@ export type StaffOrg = Schemas["organization-simple"] & {
   admins: string[];
   members: number;
   repositories: number;
+  deleted: Tombstone | null;
 };
 
-// A repository with the state only a site admin sees: who holds a migration lock on it.
+// A repository with the state only a site admin sees: who holds a migration lock on it,
+// and until when a site admin's unlock lets them past its permissions.
 export type StaffRepo = Schemas["repository"] & {
   locked_by_migration: number | null;
+  unlocked_until: string | null;
 };
 
 export type HookDelivery = {
