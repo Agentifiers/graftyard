@@ -198,6 +198,9 @@ mod tests {
         b.fail_gets(true);
         assert!(block_on(round(&b, SiteId(1), 9)).unwrap_err().starts_with("get:"));
         b.fail_gets(false);
+        b.wrong_gets(true);
+        assert!(block_on(round(&b, SiteId(1), 11)).unwrap_err().contains("differ"), "a wrong body fails the round");
+        b.wrong_gets(false);
         assert!(block_on(round(&b, SiteId(1), 10)).is_ok(), "a later round on a new key passes");
         assert!(!canary_key(SiteId(1), 10).starts_with("pack/"), "the sweeper never lists a canary");
     }

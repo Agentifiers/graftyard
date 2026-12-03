@@ -2128,9 +2128,11 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 - **`graft-ops`'s Cloudflare API crons**: the bucket location check and `place_learners` from Analytics Engine reads (M3-WP5's "not yet").
 - **Analytics Engine**: per-repository and per-group traffic counters and SLO data points, which `place_learners` reads.
 - **SLO history**: SLO events streamed through Basin into Iceberg tables next to the audit stream, with Basin SQL for operator queries.
-- **Paging**: the install's alert on `PAGE` lines in Workers Logs, created by install tooling (`graftyard alerts init`) and kept by M7-WP1's Terraform. Every existing `PAGE` writer and every design alarm (vault lag, lifeboat silent 7 days, mint errors) routes through it.
+- **Paging**: every `PAGE` line also writes an Analytics Engine point, which `graft-ops`'s minute cron sends to the operator's destination that install tooling sets (`graftyard alerts init`; `decisions/DECISIONS.md`, "`pager-from-ae`", the lead's ruling of 2026-12-03 in place of an alert on Workers Logs). Every existing `PAGE` writer and every design alarm (vault lag, lifeboat silent 7 days, mint errors) routes through it.
 - **The bucket readiness probe**: a canary object written and read per bucket, which bucket failover and the R2-outage inline path read.
 - `logs-sample`, so ok invocation logs sample and no error line is dropped.
+
+**Built so far (2026-12-03, branch `m7-ops`, $0)** (`tests/m7/results/m7-wp12.md`). The bucket readiness probe: each site's `Registry` object `bucket_probe` puts, gets and deletes a canary every 30 s, the edge reads every verdict per isolate, and placement fails over while the ready buckets span two regions (`decisions/DECISIONS.md`, "`bucket-probe`"). Paging without Monitors: every `PAGE` writer also writes a `PAGES` point, and `graft-ops`'s minute cron sends new pages to the operator's destination with a heartbeat; `graftyard alerts init` checks and stores the destination ("`pager-from-ae`"). The edge's `TRAFFIC` point per request (chain, region, journey, status), the daily `place_learners` and bucket location check, the edge's per-minute `SLO_STREAM` rows, `graftyard slo query`, and `logs-sample` on the edge (`--log-sample`). Not yet: object and blob GC (repository format 32.42), and BF-84 hosted, which needs a site day and a plan to the lead.
 
 **Depends on.** M5-WP3, M3-WP5.
 

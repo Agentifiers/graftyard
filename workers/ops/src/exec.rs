@@ -15,7 +15,8 @@
 //!   `<seq>-<release id>` as its `workers/tag` (`ops::version_tag`) and the deployed version's bindings and runtime
 //!   settings (`ops::upload_metadata`), so it changes only code [inference: a release that changes a binding is a
 //!   separate operation]. A `secret_text`, whose value no read returns, is kept from the newest upload (R57).
-//! - **Pages** are `console_error!("PAGE graft-ops ...")` lines, which the install's log alert matches.
+//! - **Pages** are `PAGE graft-ops ...` lines with their `PAGES` point (`graftyard_lookup::page`), which the pager
+//!   cron (`crate::crons`) sends to the operator.
 //! - **Dwell.** `STEP_DWELL_MS` and `FIRST_DAY_MS` lower the dwells on a test install only, and a test-faults build's
 //!   `OPS_ROTATE_PUBLISHED_MS` lowers a `MintWrapKey` `Rotate`'s publish wait (BF-46 hosted).
 //! - **BF-39 (`test-faults` builds only).** `OPS_KILL=<n>` kills each run after a uniform 0 to n of its view reads,
@@ -695,7 +696,7 @@ impl Exec for Live<'_> {
     }
 
     fn page(&mut self, why: &str) {
-        console_error!("PAGE graft-ops: {why}");
+        graftyard_lookup::page(self.env, "graft-ops", &format!("PAGE graft-ops: {why}"));
     }
 
     async fn bundle(&mut self, fold: &ReleaseFold) -> std::result::Result<Option<RawBundle>, String> {
@@ -949,7 +950,7 @@ pub async fn run(env: &Env) -> Vec<Ran> {
     let mut live = match Live::load(env).await {
         Ok(l) => l,
         Err(e) => {
-            console_error!("PAGE graft-ops: cannot start: {e}");
+            graftyard_lookup::page(env, "graft-ops", &format!("PAGE graft-ops: cannot start: {e}"));
             return vec![Ran::Error(e.into())];
         }
     };

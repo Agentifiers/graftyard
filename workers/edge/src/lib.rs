@@ -75,6 +75,7 @@ mod release;
 mod repos;
 mod secrets;
 mod ssh;
+mod traffic;
 mod transfer;
 mod twirp;
 mod ui;
@@ -282,7 +283,11 @@ pub(crate) async fn resolve_on(
     let guess = held_guess(owner).or_else(|| linked.map(|r| (r.owner, r.record.clone())));
     // Boxed: `chained` holds each read twice (its guessed and its fresh run), and inline in every caller's future it
     // took the edge past wasm's 1 MiB stack on every request (mt16's first edge, `beside`).
-    Ok(Box::pin(chained(guess, account_of(c, owner), |a| placement(c, a), |a, r| named(c, a, r, &name))).await)
+    let r = Box::pin(chained(guess, account_of(c, owner), |a| placement(c, a), |a, r| named(c, a, r, &name))).await;
+    if let (Ok(Some(repo)), None) = (&r, c.chain.get()) {
+        c.chain.set(Some(ChainId::Repo(repo.id)));
+    }
+    Ok(r)
 }
 
 /// This isolate's last login and `Placement` answers for `owner`, at any age: `resolve`'s guess.
@@ -2457,6 +2462,8 @@ struct Ctx<'a> {
     /// (`ssh`): its caller is the SSH key in `x-graftyard-ssh-key`, and no other credential counts. A public request
     /// has no props, so no client can set this.
     ssh_front: bool,
+    /// The repository chain this request resolved first, for its traffic point (`traffic`).
+    chain: std::rc::Rc<std::cell::Cell<Option<ChainId>>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -2522,6 +2529,7 @@ impl<'a> Ctx<'a> {
             push_rows: std::cell::RefCell::new(None),
             install: std::cell::RefCell::new(None),
             ssh_front,
+            chain: Default::default(),
         }
     }
 }
@@ -2571,10 +2579,23 @@ impl Ctx<'_> {
     /// outcome is logged; the isolate submits it again after `MINT_RESEND_MS` while the errors last.
     fn submit_mint_undo(&self, e: graftyard_release::SignedEntry) {
         let Some(record) = graftyard_lookup::view::release_record() else {
-            console_error!("PAGE mint errors past MINT_ERROR_RATIO, but this isolate has no Release record");
+            graftyard_lookup::page(
+                self.env,
+                "edge",
+                "PAGE mint errors past MINT_ERROR_RATIO, but this isolate has no Release record",
+            );
             return;
         };
-        console_error!("graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer");
+        // The design's mint-error alarm: paged once per isolate, not at every resend.
+        if !MINT_PAGED.with(|p| p.replace(true)) {
+            graftyard_lookup::page(
+                self.env,
+                "edge",
+                "PAGE graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer",
+            );
+        } else {
+            console_error!("graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer");
+        }
         let (env, sites, colo) = (self.env.clone(), self.sites.clone(), self.colo);
         self.ctx.wait_until(async move {
             let b = graftyard_lookup::Bindings { env: &env, sites: &sites };
@@ -4746,7 +4767,14 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     // the client's response, so no client response changes.
     let report = req.headers().has(FRONT_HEADER)?;
     let method = req.method();
-    let r = serve(req, &env, &ctx, rid, &cfg, url, path.clone(), &sites, anchor).await;
+    let region = traffic::client_region(&req);
+    let chain = std::rc::Rc::new(std::cell::Cell::new(None));
+    let r = serve(req, &env, &ctx, rid, &cfg, url, path.clone(), &sites, anchor, chain.clone()).await;
+    let status = match &r {
+        Ok(res) => res.status_code(),
+        Err(_) => 500,
+    };
+    traffic::count(&env, &ctx, chain.get(), region, route_kind(&method, &path), method == Method::Get, status);
     // The lifeboat's front: every response carries the copy's lag (`LifeboatStatus`), and `/api/v3/meta` its status.
     let r = match r {
         Ok(res) if boat => Ok(lifeboat::stamp(&env, res, &path).await?),
@@ -4851,6 +4879,8 @@ pub const OPS_VERSION_HEADER: &str = "x-graftyard-ops-version";
 thread_local! {
     /// This isolate's mint counts for `MINT_ERROR_RATIO` (`Ctx::ops`).
     static MINTS: std::cell::RefCell<graftyard_release::gate::MintWatch> = std::cell::RefCell::default();
+    /// Whether this isolate paged its mint errors (`submit_mint_undo`).
+    static MINT_PAGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The request header `graft-front` sends, asking for `EDGE_VERSION_HEADER`.
@@ -4869,6 +4899,7 @@ async fn serve(
     path: String,
     sites: &SiteTable,
     anchor: Option<Anchor>,
+    chain: std::rc::Rc<std::cell::Cell<Option<ChainId>>>,
 ) -> Result<Response> {
     let c = Ctx {
         env,
@@ -4891,6 +4922,7 @@ async fn serve(
         push_rows: std::cell::RefCell::new(None),
         install: std::cell::RefCell::new(None),
         ssh_front: ssh::from_front(ctx),
+        chain,
         #[cfg(feature = "test-faults")]
         kill: req.headers().get("x-graft-kill")?,
         #[cfg(feature = "test-faults")]

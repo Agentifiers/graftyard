@@ -12848,3 +12848,56 @@ restore that finds a config index past 0 on one of its members.
 **Evidence.** Code read of main `cab66cb6`: `crates/git/src/repo.rs`, `Push::deps` and `Push::decide`; `crates/identity/src/credential.rs`, `IdentityDep`; `workers/site/src/family.rs`, `Repo::fold_bytes` (empty) and `identity_dep`; `crates/git/src/task.rs`, `TaskErr::ForkMode`, `token_task` ("workspace forks are AM3-WP3's"); `workers/edge/src/forks.rs`, `create` (403 for an App). Built on `am3-fork`: `crates/git/tests/fork_mode.rs` (8 tests: the decide on the base's rows, policy and leases; a missing, misrouted or wrong-owner base refused `NotRead`; `deps`; the 32.39 wire; a history replay through verify; the create only in 32.39; the token's fork for `graftyard-workspace` only), `id::IdentityDep 3 Repo` in `wire_tags.golden`, the 32.39 rows in `fold_corpus.golden`, and `containers/git/server/detail_test.go` (`basehead` moves the merge base; a bad one is 400). plant311: 14 mutants, 14 caught. The tests found one bug before commit: a 32.39 create's `agent_events()` lacked the format, so the install's deps were not read and the create answered `NoRunApps`.
 
 **Flip.** If a fork push's base read costs the base group more than its in-repo push did (B0-33's shape, with one dependency read per fork entry on the base's leader): then the base rows ride a read the base's learners serve, as the edge's agent rows do. If an org needs the fork's ruleset before agents push (an agent writing outside `refs/heads/graftyard/**` on the fork, which `decide`'s prefix rule already refuses): then the ruleset is built here.
+
+### `pager-from-ae`: every `PAGE` also writes an Analytics Engine point, and `graft-ops`'s minute cron sends new pages to the operator's destination, 2026-12-03
+
+**Status.** The lead's ruling (T-01a17bda), 2026-12-03, on M7-WP12's paging. Built on branch `m7-ops` at $0; BF-84's page row is hosted and waits on its plan.
+
+**Decision.**
+- Every `PAGE` writer keeps its `PAGE ...` line in Workers Logs and also writes one point to the install's `pages` dataset through its `PAGES` binding (`graftyard_lookup::page`; `graft-agents-front` has its own copy, as it links no lookup). The writers: the edge's paging refusals (`release::refused`) and mint-error alarm (`submit_mint_undo`, once per isolate), `graft-ops`'s and the agents `graft-ops`'s `Exec::page` and "cannot start", and `graft-agents-front`'s refused view. A point is a binding call, so no request path calls the Cloudflare API.
+- `graft-ops`'s Cron Trigger runs every minute (`crate::jobs`). Each run reads the dataset's last 15 minutes through the Analytics Engine SQL API with the read token (`graftyard_release::pager::query`), sends each page with no `sent` marker to the destination in the `PAGER_DEST` secret (PagerDuty Events v2 with the page id as `dedup_key`, a Slack webhook, or any HTTPS webhook), and writes a `sent` marker point for each page sent. The isolate also holds the ids it sent for 5 minutes, for a marker not yet queryable. A failed send writes no marker, so the next run sends it again, and logs its own `PAGE graft-ops pager` line with no point, so a dead destination does not page about itself.
+- A run whose read and sends all succeeded calls the destination's `heartbeat` URL, so the operator's tool alerts when the heartbeat stops: `graft-ops` stopped, cannot read the dataset, or cannot reach the destination (DESIGN, Failure modes, `release control`).
+- `graftyard alerts init --dest <json> --store <id>` sends a test page and the heartbeat from the operator's machine, then writes `PAGER_DEST`. It touches nothing in Cloudflare's alerting products. Email waits for M7-WP9.
+- The executor keeps its 5-minute cadence on the minute trigger (`OPS_EXEC_EVERY_MIN`), and the daily jobs run at 07:00 UTC.
+
+**Why.** BUILD-PLAN M7-WP12 names an alert on `PAGE` lines created by install tooling. Workers Observability's Monitors (alerts on log queries) is beta with no published price, no documented create API, and an evaluation cadence of 10 minutes or more [doc, per the lead's ruling and `research/cloudflare.md`]. Analytics Engine is GA and already in Stack, and the read token already holds Account Analytics Read (DESIGN, Install operations).
+
+**What it beat.**
+- **Monitors on `PAGE` lines.** Beta, unpriced, no create API for `alerts init`, and too slow for BF-84's 5 minutes.
+- **A Tail Worker on every paging script.** A Tail Worker is a new script and a binding on each producer, so every site-script producer would need a site day, and a tail event can drop under load.
+- **Paging from each writer directly.** Every writer would hold the destination's secret and call outside Cloudflare from a request path or an alarm.
+
+**Evidence.** `crates/release/src/pager.rs` tests: a page is due until its marker or this isolate says it went, oldest first, capped at `SEND_MAX`; the query reads a page with its marker and takes only a dataset name; a point's line is cut on a char boundary; each destination's body, PagerDuty's `dedup_key`, and https-only URLs. `workers/ops/src/lib.rs`: the minute trigger runs the pager every minute, the executor on its minutes and the daily jobs once.
+
+**Flip.** A published Monitors price that is included or small, a documented create API, and a cadence of 5 minutes or less on Analytics Engine or log datasets: then `alerts init` creates a Monitor and the pager cron goes.
+
+### `bucket-probe`: each site probes its own bucket from a `Registry` alarm, and the edge reads every verdict per isolate, 2026-12-03
+
+**Status.** Built on branch `m7-ops` at $0 (M7-WP12). The probe's object ships with the site script, so a hosted install gets it only through a site day.
+
+**Decision.** Each site's `Registry` object `bucket_probe` runs one round every `PROBE_EVERY_MS` on its alarm: a create-only put of a fresh canary under `probe/<site>/`, a get that must return the same bytes, then a delete, bounded by `PROBE_CALL_MS`. `PROBE_STRIKES` rounds in a row against the current verdict flip it (`graftyard_git::probe::Readiness`). The site cron reads the object, which starts its alarm if none is set. The edge keeps every non-spare site's verdict per isolate and refreshes it after the reply once it is `PROBE_EVERY_MS` old; a verdict older than `PROBE_STALE_MS`, or none, reads ready. Placement fails install-wide (`placement_ok: false`, the R2-outage path) when the active sites' ready buckets no longer span two regions, and a push's pack goes to its placement's ready buckets while they span two regions, else to all of them. The constants are guesses (OPEN-QUESTIONS F228).
+
+**Why.** DESIGN, Failure modes, pack buckets: "A readiness probe writes and reads a canary object per bucket. Placement fails over to the other two." The edge had no probe and learned of an outage only from a failed `place_teed`.
+
+**What it beat.**
+- **The edge probing every bucket.** Every isolate would put canaries, many times the operations, and a far edge would judge a bucket by its own path to it.
+- **`graft-ops` probing.** Its cron runs at most every minute, two strikes would pass BF-84's 2 minutes, and a `graft-ops` outage would stop failover.
+- **The probe taking a bucket out even when the rest cannot meet two regions.** It would turn one red bucket in a two-region placement into a refused push that the buckets themselves might still take.
+
+**Evidence.** `crates/git/src/probe.rs` tests: a verdict flips only after strikes in a row both ways; a stale red is no verdict; red buckets leave placement only while the rest span two regions; a round fails on a refused put or an unreadable bucket and leaves no canary. Edgeboot in both modes.
+
+**Flip.** A false red on a healthy install (a flip with no R2 incident): raise `PROBE_STRIKES`. A real outage the probe saw after placement failed on its own: lower `PROBE_EVERY_MS`.
+
+### `logs-sample`: the edge may sample Workers Logs below 1 once every failure it logs is also counted in Analytics Engine, 2026-12-03
+
+**Status.** Built on branch `m7-ops` at $0 (M7-WP12): `tests/m1/integ/deploy-edge.mjs --log-sample <rate>`. Not set on any install yet.
+
+**Decision.** The edge's deploy may set Workers Logs' `head_sampling_rate` below 1. Head sampling keeps or drops all of a request's logs together. Before it is set, every failure the edge logs is also a point: each request's traffic point carries its status (`graftyard_release::traffic::point`, `double3`), so 5xx, 422 refusals and 429 or 503 sheds are counted in full, and every `PAGE` has its `pages` point. Site scripts, `graft-ops` and the vault stay at 1, so `ng`, step-down and member error lines are kept in full.
+
+**Why.** DESIGN, Stack, Workers Logs: "Head sampling never drops an error, refusal, shed, 5xx, `ng`, or step-down: those lines go to Analytics Engine and Basin in full, and only ok invocation logs sample." `scripts/cost.py`'s `logs-sample` lever keeps 25% of log bytes [guess]. After 5 billion logs per account per day Cloudflare samples at 1% anyway [doc, Workers Logs limits].
+
+**What it beat.** Sampling every script: a member's `ng` and step-down lines have no point yet, and the site scripts change only through a site day. Dropping only ok lines with a Tail Worker: a new script and producer bindings, which `pager-from-ae` rejected for the same reasons.
+
+**Evidence.** `crates/release/src/traffic.rs` test `each_route_class_counts_in_its_journey`: a 503's point carries `503.0` and counts bad.
+
+**Flip.** A failure class seen in Workers Logs that no point counts, on an edge sampled below 1: set the rate back to 1 until a point carries it.
