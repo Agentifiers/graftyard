@@ -12901,7 +12901,7 @@ restore that finds a config index past 0 on one of its members.
 
 ### `predict-built`: the predictor runs the queue-order merge in the shard container under a slot cap, sheds a pair at 30 s, spreads jobs over the network's pool shards, and answers a planned-only overlap without a run, 2026-12-03
 
-**Status.** AM4-WP1 on branch `am4-predictor`, code and a local bed at $0 (`tests/am4/results/am4-wp1.md`). LM-4's hosted rerun of L0-05 and L0-06 on k = 7 `standard-4` shards waits for the lead's GO.
+**Status.** AM4-WP1 on branch `am4-predictor`, code and a local bed at $0, merged (`tests/am4/results/am4-wp1.md`). LM-4's hosted rerun of L0-05 and L0-06 on k = 7 `standard-4` shards passed on `graft-m4p` for about $0.60.
 
 **Decision.**
 - **The contract.** `POST /predict?net=N` on the shard container takes `{base, head, against: [oid, at most PREDICT_PAIRS], wait_ms?}` and answers one verdict per `against`, in order, with `cpuMs`, `pairs` and `late`. It answers 409 when a commit is missing, so the shard object catches up and asks again, as `/merge` does.
@@ -12926,6 +12926,7 @@ restore that finds a config index past 0 on one of its members.
   - every missed conflict was a late `stale` from the 30 s shed, at rank 0 to 4 of 8, with none past the cap;
   - at most 2 `merge-tree`s at once on a 4-vCPU shard, and its worst 60 s at 49.7%;
   - 0 pairs while the site led.
+- LM-4's hosted rerun on `graft-m4p`, k = 7 `standard-4` shards at A1's rate: 66 of 66 conflicts found, 0 false, 0 of 5,645 run pairs wrong, p95 26.2 s, the site's CPU 25.3% (worst minute 47.9%), at most 2 `merge-tree`s at once per shard. CPU per run pair was 0.98 s against M0-WP16's 0.32 s (OPEN-QUESTIONS F205).
 
 **Flip.**
 - **Latency on real shards.** If LM-4's hosted run on k = 7 misses the 30 s p95 with the cap holding, the 30 s shed becomes a shorter one per pair, or k for the predictor rises above the push path's.

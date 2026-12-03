@@ -1,0 +1,38 @@
+{
+ "cpu": {
+  "gitCpuS": 5538.439649999993,
+  "shareOfSite": 0.25346816698881747,
+  "siteVcpu": 28.0,
+  "wallS": 780.379715612,
+  "worstMinuteShare": 0.478887482142857
+ },
+ "errors": 0,
+ "falseConflicts": 0,
+ "firstErrors": [],
+ "found": 66,
+ "jobsLate": 24,
+ "jobsSent": 1181,
+ "lateStale": 78,
+ "leading": {
+  "pairsSent": 0,
+  "pushes": 250,
+  "truthConflictsStale": 11
+ },
+ "missed": [],
+ "missedLate": 0,
+ "overlapMismatch": 0,
+ "overlapMismatchFirst": [],
+ "pairsRun": 5645,
+ "pushToVerdictMs": {
+  "max": 31161.965645999997,
+  "p50": 6149.518336,
+  "p95": 26212.255264
+ },
+ "pushes": 3134,
+ "rate": 4.17,
+ "samples": 308,
+ "slots": [],
+ "stalePastCap": 7027,
+ "truthConflicts": 66,
+ "verdictsNotTruth": 0
+}

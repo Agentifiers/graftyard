@@ -1920,7 +1920,11 @@ Built (`design/AGENT-LAYER.md`, "Milestones"): the insights consumer fed only by
 - `tests/am4/predictbed` reruns L0-05 and L0-06 locally on M0-WP16's linux replay with the product code, against an oracle of its own.
   - It found 0 false conflicts, and every verdict that ran agreed with queue truth.
   - It never ran more than 2 `merge-tree`s at once on a 4-vCPU shard, and sent 0 pairs while the site led.
-  - The orb's cores miss the 30 s p95, so the hosted rerun on k = 7 `standard-4` shards remains. Its plan (under $1 a run, $3 stop) waits for the lead's GO.
+  - The orb's cores miss the 30 s p95, so the rerun is hosted.
+- **LM-4's hosted rerun passed** on `graft-m4p` (2026-12-03, k = 7 `standard-4` shards, about $0.60, torn down; `tests/am4/results/am4-wp1.md`, "The hosted rerun on graft-m4p").
+  - L0-05: 66 of 66 conflicts on current tips found, 0 false, and 0 of 5,645 pairs run disagreed with queue truth. Push to verdict p95 26.2 s, p99 30.7 s.
+  - L0-06: 25.3% of the site's 28 vCPU over the run, worst minute 47.9%, at most 2 `merge-tree`s at once per shard, and 0 pairs while the site led.
+  - CPU per run pair is 0.98 s against M0-WP16's 0.32 s, which leaves p95 3.8 s of margin (F205).
 
 ### AM4-WP2. The insights consumer and the agents page
 

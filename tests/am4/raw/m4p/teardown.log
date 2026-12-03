@@ -1,0 +1,30 @@
+2026-12-03T10:12:15Z
+b0f525a7
+{"ok":true} shard 0
+{"ok":true} shard 1
+{"ok":true} shard 2
+{"ok":true} shard 3
+{"ok":true} shard 4
+{"ok":true} shard 5
+{"ok":true} shard 6
+2026-12-03T10:12:21Z
+b0f525a7
+{"ok":true}
+{"ok":true}
+{"ok":true}
+2026-12-03T10:12:21Z
+b0f525a7
+ ⛅️ wrangler 4.153.0
+────────────────────
+Successfully deleted graft-m4p-predict
+2026-12-03T10:12:23Z
+b0f525a7
+Deleting bucket graft-m4p-net.
+Deleted bucket graft-m4p-net.
+2026-12-03T10:12:27Z
+b0f525a7
+╰ Your container has been deleted 
+
+2026-12-03T10:12:29Z
+b0f525a7
+row since 2026-12-03T09:33:59Z: graft-m4p $0 (stop $3)
