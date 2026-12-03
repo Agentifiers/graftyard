@@ -84,6 +84,13 @@ fn main() {
         })),
         // LF-7: the controller's pin, the version `graft-agents-front` sends every request to while it is set.
         "controller_pin": f.pointers.get(graftyard_release::Script::Controller).map(|v| v.to_string()),
+        // BF-64: the signed evaluation flag, the sites, and each system chain's record, which `LeaveEvaluation` changes.
+        "evaluation": f.genesis.as_ref().map(|g| g.evaluation),
+        "sites": f.genesis.as_ref().map(|g| g.sites.iter().map(|s| s.id.0).collect::<Vec<_>>()),
+        "placements": f.genesis.as_ref().map(|g| g.placements.iter().map(|(c, r)| (format!("{c:?}"), json!({
+            "name": format!("{:?}", r.name), "sites": r.sites.iter().map(|s| s.0).collect::<Vec<_>>(), "home": r.home.0,
+            "generation": r.generation, "moving_from": r.moving_from.as_ref().map(|m| format!("{:?}", m.name)),
+        }))).collect::<serde_json::Map<_, _>>()),
         "keys_entry": entries.iter().rev().map(|(b, _)| b).find(|b| {
             matches!(SignedEntry::decode(b).map(|e| e.body), Ok(ReleaseEntry::Genesis(_) | ReleaseEntry::Keys(_)))
         }).map(|b| b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
