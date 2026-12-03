@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -122,6 +125,41 @@ func TestUIResolve(t *testing.T) {
 	}
 	if code, body := uiGet(t, s, "/ui/resolve?net=7&splat=main/../x", nil); code != 400 {
 		t.Fatalf("..: %d %s", code, body)
+	}
+}
+
+// A fork's resolve (`refns=`) reads its own namespace: its branch resolves, a root-only branch does not, and the
+// root's resolve does not see the fork's branch.
+func TestUIResolveFork(t *testing.T) {
+	s, wt, push := uiRepo(t)
+	c1 := commitMsg(t, wt, map[string]string{"README.md": "r\n"}, "one")
+	run(t, wt, "", "checkout", "-qb", "feat")
+	c2 := commitMsg(t, wt, map[string]string{"f.txt": "fork\n"}, "two")
+	run(t, wt, "", "checkout", "-q", "main")
+	run(t, wt, "", "push", "-q", repo("7"), c2+":refs/namespaces/8/refs/heads/feat")
+	run(t, wt, "", "branch", "-qD", "feat")
+	push()
+	run(t, repo("7"), "", "symbolic-ref", "refs/namespaces/8/HEAD", "refs/namespaces/8/refs/heads/feat")
+
+	var o resolveOut
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&refns=8&splat=feat/f.txt", &o); code != 200 ||
+		o.Ref != "feat" || o.Path != "f.txt" || o.Kind != "branch" || o.Sha != c2 || o.Type == nil ||
+		*o.Type != "file" || o.DefaultBranch != "feat" {
+		t.Fatalf("fork feat: %d %s", code, body)
+	}
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&refns=8&splat=main/README.md", nil); code != 404 {
+		t.Fatalf("root-only main on the fork: %d %s", code, body)
+	}
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&splat=feat/f.txt", nil); code != 404 {
+		t.Fatalf("fork feat on the root: %d %s", code, body)
+	}
+	o = resolveOut{}
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&splat=main/README.md", &o); code != 200 || o.Sha != c1 ||
+		o.Kind != "branch" || o.DefaultBranch != "main" {
+		t.Fatalf("root main: %d %s", code, body)
+	}
+	if code, body := uiGet(t, s, "/ui/resolve?net=7&refns=x&splat=feat", nil); code != 400 {
+		t.Fatalf("bad refns: %d %s", code, body)
 	}
 }
 
@@ -546,5 +584,194 @@ func TestUIMissingCommitWording(t *testing.T) {
 		if code != 404 || strings.HasPrefix(body, "no commit ") || strings.HasPrefix(body, "no repository ") {
 			t.Errorf("%s: %d %q, want a 404 that names the path", p, code, body)
 		}
+	}
+}
+
+// /ui/raw: a file's bytes as stored, its blob id, the binary flag git's own test gives, a symlink's target, and 404
+// for a directory, a submodule, or a path that is not there.
+func TestUIRaw(t *testing.T) {
+	s, wt, push := uiRepo(t)
+	c := commitMsg(t, wt, map[string]string{"index.html": "<script>alert(1)</script>\n", "logo.bin": "\x89PNG\x00\x01",
+		"src/a.rs": "fn a() {}\n", ".gitattributes": "*.dat binary\n", "x.dat": "plain text\n"}, "one")
+	run(t, wt, "", "update-index", "--add", "--cacheinfo", "160000,"+c+",mod")
+	if err := os.Symlink("src/a.rs", filepath.Join(wt, "link")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, wt, "", "add", "link")
+	run(t, wt, "", "commit", "-qm", "two")
+	c = run(t, wt, "", "rev-parse", "HEAD")
+	push()
+	get := func(p string) (int, string, http.Header) {
+		r, err := http.Get(s.URL + "/ui/raw?net=7&commit=" + c + "&path=" + url.QueryEscape(p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r.StatusCode, string(b), r.Header
+	}
+	for p, want := range map[string]struct {
+		body   string
+		binary bool
+	}{"index.html": {"<script>alert(1)</script>\n", false}, "logo.bin": {"\x89PNG\x00\x01", true},
+		"x.dat": {"plain text\n", true}, "link": {"src/a.rs", false}} {
+		code, body, h := get(p)
+		if code != 200 || body != want.body || (h.Get("x-graft-binary") == "1") != want.binary ||
+			h.Get("x-graft-oid") != run(t, wt, "", "rev-parse", c+":"+p) {
+			t.Fatalf("%s: %d %q %v, want %q binary %v", p, code, body, h, want.body, want.binary)
+		}
+	}
+	for p, code := range map[string]int{"src": 404, "mod": 404, "nope": 404, "-x": 400, "": 400, "src/../a": 400} {
+		if got, body, _ := get(p); got != code {
+			t.Fatalf("raw %q: %d %s, want %d", p, got, body, code)
+		}
+	}
+	if code, body := uiGet(t, s, "/ui/raw?net=7&commit="+strings.Repeat("e", 40)+"&path=src/a.rs", nil); code != 404 ||
+		!strings.HasPrefix(body, "no commit ") {
+		t.Fatalf("absent commit: %d %q", code, body)
+	}
+}
+
+// /ui/object: a commit's, blob's, and tag's raw bytes and type, a tree's listing with sizes, and 404 "no commit " for an id the disk
+// lacks, which the shard reads as missing.
+func TestUIObject(t *testing.T) {
+	s, wt, push := uiRepo(t)
+	c := commitMsg(t, wt, map[string]string{"a.txt": "a\n", "d/b.txt": "b\n"}, "one")
+	run(t, wt, "", "tag", "-a", "-m", "release", "v1")
+	push()
+	tag := run(t, wt, "", "rev-parse", "v1")
+	tree := run(t, wt, "", "rev-parse", c+"^{tree}")
+	blob := run(t, wt, "", "rev-parse", c+":a.txt")
+	get := func(q string) (int, string, string) {
+		r, err := http.Get(s.URL + "/ui/object?net=7&" + q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r.StatusCode, string(b), r.Header.Get("x-graft-type")
+	}
+	for id, typ := range map[string]string{c: "commit", blob: "blob", tag: "tag"} {
+		raw, err := gitOut(wt, "", "cat-file", typ, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, body, got := get("oid=" + id); code != 200 || got != typ || body != string(raw) {
+			t.Fatalf("%s %s: %d %s %q", typ, id, code, got, body)
+		}
+	}
+	// A tree answers its listing with sizes: one level, then every level with the subtrees.
+	code, body, typ := get("oid=" + tree)
+	if code != 200 || typ != "tree" || strings.Count(body, "\x00") != 2 || !strings.Contains(body, "      2\ta.txt\x00") ||
+		!strings.Contains(body, " tree ") || strings.Contains(body, "d/b.txt") {
+		t.Fatalf("one level: %d %s %q", code, typ, body)
+	}
+	code, body, typ = get("oid=" + tree + "&recursive=1")
+	if code != 200 || typ != "tree" || strings.Count(body, "\x00") != 3 || !strings.Contains(body, "\td/b.txt\x00") {
+		t.Fatalf("recursive: %d %s %q", code, typ, body)
+	}
+	// A tree read of a commit is the commit's tree; of a blob, there is none.
+	if code, body, typ := get("oid=" + c + "&peel=tree"); code != 200 || typ != "tree" || !strings.Contains(body, "\ta.txt\x00") {
+		t.Fatalf("peeled: %d %s %q", code, typ, body)
+	}
+	if code, body, _ := get("oid=" + blob + "&peel=tree"); code != 422 || !strings.Contains(body, "not a tree") {
+		t.Fatalf("a blob's tree: %d %q", code, body)
+	}
+	if code, body, _ := get("oid=" + strings.Repeat("e", 40)); code != 404 || !strings.HasPrefix(body, "no commit ") {
+		t.Fatalf("absent: %d %q", code, body)
+	}
+	if code, _, _ := get("oid=main"); code != 400 {
+		t.Fatalf("a ref name: %d", code)
+	}
+}
+
+// TestObjects is `rest:git`'s write: each kind's id is git's own, the pack holds only what the write added and
+// indexes alone against the repository, a tree applies base_tree, deletes, and nested paths in order, and a missing
+// input is "no commit " (the shard's catch-up cue) while a bad one is 422. Nothing joins the repository.
+func TestObjects(t *testing.T) {
+	s, wt, push := uiRepo(t)
+	c := commitMsg(t, wt, map[string]string{"a.txt": "a\n", "d/b.txt": "b\n", "d/e/f.txt": "f\n"}, "one")
+	push()
+	base := run(t, wt, "", "rev-parse", c+"^{tree}")
+	post := func(body map[string]any) (int, map[string]any, string) {
+		b, _ := json.Marshal(body)
+		r, err := http.Post(s.URL+"/objects?net=7", "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		raw, _ := io.ReadAll(r.Body)
+		var out map[string]any
+		json.Unmarshal(raw, &out)
+		return r.StatusCode, out, string(raw)
+	}
+	// The pack indexes on its own against a copy of the repository and holds exactly the new objects.
+	check := func(out map[string]any, want int) string {
+		t.Helper()
+		pack, _ := base64.StdEncoding.DecodeString(out["pack"].(string))
+		dir := t.TempDir()
+		run(t, dir, "", "clone", "-q", "--bare", repo("7"), "r.git")
+		run(t, dir+"/r.git", string(pack), "index-pack", "--strict", "--stdin")
+		if got := binary.BigEndian.Uint32(pack[8:12]); int(got) != want {
+			t.Fatalf("pack holds %d objects, want %d", got, want)
+		}
+		return dir + "/r.git"
+	}
+	code, out, raw := post(map[string]any{"kind": "blob", "content": base64.StdEncoding.EncodeToString([]byte("hi\n"))})
+	if code != 200 || out["oid"] != run(t, wt, "hi\n", "hash-object", "--stdin") {
+		t.Fatalf("blob: %d %s", code, raw)
+	}
+	check(out, 1)
+	// base_tree, a new file by content, a deletion, and a replaced file under a directory.
+	null := (*string)(nil)
+	fsha := run(t, wt, "", "rev-parse", c+":d/e/f.txt")
+	code, out, raw = post(map[string]any{"kind": "tree", "base_tree": base, "entries": []map[string]any{
+		{"path": "new.txt", "mode": "100644", "type": "blob", "content": base64.StdEncoding.EncodeToString([]byte("n\n"))},
+		{"path": "a.txt", "mode": "100644", "type": "blob", "sha": null},
+		{"path": "d/b.txt", "mode": "100755", "type": "blob", "sha": fsha},
+	}})
+	if code != 200 {
+		t.Fatalf("tree: %d %s", code, raw)
+	}
+	r := check(out, 3) // the blob of new.txt, the new d, the new root
+	ls := run(t, r, "", "ls-tree", "-r", out["oid"].(string))
+	if strings.Contains(ls, "\ta.txt") || !strings.Contains(ls, "100755 blob "+fsha+"\td/b.txt") ||
+		!strings.Contains(ls, "\tnew.txt") || !strings.Contains(ls, "\td/e/f.txt") {
+		t.Fatalf("tree listing: %s", ls)
+	}
+	// A commit the edge built, of that tree on c. The tree joined nothing, so the commit is a catch-up's cue until the
+	// tree's pack arrives as the chain's log brings it; then its id is the raw bytes' own.
+	tree := out["oid"].(string)
+	treePack, _ := base64.StdEncoding.DecodeString(out["pack"].(string))
+	commit := "tree " + tree + "\nparent " + c + "\nauthor A <a@a> 1700000000 +0000\ncommitter A <a@a> 1700000000 +0000\n\nmsg\n"
+	cbody := map[string]any{"kind": "commit", "raw": base64.StdEncoding.EncodeToString([]byte(commit))}
+	if code, _, raw := post(cbody); code != 404 || !strings.HasPrefix(raw, "no commit "+tree) {
+		t.Fatalf("a commit on an unarrived tree: %d %q", code, raw)
+	}
+	run(t, repo("7"), string(treePack), "index-pack", "--strict", "--stdin")
+	code, out, raw = post(cbody)
+	if code != 200 || out["oid"] != run(t, wt, commit, "hash-object", "-t", "commit", "--stdin") {
+		t.Fatalf("commit: %d %s", code, raw)
+	}
+	if code, _, raw := post(map[string]any{"kind": "tree", "base_tree": strings.Repeat("e", 40)}); code != 404 ||
+		!strings.HasPrefix(raw, "no commit ") {
+		t.Fatalf("a missing base: %d %q", code, raw)
+	}
+	blobSha := run(t, wt, "", "rev-parse", c+":a.txt")
+	for _, bad := range []map[string]any{
+		{"kind": "tree", "base_tree": blobSha},
+		{"kind": "tree", "entries": []map[string]any{{"path": "x", "mode": "100644", "type": "blob", "sha": null}}},
+		{"kind": "tree", "entries": []map[string]any{{"path": "x", "mode": "100600", "type": "blob", "sha": blobSha}}},
+		{"kind": "tree", "entries": []map[string]any{{"path": "../x", "mode": "100644", "type": "blob", "sha": blobSha}}},
+		{"kind": "tree", "entries": []map[string]any{{"path": "x", "mode": "040000", "type": "tree", "sha": blobSha}}},
+		{"kind": "commit", "raw": base64.StdEncoding.EncodeToString([]byte("tree " + base + "\nparent " + blobSha + "\nauthor A <a@a> 1 +0000\ncommitter A <a@a> 1 +0000\n\nm\n"))},
+	} {
+		if code, _, raw := post(bad); code != 422 {
+			t.Fatalf("%v: %d %q", bad, code, raw)
+		}
+	}
+	// Nothing a write made joined the repository.
+	if _, err := gitOut(repo("7"), "", "cat-file", "-e", out["oid"].(string)); err == nil {
+		t.Fatal("the commit joined the repository")
 	}
 }

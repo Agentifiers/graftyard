@@ -134,13 +134,16 @@ pub async fn status(env: &Env) -> Option<graftyard_lifeboat::status::LifeboatSta
 
 /// A git read on the lifeboat (`decisions/DECISIONS.md`, "`lifeboat-clone`"): `upload-pack`, `ls-refs` included, or
 /// with `advertise` the v0 advertisement, answered by `graft-git` on `GIT_URL` once the puller says the network serves
-/// (`GET /git?net=`). Refs and pack both come from `graft-git`, whose refs move only after their packs are in, so an
-/// answer is older than the copy at worst and never names an object it cannot send. Not ready: 503 with
-/// `Retry-After` and why; a halted copy: 503 with none; `graft-git` down or full: 503 with a short `Retry-After`.
-/// The lag header is the git copy's (`stamp` keeps the larger).
+/// (`GET /git?net=`, with `&repo=` for a fork). Refs and pack both come from `graft-git`, whose refs move only after
+/// their packs are in, so an answer is older than the copy at worst and never names an object it cannot send. A fork's
+/// fetch reads its own namespace, and a root's beside forks hides theirs: the puller names the view
+/// (`graftyard_lifeboat::git::view`) and the call to `graft-git` carries it. Not ready: 503 with `Retry-After` and
+/// why; a halted copy: 503 with none; `graft-git` down or full: 503 with a short `Retry-After`. The lag header is the
+/// git copy's (`stamp` keeps the larger).
 pub async fn git(
     c: &Ctx<'_>,
     net: graftyard_types::NetworkId,
+    repo: graftyard_types::RepoId,
     proto: &str,
     body: Option<Vec<u8>>,
     content_type: &str,
@@ -153,12 +156,13 @@ pub async fn git(
         Ok(r)
     };
     let stub = c.env.durable_object("PULLER")?.get_by_name(graftyard_lifeboat::PULLER_OBJECT)?;
-    let ready = match stub.fetch_with_str(&format!("https://puller/git?net={}", net.0.0)).await {
+    let fork = graftyard_git::shard::refns(repo, net).map(|f| format!("&repo={}", f.0.0)).unwrap_or_default();
+    let ready = match stub.fetch_with_str(&format!("https://puller/git?net={}{fork}", net.0.0)).await {
         Ok(mut r) if r.status_code() == 200 => r.json::<graftyard_lifeboat::git::Ready>().await.ok(),
         _ => None,
     };
-    let lag_ms = match ready {
-        Some(graftyard_lifeboat::git::Ready::Ready { lag_ms, .. }) => lag_ms,
+    let (lag_ms, view) = match ready {
+        Some(graftyard_lifeboat::git::Ready::Ready { lag_ms, view, .. }) => (lag_ms, view),
         Some(graftyard_lifeboat::git::Ready::NotReady { why, retry_s }) => return busy(&why, Some(retry_s)),
         Some(graftyard_lifeboat::git::Ready::Halted) => return busy("this repository's copy halted", None),
         None => return busy("the puller does not answer", Some(graftyard_lifeboat::git::DOWN_RETRY_S)),
@@ -172,7 +176,7 @@ pub async fn git(
     if let Some(b) = &body {
         init.with_body(Some(js_sys::Uint8Array::from(b.as_slice()).into()));
     }
-    let url = format!("{}/{path}?net={}", base.trim_end_matches('/'), net.0.0);
+    let url = format!("{}/{path}?net={}{view}", base.trim_end_matches('/'), net.0.0);
     let mut r = match Fetch::Request(Request::new_with_init(&url, &init)?).send().await {
         Ok(r) => r,
         Err(_) => return busy("graft-git does not answer", Some(graftyard_lifeboat::git::DOWN_RETRY_S)),

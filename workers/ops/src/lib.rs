@@ -6,8 +6,9 @@
 //! "kid"}`. The signing key is the `MintWrapKey` secret unwrapped (`MintKeySource`), held by the isolate's `Minter`
 //! for at most `SIGNING_KEY_CACHE`, so a rotated secret is read within that long without a new script version.
 //!
-//! The executor of signed intents runs on the Cron Trigger (`exec`, M5-WP3). The API-calling crons and `graftyard
-//! mint-key rotate` are not built.
+//! The executor of signed intents runs on the Cron Trigger (`exec`, M5-WP3), and so do the jobs that call the
+//! Cloudflare API or read Analytics Engine (`crons`, M7-WP12): the pager, the bucket location check, and
+//! `place_learners`. No request path calls the Cloudflare API: only this script's cron does.
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -417,8 +418,49 @@ pub fn oidc_slot_ready(sites: &[(u8, serde_json::Value)], slot: u8) -> Result<St
     first.map(|(_, k)| k).ok_or_else(|| "no non-spare site to probe".into())
 }
 
+/// What one `graft-ops` cron run does (`crate::crons`; `build/BUILD-PLAN.md`, M7-WP12). The trigger fires every
+/// minute: the pager runs every time, the executor on the minutes `EXEC_EVERY_MIN` divides as before, and the daily
+/// jobs (the bucket location check and `place_learners`) once a day at `DAILY_AT_MIN` past midnight UTC [guess: a quiet
+/// hour for the US and Europe]. A deploy's own cron, such as a test install's `* * * * *` executor, keeps working:
+/// every minute runs the pager and the executor's minutes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Jobs {
+    pub pager: bool,
+    pub exec: bool,
+    pub daily: bool,
+}
+
+pub const EXEC_EVERY_MIN: u64 = 5;
+pub const DAILY_AT_MIN: u64 = 7 * 60;
+
+/// The jobs of a run scheduled at `ms` under `cron`. A cron other than every minute (an older deploy's `*/5 * * * *`)
+/// runs the executor every time, as it did; `DAILY_AT_MIN` is a multiple of 5, so it still hits the daily minute.
+/// `exec_every_min` is the executor's cadence (`OPS_EXEC_EVERY_MIN`), which BF-39's test install lowers to 1.
+pub fn jobs(cron: &str, ms: u64, exec_every_min: u64) -> Jobs {
+    let minute = ms / 60_000;
+    let every_minute = cron.trim() == "* * * * *";
+    let exec_every = exec_every_min.max(1);
+    Jobs {
+        pager: true,
+        exec: !every_minute || minute.is_multiple_of(exec_every),
+        daily: minute % (24 * 60) == DAILY_AT_MIN,
+    }
+}
+
+/// The bucket location check (`design/DESIGN.md`, Deployment modes, pack buckets: "location checked at install"; Stack,
+/// Cron Triggers): each non-spare site's bucket, read with the read token, must report a location in its site's
+/// region. R2 answers location in upper case (`ENAM`) [doc: https://developers.cloudflare.com/r2/reference/data-location/
+/// lists hints in lower case; the API's `location` field returns the same names]. Answers the mismatches, each as a
+/// page line's text; a bucket no read could reach is the caller's error, not a mismatch.
+pub fn location_mismatch(site: u8, bucket: &str, want: graftyard_types::Region, got: &str) -> Option<String> {
+    (!got.eq_ignore_ascii_case(want.hint()))
+        .then(|| format!("site {site}'s bucket {bucket} is in {got}, not its region {}", want.hint()))
+}
+
 #[cfg(target_arch = "wasm32")]
 mod agents;
+#[cfg(target_arch = "wasm32")]
+mod crons;
 #[cfg(target_arch = "wasm32")]
 mod exec;
 #[cfg(target_arch = "wasm32")]
@@ -427,6 +469,32 @@ mod worker_main;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_minute_trigger_pages_every_minute_and_runs_the_executor_and_daily_jobs_on_their_minutes() {
+        let at = |min: u64| min * 60_000;
+        let every = "* * * * *";
+        assert_eq!(jobs(every, at(3), 5), Jobs { pager: true, exec: false, daily: false });
+        assert_eq!(jobs(every, at(10), 5), Jobs { pager: true, exec: true, daily: false });
+        assert!(jobs(every, at(3), 1).exec, "BF-39's test install runs the executor every minute");
+        let day = 24 * 60;
+        assert!(jobs(every, at(5 * day + DAILY_AT_MIN), 5).daily);
+        assert!(!jobs(every, at(5 * day + DAILY_AT_MIN + 1), 5).daily, "once a day, not for the whole minute after");
+        // An older deploy's five-minute trigger still runs the executor every time and the daily jobs once.
+        let five = "*/5 * * * *";
+        assert!(jobs(five, at(3), 5).exec);
+        let daily: Vec<u64> = (0..day).step_by(5).filter(|m| jobs(five, at(*m), 5).daily).collect();
+        assert_eq!(daily, [DAILY_AT_MIN]);
+    }
+
+    #[test]
+    fn a_bucket_outside_its_sites_region_is_a_mismatch_in_any_case() {
+        use graftyard_types::Region;
+        assert_eq!(location_mismatch(0, "b0", Region::Enam, "ENAM"), None);
+        assert_eq!(location_mismatch(0, "b0", Region::Enam, "enam"), None);
+        let m = location_mismatch(1, "b1", Region::Weur, "EEUR").unwrap();
+        assert!(m.contains("site 1") && m.contains("EEUR") && m.contains("weur"), "{m}");
+    }
 
     #[test]
     fn a_wrapped_key_unwraps_and_a_wrong_wrap_key_does_not() {

@@ -12,8 +12,10 @@
 // relative dir, and the stop at 18:09:00Z reached no process: `driverPids` resolves the driver's own argument instead.
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { driverPids } from "./b024a.mjs";
 
+const isMain = import.meta.url === pathToFileURL(process.argv[1] ?? "").href;
 const [dir] = process.argv.slice(2);
 const KILL_WINDOW_MS = 1_000;
 const killShaped = (e = "") => /closed by remote host|Connection closed by/.test(e);
@@ -21,16 +23,25 @@ const row = (f, v) => appendFileSync(`${dir}/${f}`, JSON.stringify({ at: new Dat
 const jsonl = (f) => (existsSync(`${dir}/${f}`) ? readFileSync(`${dir}/${f}`, "utf8").trim().split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : []);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A port the probe cannot bind ("busy": errno 98, still held by a connection on this orb) was never tried, so it is
+// neither dead nor alive. d6b's watcher read every bind failure as a dead port and shaped 9 failures f177
+// (#3885, #4830, #8506, #8616, #12535, #13533, #15618, #17484, #19102), none on a dead-set port.
 const PROBE = `
 import socket, sys
 lp = int(sys.argv[1]); ip = socket.gethostbyname("github.com")
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 try:
-    s.bind(("", lp)); s.settimeout(3); s.connect((ip, 22)); print("ok" if s.recv(4).startswith(b"SSH") else "eof")
+    s.bind(("", lp))
+except OSError as e:
+    print("busy:" + str(e)[:40]); sys.exit()
+try:
+    s.settimeout(3); s.connect((ip, 22)); print("ok" if s.recv(4).startswith(b"SSH") else "eof")
 except socket.timeout: print("timeout")
 except OSError as e: print("err:" + str(e)[:40])
 `;
-const probe = (port) => execFileSync("python3", ["-c", PROBE, String(port)], { encoding: "utf8" }).trim();
+// A probe's answer is a dead port only when the port was bound and github.com:22 then gave no banner.
+export const deadAnswer = (a) => a !== "ok" && a !== "eof" && !a.startsWith("busy");
+export const probe = (port) => execFileSync("python3", ["-c", PROBE, String(port)], { encoding: "utf8" }).trim();
 // A port the kernel holds back can still be bound by hand, so a reserved dead port probes as dead.
 const reserve = (port) => {
   const now = readFileSync("/proc/sys/net/ipv4/ip_local_reserved_ports", "utf8").trim();
@@ -68,7 +79,7 @@ const seen = new Set();
 const cls = new Map();
 for (const r of jsonl("portwatch.jsonl")) if (r.n) { seen.add(r.n); cls.set(r.n, r.cls); }
 let background = [...cls.values()].filter((c) => c === "background").length;
-for (;;) {
+for (; isMain;) {
   const kills = jsonl("kills.jsonl").filter((k) => !k.error).map((k) => k.at - (k.orbClockOffsetMs ?? 0));
   // The driver counts a kill in state.json before it kills, and logs its line only once the front is back (up to the
   // next kill): while one is unlogged, every failure waits for it. d6's #1394 ended 37 ms after kill 7, whose line
@@ -87,7 +98,7 @@ for (;;) {
     if (atKill) { row("portwatch.jsonl", { n: s.n, cls: "inFlightAtKill", ports: s.ports ?? [] }); continue; }
     const ports = s.ports ?? [];
     const probes = ports.map((p) => ({ port: p, github: probe(p) }));
-    const dead = probes.filter((p) => p.github !== "ok" && p.github !== "eof");
+    const dead = probes.filter((p) => deadAnswer(p.github));
     for (const d of dead) {
       const reserved = reserve(d.port);
       row("f177-class.jsonl", { n: s.n, port: d.port, github: d.github, reserved });

@@ -1,0 +1,18 @@
+{
+  // LM-4's hosted predictor row (shard.js): the product's container image from containers/git, k standard-4 shards
+  // under `durable_object` scheduling. Its own script and bucket, the `graft-m4p` prefix, so the row's stop counts them
+  // alone. row.sh's `deploy` copies it and sets `images.git` to the digest its `image` step pushed: the product image
+  // built from containers/git of the main commit under test.
+  "name": "graft-m4p-predict",
+  "main": "./shard.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Under `durable_object` the instance size is a start() option (shard.js), not config.
+  "containers": [{ "class_name": "PredictShard", "scheduling_policy": "durable_object",
+                   "images": { "git": { "image": "IMAGE" } } }],
+  "durable_objects": { "bindings": [{ "name": "SHARD", "class_name": "PredictShard" }] },
+  "r2_buckets": [{ "binding": "NET", "bucket_name": "graft-m4p-net" }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PredictShard"] }],
+  "observability": { "enabled": true }
+}

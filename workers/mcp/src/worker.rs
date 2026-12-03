@@ -22,7 +22,9 @@
 //! - Variables `MCP_CLIENT_ID` (`Graftyard MCP`'s client id), `MCP_ORIGIN` (`https://mcp.<host>`), `HOST_ORIGIN`
 //!   (`https://<host>`), and `DENY_ZONES` (comma-separated: the install's own zones, which a CIMD URL may not name).
 //!
-//! The CIMD cache and the per-IP `/authorize` count live in the isolate, as caches: losing them costs a fetch or lets
+//! - `LOADER`, the Worker Loader binding Code Mode runs model code with (`entry.mjs`, `crate::codemode`).
+//!
+//! The CIMD cache, each org's `code_mode` read, and the per-IP `/authorize` count live in the isolate, as caches: losing them costs a fetch or lets
 //! a few more calls through, and the WAF rule on `mcp.<host>` is the install-wide limit.
 
 use std::cell::RefCell;
@@ -34,8 +36,10 @@ use graftyard_release::{Anchor, SecretName};
 use graftyard_types::SiteTable;
 use worker::*;
 
+use crate::codemode::{Policy, Run};
 use crate::flow::{self, Req, Resp};
 use crate::{AUTHORIZE_PER_MIN, CIMD_MAX_BYTES, CIMD_TIMEOUT_MS, CimdDoc, Fetched, Sealer};
+use worker::wasm_bindgen::{JsCast as _, JsValue};
 
 const OVERRIDE_HEADER: &str = "cloudflare-workers-version-overrides";
 /// The header `graft-front` sends on each request it forwards, and the version report it reads back.
@@ -43,12 +47,15 @@ const FRONT_HEADER: &str = "x-graftyard-front";
 const MCP_VERSION_HEADER: &str = "x-graftyard-mcp-version";
 
 thread_local! {
+    static POLICY: RefCell<BTreeMap<String, (Policy, u64)>> = const { RefCell::new(BTreeMap::new()) };
     static CIMD: RefCell<BTreeMap<String, (CimdDoc, u64)>> = const { RefCell::new(BTreeMap::new()) };
     static HITS: RefCell<BTreeMap<String, (u32, u64)>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 struct Live {
     env: Env,
+    /// The request's `ExecutionContext`, whose `exports` build Code Mode's capability (`entry.mjs`).
+    ctx: JsValue,
     origin: String,
     host: String,
     client_id: String,
@@ -143,6 +150,33 @@ impl flow::Env for Live {
         };
         go.await.map_err(|e| e.to_string())
     }
+    fn policy_cached(&self, org: &str, now: u64) -> Option<Policy> {
+        POLICY.with(|c| c.borrow().get(&org.to_ascii_lowercase()).filter(|(_, until)| *until > now).map(|(p, _)| *p))
+    }
+    fn policy_keep(&self, org: &str, p: Policy, until: u64) {
+        POLICY.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= 1_000 {
+                c.clear();
+            }
+            c.insert(org.to_ascii_lowercase(), (p, until));
+        });
+    }
+    async fn run_code(&self, run: &Run) -> std::result::Result<serde_json::Value, String> {
+        let go = async {
+            let f: js_sys::Function = js_sys::Reflect::get(&js_sys::global(), &"graftCodeMode".into())?.dyn_into()?;
+            let (tool, code, bearer) = match run {
+                Run::Search { code } => ("search", code.as_str(), ""),
+                Run::Execute { code, bearer } => ("execute", code.as_str(), bearer.as_str()),
+            };
+            let args = js_sys::Array::of5(self.env.as_ref(), &self.ctx, &tool.into(), &code.into(), &bearer.into());
+            args.push(&crate::codemode::SPEC.into());
+            let p: js_sys::Promise = f.apply(&JsValue::NULL, &args)?.dyn_into()?;
+            worker::wasm_bindgen_futures::JsFuture::from(p).await
+        };
+        let text = go.await.map_err(|e| format!("{e:?}"))?.as_string().unwrap_or_default();
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
     async fn edge_answer(
         &self,
         method: &str,
@@ -197,6 +231,7 @@ async fn client_secret(env: &Env, ctx: &Context) -> Result<String> {
 }
 
 async fn live(env: Env, req: &Request, ctx: &Context) -> Result<Live> {
+    let ctx_js = AsRef::<JsValue>::as_ref(ctx.as_ref()).clone();
     let key = |s: Option<String>| s.as_deref().and_then(Sealer::key_from_hex);
     let mut keys: Vec<[u8; 32]> = key(secret(&env, "MCP_SEAL_KEY").await?).into_iter().collect();
     keys.extend(key(secret(&env, "MCP_SEAL_KEY_OLD").await?));
@@ -211,6 +246,7 @@ async fn live(env: Env, req: &Request, ctx: &Context) -> Result<Live> {
         secret,
         sealer,
         env,
+        ctx: ctx_js,
     })
 }
 
@@ -231,6 +267,10 @@ async fn fetch(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
         body: if req.method() == Method::Get { Vec::new() } else { req.bytes().await.unwrap_or_default() },
     };
     let front = r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(FRONT_HEADER));
+    // `CodeModeCap.request()` (`entry.mjs`) runs this handler in its own context, whose props hold the sealed token.
+    if r.path == "/_codemode/request" {
+        return code_request(&host, &ctx, &r.body).await;
+    }
     let Resp { status, headers, body } = flow::serve(&host, &r).await;
     let h = Headers::new();
     for (k, v) in &headers {
@@ -242,4 +282,25 @@ async fn fetch(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
         h.set(MCP_VERSION_HEADER, &v.id())?;
     }
     Ok(Response::from_bytes(body)?.with_status(status).with_headers(h))
+}
+
+/// One `codemode.request()` from an `execute` Worker: the token from the capability's props, never from the request,
+/// so a client that posts here from outside, with no props, gets 404. The org's `code_mode` is checked again, so a
+/// call that runs on after it was turned off is refused once the cached read lapses.
+async fn code_request(host: &Live, ctx: &Context, body: &[u8]) -> Result<Response> {
+    #[derive(serde::Deserialize)]
+    struct Props {
+        bearer: String,
+    }
+    let Ok(Props { bearer }) = ctx.props::<Props>() else { return Response::error("Not Found", 404) };
+    let Some(tok) = host.sealer.open::<crate::McpToken>(crate::Sealed::Access, &bearer) else {
+        return Response::from_json(
+            &serde_json::json!({ "status": 401, "body": { "message": "not a token this server issued" } }),
+        );
+    };
+    if let Err((status, _, why)) = crate::codemode::gate(host, &tok).await {
+        return Response::from_json(&serde_json::json!({ "status": status, "body": { "message": why } }));
+    }
+    let r: crate::codemode::Request = serde_json::from_slice(body).unwrap_or_default();
+    Response::from_json(&crate::codemode::request(host, &bearer, &r).await)
 }

@@ -176,6 +176,11 @@ impl IssueCall {
     }
 
     pub fn format(&self) -> Format {
+        // 32.46 before all: a site admin's command, whatever it is. It carries none of the marks below, so its entry
+        // writes no agent, lease or pause events (`decisions/DECISIONS.md`, "`site-admin`").
+        if matches!(self.actor.actor, Actor::SiteAdmin(_)) {
+            return crate::repo::REPO_FORMAT_SITE_ADMIN;
+        }
         // 32.14 first: a lease command, or a command the edge marked, which may carry lease events. It may carry
         // 32.8's and 32.12's too.
         // 32.16 first of all: a hook command is never an agent, task, or lease command, and carries an App's claims
@@ -373,6 +378,9 @@ struct Wire {
     /// `IssueCall::session`, in format 32.12 only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_session: Option<graftyard_identity::SessionId>,
+    /// M7-WP13: the account acts as `Actor::SiteAdmin`, in format 32.46 only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    site_admin: bool,
 }
 
 impl Serialize for IssueCall {
@@ -387,16 +395,14 @@ impl Serialize for IssueCall {
             },
             format: (f.family, f.version),
             op: self.op.clone(),
-            account: match self.actor.actor {
-                Actor::User(u) => Some(u.0.0.0),
-                Actor::App { .. } | Actor::Anonymous => None,
-            },
+            account: self.actor.actor.user().map(|u| u.0.0.0),
             scopes: self.actor.scopes.0,
             token: Digest(token),
             sso: self.actor.sso_orgs.iter().map(|o| o.0.0.0).collect(),
             request: self.request,
             render: self.render.clone(),
             agent_session: self.session.clone(),
+            site_admin: matches!(self.actor.actor, Actor::SiteAdmin(_)),
         }
         .serialize(s)
     }
@@ -429,6 +435,7 @@ impl<'de> Deserialize<'de> for IssueCall {
             REPO_FORMAT_MILESTONES,
             REPO_FORMAT_APP_AUTHOR,
             crate::repo::REPO_FORMAT_FORK_MODE,
+            crate::repo::REPO_FORMAT_SITE_ADMIN,
         ];
         if !reads.iter().any(|r| f == serde_json::json!([r.family, r.version])) {
             return Err(serde::de::Error::custom(format!("issue command format {f} is not one this release reads")));
@@ -466,6 +473,11 @@ impl<'de> Deserialize<'de> for IssueCall {
         let bots = fmt(REPO_FORMAT_APP_AUTHOR);
         let assign = fmt(REPO_FORMAT_ASSIGN) || comment || pause || edit || label || milestones || bots;
         let w: Wire = serde_json::from_value(v).map_err(serde::de::Error::custom)?;
+        // 32.46 carries a user's credential, and only it names a site admin.
+        let site_admin = fmt(crate::repo::REPO_FORMAT_SITE_ADMIN);
+        if w.site_admin != site_admin || (site_admin && (w.claims.is_some() || w.account.is_none())) {
+            return Err(serde::de::Error::custom("a site admin rides only in format 32.46, under a user's credential"));
+        }
         let task_claim = w.claims.as_ref().is_some_and(|c| c.task.is_some());
         if !tasks && (w.agent_session.is_some() || (task_claim && !assign)) {
             return Err(serde::de::Error::custom("a task claim or a session rides only in format 32.12"));
@@ -481,7 +493,11 @@ impl<'de> Deserialize<'de> for IssueCall {
                 ));
             }
             _ => Principal {
-                actor: w.account.map_or(Actor::Anonymous, |a| Actor::User(UserId(AccountId(DbId(a))))),
+                actor: match w.account {
+                    Some(a) if site_admin => Actor::SiteAdmin(UserId(AccountId(DbId(a)))),
+                    Some(a) => Actor::User(UserId(AccountId(DbId(a)))),
+                    None => Actor::Anonymous,
+                },
                 scopes: ScopeSet(w.scopes),
                 credential: Credential::from_wire(w.token.0, w.session),
                 sso_orgs: w.sso.into_iter().map(|o| OrgId(AccountId(DbId(o)))).collect(),
@@ -512,6 +528,10 @@ impl<'de> Deserialize<'de> for IssueCall {
 
 impl IssueCall {
     pub fn tiers(&self) -> TierSet {
+        // A site admin's write carries its `SiteAdmin { Bypass }` audit, a core row.
+        if matches!(self.actor.actor, Actor::SiteAdmin(_)) {
+            return self.cmd().map_or(TierSet::METADATA, |cmd| cmd.tiers()).union(TierSet::CORE);
+        }
         // A 32.33 command may write a task's core row (`TaskUpdated`) and its metadata row (`TaskResumed`).
         if self.pause || matches!(self.op, IssueOp::Edit { .. } | IssueOp::EditWithMilestone { .. }) {
             return TierSet::CORE.union(TierSet::METADATA);
@@ -543,7 +563,20 @@ impl IssueCall {
         s: &RepoScratch<'_>,
         deps: &[(ChainId, IdentityDep)],
     ) -> Result<(SmallVec<[RepoEvent; 4]>, IssueCallOut), IssueErr> {
-        let cmd = self.cmd()?;
+        let mut cmd = self.cmd()?;
+        // M7-WP13: a site admin's write bypasses org and repository permissions only while the install's own chain names
+        // them an admin of its org and they hold a live unlock of this repository; its entry then carries the bypass's
+        // audit, naming the admin, beside the write. Otherwise it is the plain user's command.
+        let bypass = match self.actor.actor {
+            Actor::SiteAdmin(u) => match crate::tiers::site_unlock(s.core(), u.0) {
+                Some(l) if l.until > s.at() && crate::site_admin::is_site_admin(deps, u) => Some((u.0, l)),
+                _ => {
+                    cmd.actor.actor = Actor::User(u);
+                    None
+                }
+            },
+            _ => None,
+        };
         // A member whose metadata tier is still loading cannot decide on it. A lease command reads the core tier
         // alone (L0-16), so it decides there with an empty metadata view.
         let empty = graftyard_fold::MemStore::default();
@@ -567,6 +600,17 @@ impl IssueCall {
             let bot = self.bot_author();
             cmd.decide_in(&view, deps, self.agent_events(), self.session.as_ref(), leases, self.reviews, bot, pause)?
         };
+        let mut evs = evs;
+        if let Some((admin, l)) = bypass
+            && !evs.is_empty()
+        {
+            evs.push(RepoEvent::SiteAdmin {
+                admin,
+                action: crate::issues::SiteAdminAction::Bypass,
+                reason: l.reason,
+                until: Some(l.until),
+            });
+        }
         let authz = self.render_lacks_authz().then(|| owner_authz(s.fold(), deps)).flatten();
         Ok((evs, IssueCallOut { out, render: self.render.clone(), authz }))
     }

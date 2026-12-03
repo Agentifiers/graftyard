@@ -14,6 +14,9 @@ worker = ["dep:worker", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-streams"]
 arrayvec.workspace = true
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# M7-WP9: the routed reply's RFC 5322 parse (`crate::email::Inbound`). No default features: no `serde`, no full encoding
+# tables; builds for wasm32.
+mail-parser = { version = "0.11", default-features = false }
 graftyard-fold = { path = "../fold" }
 graftyard-identity = { path = "../identity" }
 graftyard-raft = { path = "../raft" }

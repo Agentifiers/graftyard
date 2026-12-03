@@ -143,7 +143,7 @@ MUTANTS = [
     ("the lifeboat owes a fork's packs under its own id", PASS,
      '                st.networks.insert(repo, *network);\n', '', LOWED),
     ("the lifeboat gives a network a fork chain's index over its root's", LGIT,
-     '            out.entry(net).or_insert(*i);\n', '            out.insert(net, *i);\n', LHELD),
+     '        if net.root() == *r {\n            h.root = *i;\n', '        if true {\n            h.root = *i;\n', LHELD),
     # Head 3: the fork operation.
     ("CreateFork records the new repository as its parent", AUTHZ,
      '                            parent: *parent,\n', '                            parent: repo,\n', CREATEFORK),

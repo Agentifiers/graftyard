@@ -731,6 +731,26 @@ fn the_graftyard_task_payload_is_what_the_controller_starts_from() {
     let mut cancel = p.clone();
     cancel["action"] = json!("cancelled");
     assert_eq!(Task::of_delivery(&cancel, InRepo, budget).map(|x| x.0), Some(Delivery::Cancelled));
+    // A directory that read no owner `Authz` names no mode, and the controller asks the workspace endpoint as before.
+    assert_eq!(p.get("workspace"), None);
+    assert_eq!(graftyard_git::controller::delivery_mode(p), None);
+    // The site renders the delivery over the owner's `Authz` it read (`hookseq::directory`): the payload names the
+    // org's `agents_workspace`, and the controller reads it back, in each mode.
+    use graftyard_git::controller::delivery_mode;
+    use graftyard_identity::WorkspaceMode::Fork;
+    for mode in [InRepo, Fork] {
+        let mut owner = w.ident.owner.clone();
+        owner.apply(&AuthzEvent::OrgAgents { enabled: true, workspace: mode });
+        let dir = graftyard_api::hosted::HostedDir { home: Some(at(REPO)), authz: Some(owner), ..Default::default() };
+        let r = Repo { host: &h, at: at(REPO), core: &f.core, meta: &f.meta, dir: &dir };
+        let e = w.repo.members[l.0 as usize]
+            .log()
+            .iter()
+            .find_map(|e| webhooks(&f.core, REPO, e).into_iter().find(|x| x.event == TASK_EVENT).map(|x| (x, e.at)));
+        let (hook, at_) = e.expect("the create's delivery");
+        let v = graftyard_api::webhooks::payload(&r, &hook, None, at_).unwrap();
+        assert_eq!(delivery_mode(&v), Some(mode), "{v}");
+    }
 }
 
 /// L0-14's off phase as the edge serves `POST .../tasks` without `kind`: the session header's refusal

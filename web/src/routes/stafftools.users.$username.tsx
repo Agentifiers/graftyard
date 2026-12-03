@@ -16,33 +16,22 @@ import {
   UserSwitchIcon,
 } from "@hugeicons/core-free-icons";
 import { api, type Schemas } from "@/api/client";
-import { keysQuery, staffUserQuery, staffUsersQuery, tokensQuery } from "@/areas/admin/queries";
-import type { StaffUser } from "@/areas/admin/stafftools-api";
 import {
-  message,
-  send,
-  showFieldErrors,
-  StateBadge,
-  TextField,
-  useTyped,
-  useWrite,
-  when,
-} from "@/areas/admin/ui";
+  adminAccountQuery,
+  keysQuery,
+  staffUserQuery,
+  staffUsersQuery,
+  tokensQuery,
+} from "@/areas/admin/queries";
+import type { StaffUser } from "@/areas/admin/stafftools-api";
+import { DeleteAccount, DeletedBanner } from "@/areas/admin/undelete";
+import { send, showFieldErrors, StateBadge, TextField, useWrite, when } from "@/areas/admin/ui";
 import { userQuery } from "@/areas/core/queries";
 import { UserAvatar } from "@/components/github";
 import { Panel } from "@/components/panel";
 import { Region } from "@/components/region";
 import { Alert, AlertDescription, AlertTitle } from "@/components/reui/alert";
 import { Badge } from "@/components/reui/badge";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -52,6 +41,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 export const Route = createFileRoute("/stafftools/users/$username")({
   loader: ({ context: { queryClient }, params }) => {
     void queryClient.prefetchQuery(staffUserQuery(params.username));
+    void queryClient.prefetchQuery(adminAccountQuery(params.username));
     void queryClient.prefetchQuery(keysQuery());
     void queryClient.prefetchQuery(tokensQuery());
   },
@@ -83,6 +73,9 @@ function UserRegions({ username }: { username: string }) {
   return (
     <>
       <Header u={u} />
+      <Region name="account" rows={1} fallback={null}>
+        <DeletedBanner login={u.login} />
+      </Region>
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <div className="flex flex-col gap-4">
           <SiteAdmin u={u} />
@@ -102,7 +95,9 @@ function UserRegions({ username }: { username: string }) {
       <Region name="authorizations" rows={3}>
         <Authorizations u={u} />
       </Region>
-      <DeleteUser u={u} />
+      <Region name="danger zone" rows={1} fallback={null}>
+        <DeleteAccount login={u.login} />
+      </Region>
     </>
   );
 }
@@ -137,6 +132,7 @@ function Header({ u }: { u: StaffUser }) {
             </StateBadge>
           )}
           {u.suspended_at && <StateBadge tone="destructive-light">suspended</StateBadge>}
+          {u.deleted && <StateBadge tone="destructive-light">deleted</StateBadge>}
         </h1>
         <p className="text-muted-foreground text-sm">
           {u.name ?? "No name"} · {u.email ?? "no email"} · joined {when(u.created_at)} · 2FA{" "}
@@ -672,74 +668,6 @@ function Authorizations({ u }: { u: StaffUser }) {
           ))}
         </ul>
       )}
-    </Panel>
-  );
-}
-
-function DeleteUser({ u }: { u: StaffUser }) {
-  const [open, setOpen] = useState(false);
-  const typed = useTyped(u.login);
-  const goto = useNavigate();
-  const queryClient = useQueryClient();
-  const { data: me } = useSuspenseQuery(userQuery());
-  const remove = useWrite({
-    run: () =>
-      send(api.DELETE("/admin/users/{username}", { params: { path: { username: u.login } } })),
-    invalidate: [...statsKeys, keysQuery().queryKey, tokensQuery().queryKey],
-    success: `Deleted ${u.login}`,
-    onSuccess: () => {
-      setOpen(false);
-      queryClient.removeQueries({ queryKey: userKey(u.login) });
-      void goto({ to: "/stafftools/users" });
-    },
-  });
-  return (
-    <Panel title="Danger zone" className="border-destructive/40">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="min-w-0 flex-1 text-sm">
-          <div className="font-medium">Delete this user</div>
-          <div className="text-muted-foreground">
-            Deletes their repositories, gists, keys, and tokens. Their issues and comments stay,
-            under the ghost user.
-          </div>
-        </div>
-        <Button
-          size="sm"
-          variant="destructive"
-          disabled={me.login === u.login}
-          onClick={() => setOpen(true)}
-        >
-          Delete user
-        </Button>
-      </div>
-      <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent className="rounded-sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete {u.login}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This cannot be undone. Type <strong>{u.login}</strong> to confirm.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <Input
-            aria-label="Type the login to confirm"
-            className="rounded-sm"
-            value={typed.value}
-            onChange={(e) => typed.setValue(e.target.value)}
-          />
-          {remove.error && <p className="text-destructive text-xs">{message(remove.error)}</p>}
-          <AlertDialogFooter>
-            <AlertDialogCancel size="sm">Cancel</AlertDialogCancel>
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={!typed.ok || remove.isPending}
-              onClick={() => remove.mutate(undefined)}
-            >
-              Delete user
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </Panel>
   );
 }

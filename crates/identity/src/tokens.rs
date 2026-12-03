@@ -294,6 +294,73 @@ impl WriteScope {
     pub fn parse_wire(s: &str) -> Option<WriteScope> {
         [WriteScope::Read, WriteScope::Write, WriteScope::WriteApproveMerge].into_iter().find(|w| w.wire() == s)
     }
+
+    /// What a REST request needs of an MCP-scoped token, the `ghu_` that `token/scoped` stores with `write` (Shape,
+    /// `WriteScope`: the host enforces it from the scoped token's row). `None` is outside such a token's reach, which
+    /// is only what `graft-mcp` calls: repository REST paths, `/api/graftyard/v1/repos/...`, and `GET /api/v3/user`
+    /// (GraphQL is `graphql_need`'s). Any other route could mint a token, add a key, or push, each a way around the
+    /// scope. `GET` and `HEAD` need `Read`. A pull request review, a merge, `POST /merges`, auto-merge, and an update of
+    /// an existing ref (`PATCH git/refs/...`, which can move a base branch to a pull request's head) need
+    /// `WriteApproveMerge`, as `graft-mcp`'s deny-list has them (`workers/mcp/src/codemode.rs`, `deny`). A REST review
+    /// needs it whatever its `event`: the edge decides before it reads a body, and serves no REST review write. Any
+    /// other write needs `Write`. Case and empty segments are ignored, so a path the router would not match is never
+    /// judged as a lesser one.
+    pub fn rest_need(method: &str, path: &str) -> Option<WriteScope> {
+        let p = path.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+        let segs: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
+        let read = matches!(method, "GET" | "HEAD");
+        let tail = match segs.as_slice() {
+            ["api", "v3", "user"] => return read.then_some(WriteScope::Read),
+            ["api", "v3", "repos", _, _, tail @ ..] | ["api", "graftyard", "v1", "repos", _, _, tail @ ..] => tail,
+            ["api", "v3", "repositories", _, tail @ ..] => tail,
+            _ => return None,
+        };
+        if read {
+            return Some(WriteScope::Read);
+        }
+        Some(match (method, tail) {
+            (_, ["pulls", _, "reviews", ..] | ["pulls", _, "merge" | "auto-merge"] | ["merges"])
+            | ("PATCH", ["git", "refs", ..]) => WriteScope::WriteApproveMerge,
+            _ => WriteScope::Write,
+        })
+    }
+
+    /// What one GraphQL root field needs of an MCP-scoped token: a query's `Read`; `mergePullRequest`, auto-merge,
+    /// enqueueing, `mergeBranch`, `updateRef(s)`, and a review that is not a `COMMENT` or `REQUEST_CHANGES`
+    /// `WriteApproveMerge`; `createRepository` `None`, outside the token's reach; any other mutation `Write`. `input`
+    /// is the field's `input` argument.
+    pub fn graphql_need(mutation: bool, field: &str, input: Option<&serde_json::Value>) -> Option<WriteScope> {
+        if !mutation {
+            return Some(WriteScope::Read);
+        }
+        let event = input.and_then(|i| i.get("event")).and_then(serde_json::Value::as_str);
+        Some(match field {
+            "createRepository" => return None,
+            "mergePullRequest"
+            | "enablePullRequestAutoMerge"
+            | "enqueuePullRequest"
+            | "mergeBranch"
+            | "updateRef"
+            | "updateRefs" => WriteScope::WriteApproveMerge,
+            "addPullRequestReview" | "submitPullRequestReview"
+                if !matches!(event, Some("COMMENT" | "REQUEST_CHANGES")) =>
+            {
+                WriteScope::WriteApproveMerge
+            }
+            _ => WriteScope::Write,
+        })
+    }
+}
+
+/// Whether a token whose row carries `fields` may make this request: always, unless the row is an MCP-scoped token's
+/// (`write` set), whose need must be within `write`. A `POST /api/graphql`'s need is `gql`, the highest
+/// `WriteScope::graphql_need` of its root fields, or `None` when one is out of reach or the request did not parse;
+/// any other request's is `WriteScope::rest_need`.
+pub fn scope_allows(fields: Option<&TokenFields>, method: &str, path: &str, gql: Option<WriteScope>) -> bool {
+    let Some(write) = fields.and_then(|f| f.write) else { return true };
+    let graphql = method == "POST" && path.split(['?', '#']).next() == Some("/api/graphql");
+    let need = if graphql { gql } else { WriteScope::rest_need(method, path) };
+    need.is_some_and(|n| n <= write)
 }
 
 /// The repositories a fine-grained PAT reaches [inference: SHARED names `RepoScope` without its shape].

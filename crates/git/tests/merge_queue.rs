@@ -412,6 +412,11 @@ impl G {
 
     fn open(&mut self, n: u32, branch: &str) {
         let head = self.get(&name(branch)).unwrap();
+        self.open_from(n, HeadSpec { repo: REPO, branch: name(branch) }, head);
+    }
+
+    /// Pull request `n` from `head` at `head_sha`, which for a fork's branch is the tip `OpenPr` read on the fork.
+    fn open_from(&mut self, n: u32, head: HeadSpec, head_sha: ObjectId) {
         let base_sha = self.get(&main_ref()).unwrap();
         let issue = IssueCapture {
             id: DbId((1 << 40) + i64::from(n)),
@@ -422,19 +427,14 @@ impl G {
             assignees: Default::default(),
         };
         let capture = PrCapture {
-            head_sha: head,
+            head_sha,
             base_sha,
             state: PrState::Open { draft: false },
             labels: Vec::new(),
             issue,
             changes_from: None,
         };
-        let ev = RepoEvent::PrOpened {
-            n: IssueNumber(n),
-            head: HeadSpec { repo: REPO, branch: name(branch) },
-            base: main_ref(),
-            capture,
-        };
+        let ev = RepoEvent::PrOpened { n: IssueNumber(n), head, base: main_ref(), capture };
         self.record(vec![ev]);
     }
 
@@ -867,9 +867,20 @@ fn direct() -> G {
     g
 }
 
+/// `direct`, with pull request #1's head `f` in `fork`, recorded at oid(201) when it opened.
+fn direct_from(fork: RepoId) -> G {
+    let mut g = G::new();
+    g.push("refs/heads/main", oid(1));
+    let RepoEvent::Rule(mut r) = rule(Grouping::AllGreen) else { unreachable!() };
+    r.protection.as_mut().unwrap().merge_queue = None;
+    g.record(vec![RepoEvent::Settings(settings()), RepoEvent::Rule(r)]);
+    g.open_from(1, HeadSpec { repo: fork, branch: name("refs/heads/f") }, oid(201));
+    g
+}
+
 /// The edge's merge: the request from the fresh core tier, the git cache's plan, then `Merge` committed.
 fn merge(g: &mut G, method: MergeMethod) -> Result<MergeCmdOut, (IssueNumber, MergeError)> {
-    let req = merge_request(&g.fold().core, IssueNumber(1), method).map_err(|e| (IssueNumber(1), e))?;
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), method).map_err(|e| (IssueNumber(1), e))?;
     let plan = plan_of(req.base_old, req.head, method);
     g.commit(MergeCmd::Merge(Merge { n: IssueNumber(1), plan, expected_head: None, actor: who(WRITER) }))
 }
@@ -1096,11 +1107,17 @@ fn bf1_a_group_landing_and_a_bot_batch_in_one_entry_commit_on_all_three() {
 fn a_merge_planned_before_a_head_or_base_push_is_refused() {
     let mut g = direct();
     g.check(oid(201), 10, 1, Some(CheckConclusion::Success));
-    let req = merge_request(&g.fold().core, IssueNumber(1), MergeMethod::Merge).unwrap();
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), MergeMethod::Merge).unwrap();
+    // A same-repository head is the base chain's own ref: no fork read, and no tip moves the request.
+    assert_eq!(req.fork, None);
+    assert_eq!(req.clone().at_tip(Some(oid(202)), None), Ok(req.clone()));
     let plan = plan_of(req.base_old, req.head, MergeMethod::Merge);
     let cmd =
         |plan: MergePlan| MergeCmd::Merge(Merge { n: IssueNumber(1), plan, expected_head: None, actor: who(WRITER) });
     g.push("refs/heads/f", oid(202));
+    // A plan at the pushed head is refused too: `decide` reads a same-repository head on its own fold.
+    let ahead = plan_of(req.base_old, oid(203), MergeMethod::Merge);
+    assert_eq!(g.commit(cmd(ahead)).unwrap_err().1, MergeError::HeadModified);
     let err = g.commit(cmd(plan.clone())).unwrap_err().1;
     assert_eq!(err, MergeError::HeadModified);
     assert_eq!(err.message(), "Head branch was modified. Review and try the merge again.");
@@ -1112,10 +1129,50 @@ fn a_merge_planned_before_a_head_or_base_push_is_refused() {
     assert_eq!(err.message(), "Base branch was modified. Review and try the merge again.");
     assert_eq!(g.get(&main_ref()), Some(oid(2)));
     // GitHub's `sha` parameter must match the head.
-    let req = merge_request(&g.fold().core, IssueNumber(1), MergeMethod::Merge).unwrap();
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), MergeMethod::Merge).unwrap();
     let plan = plan_of(req.base_old, req.head, MergeMethod::Merge);
     let m = Merge { n: IssueNumber(1), plan, expected_head: Some(oid(9)), actor: who(WRITER) };
     assert_eq!(g.commit(MergeCmd::Merge(m)).unwrap_err().1, MergeError::HeadModified);
+}
+
+/// A fork head (`design/SHARED.md`, "Fork merge"): the base chain recorded the fork's tip at open, oid(201), and the
+/// fork has since moved to oid(202). The planner reads the fork's tip fresh and pins it, and the merge lands that head
+/// on the base chain alone, with the rules judged on it: a check on the head recorded at open does not count, GitHub's
+/// `sha` must match the fresh tip, and a fork branch that is gone refuses as a moved head.
+#[test]
+fn a_fork_merge_lands_the_forks_fresh_head() {
+    let fork = RepoId(DbId(8));
+    let mut g = direct_from(fork);
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), MergeMethod::Merge).unwrap();
+    assert_eq!(req.fork, Some(HeadSpec { repo: fork, branch: name("refs/heads/f") }));
+    assert_eq!(req.clone().at_tip(None, None), Err(MergeError::HeadModified), "the fork's branch is gone");
+    let stale = req.clone().at_tip(Some(oid(202)), Some(oid(201)));
+    assert_eq!(stale, Err(MergeError::HeadModified), "GitHub's `sha` is checked against the fork's fresh tip");
+    let req = req.at_tip(Some(oid(202)), Some(oid(202))).unwrap();
+    assert_eq!(req.head, oid(202), "planned at the fork's fresh tip, not the head recorded at open");
+    let plan = plan_of(req.base_old, req.head, MergeMethod::Merge);
+    let cmd = |plan: &MergePlan, expected_head| {
+        MergeCmd::Merge(Merge { n: IssueNumber(1), plan: plan.clone(), expected_head, actor: who(WRITER) })
+    };
+    // The rule's check passed on the head recorded at open, which is not the head being merged.
+    g.check(oid(201), 10, 1, Some(CheckConclusion::Success));
+    let err = g.commit(cmd(&plan, None)).unwrap_err().1;
+    assert!(matches!(err, MergeError::Protection(RuleViolation::CheckExpected { .. })), "{err:?}");
+    // Recorded here directly: `record_check` records no `RequiredCheck` for a fork tip the base chain has not seen
+    // (`issue_ops::required` reads `open_head`), which OPEN-QUESTIONS F195 records.
+    g.check(oid(202), 11, 1, Some(CheckConclusion::Success));
+    assert_eq!(g.commit(cmd(&plan, Some(oid(201)))).unwrap_err().1, MergeError::HeadModified, "`sha` is the tip");
+    let out = g.commit(cmd(&plan, Some(oid(202)))).expect("the fresh head merges");
+    let MergeCmdOut::Merged(out) = out else { panic!("{out:?}") };
+    assert_eq!(out.merge_commit, merged(oid(1), oid(202)));
+    assert_eq!(g.get(&main_ref()), Some(merged(oid(1), oid(202))));
+    let ph = pull_head(&g.fold().core, IssueNumber(1)).unwrap();
+    assert!(matches!(ph.state, PrState::Merged { final_head, .. } if final_head == oid(202)), "{:?}", ph.state);
+    // The base chain alone: no update of the fork's branch, which `delete_branch_on_merge` leaves to the fork.
+    let merged_ev = g.committed().into_iter().flatten().find(|e| matches!(e, RepoEvent::Merged { .. })).unwrap();
+    let RepoEvent::Merged { head, also, .. } = merged_ev else { unreachable!() };
+    assert_eq!((head, also), (oid(202), Vec::new()));
+    g.assert_agree();
 }
 
 /// A rule's failing check, and a missing one, refuse a direct merge; a merge queue on the base refuses it too.

@@ -1,0 +1,303 @@
+{
+ "cpu": {
+  "gitCpuS": 2690.6736700000038,
+  "shareOfSite": 0.4276408962998411,
+  "siteVcpu": 8.0,
+  "wallS": 786.487475029,
+  "worstMinuteShare": 0.5127470208333332
+ },
+ "errors": 0,
+ "falseConflicts": 0,
+ "firstErrors": [],
+ "found": 12,
+ "jobsSent": 1181,
+ "leading": {
+  "pairsSent": 0,
+  "pushes": 250,
+  "truthConflictsStale": 11
+ },
+ "missed": [
+  {
+   "i": 509,
+   "ref": "refs/heads/agent/1074",
+   "verdict": "stale"
+  },
+  {
+   "i": 510,
+   "ref": "refs/heads/agent/1074",
+   "verdict": "stale"
+  },
+  {
+   "i": 511,
+   "ref": "refs/heads/agent/1074",
+   "verdict": "stale"
+  },
+  {
+   "i": 555,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 557,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 558,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 559,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 681,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1434,
+   "ref": "refs/heads/agent/501",
+   "verdict": "stale"
+  },
+  {
+   "i": 1434,
+   "ref": "refs/heads/agent/446",
+   "verdict": "stale"
+  },
+  {
+   "i": 1439,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1443,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1541,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 1541,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 1541,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 1541,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 1542,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 1542,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 1542,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 1542,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 1543,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 1543,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 1543,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 1543,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 1575,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1576,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1752,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 1752,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 1752,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 1783,
+   "ref": "refs/heads/agent/501",
+   "verdict": "stale"
+  },
+  {
+   "i": 1783,
+   "ref": "refs/heads/agent/446",
+   "verdict": "stale"
+  },
+  {
+   "i": 1909,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1910,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2194,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 2194,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 2194,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 2195,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2196,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2197,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 2197,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 2197,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 2197,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 2198,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 2198,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 2198,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 2198,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 2200,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2201,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2202,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2203,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2243,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 2243,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 2243,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 2243,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  }
+ ],
+ "overlapMismatch": 0,
+ "overlapMismatchFirst": [],
+ "pairsRun": 5645,
+ "pushToVerdictMs": {
+  "max": 31822.71757,
+  "p50": 30006.543521,
+  "p95": 31156.975822
+ },
+ "pushes": 3134,
+ "stalePastCap": 7027,
+ "truthConflicts": 66,
+ "verdictsNotTruth": 3450
+}

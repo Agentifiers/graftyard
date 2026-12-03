@@ -1,0 +1,8 @@
+2026-12-03T10:06:57Z
+b0f525a7
+row since 2026-12-03T09:33:59Z: graft-m4p $0.45 (stop $3)
+2026-12-03T10:06:59Z
+b0f525a7
+progress t=481s push 2006/3134 jobs back 646 errors 0 late 2 conflicts 43 p95 20558 ms
+progress t=540s push 2228/3134 jobs back 771 errors 0 late 21 conflicts 54 p95 25513 ms
+progress t=600s push 2496/3134 jobs back 924 errors 0 late 21 conflicts 65 p95 25513 ms
