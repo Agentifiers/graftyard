@@ -630,6 +630,13 @@ pub(crate) mod tests {
             let private = RsaPrivateKey::from_pkcs8_pem(&posted[secret].1).unwrap();
             assert_eq!(public, private.to_public_key(), "{} signs with the key {secret} holds", rec.slug.as_str());
         }
+        // LF-11: the insights consumer reads `INSIGHTS_APP_KEY_A` as the site scripts do (`workers/site/src/insights.rs`,
+        // `app_jwt`) and its App JWT passes the edge's check against the record, so insights need no agents account.
+        let key = graftyard_actions::oidc::parse_key(&posted[INSIGHTS_APP_KEY].1).unwrap();
+        let now = graftyard_types::Timestamp(1_800_000_000_000);
+        let jwt = graftyard_identity::appauth::sign_app_jwt(&key, insights, now);
+        assert_eq!(graftyard_identity::appauth::verify_app_jwt(&jwt, i, now), Ok(insights));
+        assert!(graftyard_identity::appauth::verify_app_jwt(&jwt, m, now).is_err(), "not MCP's key");
         std::fs::remove_dir_all(&out).unwrap();
     }
     /// `--store`, `--secret-prefix` and `--mcp-origin`: the secrets go to the named store under the prefix, with no

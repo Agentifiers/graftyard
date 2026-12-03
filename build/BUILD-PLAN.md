@@ -1952,6 +1952,15 @@ A3 step 8's verdict pass-through lands here with the check runs it passes (`deci
 
 It also carries LM-4's "A5 and A6 pass on a seeded repository".
 
+**Built (branch `am4-predictor`, code at $0)** (`decisions/DECISIONS.md`, "`insights-consumer`"). Repository format 32.48: `RepoEvent::InsightVerdict` at tag 55 and `IssueOp::PutInsight` at tag 53.
+- `crates/git/src/insights.rs` holds the pure half: `jobs`, the row and `PutInsight`'s `decide`, clusters, and each check run's output. The site's `Insights` consumer (`workers/site/src/insights.rs`) reads its cursor on the leader, asks the predictor's shard, and posts each row to the edge's `POST .../insights` under a `graftyard-insights` installation token minted from the key in the install account.
+- `/overlaps`' `verdict`, `graftyard_overlaps` under the agent media type, and the feed's `verdict` read only the row.
+- The agents page has an Overlaps panel: each `overlap:<n>` cluster, closed members included, with every pull request's verdict, CI state and `agent:` label, and a two-PR compare of their changed files.
+- F146: check runs name their ref in `external_id`; `graft-controller` passes each to its task's box once, and the harness reads `GET https://controller.graftyard.internal/verdicts`. Which harness reads it is `decisions/OPEN-QUESTIONS.md`, A65.
+- `workers/site/deploy.mjs --insights <store>[/<secret>] --edge-origin <origin>` turns the consumer on. It is a site day, after `FormatsEnable` enables 32.48.
+- **Native.** LF-14, LF-15 (1,000 agent pushes across a real leader change) and LF-16 pass in `crates/git/tests/insights.rs`. LF-11's key half passes in `cli/src/apps.rs`: the stored insights key signs a JWT the insights record verifies, and no agents account is named. plant336 catches 11 of 11. Edgeboot and ctlboot pass in both modes.
+- **Left.** LF-11's flows and LM-4's A5 and A6 on a seeded repository are hosted rows, which wait on the lead's GO, a site day for `--insights`, an edge day, and `FormatsEnable` for 32.48.
+
 ### AM4-WP3. Code Mode behind `OrgPolicy.code_mode`
 
 **Build.** `CodeMode` on the opt-in route `/codemode`. `search()` and `execute()` run model code in a Dynamic Worker whose only capability is `codemode.request()`, bound to `upstream` and passed through the same tool deny-list as `call` (`design/AGENT-LAYER.md`, Shape, "graft-mcp"). It serves a token only while every repository's owner is an org with `OrgPolicy.code_mode` on, which `graft-mcp` reads through `GET /orgs/{org}/agents` with the `Graftyard MCP` client credentials and caches for 60 s. User-owned repositories never get it. `org_agents.code_mode` and its admin-only `PATCH` (`design/AGENT-LAYER.md`, "API reference"; "Deployment modes", "Enable agents", step 5).
