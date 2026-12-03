@@ -31,6 +31,18 @@ Fetch the state: `download_thread_file` of `.amp/xfer/graft-m2b.tgz` from M7-WP1
 
 Files in `~/.graft-m2b`: `install.toml`, `customer.key` and `release.key` with their `.pub` files, `genesis.unsigned`, `genesis.signed`, `genesis-records.json` (the placements the tools edge reads), `sites.json`, `tokens.txt`, `repos.json`, and `bed.token`.
 
+## Days
+
+Each new site or edge version, newest last. A site day resets the members (AGENTS.md, invariants).
+
+| Date (UTC) | Day | From | Versions | Changed |
+| --- | --- | --- | --- | --- |
+| 2026-12-03 13:44 | Image | main `4df767fd` | `graft-m1-site-gitshard-git:bf85` | Rebuilt because `containers/` changed (`tests/m7/raw/bf85/image.txt`) |
+| 2026-12-03 14:06 | Site (M7-WP13, BF-85) | main `4df767fd` | a `67f9236c` (was `2961e9d9`), b `b70ae0c6` (was `d256bb1d`), c `182a9065` (was `2093439c`) | Kept `SHARD_INSTANCE=standard-4` and the `*/15` crons, and added `GRAFTYARD_AUDIT=1` (`tests/m7/raw/bf85/day-site.log`) |
+| 2026-12-03 14:12 | Edge (M7-WP13, BF-85) | main `4df767fd` | `graft-m2b-edge` `d0e4363f` (was `31854782`) | `FORMATS_ENABLED` gained `18.11,32.17,32.45,32.46,18.18` through the edge variable, not a `FormatsEnable` (F124); every other variable was carried over (`tests/m7/raw/bf85/day-edge.log`) |
+
+BF-85's accounts (7850001 to 7850009, logins `bf85-*`) are suspended and the site admin is out of `authz:1`. Its repositories are listed in `tests/m7/results/bf85.md` for a later purge.
+
 ## Point the drivers at it
 
 Each driver keeps its `graft-m1` default and reads the install from the environment (commit `bc976f6`):
