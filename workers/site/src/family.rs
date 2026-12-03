@@ -825,7 +825,7 @@ impl Family for Repo {
     /// M7-WP11's `rest:git` object write and, as `REPO_FORMAT_RULES`, its merge rules' plan, sent once `FormatsEnable`
     /// enabled each, and `PrSync`'s `LastPush`, recorded only where a site day set `GRAFTYARD_LAST_PUSH`
     /// (`crate::prsync`). 32.45 is `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a
-    /// site day set `GRAFTYARD_GC`. 32.54 is a push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`,
+    /// site day set `GRAFTYARD_GC`. 32.55 is a push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`,
     /// sent once `FormatsEnable` enabled it. `tests::the_site_reads_every_repository_format_on_main` fails for a format
     /// left out here. A `test-format` build also reads BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -874,6 +874,9 @@ impl Family for Repo {
             // M7-WP12, `REPO_FORMAT_GC_GUARD`: GC's window hook (`GcEvent::Windows`, test-faults sites only) and the push form that
             // carries `walked`.
             git::gc::REPO_FORMAT_GC_GUARD,
+            // M7-WP4, LF-17: a `MetaSlim` that keeps the parent's `provenance` and `path_set` rows, which only a leader of
+            // this release records itself, on a site whose `GRAFTYARD_SPLIT_KEEP` a site day set (`crate::split`).
+            git::split::REPO_FORMAT_SPLIT_KEEP,
             // M7-WP13: a site admin's unlock, bypass and undelete (`RepoEvent::SiteAdmin`).
             git::repo::REPO_FORMAT_SITE_ADMIN,
             // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).

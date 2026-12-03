@@ -3,7 +3,7 @@
 //! it, and the rows the repository `Audit` consumer streams to `AUDIT_STREAM` from its cursor (`workers/site`,
 //! `repo_audit`). There is no audit-log REST API: the stream is the audit log.
 //!
-//! - **The event.** A push the edge marked (format 32.54, `crate::repo::REPO_FORMAT_AUDIT`) that applies at least one
+//! - **The event.** A push the edge marked (format 32.55, `crate::repo::REPO_FORMAT_AUDIT`) that applies at least one
 //!   ref writes `RepoEvent::Audit(AuditActor)` right after its `Refs`, decided from the command and the `deps` folds
 //!   alone (`actor`). An unmarked push never writes it, and the fold writes no row for it.
 //! - **The rows.** `stream_rows` gives one row per audited event of a committed entry, keyed `{chain}:{index}:{slot}`

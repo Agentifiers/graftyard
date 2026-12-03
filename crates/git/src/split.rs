@@ -25,6 +25,14 @@ use crate::tiers::{CommentRow, IssueRow, ReleaseRow, ReviewRow, get_rec, put_rec
 
 /// `RepoEvent::Split`, tag 43, which only a parent or child leader of this release records itself.
 pub const REPO_FORMAT_SPLIT: Format = Format { family: 0x20, version: 20 };
+/// M7-WP4, LF-17: a `MetaSlim` of this format walks only `SLIM_TABLES`' first `SLIM_KEEP` tables, so the parent keeps
+/// its `provenance` and `path_set` rows, which the `Insights` consumer and `GET .../overlaps` read on the parent
+/// (`crate::insights::plan_job`, `own_row`). A 32.20 `MetaSlim` still deletes them, as its members did. Only a leader of
+/// this release records it, on a site whose `GRAFTYARD_SPLIT_KEEP` a site day set once `FormatsEnable` enabled it.
+/// Versions follow merge order (`format-order`): main's newest plus one when it merges.
+pub const REPO_FORMAT_SPLIT_KEEP: Format = Format { family: 0x20, version: 54 };
+/// The tables a `REPO_FORMAT_SPLIT_KEEP` slim walks: the five whose text the child holds.
+pub const SLIM_KEEP: usize = 5;
 /// Member SQLite no member of a repository's groups passes (`design/DESIGN.md`, `CHILD_GROUP_AT`).
 pub const CHILD_GROUP_AT: u64 = 8 << 30;
 /// Where the split starts, in `ctx.storage.sql.databaseSize` [guess].
@@ -107,13 +115,15 @@ pub struct SlimCursor {
     pub done: bool,
 }
 
-/// The metadata rows of a split event: `MetaDropped` starts the slim pass, and each `MetaSlim` takes its next rows.
-pub(crate) fn write_meta(w: &mut dyn Rows, s: &SplitEntry) {
+/// The metadata rows of a split event: `MetaDropped` starts the slim pass, and each `MetaSlim` takes its next rows, of
+/// every `SLIM_TABLES` table below `REPO_FORMAT_SPLIT_KEEP` and of the first `SLIM_KEEP` from it.
+pub(crate) fn write_meta(w: &mut dyn Rows, s: &SplitEntry, format: Format) {
     match s {
         SplitEntry::MetaDropped { seed } if get_rec::<SlimCursor>(w, "split", &key("slim")).is_none() => {
             put_rec(w, "split", key("slim"), &SlimCursor { seed: *seed, ..SlimCursor::default() })
         }
-        SplitEntry::MetaSlim => slim(w),
+        SplitEntry::MetaSlim if format >= REPO_FORMAT_SPLIT_KEEP => slim(w, SLIM_KEEP),
+        SplitEntry::MetaSlim => slim(w, SLIM_TABLES.len()),
         _ => {}
     }
 }
@@ -253,8 +263,9 @@ pub fn plan(
 
 /// One `MetaSlim`: the next rows of `SLIM_TABLES` after the cursor, in one pass, up to `SLIM_ROWS` rows and up to the
 /// row that reaches `SLIM_BYTES`. A row last written after the seed keeps its text: the child's snapshot lacks it, and
-/// the parent keeps every text written since. Every member writes the same rows.
-fn slim(w: &mut dyn Rows) {
+/// the parent keeps every text written since. Every member writes the same rows. `tables` is how many of `SLIM_TABLES`
+/// the pass walks.
+fn slim(w: &mut dyn Rows, tables: usize) {
     let Some(mut cur) = slim_cursor(w).filter(|c| !c.done) else { return };
     let (mut left, mut bytes) = (SLIM_ROWS, 0);
     while left > 0 && bytes < SLIM_BYTES && !cur.done {
@@ -279,7 +290,7 @@ fn slim(w: &mut dyn Rows) {
         if end {
             cur.last = Vec::new();
             cur.table += 1;
-            cur.done = cur.table as usize == SLIM_TABLES.len();
+            cur.done = cur.table as usize >= tables;
         }
     }
     put_rec(w, "split", key("slim"), &cur);

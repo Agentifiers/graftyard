@@ -13460,6 +13460,31 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - **The list's address.** If org admins need to see which address an invitation went to, the edge keeps the address beside the digest on the inviter's own `Identity` chain, not on `Authz`.
 - **Two accounts, one address.** `ClaimEmail` lets one account hold an address; if an address moves between accounts before an invitation is answered, the new holder accepts it, as GitHub's does.
 
+### `split-keep`: a split keeps the rows insights reads, and outbound text fills from the child, 2026-12-03
+
+**Status.** M7-WP4, the lead's rulings on the audit (2026-12-03): a new repository format rather than a new `SplitEntry` variant, so committed 32.20 slims keep verifying unchanged; LF-17 passes on a reading recorded in F268, with the gate text left to the operator; BF-63's command half belongs to the repair package (F269). It amends "A split moves only the text `decide` never reads". `REPO_FORMAT_SPLIT_KEEP` takes main's newest repository format plus one when it merges (`format-order`); it was built as 32.54.
+
+**Decision.**
+- **The keep slim.** A `MetaSlim` in `REPO_FORMAT_SPLIT_KEEP` walks only `SLIM_TABLES`' first `SLIM_KEEP` (5) tables, the ones whose text the child holds, and ends its pass there, so the parent keeps every `provenance` and `path_set` row. The format is the entry's, which every member reads, so `apply` and a refold agree (`crate::split::write_meta`). A 32.20 `MetaSlim` still deletes those rows.
+- **Who records it.** A parent leader records `MetaSlim` in 32.54 only on a site whose `GRAFTYARD_SPLIT_KEEP` is `1`, which a site day sets once `FormatsEnable` enabled 32.54 (`workers/site/src/split.rs`, `slim_format`); every other split entry stays 32.20. `MetaSplit`, `MetaSeed` and `MetaDropped` write nothing new.
+- **Outbound text fills from the child.** A webhook payload (`hookseq::render`) and a search document (the `Search` round and `/activity {"docs"}`) read the metadata tier through `crate::split::with_filled`, as a reply does, and a build that missed child rows reads them (`crate::split::fetch`) and builds again, at most three times. No format: nothing committed changes.
+- **A reset below the split retires the child.** `design/DESIGN.md`, Shape, `CHILD_GROUP_AT`, now says so; the repair package builds it with `ResetTo` (F269). No refusal or activation point is added now.
+
+**Why.** `insights::plan_job` reads the ref's `path_set` row and `own_row` the head's `provenance` rows on the parent's metadata tier; with them deleted, a job after a split planned nothing, clusters could not change, and a new agent's pull request joined no cluster (LF-17's test fails on the 32.20 slim). Those rows are a small share of the tier (one `path_set` row per agent ref, one `provenance` row per pushed head), so keeping them costs little against `CHILD_GROUP_AT`. An `issues.closed` payload for an issue opened before the seed carried `"body": "\u0000"`.
+
+**What it beat.**
+- **A `MetaSlimKeep` variant appended to `SplitEntry`.** It needs a new tag position and leaves two slim entries a parent could mix in one pass; the format already says which rules an entry follows.
+- **Moving `path_set` and `provenance` reads to the child.** The child's tier is the seed's snapshot and takes no entry after it, so rows written after the seed would never be there.
+- **Re-indexing search on the child.** The child decides nothing and runs no consumer; G13's other option.
+
+**Evidence.** `crates/git/tests/insights.rs`: `lf17_a_split_keeps_every_verdict_check_run_and_label` (fails on the 32.20 slim) and `a_32_20_slim_still_deletes_path_sets_and_provenance`. `crates/git/tests/split.rs`: `bf63_a_refold_at_any_t_across_a_split_equals_both_tiers_at_t`. `crates/git/tests/fold_corpus.golden`: the 32.54 rows, every earlier row unchanged, and `a_slim_pass_folds_to_the_digest_its_release_gave` unchanged. `workers/site/src/hookseq.rs`, `split_tests`: a pre-seed `issues.closed` payload byte for byte against the unsplit chain's. `workers/workflows/tests/move.test.mjs`: replace and restore start a group instance for `repo-meta:7` from its own registry rows. `tests/m0carried/plant399.py`: four mutants, each caught.
+
+**Activation.** No `decide` changed and no refusal was added. A 32.54 entry exists only once a site day sets `GRAFTYARD_SPLIT_KEEP`, after `FormatsEnable`.
+
+**Flip.**
+- **The tier outgrows its cap with the kept rows.** If a parent's `path_set` and `provenance` rows bring the slimmed tier near `CHILD_GROUP_AT`, prune `provenance` rows for heads no ref names, which insights never reads.
+- **Search wants the slimmed text without the child.** If a fetch per document round costs too much on a split repository, index on the child (G13's other option).
+
 ### `am3-wp6-items`: how AM3-WP6 builds the agent-layer items left without a package, 2026-12-03
 
 **Decision.**
@@ -13476,7 +13501,7 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
   from their views and drop a cached key on a change, and `graft-controller` takes it from the front's pointer answer
   (`keySlots`), kept per `TaskBox`. Minted installation tokens are signed by the install's `MintWrapKey`, so a running
   task keeps its token across the switch.
-- **Audit fields.** Repository format 32.54 wraps any push form with a flags byte; its `decide` writes
+- **Audit fields.** Repository format 32.55 wraps any push form with a flags byte; its `decide` writes
   `RepoEvent::Audit` (tag 56) after `Refs` from the install's rows, the session header, the token's kind, and the
   verified task. The repository `Audit` consumer streams `git.push` and `pull_request.create` rows from its own cursor,
   gated by `GRAFTYARD_REPO_AUDIT`.

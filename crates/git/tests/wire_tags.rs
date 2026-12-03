@@ -372,7 +372,7 @@ fn current() -> (Vec<String>, Vec<String>) {
         id::factors::FactorEvent, id::factors::FactorKind, id::factors::Spend,
         // AM4-WP2: inside `RepoEvent::InsightVerdict` and `ActivityEvent::Verdict`.
         git::insights::InsightCheck, git::predict::Verdict,
-        // AM3-WP6 (32.54): inside `RepoEvent::Audit`.
+        // AM3-WP6 (32.55): inside `RepoEvent::Audit`.
         git::audit::AccessType,
     }
 }

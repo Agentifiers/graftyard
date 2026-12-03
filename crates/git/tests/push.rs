@@ -1228,9 +1228,9 @@ fn bm5_an_unreadable_format_from_a_newer_site_commits_nothing_and_moves_the_grou
 const SITES_ALL: [graftyard_types::SiteId; 3] =
     [graftyard_types::SiteId(0), graftyard_types::SiteId(1), graftyard_types::SiteId(2)];
 
-/// AM3-WP6's 32.54 wraps the inner form: its own format, then the inner form's format, one flags byte, and the inner
+/// AM3-WP6's 32.55 wraps the inner form: its own format, then the inner form's format, one flags byte, and the inner
 /// form's bytes unchanged. It round-trips around a 32.2 push and around a stateless push with a task claim (32.12),
-/// an unmarked push keeps its bytes, and a 32.54 around 32.54, around a format this release does not read, or with an
+/// an unmarked push keeps its bytes, and a 32.55 around 32.55, around a format this release does not read, or with an
 /// unknown flag is refused.
 #[test]
 fn the_audit_mark_wraps_the_inner_form_and_round_trips() {
@@ -1259,11 +1259,11 @@ fn the_audit_mark_wraps_the_inner_form_and_round_trips() {
             m.audit = Some(AuditMark { session_header: header });
             assert_eq!((m.format(), m.inner_format()), (REPO_FORMAT_AUDIT, inner));
             let w = m.to_wire();
-            let mut want = vec![0x00, 0x20, 0x00, 54, 0x00, 0x20];
+            let mut want = vec![0x00, 0x20, 0x00, 55, 0x00, 0x20];
             want.extend_from_slice(&inner.version.to_be_bytes());
             want.push(u8::from(header));
             want.extend_from_slice(&bare[4..]);
-            assert_eq!(w, want, "32.54, the inner format, the flags, then the inner bytes unchanged");
+            assert_eq!(w, want, "32.55, the inner format, the flags, then the inner bytes unchanged");
             assert_eq!(Push::from_wire(&w), Ok(m.clone()));
             assert_eq!(serde_json::from_str::<Push>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
         }
@@ -1272,10 +1272,10 @@ fn the_audit_mark_wraps_the_inner_form_and_round_trips() {
         let mut m = p.clone();
         m.audit = Some(AuditMark { session_header: false });
         let w = m.to_wire();
-        // 32.54 around 32.54.
+        // 32.55 around 32.55.
         let mut twice = w[..4].to_vec();
         twice.extend_from_slice(&w);
-        assert!(matches!(Push::from_wire(&twice), Err(WireError::Malformed(_))), "32.54 wrapping 32.54");
+        assert!(matches!(Push::from_wire(&twice), Err(WireError::Malformed(_))), "32.55 wrapping 32.55");
         // Around a format no release reads.
         let mut unknown = w.clone();
         unknown[6..8].copy_from_slice(&0x7777u16.to_be_bytes());

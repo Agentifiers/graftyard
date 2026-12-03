@@ -60,7 +60,7 @@ git::repo::RepoEvent 53 SiteAdmin 350200016100
 git::repo::RepoEvent 54 LastPush 3601010101010101010101010101010101010101010100
 # AM4-WP2 (REPO_FORMAT_INSIGHTS, 32.48): tag 55, the next after main's last when it merges.
 git::repo::RepoEvent 55 InsightVerdict 370001010101010101010101010101010101010101010000000000000000
-# AM3-WP6 (32.54): tag 56, the next after main's last when it merges.
+# AM3-WP6 (32.55): tag 56, the next after main's last when it merges.
 git::repo::RepoEvent 56 Audit 381a30303030303030303030303030303030303030303030303030310000000000
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
@@ -1011,7 +1011,7 @@ git::predict::Verdict 0 Clean 00
 git::predict::Verdict 1 PathOverlap 01
 git::predict::Verdict 2 Conflict 0200
 git::predict::Verdict 3 Stale 03
-# AM3-WP6 (32.54): inside RepoEvent::Audit.
+# AM3-WP6 (32.55): inside RepoEvent::Audit.
 git::audit::AccessType 0 UserToServer 00
 git::audit::AccessType 1 ServerToServer 01
 git::audit::AccessType 2 PersonalAccessTokenClassic 02

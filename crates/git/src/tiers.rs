@@ -1140,7 +1140,7 @@ impl RepoTiers {
         }
     }
 
-    fn write_meta(&self, ev: &RepoEvent, at: Timestamp, w: &mut dyn Rows) {
+    fn write_meta(&self, ev: &RepoEvent, at: Timestamp, format: Format, w: &mut dyn Rows) {
         let issue = |w: &dyn Rows, n: IssueNumber| get_rec::<IssueRow>(w, "issue", &[n_key(n)]);
         let touch = |w: &mut dyn Rows, n: IssueNumber, f: &dyn Fn(&mut IssueRow)| {
             if let Some(mut row) = get_rec::<IssueRow>(w, "issue", &[n_key(n)]) {
@@ -1463,7 +1463,7 @@ impl RepoTiers {
                 u,
                 |u: &crate::workflow_job::WorkflowJobUpdate| u.action as u64,
             ),
-            RepoEvent::Split(x) => crate::split::write_meta(w, x),
+            RepoEvent::Split(x) => crate::split::write_meta(w, x, format),
             // An added assignee's row keeps who added it (`assigned_by`); an `IssueOpened` assignee's row is empty.
             RepoEvent::Assigned { n, add, remove, actor } => {
                 for a in remove {
@@ -1616,7 +1616,7 @@ impl Tiered for RepoTiers {
     fn write(&self, ev: &RepoEvent, tier: Tier, at: Timestamp, format: Format, rows: &mut dyn Rows) {
         match tier {
             Tier::Core => self.write_core(ev, at, format, rows),
-            Tier::Metadata => self.write_meta(ev, at, rows),
+            Tier::Metadata => self.write_meta(ev, at, format, rows),
         }
     }
 

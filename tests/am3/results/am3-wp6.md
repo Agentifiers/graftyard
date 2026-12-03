@@ -10,7 +10,7 @@ Nothing here ran hosted.
 | --- | --- | --- |
 | GraphQL `suggestedActors(CAN_BE_ASSIGNED)`, `Issue.assignedActors`, a `Bot` object, `replaceActorsForAssignable`, and `agentAssignment` on it and on `addAssigneesToAssignable` | `crates/api/src/gql.rs`, `graphql.rs`; `crates/git/src/task.rs` `assignable_bot`, which `decide` and the list share; the edge's `agent_reads` | `crates/api/tests/surfaces.rs`, two tests; plant319, 6 of 6 |
 | `Rotate` of `AgentsAppKey` and `WorkspaceAppKey`: probe (an App JWT with the new slot's key against the install's `GET /api/v3/app/hook/config`), then switch; every holder reads the active slot; `graftyard agents rotate` stages slot B | `crates/release` (`rotate_steps`, `agents::key_bindings`, `AppKeyCache`); `workers/ops`, `workers/agents-front`, `workers/controller`; `cli/src/agents.rs` | release, ops, agents-front, controller and cli tests; plant320, 6 of 6 |
-| The four audit fields: repository format 32.54 marks a push, `decide` writes `RepoEvent::Audit` (tag 56), and the repository `Audit` consumer streams `git.push` and `pull_request.create` rows to `AUDIT_STREAM` under `GRAFTYARD_REPO_AUDIT=1` | `crates/git/src/audit.rs`, `repo.rs`; `workers/site/src/repo_audit.rs`; the edge's mark | `crates/git` tests, `wire_tags`, `fold_corpus`; plant322, 6 of 6 |
+| The four audit fields: repository format 32.55 marks a push, `decide` writes `RepoEvent::Audit` (tag 56), and the repository `Audit` consumer streams `git.push` and `pull_request.create` rows to `AUDIT_STREAM` under `GRAFTYARD_REPO_AUDIT=1` | `crates/git/src/audit.rs`, `repo.rs`; `workers/site/src/repo_audit.rs`; the edge's mark | `crates/git` tests, `wire_tags`, `fold_corpus`; plant322, 6 of 6 |
 | The test gate: `.github/agents/graftyard.yml`'s `test:` line, `GRAFTYARD_TEST` in the Sandbox, a `tested` report, and the router's refusal of untested tips | `crates/git/src/testgate.rs`, `taskbox.rs`; `workers/controller/src/taskbox.rs`; `tests/am3/hosted/kill/harness.py` | `crates/git/tests/taskbox.rs`; plant321, 7 of 7 |
 | Per-org caps: the `OrgSlots` class, `ORG_CONCURRENCY` | `crates/git/src/orgslots.rs`; `workers/controller/src/orgslots.rs`, `deploy.mjs` (migration `v2`) | as above |
 | `graftyard_agent` on a pull request and `graftyard_provenance` on `GET /commits/{sha}` under `application/vnd.graftyard.agent+json` | `crates/api/src/trust.rs`, `narrow.rs`; `workers/edge/src/api.rs` | `crates/api/tests/coordination.rs`; plant323, 6 of 6 |
@@ -39,7 +39,7 @@ pipeline's audit stream), `decisions/DECISIONS.md` "`am3-wp6-items`", and OPEN-Q
 
 ## LF-19 hosted plan (graft-m4a; not run, waits for the lead's GO)
 
-**Base.** `am3-wp6` merged with main at the time of the GO. Every format it adds is new: repository 32.54 and Authz
+**Base.** `am3-wp6` merged with main at the time of the GO. Every format it adds is new: repository 32.55 and Authz
 0x12.21, numbered by the lead on 2026-12-03 after the packages ahead of it (32.47 M7-WP11, 32.48 AM4-WP2, 32.49
 M7-WP12, 32.50 M7-WP6; Authz 0x12.19 M7-WP10, 0x12.20 M7-WP6). The audit event's tag is main's last plus one when it
 merges. Formats follow merge order, so a package that lands first moves them again ("`format-order`").
@@ -47,7 +47,7 @@ merges. Formats follow merge order, so a package that lands first moves them aga
 **Days, in the two-release order.**
 1. One site day on graft-m4a's three sites from the base, with `GRAFTYARD_REPO_AUDIT=1` beside the existing
    `GRAFTYARD_AUDIT=1` and the `AUDIT_STREAM` binding (`graft_m4a_audit`, already bound since site day 23). Then
-   `FormatsEnable` of 32.54 and 0x12.21.
+   `FormatsEnable` of 32.55 and 0x12.21.
 2. One edge day from the base.
 3. The agents half on the runner account (prefix `graft-m4a-agents-`, as `lm3-gate.md`): `graft-agents-front`,
    `graft-controller` (`OrgSlots` migration `v2`, `ORG_CONCURRENCY` `{"m3org": 2}`, both key slots bound), the agents

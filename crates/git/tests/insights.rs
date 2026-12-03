@@ -520,3 +520,204 @@ fn followers_replay_the_committed_rows_to_the_same_folds() {
         .collect();
     assert!(digests.windows(2).all(|d| d[0] == d[1]), "every member folds the same");
 }
+
+// ---- LF-17 ----
+
+/// The leader's records of a split, as its alarm makes them (`workers/site/src/split.rs`): `MetaSplit`, a committed
+/// metadata snapshot, `MetaSeed` at it, `MetaDropped` once the child loaded, and `MetaSlim` in `slim` until the pass
+/// is done. Returns the seed index.
+fn split_parent(w: &mut World, slim: Format) -> graftyard_types::Index {
+    use graftyard_git::key::R2Key;
+    use graftyard_git::split::{ChildView, SplitEntry, SplitStep, plan};
+    use graftyard_types::{Index, Tier};
+    let step = |w: &mut World| {
+        let f = leader_fold(w);
+        plan(&*f.core, &f.meta, 8 << 30, 7 << 30, Some(&ChildView { seeded: true, loaded: true }))
+    };
+    let split = graftyard_git::split::REPO_FORMAT_SPLIT;
+    w.record_in(split, vec![RepoEvent::Split(SplitEntry::MetaSplit { child: ChainId::RepoMeta(REPO) })]);
+    let to = Index(last_index(w));
+    let digest = Digest([5; 32]);
+    let key = R2Key::Snapshot { chain: ChainId::Repo(REPO), tier: Tier::Metadata, from: Index(0), to, digest };
+    let a = graftyard_git::pack::Archived {
+        key: key.clone(),
+        from: Index(0),
+        to,
+        from_at: Timestamp(0),
+        to_at: w.now,
+        digest,
+    };
+    w.record_in(split, vec![RepoEvent::Archived(a)]);
+    assert_eq!(step(w), SplitStep::Seed { at: to, key: key.clone() }, "the seed is that snapshot");
+    w.record_in(split, vec![RepoEvent::Split(SplitEntry::MetaSeed { at: to, key })]);
+    w.record_in(split, vec![RepoEvent::Split(SplitEntry::MetaDropped { seed: to })]);
+    let mut n = 0;
+    while step(w) == SplitStep::Slim {
+        w.record_in(slim, vec![RepoEvent::Split(SplitEntry::MetaSlim)]);
+        n += 1;
+        assert!(n < 100);
+    }
+    to
+}
+
+/// An agent push like `agent_push`, whose head commit claims the session `thread`, so the push writes its
+/// `provenance` row.
+fn claimed_push(w: &mut World, branch: &str, head: u32, paths: &[&str], thread: &str) -> ObjectId {
+    let old = tiers::get_rec(&*leader_fold(w).core, "ref", &[tiers::ref_key(&name(branch))]);
+    let new = oid(head);
+    let mut p = push(app(CLAUDE), vec![up(branch, old, Some(new))], paths);
+    p.leases = true;
+    p.provenance = vec![agent::Provenance {
+        commit: new,
+        refname: name(branch),
+        sources: smallvec![agent::Source::Claimed { key: agent::TrailerKey::AmpThreadId, value: thread.into() }],
+    }];
+    let p = graftyard_git::repo::Push::from_wire(&p.to_wire()).expect("crosses the member wire");
+    push_through(w, RepoCmd::Push(p));
+    new
+}
+
+/// What LF-17 compares across the split: every `path_set` and `provenance` row, every `InsightVerdict` row, each pull
+/// request's labels, and each head's check runs.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    path_sets: Vec<graftyard_git::agent::PathSet>,
+    provenance: Vec<(graftyard_fold::Key, Vec<graftyard_fold::Val>)>,
+    rows: Vec<InsightVerdict>,
+    labels: Vec<Vec<String>>,
+    runs: Vec<Vec<(String, u64)>>,
+}
+
+fn seen(w: &mut World, prs: &[u32], heads: &[ObjectId]) -> Seen {
+    let f = leader_fold(w);
+    Seen {
+        path_sets: insights::path_sets(&*f.meta),
+        provenance: graftyard_fold::Read::prefix(&*f.meta, "provenance", &[]),
+        rows: insights::insights(&*f.core),
+        labels: prs.iter().map(|n| labels_on(w, *n)).collect(),
+        runs: heads.iter().map(|h| check_runs(w, *h)).collect(),
+    }
+}
+
+/// Three agents' pull requests in one cluster, with their verdict rows, check runs and labels, then a split of the
+/// metadata tier recorded by the leader with `slim`. Returns the world, what LF-17 compares before the split, the
+/// pull requests and heads, and the last index before the split.
+fn clustered_then_split(slim: Format) -> (World, Seen, Vec<u32>, Vec<ObjectId>, u64) {
+    let mut w = world();
+    let mut prs = Vec::new();
+    let mut heads = Vec::new();
+    for (i, (b, paths)) in [
+        ("refs/heads/claude/a", ["a/x.rs", "shared/ab.rs"]),
+        ("refs/heads/claude/b", ["shared/ab.rs", "shared/bc.rs"]),
+        ("refs/heads/claude/c", ["shared/bc.rs", "c/z.rs"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let base = 100 * (i as u32 + 1);
+        claimed_push(&mut w, b, base, &paths, &format!("T-{i}"));
+        prs.push(number(&open_pr(&mut w, app(CLAUDE), b, true)));
+        heads.push(claimed_push(&mut w, b, base + 1, &paths, &format!("T-{i}")));
+    }
+    run_jobs(&mut w);
+    let before = seen(&mut w, &prs, &heads);
+    let low = prs[0];
+    assert!(before.rows.iter().all(|r| r.cluster == Some(IssueNumber(low))), "{:?}", before.rows);
+    assert!(prs.iter().all(|n| labels_on(&mut w, *n).contains(&format!("overlap:{low}"))));
+    assert_eq!(before.path_sets.len(), 3);
+    assert_eq!(before.provenance.len(), 6, "one row per pushed head");
+    assert!(before.runs.iter().all(|r| r.len() == 2), "{:?}", before.runs);
+    let last = last_index(&w);
+    let seed = split_parent(&mut w, slim);
+    assert!(seed.0 > last);
+    (w, before, prs, heads, last)
+}
+
+/// LF-17: split the metadata tier of a repository with live `InsightVerdict` rows. On `REPO_FORMAT_SPLIT_KEEP` the
+/// parent keeps every `path_set` and `provenance` row, so a job after the split plans and commits nothing new, the
+/// verdict rows and their feed `Verdict` events stay where they were, the check runs and labels read the same, a new
+/// agent's pull request joins the cluster, and every member folds the same. A 32.20 slim, as committed on graft-m1,
+/// deletes those rows, which is what broke the consumer (F268).
+#[test]
+fn lf17_a_split_keeps_every_verdict_check_run_and_label() {
+    let (mut w, before, prs, heads, last) = clustered_then_split(graftyard_git::split::REPO_FORMAT_SPLIT_KEEP);
+    assert_eq!(seen(&mut w, &prs, &heads), before, "the split changed what insights read");
+    // The pass ended on the split's own terms: every pre-seed issue body was slimmed.
+    let f = leader_fold(&w);
+    let slimmed = graftyard_fold::Read::prefix(&*f.meta, "issue", &[])
+        .into_iter()
+        .filter(|(_, c)| graftyard_git::split::slimmed("issue", c))
+        .count();
+    assert_eq!(slimmed, 3, "each pull request's body is the child's");
+
+    // Every job again: each put is a repeat, so no verdict, check run or label entry commits.
+    let at = last_index(&w);
+    run_jobs(&mut w);
+    let after = entries_after(&w, at);
+    assert!(
+        after
+            .iter()
+            .all(|(_, evs)| !evs.iter().any(|e| matches!(e, RepoEvent::InsightVerdict(_) | RepoEvent::CheckRun(_)))),
+        "{after:?}"
+    );
+    assert_eq!(seen(&mut w, &prs, &heads), before);
+
+    // The feed's verdict events, rendered by a serving member from the committed log, sit at the same indexes.
+    let verdicts = |w: &mut World| -> Vec<u64> {
+        let f = w.fold();
+        let owner = w.ident.owner.clone();
+        entries_after(w, 0)
+            .into_iter()
+            .filter(|(i, _)| *i <= last)
+            .filter(|(_, evs)| {
+                let (core, meta): (&dyn graftyard_fold::Read, &dyn graftyard_fold::Read) = (&f.core, &f.meta);
+                graftyard_git::feed::events(REPO, &owner, (core, w.now), (core, meta, w.now), evs)
+                    .iter()
+                    .any(|e| matches!(e, graftyard_git::feed::ActivityEvent::Verdict { .. }))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let feed = verdicts(&mut w);
+    assert_eq!(feed.len(), 3, "one verdict entry per ref: {feed:?}");
+
+    // A fourth agent overlapping c after the split: its job reads the kept rows and joins the cluster.
+    claimed_push(&mut w, "refs/heads/claude/d", 900, &["c/z.rs"], "T-9");
+    let d = number(&open_pr(&mut w, app(CLAUDE), "refs/heads/claude/d", true));
+    claimed_push(&mut w, "refs/heads/claude/d", 901, &["c/z.rs"], "T-9");
+    run_jobs(&mut w);
+    assert_eq!(cluster_of(&mut w, "claude/d"), Some(prs[0]));
+    assert!(labels_on(&mut w, d).contains(&format!("overlap:{}", prs[0])), "{:?}", labels_on(&mut w, d));
+    let own = insights::insight(&*leader_fold(&w).core, &rf("claude/d")).unwrap();
+    assert!(
+        matches!(&own.checks[1], InsightCheck::Provenance { sessions } if sessions.len() == 1),
+        "the post-split head's provenance is read: {:?}",
+        own.checks
+    );
+    assert_eq!(verdicts(&mut w), feed, "earlier verdict events do not move");
+
+    w.settle();
+    let digests: Vec<_> = w
+        .repo
+        .members
+        .iter()
+        .map(|m| {
+            let f = &m.group_fold().fold;
+            (
+                graftyard_fold::fold_digest(&*f.core, graftyard_types::Tier::Core),
+                graftyard_fold::fold_digest(&*f.meta, graftyard_types::Tier::Metadata),
+            )
+        })
+        .collect();
+    assert!(digests.windows(2).all(|d| d[0] == d[1]), "every member folds the same");
+}
+
+/// A 32.20 slim, committed before `REPO_FORMAT_SPLIT_KEEP`, still deletes the parent's `path_set` and `provenance`
+/// rows as its members did, so a refold of graft-m1's committed splits gives the digests they kept.
+#[test]
+fn a_32_20_slim_still_deletes_path_sets_and_provenance() {
+    let (mut w, before, prs, heads, _) = clustered_then_split(graftyard_git::split::REPO_FORMAT_SPLIT);
+    let now = seen(&mut w, &prs, &heads);
+    assert!(now.path_sets.is_empty() && now.provenance.is_empty(), "{now:?}");
+    assert_eq!((now.rows, now.labels, now.runs), (before.rows, before.labels, before.runs));
+}

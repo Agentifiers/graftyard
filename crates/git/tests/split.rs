@@ -739,3 +739,120 @@ fn a_staged_refold_through_a_slim_pass_equals_a_restore_at_every_index() {
     let most = stream_eq::equal_at_every_index(&tiers(), METADATA, ChainId::Repo(REPO), from, &frames, tail, 20_000);
     println!("most pages one entry read: {most}");
 }
+
+/// BF-63's fold half (`decisions/OPEN-QUESTIONS.md`, F269): `RepoReset` to t sets both tiers to a refold of the log
+/// through t. On a split repository, for every t from before `MetaSplit` through the seed, the drop, the slim pass and
+/// writes after it, a refold from a snapshot taken before the split equals both tiers a member held at t, and so does
+/// one from the seed's snapshot for every t from the seed on. A t before `MetaSplit` refolds to the whole tier with its
+/// text, as the member held it then; the child it leaves seeded is the repair package's to retire (F269).
+#[test]
+fn bf63_a_refold_at_any_t_across_a_split_equals_both_tiers_at_t() {
+    use graftyard_fold::refold_segment;
+    let mut p = Parent::new();
+    let n = p.open_issue("body before");
+    // Rows enough that the pass takes several `MetaSlim` entries.
+    for i in 0..(SLIM_ROWS * 2 + 3) {
+        p.comment(n, &format!("comment {i}"));
+    }
+    let core_frames = |p: &mut Parent| {
+        let mut job = SnapshotJob::begin(
+            &mut *p.fold.core,
+            CORE,
+            ChainId::Repo(REPO),
+            ReleaseId([0; 32]),
+            Format { family: 0x20, version: 1 },
+        )
+        .unwrap();
+        let mut frames = Vec::new();
+        while let Some(f) = job.next(&p.fold.core, 3) {
+            frames.push(f);
+        }
+        graftyard_fold::end_snapshot(&mut *p.fold.core, &CORE);
+        frames
+    };
+    // Each tier's digest after every entry, as a member held it.
+    let held = |p: &Parent| (fold_digest(&*p.fold.core, Tier::Core), fold_digest(&*p.fold.meta, Tier::Metadata));
+    let mut at: Vec<(Digest, Digest)> = p.log.iter().map(|_| (Digest([0; 32]), Digest([0; 32]))).collect();
+    let pre = Index(p.log.len() as u64);
+    *at.last_mut().unwrap() = held(&p);
+    let pre_core = core_frames(&mut p);
+    let mut job = SnapshotJob::begin(
+        &mut *p.fold.meta,
+        METADATA,
+        ChainId::Repo(REPO),
+        ReleaseId([0; 32]),
+        Format { family: 0x20, version: 1 },
+    )
+    .unwrap();
+    let mut pre_meta = Vec::new();
+    while let Some(f) = job.next(&p.fold.meta, 3) {
+        pre_meta.push(f);
+    }
+    graftyard_fold::end_snapshot(&mut *p.fold.meta, &METADATA);
+
+    // Each step appends one entry, whose tiers a member then holds.
+    let step = |p: &mut Parent, at: &mut Vec<(Digest, Digest)>, f: &mut dyn FnMut(&mut Parent)| {
+        let n0 = p.log.len();
+        f(p);
+        assert_eq!(p.log.len(), n0 + 1);
+        at.push(held(p));
+    };
+    step(&mut p, &mut at, &mut |p| {
+        p.record(RepoEvent::Split(SplitEntry::MetaSplit { child: ChainId::RepoMeta(REPO) })).unwrap();
+    });
+    // The seed's snapshots of both tiers, at `MetaSplit`'s index, then the metadata one's `Archived` committed.
+    let seed = Index(p.log.len() as u64);
+    let seed_core = core_frames(&mut p);
+    let mut key_frames = None;
+    step(&mut p, &mut at, &mut |p| key_frames = Some(p.snapshot()));
+    let (key, seed_meta) = key_frames.unwrap();
+    let SplitStep::Seed { at: s, key: k } = p.step(None) else { panic!("{:?}", p.step(None)) };
+    assert_eq!((s, &k), (seed, &key));
+    step(&mut p, &mut at, &mut |p| {
+        p.record(RepoEvent::Split(SplitEntry::MetaSeed { at: s, key: k.clone() })).unwrap();
+    });
+    step(&mut p, &mut at, &mut |p| {
+        p.comment(n, "between the seed and the drop");
+    });
+    step(&mut p, &mut at, &mut |p| {
+        p.record(RepoEvent::Split(SplitEntry::MetaDropped { seed: s })).unwrap();
+    });
+    while p.step(Some(&ChildView { seeded: true, loaded: true })) == SplitStep::Slim {
+        step(&mut p, &mut at, &mut |p| {
+            p.record(RepoEvent::Split(SplitEntry::MetaSlim)).unwrap();
+        });
+    }
+    step(&mut p, &mut at, &mut |p| {
+        p.comment(n, "after the pass");
+    });
+    step(&mut p, &mut at, &mut |p| {
+        p.commit(IssueOp::Change { n, change: IssueChange::Title("later".into()) }).unwrap();
+    });
+    assert_eq!(at.len(), p.log.len());
+    assert!(
+        p.log.iter().any(|e| matches!(&e.body, EntryBody::Events(v) if v == &[RepoEvent::Split(SplitEntry::MetaSlim)]))
+    );
+
+    let mut checked = 0;
+    for (name, from, core, meta) in
+        [("before the split", pre, &pre_core, &pre_meta), ("the seed", seed, &seed_core, &seed_meta)]
+    {
+        for t in from.0..=p.log.len() as u64 {
+            let tail = || p.log[from.0 as usize..t as usize].iter().cloned();
+            let c = refold_segment(&tiers(), CORE, (ChainId::Repo(REPO), from), core.clone(), tail()).unwrap();
+            let m = refold_segment(&tiers(), METADATA, (ChainId::Repo(REPO), from), meta.clone(), tail()).unwrap();
+            assert_eq!((c, m), at[t as usize - 1], "a refold from {name} at t = {t}");
+            checked += 1;
+        }
+    }
+    // Before the split the tier held the text; after the pass, the parent holds none of it.
+    let (pre_m, end_m) = (at[pre.0 as usize - 1].1, at.last().unwrap().1);
+    assert_ne!(pre_m, end_m);
+    let slims = p
+        .log
+        .iter()
+        .filter(|e| matches!(&e.body, EntryBody::Events(v) if v == &[RepoEvent::Split(SplitEntry::MetaSlim)]))
+        .count();
+    assert!(slims >= 3, "{slims}");
+    assert!(checked > 2 * slims, "{checked}");
+}
