@@ -13130,6 +13130,9 @@ Path case and empty segments are ignored, so a path the router serves is never j
 **Status.** Built and tested at $0 on the lead's GO of 2026-12-03, on branch `f182-buffer`. It ships through a site day
 after it merges, then one hosted row of row f182's shape (no kills, six clone workers and one pusher) at a $3 stop for
 2 to 3 h, about 10,000 clones; 0 F182 cases is the pass (the lead, 2026-12-03).
+It shipped in the site day of 2026-12-03 from main `6966b444`, and its row passed: row f182fix, 10,731 clones, 0 cases,
+every `SshOutbound` answer `sent: "whole"` and every graft-sshd read with its digest, $1.75 [measured;
+`decisions/OPEN-QUESTIONS.md`, F182].
 
 **Decision.**
 - `SshOutbound` (`workers/site/ssh.mjs`, `answerLogged`) reads the edge's upload-pack answer into one buffer until it
