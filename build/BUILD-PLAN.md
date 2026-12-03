@@ -2001,7 +2001,7 @@ Built: BYOC and self-hosted through Terraform and Wrangler, account-separated si
 - `graftyard seal` ends the Wrangler phase, after which the deploy tools refuse the install (`workers/site/installguard.mjs`).
 - `deploy/install/README.md` is the runbook.
 
-Nothing has been applied to an account yet. BM-7's self-hosted install is the first apply, and it waits for the lead's GO and the operator's accounts. The rate rules' numbers are a guess (`decisions/OPEN-QUESTIONS.md`, F238).
+A self-hosted smoke on the test account passed on 2026-12-03 (`tests/m7/results/m7-wp1-smoke.md`). It ran Terraform, `init`, `sites add` finding the buckets, genesis with no vendor key, install, `vault init` with the runner account standing in as the vault account, and `seal`, after which every deploy tool refused the install. Spend was $1.21, and the teardown was clean. BM-7's full install still waits for a real third account (the operator's decision). The rate rules' numbers are a guess (`decisions/OPEN-QUESTIONS.md`, F238).
 
 **Acceptance.** No gate row of its own. It carries BM-7's self-hosted install.
 
