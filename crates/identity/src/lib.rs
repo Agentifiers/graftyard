@@ -24,6 +24,7 @@ mod enc;
 pub mod export_token;
 pub mod finish;
 pub mod glob;
+pub mod gpg;
 pub mod group_move;
 mod identity;
 mod ids;
@@ -59,9 +60,9 @@ pub use credential::{
 };
 pub use identity::{
     AUDIT_KEEP, AccountCapture, AuditEvent, CredentialEvent, CredentialRef, GrantRow, IDENTITY_FORMAT,
-    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V5, IdentityCmd, IdentityErr,
-    IdentityEvent, IdentityFold, IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant, McpRows, RecordAt,
-    SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
+    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V5, IDENTITY_FORMAT_V6, IdentityCmd,
+    IdentityErr, IdentityEvent, IdentityFold, IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant,
+    McpRows, RecordAt, SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
 };
 pub use ids::{IdBlock, IdCursor, IdsCmd, IdsErr, IdsEvent, IdsFold, IdsScratch};
 pub use names::{
@@ -79,7 +80,7 @@ pub use tokens::{
     OpaqueToken, RedrawExhausted, RepoScope, SHARDS_PER_FAMILY, SIGN_IN_LINK_TTL, ScopeSet, SshKeyRow, TOKEN_SHARDS,
     TokenError, TokenFields, TokenKind, TokenRow, TokensCmd, TokensErr, TokensEvent, TokensFold, TokensMore, TokensOp,
     TokensRead, TokensScratch, VerifyingKeyRow, WriteScope, code_hash, draw_device_code, draw_secret, draw_secret_on,
-    family_of, fingerprint_shard, jti_shard, lifeboat_shard, shard_of_hash, token_shard,
+    family_of, fingerprint_shard, jti_shard, lifeboat_shard, scope_allows, shard_of_hash, token_shard,
 };
 
 use graftyard_raft::Format;

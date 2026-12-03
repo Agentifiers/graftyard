@@ -262,3 +262,209 @@ pub fn matching_refs(r: &Repo<'_>, prefix: &str) -> Reply {
     });
     Reply::json(200, Value::Array(refs.collect()))
 }
+
+// ---- writes (format 32.44) ----
+
+/// Each write route's page, which its refusals name.
+pub fn write_doc(kind: &str) -> &'static str {
+    match kind {
+        "blobs" => "rest/git/blobs#create-a-blob",
+        "trees" => "rest/git/trees#create-a-tree",
+        "tags" => "rest/git/tags#create-a-tag-object",
+        _ => "rest/git/commits#create-a-commit",
+    }
+}
+
+/// Who a commit or tag names when the request names no one: the caller's login and noreply email, at the edge's time,
+/// as GitHub writes "the authenticated user and the current date" [doc: GHES 3.22 REST, "Create a commit"].
+pub struct Writer<'a> {
+    pub login: &'a str,
+    pub email: &'a str,
+    pub at: graftyard_types::Timestamp,
+}
+
+/// The git cache's job for one write (`containers/git/server/ui.go`, `handleObjects`), as its JSON body.
+pub fn plan_write(kind: &str, body: &Value, who: &Writer<'_>) -> Result<Value, Reply> {
+    let doc = write_doc(kind);
+    let bad = |m: &str| Reply::error(422, m, doc);
+    let missing = |field: &str| bad(&format!("Invalid request.\n\n\"{field}\" wasn't supplied."));
+    let b64 = |bytes: &[u8]| graftyard_git::pack::b64::encode(bytes);
+    match kind {
+        "blobs" => {
+            let content = body["content"].as_str().ok_or_else(|| missing("content"))?;
+            let bytes = match body["encoding"].as_str().unwrap_or("utf-8") {
+                "utf-8" | "utf8" => content.as_bytes().to_vec(),
+                // GitHub's base64 may carry line breaks, as its own blob reads do.
+                "base64" => graftyard_git::pack::b64::decode(&content.replace(['\n', '\r'], ""))
+                    .ok_or_else(|| bad("Problems parsing JSON"))?,
+                other => return Err(bad(&format!("encoding must be utf-8 or base64, not {other}"))),
+            };
+            Ok(json!({ "kind": "blob", "content": b64(&bytes) }))
+        }
+        "trees" => {
+            let entries = body["tree"].as_array().ok_or_else(|| missing("tree"))?;
+            let mut out = Vec::with_capacity(entries.len());
+            for e in entries {
+                let mut x = json!({
+                    "path": e["path"].as_str().unwrap_or_default(), "mode": e["mode"].as_str().unwrap_or_default(),
+                    "type": e["type"].as_str().unwrap_or_default(),
+                });
+                // `sha: null` deletes; a missing `sha` with no `content` is an error GitHub names [measured: octokit
+                // dotnet-sdk#120, "Content or Sha must be passed"; the text here is an inference].
+                match (e.get("sha"), e.get("content")) {
+                    (Some(Value::String(s)), None) => x["sha"] = json!(s),
+                    (Some(Value::Null), None) => x["sha"] = Value::Null,
+                    (None, Some(Value::String(c))) => x["content"] = json!(b64(c.as_bytes())),
+                    (Some(_), Some(_)) => return Err(bad("Only tree.sha or tree.content may be given")),
+                    _ => return Err(bad("Must supply tree.sha or tree.content")),
+                }
+                out.push(x);
+            }
+            let mut job = json!({ "kind": "tree", "entries": out });
+            if let Some(base) = body["base_tree"].as_str() {
+                job["base_tree"] = json!(base);
+            }
+            Ok(job)
+        }
+        "commits" => {
+            let message = body["message"].as_str().ok_or_else(|| missing("message"))?;
+            let tree = body["tree"].as_str().ok_or_else(|| missing("tree"))?;
+            let tree = ObjectId::parse_hex(tree.as_bytes()).ok_or_else(|| bad("Tree SHA does not exist"))?;
+            let mut raw = format!("tree {}\n", tree.hex());
+            for p in body["parents"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                let p = p.as_str().and_then(|s| ObjectId::parse_hex(s.as_bytes()));
+                let p = p.ok_or_else(|| bad("Parent SHA does not exist or is not a commit object"))?;
+                raw.push_str(&format!("parent {}\n", p.hex()));
+            }
+            let author = signature(&body["author"], who, doc)?;
+            // The committer defaults to the author [doc: "By default, committer will use the information set in
+            // author"].
+            let committer = match &body["committer"] {
+                Value::Null => author.clone(),
+                c => signature(c, who, doc)?,
+            };
+            raw.push_str(&format!("author {author}\ncommitter {committer}\n"));
+            if let Some(sig) = body["signature"].as_str().filter(|s| !s.is_empty()) {
+                raw.push_str("gpgsig");
+                for line in sig.trim_end_matches('\n').split('\n') {
+                    raw.push(' ');
+                    raw.push_str(line);
+                    raw.push('\n');
+                }
+            }
+            raw.push('\n');
+            raw.push_str(message);
+            Ok(json!({ "kind": "commit", "raw": b64(raw.as_bytes()) }))
+        }
+        "tags" => {
+            let field = |f: &str| body[f].as_str().ok_or_else(|| missing(f));
+            let (tag, message, object, kind) = (field("tag")?, field("message")?, field("object")?, field("type")?);
+            if !matches!(kind, "commit" | "tree" | "blob" | "tag") {
+                return Err(bad("type must be one of commit, tree, or blob"));
+            }
+            let object = ObjectId::parse_hex(object.as_bytes()).ok_or_else(|| bad("Object does not exist"))?;
+            if tag.is_empty() || tag.contains('\n') {
+                return Err(bad("tag is not a valid tag name"));
+            }
+            let mut raw = format!("object {}\ntype {kind}\ntag {tag}\n", object.hex());
+            if !body["tagger"].is_null() {
+                raw.push_str(&format!("tagger {}\n", signature(&body["tagger"], who, doc)?));
+            }
+            raw.push('\n');
+            raw.push_str(message);
+            Ok(json!({ "kind": "tag", "raw": b64(raw.as_bytes()) }))
+        }
+        _ => Err(Reply::not_found()),
+    }
+}
+
+/// A commit's or tag's `name <email> epoch +0000` from a request's `{name, email, date}`, or the writer's own.
+fn signature(v: &Value, who: &Writer<'_>, doc: &str) -> Result<String, Reply> {
+    let bad = |m: &str| Reply::error(422, m, doc);
+    let (name, email, at, zone) = match v {
+        Value::Null => (who.login, who.email, who.at, "+0000".to_owned()),
+        v => {
+            let name = v["name"].as_str().ok_or_else(|| bad("Invalid request.\n\n\"name\" wasn't supplied."))?;
+            let email = v["email"].as_str().ok_or_else(|| bad("Invalid request.\n\n\"email\" wasn't supplied."))?;
+            let (at, zone) = match v["date"].as_str() {
+                Some(d) => {
+                    let at = graftyard_wire::parse_iso(d).ok_or_else(|| bad(&format!("{d} is not a valid date")))?;
+                    (at, zone_of(d))
+                }
+                None => (who.at, "+0000".to_owned()),
+            };
+            (name, email, at, zone)
+        }
+    };
+    if [name, email].iter().any(|s| s.contains(['<', '>', '\n'])) {
+        return Err(bad("Invalid name or email"));
+    }
+    Ok(format!("{name} <{email}> {} {zone}", at.0 / 1000))
+}
+
+/// The UTC offset of an ISO 8601 time as git writes it, `-0800` for `...-08:00` and `+0000` for `...Z`: a commit
+/// keeps the zone its client sent, so the same fields give the same commit id [inference: git's own `--date` does].
+fn zone_of(d: &str) -> String {
+    match d.len().checked_sub(6).and_then(|i| d.get(i..)) {
+        Some(z) if (z.starts_with('+') || z.starts_with('-')) && z.as_bytes()[3] == b':' => {
+            format!("{}{}", &z[..3], &z[4..])
+        }
+        _ => "+0000".to_owned(),
+    }
+}
+
+/// What the git cache answered for a write: the new object's id, its pack, and a tree's listing.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Written {
+    pub oid: String,
+    #[serde(with = "graftyard_git::pack::b64_opt", default)]
+    pub pack: Option<Vec<u8>>,
+    #[serde(with = "graftyard_git::pack::b64_opt", default)]
+    pub listing: Option<Vec<u8>>,
+}
+
+/// The 201 of a committed write, with `Location`, from the job the edge sent and the cache's answer: `short-blob`,
+/// `git-tree`, `git-commit`, or `git-tag`, in the read routes' shapes.
+pub fn written(r: &Repo<'_>, kind: &str, job: &Value, w: &Written) -> Reply {
+    let Some(sha) = ObjectId::parse_hex(w.oid.as_bytes()) else {
+        return Reply::error(500, "Internal Server Error", "rest");
+    };
+    let raw = || job["raw"].as_str().and_then(graftyard_git::pack::b64::decode).unwrap_or_default();
+    let mut reply = match kind {
+        "blobs" => {
+            let hex = sha.hex();
+            Reply::json(201, json!({ "sha": hex, "url": format!("{}/git/blobs/{hex}", api(r)) }))
+        }
+        "trees" => tree(r, &sha, &Object { kind: "tree".into(), bytes: w.listing.clone().unwrap_or_default() }),
+        "commits" => commit(r, &sha, &Object { kind: "commit".into(), bytes: raw() }),
+        _ => tag(r, &sha, &Object { kind: "tag".into(), bytes: raw() }),
+    };
+    if reply.status == 200 {
+        reply.status = 201;
+    }
+    // A tree's `Location` is GitHub's own form, without `git/` [doc: the GHES 3.22 example names
+    // `.../Hello-World/trees/{sha}`].
+    let path = if kind == "trees" { "trees".to_owned() } else { format!("git/{kind}") };
+    reply.headers.push(("location", format!("{}/{path}/{}", api(r), sha.hex())));
+    reply
+}
+
+/// A write the git cache refused 422, in GitHub's text: the cache answers it (`handleObjects`), or, for an object
+/// still missing once the cache caught up, the route's own.
+pub fn write_refused(kind: &str, status: u16, text: &str) -> Reply {
+    let doc = write_doc(kind);
+    let text = text.trim();
+    match status {
+        422 => Reply::error(422, text, doc),
+        _ if text.starts_with("no commit ") => Reply::error(
+            422,
+            match kind {
+                "trees" => "Invalid tree info",
+                "commits" => "Tree SHA does not exist",
+                _ => "Object does not exist",
+            },
+            doc,
+        ),
+        _ => Reply::error(500, "Internal Server Error", "rest"),
+    }
+}

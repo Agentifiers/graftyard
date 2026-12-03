@@ -386,6 +386,7 @@ pub(crate) mod tests {
             zone: "git.acme.example".into(),
             customer_key: graftyard_release::public_key(&[9; 32]).hex(),
             evaluation: false,
+            mode: None,
             genesis: None,
             sites: Vec::new(),
             rtt: Vec::new(),

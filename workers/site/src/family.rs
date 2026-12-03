@@ -815,7 +815,8 @@ impl Family for Repo {
     /// (M6-WP2), whose principal is an SSH key, sent once `FormatsEnable` enabled it. 32.28 is a Graftyard-run create
     /// (AM3-WP3), sent once `FormatsEnable` enabled it. 32.29 is a REST issue create or an App's commit status
     /// (`bf77-routes`), sent once `FormatsEnable` enabled it. 32.33 is a title or body edit or an assignment change
-    /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. A
+    /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. 32.44 is
+    /// M7-WP11's `rest:git` object write and the merge rules' plan, sent once `FormatsEnable` enabled it. A
     /// `test-format` build also reads
     /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -857,6 +858,7 @@ impl Family for Repo {
             git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
             git::repo::REPO_FORMAT_FORK_MODE,
             git::watch::REPO_FORMAT_EMAIL,
+            git::repo::REPO_FORMAT_OBJECTS,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -2056,7 +2058,8 @@ impl Family for Identity {
     /// once `FormatsEnable` enabled it. 0x14.3 is M4-WP2's `SetRecord` and the `Counts` consumer's `CountsCursor`, on
     /// the same terms: the edge sends `SetRecord` only once 0x14.3 is enabled, and the consumer runs only under
     /// `GRAFTYARD_ACTIVITY` (`crate::activity`). 0x14.4 is AM2-WP1's `McpGrant` rows, sent by the edge only once
-    /// 0x14.4 is enabled. 0x14.5 is M7-WP9's email rows (`graftyard_identity::email`), on the same terms.
+    /// 0x14.4 is enabled. 0x14.5 is M7-WP9's email rows (`graftyard_identity::email`), on the same terms, and 0x14.6
+    /// M7-WP11's GPG keys (`graftyard_identity::gpg`).
     fn reads() -> Vec<Format> {
         vec![
             id::IDENTITY_FORMAT,
@@ -2064,6 +2067,7 @@ impl Family for Identity {
             id::IDENTITY_FORMAT_V3,
             id::IDENTITY_FORMAT_V4,
             id::IDENTITY_FORMAT_V5,
+            id::IDENTITY_FORMAT_V6,
         ]
     }
     /// A leader's alarm right after it applies entries runs the `Counts` consumer (`crate::activity`).
@@ -2124,6 +2128,20 @@ impl Family for Identity {
             let e = f.email();
             let verified: Vec<&str> = e.verified().map(|a| a.as_str()).collect();
             return json!({ "delivery": e.delivery, "verified": verified });
+        }
+        // `{"gpg": true}` (format 0x14.6): each GPG key's id, name and armored text, and the verified addresses,
+        // which `GET /user/gpg_keys` and the signature rule read.
+        if q.get("gpg").is_some() {
+            let keys: Vec<Value> = f
+                .gpg()
+                .keys
+                .iter()
+                .map(
+                    |(k, r)| json!({ "key_id": k.to_string(), "name": r.name.as_ref(), "armored": r.armored.as_ref() }),
+                )
+                .collect();
+            let verified: Vec<&str> = f.email().verified().map(|a| a.as_str()).collect();
+            return json!({ "keys": keys, "verified": verified });
         }
         let credentials: Vec<Value> = f
             .credentials

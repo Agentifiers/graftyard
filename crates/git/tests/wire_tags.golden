@@ -53,6 +53,7 @@ git::repo::RepoEvent 48 Assigned 3001000000
 git::repo::RepoEvent 49 TaskResumed 31000101
 git::repo::RepoEvent 50 Genesis 320202016100
 git::repo::RepoEvent 51 Milestones 33000102016100000000
+git::repo::RepoEvent 52 Gc 3400
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -185,6 +186,7 @@ id::IdentityEvent 7 CountsCursor 0701
 id::IdentityEvent 8 McpGrant 0802016100010000
 id::IdentityEvent 9 McpScoped 09020101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101
 id::IdentityEvent 10 Email 0a000161
+id::IdentityEvent 11 Gpg 0b000101610161
 id::IdentityOp 0 Create 0001610001
 id::IdentityOp 1 AddCredential 01000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityOp 2 RemoveCredential 0200010101010101010101010101010101010101010101010101010101010101010100
@@ -200,6 +202,7 @@ id::IdentityOp 11 McpGeneration 0b0201
 id::IdentityOp 12 RevokeMcpGrant 0c02
 id::IdentityOp 13 McpScoped 0d0200010101010101010101010101010101010101010101010101010101010101010101
 id::IdentityOp 14 Email 0e000161
+id::IdentityOp 15 Gpg 0f0001610161
 id::NamesEvent 0 LoginClaimed 0001610200
 id::NamesEvent 1 Account 01020001
 id::NamesEvent 2 FormerName 02016102
@@ -431,6 +434,8 @@ id::IdentityErr 12 WriteAbove 0c
 id::IdentityErr 13 BadAddress 0d
 id::IdentityErr 14 NoCode 0e
 id::IdentityErr 15 BadCode 0f
+id::IdentityErr 16 BadGpgKey 10
+id::IdentityErr 17 NoGpgKey 11
 id::LoginRow 0 Claimed 000200
 id::LoginRow 1 Former 0102
 id::NamesOut 0 Account 0002
@@ -799,6 +804,10 @@ id::email::CodeFor 1 Reset 01
 id::email::Delivery 0 Web 00
 id::email::Delivery 1 Email 01
 id::email::Delivery 2 Both 02
+id::gpg::GpgEvent 0 Added 000101610161
+id::gpg::GpgEvent 1 Removed 0101
+id::gpg::GpgOp 0 Add 0001610161
+id::gpg::GpgOp 1 Remove 0101
 git::split::SplitEntry 0 MetaSplit 00067265706f3a31
 git::split::SplitEntry 1 MetaSeed 0101267061636b2f312f30303030303030303030303030303030303030303030303030312e7061636b
 git::split::SplitEntry 2 MetaDropped 0201
@@ -926,3 +935,5 @@ git::workflow_job::JobAction 2 Completed 02
 git::issues::MilestoneEvent 0 Defined 000102016100000000
 git::issues::MilestoneEvent 1 Deleted 0101
 git::issues::MilestoneEvent 2 Set 02010000
+git::gc::GcEvent 0 Start 00
+git::gc::GcEvent 1 Collect 01010100000c726566732f68656164732f610000

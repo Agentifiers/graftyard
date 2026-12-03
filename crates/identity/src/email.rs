@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::enc;
+use crate::gpg::GpgRows;
 pub use crate::identity::Secret;
 
 /// How long a signup verification link lasts [guess: GitHub's lasts a day].
@@ -110,14 +111,22 @@ pub enum EmailEvent {
     Delivery(Delivery),
 }
 
-/// Format 0x14.5's rows, a trailing part after `McpRows`, so a fold with no address keeps 0x14.4's bytes.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Format 0x14.5's rows, a trailing part after `McpRows`, so a fold with no address keeps 0x14.4's bytes. Then
+/// 0x14.6's `GpgRows` as a trailing part of its own, so a fold with no GPG key keeps 0x14.5's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EmailRows {
     pub addresses: BTreeMap<Address, AddressRow>,
     pub delivery: Delivery,
     /// Unspent codes by hash, including lapsed ones until an entry's time drops them.
     pub codes: BTreeMap<[u8; 32], EmailCode>,
+    pub more: GpgRows,
 }
+
+crate::compat::tail_serde!(EmailRows {
+    addresses: BTreeMap<Address, AddressRow>,
+    delivery: Delivery,
+    codes: BTreeMap<[u8; 32], EmailCode>,
+} more: GpgRows);
 
 impl EmailRows {
     pub fn verified(&self) -> impl Iterator<Item = &Address> {

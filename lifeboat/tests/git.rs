@@ -10,7 +10,7 @@ use futures_executor::block_on;
 use graftyard_git::catchup::{Fetched, IdxRange, Ingested, PIECE, Rehydrating, Run, Saved, ShardIo, catch_up};
 use graftyard_git::group::RefsPage;
 use graftyard_git::{Compacted, IngestCursor, LogPacks, Marker, PackId, PackRef, Promoted, StoreError};
-use graftyard_lifeboat::git::{self, Facts, GitCopy, Learner, LearnerLog, Net, Ready};
+use graftyard_lifeboat::git::{self, Facts, GitCopy, Held, Learner, LearnerLog, Net, Ready};
 use graftyard_types::{ChainId, DbId, Digest, Index, NetworkId, RepoId, SiteSet, Ulid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -118,6 +118,9 @@ impl ShardIo for Host {
         }
         r.extend(refs.iter().cloned());
         Ok(())
+    }
+    async fn ref_names(&self, prefix: &str) -> Result<BTreeSet<String>, StoreError> {
+        Ok(self.refs.borrow().keys().filter(|n| n.starts_with(prefix)).cloned().collect())
     }
     async fn apply_refs(
         &self,
@@ -325,23 +328,122 @@ fn a_new_disk_rebuilds_from_the_copy_and_the_same_disk_goes_on() {
 /// `graft-git`'s current run. A clone in any other state gets 503, never an empty or short pack.
 #[test]
 fn a_network_serves_only_whole_and_checked_on_this_run() {
-    let net = Net { served: Some((Index(40), 1_000)), error: None, failed_at: 0, checked: Some("run-1".into()) };
+    let net = Net {
+        served: Some((Index(40), 1_000)),
+        error: None,
+        failed_at: 0,
+        checked: Some("run-1".into()),
+        forks: BTreeMap::new(),
+    };
     let ok = Facts {
         health: Some(("disk-1".into(), "run-1".into())),
         cursor_disk: Some("disk-1".into()),
         rehydrating: false,
         halted: false,
+        forks: Vec::new(),
     };
-    assert_eq!(git::ready(Some(&net), &ok, Index(40), 5_000), Ready::Ready { at: Index(40), lag_ms: 0 });
-    assert_eq!(git::ready(Some(&net), &ok, Index(41), 5_000), Ready::Ready { at: Index(40), lag_ms: 4_000 });
-    let not = |f: Facts| matches!(git::ready(Some(&net), &f, Index(40), 5_000), Ready::NotReady { retry_s, .. } if retry_s > 0);
+    let ready = |n: Option<&Net>, f: &Facts, held: u64| git::ready(n, f, NET, NET.root(), Index(held), 5_000);
+    assert_eq!(ready(Some(&net), &ok, 40), Ready::Ready { at: Index(40), lag_ms: 0, view: String::new() });
+    assert_eq!(ready(Some(&net), &ok, 41), Ready::Ready { at: Index(40), lag_ms: 4_000, view: String::new() });
+    let not = |f: Facts| matches!(ready(Some(&net), &f, 40), Ready::NotReady { retry_s, .. } if retry_s > 0);
     assert!(not(Facts { rehydrating: true, ..ok.clone() }), "a rebuild in progress");
     assert!(not(Facts { cursor_disk: None, ..ok.clone() }), "a rebuild dropped the cursor before its /init");
     assert!(not(Facts { cursor_disk: Some("disk-0".into()), ..ok.clone() }), "a cursor for another disk");
     assert!(not(Facts { health: Some(("disk-1".into(), "run-2".into())), ..ok.clone() }), "not checked on this run");
     assert!(not(Facts { health: None, ..ok.clone() }), "graft-git down");
-    assert_eq!(git::ready(Some(&net), &Facts { halted: true, ..ok.clone() }, Index(40), 5_000), Ready::Halted);
-    assert!(matches!(git::ready(None, &ok, Index(40), 5_000), Ready::NotReady { .. }), "never caught up");
+    assert_eq!(ready(Some(&net), &Facts { halted: true, ..ok.clone() }, 40), Ready::Halted);
+    assert!(matches!(ready(None, &ok, 40), Ready::NotReady { .. }), "never caught up");
+}
+
+const FORK: RepoId = RepoId(DbId(12));
+
+/// A fork's fetch is judged on its own chain (AM3-WP2a, `fork-refns`): served at the fork's index on the disk, lagging
+/// only when its own chain's held index is past that, halted only when its own chain halted, and not ready until a
+/// catch-up put it on the disk; a root's fetch beside it keeps the root's index and hides the fork's namespace.
+#[test]
+fn a_fork_s_fetch_is_judged_on_its_own_chain() {
+    let net = Net {
+        served: Some((Index(40), 1_000)),
+        checked: Some("run-1".into()),
+        forks: BTreeMap::from([(FORK, Index(7))]),
+        ..Net::default()
+    };
+    let ok = Facts {
+        health: Some(("disk-1".into(), "run-1".into())),
+        cursor_disk: Some("disk-1".into()),
+        rehydrating: false,
+        halted: false,
+        forks: vec![FORK],
+    };
+    let fork = |f: &Facts, held: u64| git::ready(Some(&net), f, NET, FORK, Index(held), 5_000);
+    assert_eq!(fork(&ok, 7), Ready::Ready { at: Index(7), lag_ms: 0, view: "&refns=12".into() });
+    assert_eq!(fork(&ok, 8), Ready::Ready { at: Index(7), lag_ms: 4_000, view: "&refns=12".into() });
+    // The root's held index (40) would read the fork as current; the fork's own (8) does not.
+    assert_ne!(fork(&ok, 40), fork(&ok, 7));
+    assert_eq!(fork(&Facts { halted: true, ..ok.clone() }, 7), Ready::Halted);
+    let root = git::ready(Some(&net), &ok, NET, NET.root(), Index(40), 5_000);
+    assert_eq!(root, Ready::Ready { at: Index(40), lag_ms: 0, view: "&forks=12".into() });
+    let other = RepoId(DbId(13));
+    assert!(
+        matches!(git::ready(Some(&net), &ok, NET, other, Index(1), 5_000), Ready::NotReady { .. }),
+        "a fork no catch-up put on the disk yet"
+    );
+}
+
+/// The view the front appends to its `graft-git` call: nothing for a root alone, so its URL keeps its bytes; the
+/// forks a root's fetch hides; a fork's own namespace. A `Ready` with no view is the JSON it was before forks.
+#[test]
+fn the_view_names_a_fork_s_namespace_or_the_forks_a_root_hides() {
+    assert_eq!(git::view(NET, NET.root(), &[]), "");
+    assert_eq!(git::view(NET, NET.root(), &[FORK, RepoId(DbId(13))]), "&forks=12,13");
+    assert_eq!(git::view(NET, FORK, &[FORK]), "&refns=12");
+    let alone = Ready::Ready { at: Index(4), lag_ms: 0, view: String::new() };
+    assert_eq!(serde_json::to_string(&alone).unwrap(), r#"{"state":"ready","at":4,"lag_ms":0}"#);
+    let old: Ready = serde_json::from_str(r#"{"state":"ready","at":4,"lag_ms":0}"#).unwrap();
+    assert_eq!(old, alone);
+}
+
+/// A root-only `Net` is the bytes it was before forks, and those bytes read back as it.
+#[test]
+fn a_root_only_net_serializes_as_before() {
+    let net = Net { served: Some((Index(40), 1_000)), checked: Some("run-1".into()), ..Net::default() };
+    let old = r#"{"served":[40,1000],"error":null,"failed_at":0,"checked":"run-1"}"#;
+    assert_eq!(serde_json::to_string(&net).unwrap(), old);
+    assert_eq!(serde_json::from_str::<Net>(old).unwrap(), net);
+    let forked = Net { forks: BTreeMap::from([(FORK, Index(7))]), ..net };
+    let back: Net = serde_json::from_str(&serde_json::to_string(&forked).unwrap()).unwrap();
+    assert_eq!(back, forked);
+}
+
+/// The chains a git turn catches up: the root's alone for a network with no fork, else the root's first and each
+/// held fork's in id order.
+#[test]
+fn a_turn_reads_the_root_chain_then_each_fork_chain() {
+    assert_eq!(Held { root: Index(3), forks: BTreeMap::new() }.chains(NET), [CHAIN]);
+    let h = Held { root: Index(3), forks: BTreeMap::from([(RepoId(DbId(13)), Index(1)), (FORK, Index(2))]) };
+    assert_eq!(h.chains(NET), [CHAIN, ChainId::Repo(FORK), ChainId::Repo(RepoId(DbId(13)))]);
+}
+
+/// A network whose fork chain moved past what was served for it is due though its root did not move; one whose fork
+/// chain is newly held is due too, and one whose forks are all where they were served is not.
+#[test]
+fn a_turn_takes_a_network_whose_fork_chain_moved() {
+    let mut g = GitCopy::default();
+    let served = Net {
+        served: Some((Index(10), 0)),
+        checked: Some("r".into()),
+        forks: BTreeMap::from([(FORK, Index(5))]),
+        ..Net::default()
+    };
+    g.nets.insert(NET, served);
+    let at =
+        |fork: u64| BTreeMap::from([(NET, Held { root: Index(10), forks: BTreeMap::from([(FORK, Index(fork))]) })]);
+    let now = git::GIT_RETRY_MS;
+    assert!(g.due(&at(5), &BTreeSet::new(), "r", now).is_empty());
+    assert_eq!(g.due(&at(6), &BTreeSet::new(), "r", now), [NET]);
+    let mut more = at(5);
+    more.get_mut(&NET).unwrap().forks.insert(RepoId(DbId(13)), Index(1));
+    assert_eq!(g.due(&more, &BTreeSet::new(), "r", now), [NET]);
 }
 
 /// Which networks a git turn takes: moved past what was served, never served, or not checked on this run; never one
@@ -349,7 +451,8 @@ fn a_network_serves_only_whole_and_checked_on_this_run() {
 #[test]
 fn a_turn_takes_moved_networks_round_and_waits_out_owed_and_failed_ones() {
     let n = |i: i64| NetworkId(DbId(i));
-    let held: BTreeMap<NetworkId, Index> = (1..=5).map(|i| (n(i), Index(10))).collect();
+    let held: BTreeMap<NetworkId, Held> =
+        (1..=5).map(|i| (n(i), Held { root: Index(10), forks: BTreeMap::new() })).collect();
     let mut g = GitCopy::default();
     let served = |at: u64| Net { served: Some((Index(at), 0)), checked: Some("r".into()), ..Net::default() };
     g.nets.insert(n(1), served(10));

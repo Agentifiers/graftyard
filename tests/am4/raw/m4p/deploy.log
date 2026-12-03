@@ -1,0 +1,32 @@
+2026-12-03T09:34:14Z
+b0f525a7
+Your Worker has access to the following bindings:
+Binding                        Resource            
+env.SHARD (PredictShard)       Durable Object      
+env.NET (graft-m4p-net)        R2 Bucket           
+
+The following containers are available:
+- PredictShard (durable_object)
+
+Uploaded graft-m4p-predict (11.93 sec)
+Deployed graft-m4p-predict triggers (0.76 sec)
+  https://graft-m4p-predict.<sub>.workers.dev
+Current Version ID: 463d653f-e562-4644-a35f-ea8ee5fbb70e
+🌀 Creating the secret for the Worker "graft-m4p-predict"
+✨ Success! Uploaded secret M4P_TOKEN
+2026-12-03T09:44:01Z
+b0f525a7
+Your Worker has access to the following bindings:
+Binding                        Resource            
+env.SHARD (PredictShard)       Durable Object      
+env.NET (graft-m4p-net)        R2 Bucket           
+
+The following containers are available:
+- PredictShard (durable_object)
+
+Uploaded graft-m4p-predict (2.27 sec)
+Deployed graft-m4p-predict triggers (0.50 sec)
+  https://graft-m4p-predict.<sub>.workers.dev
+Current Version ID: 611b1055-e826-4e10-b1af-3c8d9089ba98
+🌀 Creating the secret for the Worker "graft-m4p-predict"
+✨ Success! Uploaded secret M4P_TOKEN

@@ -15,9 +15,10 @@ use graftyard_raft::{EntryBody, Fold, Format, LogEntry, PREV_ZERO, Term, digest}
 use graftyard_types::{AccountId, DbId, Index, RepoId, Tier, Timestamp};
 use serde_json::Value;
 
-/// The newest repository format: version 41, M7-WP9's `Email` cursor (`REPO_FORMAT_EMAIL`), which adds no kind. 32.40 is
-/// AM4-WP2's, assigned before it.
-const NEWEST: u16 = 41;
+/// The newest repository format: M7-WP12's object GC (`graftyard_git::gc::REPO_FORMAT_GC`), which takes main's newest
+/// plus one when it merges, so this, `first_version`'s tag 52 and the golden rows move with it. 32.42 was retired
+/// unused.
+const NEWEST: u16 = 45;
 
 /// The first format version a kind can be committed at, by wire tag: the version that introduced it
 /// (`crate::repo::RepoEvent`'s comments). Tags 0 to 26, Milestones 1 and 2, from version 1.
@@ -39,6 +40,7 @@ fn first_version(tag: usize) -> u16 {
         49 => 33,
         50 => 34,
         51 => 37,
+        52 => 45,
         _ => panic!("RepoEvent tag {tag}: name the format version that introduced it in first_version"),
     }
 }

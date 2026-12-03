@@ -176,6 +176,16 @@ pub enum TaskEvent {
     Cancelled,
 }
 
+/// The org's `agents_workspace` a `graftyard_task` delivery names (`workspace`: `fork` or `in_repo`); `None` for a
+/// delivery that names none, which a site before AM3-WP3's hosted fork mode renders.
+pub fn delivery_mode(payload: &serde_json::Value) -> Option<WorkspaceMode> {
+    match payload["workspace"].as_str()? {
+        "fork" => Some(WorkspaceMode::Fork),
+        "in_repo" => Some(WorkspaceMode::InRepo),
+        _ => None,
+    }
+}
+
 /// A `graftyard_task` delivery's `action`: a new task to start, or a cancel to stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Delivery {

@@ -931,6 +931,12 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
     // M4-WP2 (`crate::activity`): only once 32.19 and 0x14.3 are enabled; before that every path falls through.
     if let Endpoint::Rest(p) = e {
         let segs: Vec<&str> = p.trim_end_matches('/').split('/').skip(1).collect();
+        // M7-WP11 (`crate::gpg`): only once 0x14.6 is enabled.
+        if c.cfg.enabled.contains(&graftyard_identity::IDENTITY_FORMAT_V6)
+            && let Some(r) = crate::gpg::route(c, req, &segs).await?
+        {
+            return Ok(r);
+        }
         if let Some(r) = crate::activity::route(c, req, host, &segs, &query).await? {
             return Ok(r);
         }
@@ -1567,9 +1573,81 @@ async fn workspace_base(c: &Ctx<'_>, fork: graftyard_types::RepoId) -> Option<(R
     ok.then_some((base, a))
 }
 
+/// The repository a `createPullRequest` head names and the head branch's tip, read fresh on that repository's own
+/// group (`refs_page`): by id, or for gh's `owner:branch` as `owner`'s repository of the base's name, the name
+/// `gh repo fork` gives the fork [inference: a fork renamed at creation is not found this way]. `None` when the
+/// repository does not exist, the caller may not read it, or the branch is missing; the plan then answers as it did
+/// before. A token with a `task` claim on the base may also name the base's own workspace fork, which its
+/// `graftyard-agent` token cannot read (`token_task` gives it the base alone): that is the controller's draft
+/// (`fork-mode-hosted`). Another network's repository is returned too: its `decide` refuses it with GHES's 422
+/// (`IssueOp::OpenPr`).
+async fn fork_head_tip(
+    c: &Ctx<'_>,
+    who: &Principal,
+    head: graphql::ForkHead,
+    base: graftyard_types::RepoId,
+    base_name: &str,
+) -> Result<Option<(RepoRef, graftyard_git::refs::RefName, graftyard_git::refs::ObjectId)>> {
+    let (repo, branch) = match head {
+        graphql::ForkHead::Id { repo, branch } => match crate::repo_by_id(c, repo).await {
+            Ok(r) => (r, branch),
+            Err(_) => return Ok(None),
+        },
+        graphql::ForkHead::Owner { owner, branch } => match resolve(c, &owner, base_name).await? {
+            Ok(Some(r)) => (r, branch),
+            _ => return Ok(None),
+        },
+    };
+    let readable = matches!(
+        crate::read_gate(c, &repo, Some(who), None, crate::colo::OFF).await?,
+        Ok(graftyard_identity::Decision::Allow)
+    );
+    let own_workspace = || async {
+        graftyard_git::task::claim(who).is_some() && workspace_base(c, repo.id).await.is_some_and(|(b, _)| b.id == base)
+    };
+    if !readable && !own_workspace().await {
+        return Ok(None);
+    }
+    let Ok(name) = graftyard_git::refs::RefName::parse(format!("refs/heads/{branch}").as_bytes()) else {
+        return Ok(None);
+    };
+    let Some((login, repo_name, repo, _)) = repo_named(c, repo).await else { return Ok(None) };
+    let tip = match crate::refs_page(c, &repo, name.as_bytes(), None).await? {
+        Ok((_, page)) => page.refs.into_iter().find(|(n, _)| n.as_bytes() == name.as_bytes()).map(|(_, o)| o),
+        Err(_) => None,
+    };
+    let Some(tip) = tip.and_then(|o| graftyard_git::refs::ObjectId::parse_hex(o.as_bytes())) else { return Ok(None) };
+    let at = RepoRef { id: repo.id, owner: login, owner_id: repo.owner, name: repo_name };
+    Ok(Some((at, name, tip)))
+}
+
 /// A merge's conflict, as `mergePullRequest` reports it [unverified: GitHub's text for a conflicting merge].
 fn conflict() -> graftyard_git::merge::RuleViolation {
     graftyard_git::merge::RuleViolation::NotUpToDate
+}
+
+/// A fork head's tip, read through the fork's own `fresh` (`design/DESIGN.md`, journey 2, step 1): the request planned
+/// at it, which the plan pins and `Merge::decide` lands, and the fork, whose chain the shard then catches up. GitHub's
+/// `sha`, when given, must match it. A same-repository request is returned as it is, with no read.
+async fn at_fork_tip(
+    c: &Ctx<'_>,
+    req: MergeRequest,
+    sha: Option<graftyard_git::refs::ObjectId>,
+) -> std::result::Result<std::result::Result<(MergeRequest, Option<Repo>), MergeError>, String> {
+    let Some(head) = req.fork.clone() else { return Ok(Ok((req, None))) };
+    let fork = crate::repo_by_id(c, head.repo).await?;
+    let page = crate::refs_page(c, &fork, head.branch.as_bytes(), None)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:?}"))?;
+    let name = head.branch.display();
+    let tip = page
+        .1
+        .refs
+        .iter()
+        .find(|(n, _)| *n == name)
+        .and_then(|(_, o)| graftyard_git::refs::ObjectId::parse_hex(o.as_bytes()));
+    Ok(req.at_tip(tip, sha).map(|r| (r, Some(fork))))
 }
 
 /// `GitCacheShard::merge` on the leader site's shard of the network: the `MergePlan` of `req` (`POST /merge` with
@@ -1578,10 +1656,16 @@ async fn merge_plan(
     c: &Ctx<'_>,
     repo: &Repo,
     req: &MergeRequest,
+    fork: Option<&Repo>,
 ) -> std::result::Result<std::result::Result<MergePlan, CacheError>, String> {
     let q = graftyard_git::merge_cache::chain_query(req.base_old, &[(req.n, req.head)], req.method);
-    let record = js_sys::encode_uri_component(&serde_json::to_string(&repo.record).map_err(|e| e.to_string())?);
-    let url = format!("{}&{q}&record={record}", crate::shard_at_url("/merge", repo));
+    let uri = |r: &Repo| serde_json::to_string(&r.record).map(|j| String::from(js_sys::encode_uri_component(&j)));
+    let record = uri(repo).map_err(|e| e.to_string())?;
+    let mut url = format!("{}&{q}&record={record}", crate::shard_at_url("/merge", repo));
+    // A fork head's chain, so the shard's catch-up reads it and the fork's commits are on the disk it merges on.
+    if let Some(f) = fork {
+        url.push_str(&format!("&headfork={}&headrecord={}", f.id.0.0, uri(f).map_err(|e| e.to_string())?));
+    }
     // The shard on the leader's site, which the read just before named, as `PrSync` and the `MergeQueue` consumer
     // merge "where the leader is" (`workers/site/src/prsync.rs`): it is the shard `PrSync`'s test merge caught up, and
     // its catch-up reads are local to the leader. The home site's shard, when the leader is elsewhere, caught up
@@ -1799,6 +1883,13 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
     if graftyard_lookup::lifeboat() && gq.is_mutation().unwrap_or(true) {
         return Ok(Reply::error(503, "the lifeboat is read-only", "graphql"));
     }
+    // What an MCP-scoped token needs for this request: the highest need of its root fields (`authenticate`).
+    let mutation = gq.is_mutation().unwrap_or(true);
+    c.gql_need.set(gq.roots().ok().and_then(|roots| {
+        roots.iter().try_fold(graftyard_identity::WriteScope::Read, |most, (f, a)| {
+            Some(most.max(graftyard_identity::WriteScope::graphql_need(mutation, f, a.get("input"))?))
+        })
+    }));
     // gh's `repo create` without a README: `createRepository(input:)` names no repository yet (`crate::repos`).
     if let Ok(roots) = gq.roots()
         && let [(field, args)] = roots.as_slice()
@@ -1876,7 +1967,11 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
     };
     let (who, found) =
         futures_util::future::join(timed(c, "auth", authenticate(c, req)), timed(c, "resolve", find)).await;
-    let Some(who) = who? else { return Ok(Reply::json(401, json!({ "message": "Bad credentials", "status": "401" }))) };
+    let Some(who) = who? else {
+        let r = crate::refused(c);
+        let m = r.value()["message"].clone();
+        return Ok(Reply::json(r.status, json!({ "message": m, "status": r.status.to_string() })));
+    };
     let (owner, name, rd, found) = match found? {
         None => {
             let viewer = match who.actor {
@@ -1930,6 +2025,14 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
         }
         Err(r) => return Ok(r),
     };
+    // A `createPullRequest` whose head is another repository: that repository and its head's tip, read for the plan
+    // (`graphql::fork_head`). Only once forks are enabled; before then every head is the addressed repository's.
+    if crate::forks::on(c)
+        && let Some(h) = graphql::fork_head(&gq, rd.repo.id)
+        && let Some(found) = fork_head_tip(c, &who, h, rd.repo.id, &rd.at.name).await?
+    {
+        rd.dir.heads.push(found);
+    }
     let r = rd.view(host);
     if !gq.is_mutation().unwrap_or(false) {
         let rendered = js_sys::Date::now();
@@ -1984,7 +2087,13 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
                 Ok(req) => req,
                 Err(e) => return Ok(Reply::json(200, e)),
             };
-            let (plan, logins) = futures_util::future::join(merge_plan(c, &rd.repo, &req), read_logins(c, &rd)).await;
+            let (req, fork) = match at_fork_tip(c, req, m.expected_head).await {
+                Ok(Ok(x)) => x,
+                Ok(Err(e)) => return Ok(Reply::json(200, graphql::refused_merge(&p, &e))),
+                Err(e) => return Ok(unavailable(&format!("the head repository: {e}"))),
+            };
+            let (plan, logins) =
+                futures_util::future::join(merge_plan(c, &rd.repo, &req, fork.as_ref()), read_logins(c, &rd)).await;
             let plan = match plan {
                 Ok(Ok(plan)) => plan,
                 Ok(Err(CacheError::Conflict(_))) => {
@@ -2262,7 +2371,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
     // A credential the edge refuses (revoked, lapsed, unknown) is 401, as on GitHub, not an anonymous caller whom the
     // read gate would answer 404 on a private repository.
     if who.is_none() && crate::token_of(req)?.is_some() {
-        return Ok(Reply::error(401, "Bad credentials", "rest"));
+        return Ok(crate::refused(c));
     }
     let ahead = kept_ahead(&found, guess.as_ref().map(|(g, _)| g), ahead)
         .map(|(rows, authz)| (guess.as_ref().expect("kept only with a guess").1, rows, authz));
@@ -2843,7 +2952,12 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 Ok(x) => x,
                 Err(x) => return Ok(x),
             };
-            match merge_plan(c, &rd.repo, &req).await {
+            let (req, fork) = match at_fork_tip(c, req, sha).await {
+                Ok(Ok(x)) => x,
+                Ok(Err(e)) => return Ok(rest::refused_merge(&e)),
+                Err(e) => return Ok(unavailable(&format!("the head repository: {e}"))),
+            };
+            match merge_plan(c, &rd.repo, &req, fork.as_ref()).await {
                 Ok(Ok(plan)) => {
                     let m = graftyard_git::merge::Merge { n, plan, expected_head: sha, actor: who.clone() };
                     commit_merge(c, &rd, MergeCmd::Merge(m), What::RestMerge).await?
@@ -2905,6 +3019,17 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 }
             };
             if m == Method::Head { Reply { body: graftyard_wire::Body::Empty, ..reply } } else { reply }
+        }
+        // `rest:git` writes (format 32.44): the git cache writes the object in quarantine and answers its pack, which
+        // commits as a `Push` with no ref update. Until `FormatsEnable` enabled 32.44 these routes answer as before.
+        (Method::Post, ["git", kind @ ("blobs" | "trees" | "commits" | "tags")])
+            if c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_OBJECTS) =>
+        {
+            let who = match need(&who) {
+                Ok(w) => w,
+                Err(x) => return Ok(x),
+            };
+            write_object(c, &rd, &r, &who, kind, &body(req.bytes().await?)).await?
         }
         (Method::Delete, ["git", "refs", reference @ ..]) => {
             let who = match need(&who) {
@@ -3156,6 +3281,71 @@ impl Archiver for ShardArchiver<'_> {
         }
         r.bytes().await.map_err(|e| e.to_string())
     }
+}
+
+/// `POST /git/{blobs,trees,commits,tags}` (format 32.44): the git cache writes the object (`/objects`, disk first),
+/// and its pack commits as a `Push` with no ref update; the 201 renders once that entry committed. A commit or tag that
+/// names no author or tagger is the caller's, by login and noreply email, at the edge's time.
+async fn write_object(
+    c: &Ctx<'_>,
+    rd: &Read,
+    r: &View<'_>,
+    who: &Principal,
+    kind: &str,
+    body: &Value,
+) -> Result<Reply> {
+    use graftyard_api::git_objects as g;
+    let doc = g::write_doc(kind);
+    let login = match who.actor {
+        Actor::User(u) => crate::ident::login(c, u.0).await.unwrap_or_default(),
+        Actor::App { app, .. } => bot_login(c, app).await.unwrap_or_default(),
+        Actor::Anonymous => String::new(),
+    };
+    let id = match who.actor {
+        Actor::User(u) => u.0.0.0,
+        Actor::App { app, .. } => app.0.0,
+        Actor::Anonymous => 0,
+    };
+    let email = format!("{id}+{login}@users.noreply.{}", c.cfg.host);
+    let writer = g::Writer { login: &login, email: &email, at: crate::now() };
+    let job = match g::plan_write(kind, body, &writer) {
+        Ok(j) => j,
+        Err(x) => return Ok(x),
+    };
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    s.append_pair("repo", &rd.repo.id.0.0.to_string());
+    if rd.repo.network().root() != rd.repo.id {
+        s.append_pair("net", &rd.repo.network().0.0.to_string());
+    }
+    let url = format!("https://shard/objects?{}", s.finish());
+    let fail = |e: String| read_failed("the git cache did not answer; retry", &e);
+    let sent = serde_json::to_vec(&job)?;
+    let mut res = match crate::shard_read(c, &rd.repo, &url, Method::Post, "version=2", Some(&sent)).await {
+        Ok(res) => res,
+        Err(e) => return Ok(fail(e.to_string())),
+    };
+    let text = res.text().await.unwrap_or_default();
+    if res.status_code() != 200 {
+        return Ok(match res.status_code() {
+            404 | 422 => g::write_refused(kind, res.status_code(), &text),
+            s => fail(format!("{s} {text}")),
+        });
+    }
+    let w: g::Written = match serde_json::from_str(&text) {
+        Ok(w) => w,
+        Err(e) => return Ok(fail(e.to_string())),
+    };
+    let pack = w.pack.clone().unwrap_or_default();
+    Ok(match crate::commit_objects(c, &rd.repo, who, &pack).await {
+        Ok(Ok(PushOutcome::Ok(_))) => g::written(r, kind, &job, &w),
+        Ok(Ok(PushOutcome::Refused(x))) if x.status == 403 => {
+            Reply::error(403, "Resource not accessible by integration", doc)
+        }
+        Ok(Ok(PushOutcome::Refused(x))) => crate::agents::ref_refused(x.status, &x.err, doc),
+        Ok(Ok(PushOutcome::Full(f))) => Reply::secondary_rate_limit(f.retry_after_s),
+        Ok(Ok(PushOutcome::NotLeader(_)) | Err(_)) => unavailable("the repository's group has no leader; retry"),
+        Err(e) => unavailable(&format!("the object's pack: {e}")),
+    })
 }
 
 /// Object `sha` as the network's git cache holds it (`/ui/object`, disk first): its type and raw bytes, a tree as its

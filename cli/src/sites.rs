@@ -284,14 +284,29 @@ impl<'a> Deployer<'a> {
 /// (no member has run), so it is deleted and recreated under the next name, at most three times. Inside a
 /// jurisdiction R2 ignores the hint (an `eu` bucket hinted `weur` or `oc` read back EEUR, a `us` one hinted `wnam`
 /// read back ENAM, 2026-11-01), so a jurisdiction bucket that lands elsewhere refuses the site at once: a new name
-/// cannot move it.
-fn ensure_bucket(cf: &Cf, site: &mut Site) -> Res<()> {
+/// cannot move it. On a mode install Terraform owns the buckets (`deploy/install/`, `bucket_suffix`), so `owned` is
+/// false: the first of the same three names that exists is checked, and nothing is created or deleted.
+fn ensure_bucket(cf: &Cf, site: &mut Site, owned: bool) -> Res<()> {
     let j = site.jurisdiction.map(jurisdiction_name);
     let want = region_name(site.region).to_ascii_uppercase();
     let base = format!("{}-packs", site.script);
     let note = |line: String| println!("  {line}");
-    for n in 0..3 {
-        let name = if n == 0 { base.clone() } else { format!("{base}-{n}") };
+    let name = |n: usize| if n == 0 { base.clone() } else { format!("{base}-{n}") };
+    if !owned {
+        for name in (0..3).map(name) {
+            let Some(location) = cf.bucket_location(&name, j)? else { continue };
+            if location != want {
+                return Err(format!(
+                    "bucket {name} is in {location}, not {want}: set the site's bucket_suffix in Terraform"
+                ));
+            }
+            note(format!("bucket {name}: location {location} (Terraform's)"));
+            site.bucket = name;
+            return Ok(());
+        }
+        return Err(format!("no bucket {base}: `terraform apply` in deploy/install creates it"));
+    }
+    for name in (0..3).map(name) {
         let location = match cf.bucket_location(&name, j)? {
             Some(l) => l,
             None => cf.create_bucket(&name, region_name(site.region), j)?,
@@ -553,17 +568,26 @@ fn plan(t: &InstallToml, specs: &[SiteSpec]) -> Res<Vec<Site>> {
 
 pub fn add(config: &Path, bundle_dir: &Path, image: &str, specs: Vec<SiteSpec>) -> Res<()> {
     let mut t = InstallToml::load(config)?;
+    if t.mode.as_ref().is_some_and(|m| m.sealed) {
+        return Err("this install is sealed: a new site version ships only through graft-ops".into());
+    }
+    let owned = t.mode.is_none();
     let new = plan(&t, &specs)?;
     let cf = Cf::from_env(&t.account)?;
     let bundle = Bundle::read(bundle_dir, image)?;
 
-    // Undoes what this run created for the new sites: their scripts, if any, and their buckets.
+    // Undoes what this run created for the new sites: their scripts, if any, and their buckets unless Terraform owns
+    // them.
     let rollback = |new: &[Site]| {
         for s in new.iter().filter(|s| !s.bucket.is_empty()) {
             if let Err(e) =
                 retry(|| cf.delete_script(&s.script)).or_else(|e| if e.contains("HTTP 404") { Ok(()) } else { Err(e) })
             {
                 eprintln!("warning: could not delete {}: {e}", s.script);
+            }
+            if !owned {
+                println!("  rolled back {}; bucket {} stays with Terraform", s.script, s.bucket);
+                continue;
             }
             match retry(|| cf.delete_bucket(&s.bucket, s.jurisdiction.map(jurisdiction_name))) {
                 Ok(()) => println!("  rolled back {} and bucket {}", s.script, s.bucket),
@@ -575,7 +599,7 @@ pub fn add(config: &Path, bundle_dir: &Path, image: &str, specs: Vec<SiteSpec>) 
     // 1. Buckets.
     let mut new = new;
     for i in 0..new.len() {
-        if let Err(e) = ensure_bucket(&cf, &mut new[i]) {
+        if let Err(e) = ensure_bucket(&cf, &mut new[i], owned) {
             rollback(&new[..i]);
             return Err(format!("refused: {e}"));
         }
@@ -717,6 +741,7 @@ mod tests {
             zone: "z".into(),
             customer_key: graftyard_release::public_key(&[7; 32]).hex(),
             evaluation: false,
+            mode: None,
             genesis: None,
             sites,
             rtt: Vec::new(),
