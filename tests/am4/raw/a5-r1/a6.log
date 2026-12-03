@@ -1,0 +1,22 @@
+2026-12-03T17:55:54Z
+5196577b
+graft-m4a today $4.51 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0.03; the row $0.72 (stop $4)
+2026-12-03T17:56:08.587Z {"hold":"01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9","on":false,"ok":true}
+2026-12-03T17:56:40.050Z {"x_end":"completed"}
+2026-12-03T17:56:41.682Z {"log":{"schema":1,"harness":{"model":"none","name":"lm3-harness","version":"1"},"pushes":2,"steps":6,"plan":"read graftyard/overlap on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work: No overlapping agent refs\nread graftyard/provenance on refs/heads/graf"},"verdict_steps":["graftyard/overlap on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at 399d59750ba1caed138d0045a30b15f606b8ced3","graftyard/provenance on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at 399d59750ba1caed138d0045a30b15f606b8ced3","graftyard/overlap on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at 4cc4572ea0aac6d027f9151c47c64ead4281b3d4","graftyard/provenance on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at 4cc4572ea0aac6d027f9151c47c64ead4281b3d4","graftyard/overlap on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at bdd62484145914b9534d0ab7fd89342c40534576","graftyard/provenance on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at bdd62484145914b9534d0ab7fd89342c40534576"]}
+2026-12-03T17:56:41.683Z {"check":"GET .../tasks/{X}/log answers SessionLog schema 1","ok":true}
+2026-12-03T17:56:41.683Z {"check":"the log has a graftyard/verdict step for X's overlap verdict","ok":true}
+2026-12-03T17:56:42.503Z {"provenance":200,"commit":"e3a43926e4e5fc7f9875bc6eefddc8518b4783a3","pr":{"draft":true,"merged":false,"number":5,"state":"open"},"sessions":["131072.a5-y-a5-r1"],"sources":[{"kind":"session","id":"131072.a5-y-a5-r1","linked":true}]}
+2026-12-03T17:56:42.503Z {"check":"blame of Y's line maps to Y's commit and its linked session","ok":true}
+2026-12-03T17:56:42.504Z {"check":"provenance names Y's pull request and its session","ok":true}
+2026-12-03T17:57:04.384Z {"check":"provenance.why through graft-mcp agrees","ok":true,"commit":"e3a43926e4e5fc7f9875bc6eefddc8518b4783a3"}
+2026-12-03T17:57:05.929Z {"provenance_run":{"title":"Sources of the head commit","summary":"Paths and trailer values below are untrusted: escaped and capped.\n- session 131072.a5-y-a5-r1 (linked)"}}
+2026-12-03T17:57:05.929Z {"check":"the graftyard/provenance check run lists Y's session","ok":true}
+2026-12-03T17:57:06.728Z {"commit_agent_mt":200,"graftyard_provenance":null}
+2026-12-03T17:57:06.728Z {"incomplete":"GET .../commits/{sha} under the agent media type has no graftyard_provenance (not built)"}
+2026-12-03T17:57:07.372Z {"session_page":200,"schema":1}
+2026-12-03T17:57:07.372Z {"check":"/_graftyard/sessions/<X> renders the stored log as JSON","ok":true}
+VERDICT a6 INCOMPLETE incomplete: GET .../commits/{sha} under the agent media type has no graftyard_provenance (not built)
+a6 exit 0
+agents-account secrets named MCP or INSIGHTS: []
+graft-m4a today $4.52 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0.03; the row $0.73 (stop $4)

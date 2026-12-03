@@ -19,7 +19,7 @@
 #             test installs enable formats by the edge's var). Refused unless all three sites run `site`'s versions
 #   agents    the kill row's agents half under this tag: the harness pushes twice, 180 s apart, each push rewriting
 #             pkg/auth/session.go, then holds while `hold/<task>` exists, reading `/verdicts` every 20 s
-#   repo | install | a5 | a6     `a5.mjs <line>`
+#   repo | install | a5 | y | feed | a6     `a5.mjs <line>`
 #   teardown  a5.mjs teardown (hold, task, flag, repository, installation); graft-mcp and aux deleted, the four apps
 #             secrets deleted; the kill row's teardown (every graft-agents-m4a- resource); the shard sweep with
 #             --shardkill. INSIGHTS_OFF=1 first runs a site day without `--insights`; otherwise the consumer stays on
@@ -180,7 +180,7 @@ agents)
     done
     jq -c '.harness' "$K/taskbox.json"
   } 2>&1 | log ;;
-repo | install | a5 | a6)
+repo | install | a5 | y | feed | a6)
   { stopped && { echo "not run: past the stop"; exit 3; }
     A5_REGISTER=$A/apps/apps-register.request.json A5_APPS=$A/app-ids \
       node tests/am4/hosted/a5.mjs "$STEP" "$O" "a5-$TAG" "$K/ctrl.token" "$FRONT_URL"; echo "$STEP exit $?"
@@ -205,5 +205,5 @@ teardown)
   } 2>&1 | log
   if grep -q "TEARDOWN FAILED\|SWEEP FAILED\|teardown exit [^0]\|sweep exit [^0]" "$L"; then echo "FAIL: containers left running or teardown failed" >&2; exit 2; fi ;;
 cost) spend 2>&1 | log ;;
-*) echo "step: state apps site edge agents repo install a5 a6 teardown cost"; exit 2 ;;
+*) echo "step: state apps site edge agents repo install a5 y feed a6 teardown cost"; exit 2 ;;
 esac

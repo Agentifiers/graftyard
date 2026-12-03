@@ -131,12 +131,12 @@ if (line === "install") {
   const xLive = await until("X in_progress", async () => (await api("GET", `${V1}/tasks/${encodeURIComponent(X)}`, admin)).body?.state === "in_progress", 8 * 60_000);
   check(!!xLive, "X runs");
   // Two pushes 180 s apart (HARNESS_INTERVAL), the second after Y's: X's second push gets its own job against Y.
+  // The edge's commit read has no `files`, so X's PathSet (`/overlaps` by path) says when its push touched the file:
+  // the draft's empty commit lists only the controller's `**` lease.
   const xHead1 = await until("X's first push", async () => {
-    const r = await api("GET", `${V3}/git/ref/heads/graftyard/${X}/work`, admin);
-    const sha = r.body?.object?.sha;
-    if (!sha) return null;
-    const files = (await api("GET", `${V3}/commits/${sha}`, admin)).body?.files ?? [];
-    return files.some((f) => f.filename === FILE) ? sha : null;
+    const o = await api("GET", `${V1}/overlaps?paths=${encodeURIComponent(FILE)}`, admin);
+    const x = (o.body?.overlaps ?? []).find((r) => r.ref === XREF);
+    return x && (x.shared_paths ?? []).includes(FILE) ? x.last_push : null;
   }, 6 * 60_000, 3000);
   check(!!xHead1, "X's push of pkg/auth/session.go is on its work branch", { head: xHead1 });
   const xLease = (await api("GET", `${V1}/leases?per_page=100`, admin)).body;
@@ -150,9 +150,11 @@ if (line === "install") {
   ev({ y_create: yTask.status, id: yTask.body?.id });
   const Y = yTask.body?.id;
   const sess = { "x-graftyard-agent-session": Y };
+  // `graftyard_task` names only a Graftyard-run task (422 for an External one, as wp2b's seed read), so Y's App uses
+  // its plain installation token and names its session in `X-Graftyard-Agent-Session`.
   const claimed = await ghs({ repositories: [name], graftyard_task: Y });
   ev({ y_ghs: claimed.status });
-  const ytok = claimed.body?.token;
+  const ytok = claimed.status === 201 ? claimed.body.token : t0.body?.token;
   // Y reads the feed, sees X's lease, and takes a Shared lease; the acquire answer lists X's.
   const feed0 = await api("GET", `${V1}/activity?paths=${encodeURIComponent("pkg/auth/**")}`, ytok);
   const cursor0 = feed0.body?.cursor;
@@ -249,6 +251,79 @@ if (line === "install") {
   check(!!told && told.refname === XREF && (told.summary ?? "").includes("y/a5"), "X's controller passed the overlap verdict naming Y to X's box, and X's harness read it at /verdicts");
   writeFileSync(SEED, JSON.stringify({ ...JSON.parse(readFileSync(SEED, "utf8")), xHead2 }, null, 1));
   verdict();
+} else if (line === "y") {
+  // Y's lease, feed, pull request and labels again, after an `a5` whose Y token was missing: X is still held live and
+  // Y's push and head from `a5`'s seed are reused.
+  const s = JSON.parse(readFileSync(SEED, "utf8"));
+  const { X, XREF, Y } = s;
+  const t0 = await ghs({ repositories: [name] });
+  ev({ y_ghs: t0.status });
+  const ytok = t0.body?.token;
+  const sess = { "x-graftyard-agent-session": Y };
+  const feed0 = await api("GET", `${V1}/activity?paths=${encodeURIComponent("pkg/auth/**")}`, ytok);
+  const yl = await api("POST", `${V1}/leases`, ytok, { paths: ["pkg/auth/**"], mode: "shared", ttl_seconds: 3600, intent: "a5 y" }, sess);
+  ev({ y_lease: yl.status, overlaps: (yl.body?.overlaps ?? []).map((l) => ({ paths: l.paths, mode: l.mode, session: l.holder?.session })) });
+  check(yl.status === 201 && (yl.body?.overlaps ?? []).some((l) => l.holder?.session === X), "Y's Shared acquire answer lists X's lease");
+  // The feed from its start: Y's verdict event was written at `a5`'s insight entry.
+  const f = await api("GET", `${V1}/activity?cursor=0&paths=${encodeURIComponent("pkg/auth/**")}`, ytok);
+  const fv = (f.body?.events ?? []).filter((e) => e.type === "verdict" && e.ref === "refs/heads/y/a5");
+  ev({ feed: f.status, cursor0: feed0.body?.cursor, y_verdicts: fv });
+  if (f.status === 410) gap(`the feed's ring no longer holds a5's verdict (410)`);
+  else check(fv.some((e) => e.verdict === "conflict"), "the feed carries Y's conflict verdict");
+  const rid = (await gql(admin, `query { repository(owner: "m3org", name: "${name}") { id } }`)).body?.data?.repository?.id;
+  const pr = await api("POST", "/api/graphql", ytok, { query: "mutation($i: CreatePullRequestInput!) { createPullRequest(input: $i) { pullRequest { number } } }",
+    variables: { i: { repositoryId: rid, baseRefName: "main", headRefName: "y/a5", title: "a5 y", body: "y", draft: true } } }, sess);
+  const n = pr.body?.data?.createPullRequest?.pullRequest?.number;
+  ev({ y_pr: pr.status, n, errors: pr.body?.errors });
+  writeFileSync(SEED, JSON.stringify({ ...s, n }, null, 1));
+  const xpr = (await api("GET", `${V1}/tasks/${encodeURIComponent(X)}`, admin)).body?.pr_number;
+  const want = xpr && n ? `overlap:${Math.min(xpr, n)}` : null;
+  const labels = await until("Y's labels", async () => {
+    const l = (await api("GET", `${V3}/issues/${n}/labels`, admin)).body;
+    const names = Array.isArray(l) ? l.map((x) => x.name) : [];
+    return names.includes(want) && names.some((x) => x.startsWith("agent:")) ? names : null;
+  }, 3 * 60_000, 3000);
+  const xl = xpr ? (await api("GET", `${V3}/issues/${xpr}/labels`, admin)).body : null;
+  ev({ labels, x_pr: xpr, x_labels: Array.isArray(xl) ? xl.map((x) => x.name) : xl });
+  check(!!labels, `Y's pull request carries agent:<app> and ${want}, the cluster's lowest pull request`, { labels });
+  check(Array.isArray(xl) && xl.some((x) => x.name === want), "X's draft carries the same overlap: label");
+  const pa = await api("GET", `${V3}/pulls/${n}`, admin, undefined, { accept: AGENT_MT });
+  const go = pa.body?.graftyard_overlaps;
+  ev({ graftyard_overlaps: go });
+  check(Array.isArray(go?.with) && go.with.some((o2) => o2.ref === XREF && o2.verdict === "conflict"), "graftyard_overlaps under the agent media type lists X with conflict");
+  verdict();
+} else if (line === "feed") {
+  // The feed's `verdict` for Y, live: a poll held from the newest cursor while Y pushes a second change of the file,
+  // whose new row's verdict must equal `/overlaps'`. (`y` found the ring restarted past `a5`'s event: 410.)
+  const s = JSON.parse(readFileSync(SEED, "utf8"));
+  const ytok = (await ghs({ repositories: [name] })).body?.token;
+  const sess = { "x-graftyard-agent-session": s.Y };
+  const start = await api("GET", `${V1}/activity?paths=${encodeURIComponent("pkg/auth/**")}`, ytok, undefined, sess);
+  let cursor = start.body?.cursor;
+  ev({ feed_start: start.status });
+  const gy = await clone(ytok);
+  gy.run(["checkout", "-q", "-B", "y-a5", "origin/y/a5"]);
+  writeFileSync(join(gy.wt, FILE), "package auth\n\n// Session handling, Y's second change.\nfunc Y2() {}\n");
+  gy.run(["add", "-A"]);
+  gy.run(["commit", "-q", "-m", `a5 y 2\n\nGraftyard-Session: ${EDGE}/${R}/_graftyard/sessions/${s.Y}\n`]);
+  const p = gy.run(["push", "-q", "origin", `HEAD:${YREF}`]);
+  const head = gy.run(["rev-parse", "HEAD"]).out.trim();
+  ev({ y_push2: p.ok, head });
+  const t0 = Date.now();
+  let fv = null;
+  while (!fv && Date.now() - t0 < 120_000) {
+    const f = await api("GET", `${V1}/activity?cursor=${encodeURIComponent(cursor)}&wait=20&paths=${encodeURIComponent("pkg/auth/**")}`, ytok, undefined, sess);
+    if (f.status !== 200) { ev({ feed: f.status, body: short(JSON.stringify(f.body)) }); break; }
+    fv = (f.body.events ?? []).find((e) => e.type === "verdict" && e.ref === YREF);
+    cursor = f.body.cursor ?? cursor;
+  }
+  const o = await api("GET", `${V1}/overlaps?ref=${encodeURIComponent("y/a5")}`, admin);
+  const ox = (o.body?.overlaps ?? []).find((r) => r.ref === s.XREF);
+  ev({ feed_verdict: fv, ms: fv ? Date.now() - t0 : null, overlaps_verdict: ox?.verdict, last_push: ox?.last_push });
+  check(!!fv && fv.verdict === ox?.verdict && fv.verdict === "conflict", "the feed carries Y's verdict, conflict, the same as /overlaps'");
+  check(!!fv && (fv.files ?? []).includes(FILE), "the feed's verdict names the conflicting file under contents: read");
+  writeFileSync(SEED, JSON.stringify({ ...s, yHead: head }, null, 1));
+  verdict();
 } else if (line === "a6") {
   const s = JSON.parse(readFileSync(SEED, "utf8"));
   const g = await clone();
@@ -298,5 +373,5 @@ if (line === "install") {
   await must(`authz:${ORG}`, { cred: OP, op: { Uninstall: { id: INSIGHTS_INST } } }, "NotFound");
   ev({ uninstalled: INSIGHTS_INST });
 } else {
-  throw new Error("line: install uninstall repo a5 a6 teardown");
+  throw new Error("line: install uninstall repo a5 y feed a6 teardown");
 }

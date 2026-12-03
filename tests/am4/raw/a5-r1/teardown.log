@@ -1,0 +1,32 @@
+2026-12-03T18:02:21Z
+5196577b
+2026-12-03T18:02:26.899Z {"hold":"01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9","on":false,"ok":true}
+2026-12-03T18:02:29.205Z {"cancel":"01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9","status":409}
+2026-12-03T18:02:31.097Z {"unflag":204}
+2026-12-03T18:02:32.983Z {"delete":"m3org/a5-r1","status":204}
+2026-12-03T18:02:33.335Z {"uninstalled":7190006}
+a5 teardown exit 0
+Successfully deleted graft-m4a-mcp
+Successfully deleted graft-m4a-mcp-aux
+the insights consumer stays on (install-m4a.md records it)
+{"delete":"graft-m4a-MCP_APP_KEY_A","ok":true}
+{"delete":"graft-m4a-MCP_CLIENT_SECRET_A","ok":true}
+{"delete":"graft-m4a-MCP_SEAL_KEY_A","ok":true}
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []
+agents container applications: [{"app":"graft-agents-m4a-controller-taskbox","running":0}]
+{"delete_app":true,"errors":[]}
+{"torn_down": 2, "codes": {"200": 2}}
+sweep: no shard container running
+agents apps after: []
+kill-row teardown exit 0
+box namespaces after: []
+shardkill deployed: https://graft-m4a-shardkill.<sub>.workers.dev
+{"torn_down": 0, "codes": {}}
+sweep: no shard container running
+shardkill deleted: True
+sweep exit 0
+{"script":"graft-m4a-mcp","created_on":null,"versions":[]}
+{"script":"graft-m4a-mcp-aux","created_on":null,"versions":[]}
+graft-m4a today $4.56 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0; the row $0.74 (stop $4)
