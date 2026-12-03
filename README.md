@@ -7,13 +7,7 @@
 
 Graftyard is a git host that unmodified GitHub clients (`git`, `gh`, Actions runners, Terraform, Octokit, and AI coding agents) treat as GitHub Enterprise Server (GHES) 3.22. It runs only on Cloudflare products.
 
-<p>
-  Built by&nbsp;
-  <a href="https://agentifiers.com"><picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/agentifiers-logo-dark.svg">
-    <img alt="Agentifiers" src=".github/assets/agentifiers-logo-light.svg" height="36" align="absmiddle">
-  </picture></a>
-</p>
+Built by [Agentifiers](https://agentifiers.com).
 
 - **Uptime first.** Every repository is a Raft group of three SQLite-backed Durable Objects on three sites in three regions.
 - **No lost pushes.** A push is acknowledged only after two sites in two regions hold it.
