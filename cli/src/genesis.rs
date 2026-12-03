@@ -35,12 +35,12 @@ const PRECREATE: [(&str, &str, u16); 2] =
 
 const SYSTEM: [SystemChain; 4] = [SystemChain::Release, SystemChain::Names, SystemChain::Tokens, SystemChain::Ids];
 
-/// Where the system chains go: `Solo` on the first active site of an evaluation install, otherwise the named sites
-/// (the first three active sites by default) as `Tri`, or as `Na3` when they are not enam, weur, and apac. Checked
-/// with `Placement::new`'s rules against the recorded `Rtt` rows.
-fn system_record(t: &InstallToml, sites: Option<&[SiteId]>) -> Res<PlacementRecord> {
+/// Where the system chains go: `Solo` on the first active site under `evaluation`, otherwise the named sites (the
+/// first three active sites by default) as `Tri`, or as `Na3` when they are not enam, weur, and apac. Checked with
+/// `Placement::new`'s rules against the recorded `Rtt` rows. `leave-evaluation` asks for the multi-site record.
+pub(crate) fn system_record(t: &InstallToml, sites: Option<&[SiteId]>, evaluation: bool) -> Res<PlacementRecord> {
     let active: Vec<SiteId> = t.sites.iter().filter(|s| !s.spare).map(|s| s.id).collect();
-    let (name, sites): (PlacementName, SmallVec<[SiteId; 3]>) = if t.evaluation {
+    let (name, sites): (PlacementName, SmallVec<[SiteId; 3]>) = if evaluation {
         let s = sites.and_then(|s| s.first().copied()).or(active.first().copied());
         (PlacementName::Solo, s.into_iter().collect())
     } else {
@@ -63,7 +63,7 @@ fn system_record(t: &InstallToml, sites: Option<&[SiteId]>) -> Res<PlacementReco
     let rtt = t.rtt_rows();
     let table = t.table();
     let checks = PlacementChecks { sites: &table, separate_accounts: t.separate_accounts(), rtt: &rtt, near: &[] };
-    validate_record(install_account(), &record, t.evaluation, &checks)
+    validate_record(install_account(), &record, evaluation, &checks)
         .map_err(|e| format!("system-chain placement {:?} on {:?}: {e}", record.name, record.sites))?;
     debug_assert!(name != PlacementName::Na3 || name.kinds().iter().all(|k| *k == MemberKind::Full));
     Ok(record)
@@ -100,7 +100,7 @@ pub fn genesis(config: &Path, a: GenesisArgs) -> Res<()> {
     if t.genesis.is_some() {
         return Err("this install already has a genesis".into());
     }
-    let record = system_record(&t, a.sites.as_deref())?;
+    let record = system_record(&t, a.sites.as_deref(), t.evaluation)?;
     let release = read_public_key(a.release_key)?;
     let vendor = a.vendor_key.map(read_public_key).transpose()?;
     // A mode install's keys follow its mode: self-hosted names no vendor key, so no vendor-signed intent ever

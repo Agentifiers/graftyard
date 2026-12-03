@@ -24,6 +24,14 @@ are in `build/BUILD-PLAN.md` (M7-WP5) and `decisions/DECISIONS.md` ("`leave-eval
   steps in 4,095 ms, 141 writes with 121 during the move, all acked, each member at commit and applied 147 with 141
   values in fold and on disk, no trap.
 
+- With F249 (branch `m7-solo`, after main `a8361460`), the bed first runs the CLI as a customer would on a new
+  evaluation install: `graftyard init --evaluation`, `genesis` with a vendor key, `sign` with the customer key, the two
+  new sites and their latency rows as `sites add` records them, then `leave-evaluation`. With the vendor key it
+  answered "that is the vendor key: only the customer key signs a LeaveEvaluation" and wrote nothing; with the customer
+  key it signed an intent to `Tri` on sites 0, 1 and 2, home 0, adding sites 1 and 2, which its own `decide` accepted.
+  The group then moved to that record: steps in 4,014 ms, 141 writes with 121 during the move, all acked, each
+  member at commit and applied 147 with 141 values in fold and on disk, no trap.
+
 ## What the bed changed in the driver
 
 The first run failed with workerd's 10,000-timer cap: a back-to-back writer queued timers faster than the site retired

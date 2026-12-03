@@ -10,6 +10,7 @@ mod apps;
 mod cf;
 mod config;
 mod genesis;
+mod leave;
 mod lifeboat;
 mod oidc;
 mod placement;
@@ -143,6 +144,26 @@ enum Cmd {
     Release {
         #[command(subcommand)]
         cmd: ReleaseCmd,
+    },
+    /// Signs the customer's `LeaveEvaluation`, which moves a `Solo` install to the sites `sites add` created
+    /// (`cli/src/leave.rs`), and posts it.
+    LeaveEvaluation {
+        /// The group's entries: a member's `/view` answers from position 0.
+        #[arg(long)]
+        entries: PathBuf,
+        /// The customer's private key; the vendor key is refused.
+        #[arg(long)]
+        key: PathBuf,
+        /// The system chains' sites, by letter, id, or script (default: the first three active sites).
+        #[arg(long, value_delimiter = ',')]
+        sites: Option<Vec<String>>,
+        #[arg(long, default_value_t = 86_400)]
+        ttl_s: u64,
+        /// Write the signed intent here instead of posting it.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        edge: Option<String>,
     },
     /// `graft-runners` in the runner account, with `CLOUDFLARE_RUNNER_API_TOKEN` (`cli/src/runners.rs`).
     Runners {
@@ -992,6 +1013,22 @@ fn run(cli: Cli) -> Res<()> {
             release::roll(config, &release, &entries, &key, ttl_s, out.as_deref(), edge.as_deref(), vault.as_ref())
         }
         Cmd::Install { genesis, edge } => genesis::install(config, &genesis, edge.as_deref()),
+        Cmd::LeaveEvaluation { entries, key, sites, ttl_s, out, edge } => {
+            let t = InstallToml::load(config)?;
+            let sites =
+                sites.map(|s| s.iter().map(|x| placement::parse_site(&t, x)).collect::<Res<Vec<_>>>()).transpose()?;
+            leave::leave_evaluation(
+                config,
+                leave::Args {
+                    entries: &entries,
+                    key: &key,
+                    sites: sites.as_deref(),
+                    ttl_s,
+                    out: out.as_deref(),
+                    edge: edge.as_deref(),
+                },
+            )
+        }
         Cmd::Vault {
             cmd: VaultCmd::Init { account, key, release, release_key, bucket, region, script, edge, days },
         } => check_side_account(config, &account, Side::Vault).and_then(|()| {

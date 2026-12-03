@@ -33,7 +33,8 @@ function rid() {
 
 async function drive(env, chain) {
   const solo = { name: "Solo", sites: [0], home: 0, generation: 1, moving_from: null, at: 1 };
-  const tri = { name: "Tri", sites: [0, 1, 2], home: 0, generation: 2, moving_from: null, at: 2 };
+  // The record `graftyard leave-evaluation` signed as the intent's `default`, which the owners' step moves to.
+  const tri = JSON.parse(env.TARGET);
   const call = async (s, name, path, body) => {
     const t = Date.now();
     const r = await env[`MEMBER_${s}`].getByName(name).fetch(`https://member${path}`,
