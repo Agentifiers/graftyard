@@ -362,6 +362,8 @@ fn current() -> (Vec<String>, Vec<String>) {
         git::workflow_job::JobAction,
         // Milestones (32.37): inside `RepoEvent::Milestones`.
         git::issues::MilestoneEvent,
+        // M7-WP12 (`REPO_FORMAT_GC`): inside `RepoEvent::Gc`.
+        git::gc::GcEvent,
     }
 }
 
