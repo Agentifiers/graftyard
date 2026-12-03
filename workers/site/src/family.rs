@@ -822,7 +822,9 @@ impl Family for Repo {
     /// (AM3-WP3), sent once `FormatsEnable` enabled it. 32.29 is a REST issue create or an App's commit status
     /// (`bf77-routes`), sent once `FormatsEnable` enabled it. 32.33 is a title or body edit or an assignment change
     /// that may pause or resume a Graftyard-run task (`host-pause`), sent once `FormatsEnable` enabled it. 32.44 is
-    /// M7-WP11's `rest:git` object write and the merge rules' plan, sent once `FormatsEnable` enabled it. A
+    /// M7-WP11's `rest:git` object write and the merge rules' plan, sent once `FormatsEnable` enabled it. 32.45 is
+    /// `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a site day set
+    /// `GRAFTYARD_GC`. `tests::the_site_reads_every_repository_format_on_main` fails for a format left out here. A
     /// `test-format` build also reads
     /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
@@ -865,6 +867,9 @@ impl Family for Repo {
             git::repo::REPO_FORMAT_FORK_MODE,
             git::watch::REPO_FORMAT_EMAIL,
             git::repo::REPO_FORMAT_OBJECTS,
+            // M7-WP12: object GC's `RepoEvent::Gc`, which only a leader of this release records itself, on a site whose
+            // `GRAFTYARD_GC` a site day set (`decisions/DECISIONS.md`, "`object-gc`").
+            git::gc::REPO_FORMAT_GC,
             // M7-WP13: a site admin's unlock, bypass and undelete (`RepoEvent::SiteAdmin`).
             git::repo::REPO_FORMAT_SITE_ADMIN,
             #[cfg(feature = "test-format")]
@@ -2297,5 +2302,64 @@ impl Family for Ids {
     }
     fn source(_join: &Join) -> Source {
         Source::Genesis
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Family, Repo};
+
+    /// Repository formats the site deliberately does not read, each with why. Every other `REPO_FORMAT_*` constant in
+    /// `crates/git/src` must be in `Repo::reads()`: a member refuses an entry in a format it does not read as
+    /// `Unsupported`, and 32.45 (`REPO_FORMAT_GC`) merged without its line here (M7-WP13 found it).
+    const NOT_READ: [(&str, &str); 2] = [
+        ("REPO_FORMAT_V2", "32.2 waits for a release to enable it through FormatsEnable"),
+        ("REPO_FORMAT_TEST", "only a test-format build reads BM-5's format"),
+    ];
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).expect("crates/git/src is readable") {
+            let p = e.expect("a directory entry").path();
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// Every repository format on main is read by the site, so a format merged without its line in `Repo::reads()`
+    /// fails here instead of on a hosted member.
+    #[test]
+    fn the_site_reads_every_repository_format_on_main() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/git/src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let mut found = Vec::new();
+        for f in files {
+            for line in std::fs::read_to_string(&f).expect("a source file").lines() {
+                let Some(rest) = line.trim().strip_prefix("pub const ") else { continue };
+                let Some((name, rest)) = rest.split_once(": Format = Format { family: 0x20, version: ") else {
+                    continue;
+                };
+                let v = rest.trim_end_matches([' ', '}', ';']);
+                let version = match v.strip_prefix("0x") {
+                    Some(h) => u16::from_str_radix(h, 16),
+                    None => v.parse(),
+                }
+                .expect("a literal version");
+                found.push((name.to_owned(), version));
+            }
+        }
+        assert!(found.len() > 40, "the scan found only {found:?}: the constants' form changed");
+        let reads: Vec<u16> = Repo::reads().iter().filter(|f| f.family == 0x20).map(|f| f.version).collect();
+        let missing: Vec<&(String, u16)> = found
+            .iter()
+            .filter(|(n, v)| !reads.contains(v) && !NOT_READ.iter().any(|(x, _)| x == n))
+            .collect();
+        assert!(missing.is_empty(), "Repo::reads() lacks {missing:?}");
+        for (name, _) in NOT_READ {
+            assert!(found.iter().any(|(n, _)| n == name), "{name} is no longer a constant; drop it from NOT_READ");
+        }
     }
 }
