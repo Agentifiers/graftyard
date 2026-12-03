@@ -370,6 +370,8 @@ fn current() -> (Vec<String>, Vec<String>) {
         git::issues::SiteAdminAction, git::site_admin::SiteAdminErr,
         // M7-WP10: inside `IdentityEvent::Factor` and `IdentityOp`'s factor ops (format 0x14.7).
         id::factors::FactorEvent, id::factors::FactorKind, id::factors::Spend,
+        // AM4-WP2: inside `RepoEvent::InsightVerdict` and `ActivityEvent::Verdict`.
+        git::insights::InsightCheck, git::predict::Verdict,
     }
 }
 

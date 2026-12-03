@@ -8434,6 +8434,21 @@ and one queue message a round: the base moves $1,016 → $1,017 and $9,325 → $
 - Forks share a network: `network_of` must read the repository's network from its fold.
 - Open with it: OPEN-QUESTIONS R39 (per-org pull caps, the pass constants); `vault init` from an unverified bundle
   is replaced by `vault-release`.
+- If a restore ever needs to recompute an inline entry's digest after its copy is gone, for example in an audit: the
+  vault keeps inline packs under a lock past the install's GC instead (amendment of 2026-12-03).
+
+**Amendment, 2026-12-03 (the lead's ruling, T-01a17bda; M7-WP15, F230).** `feed/` and `entries/` stay append-only
+and locked. Once a site day turns on M7-WP15's archive and export forms, an inline push's pack no longer rides in the
+rows the vault keeps: the rows carry a reference and the entry's original digest, and the pack goes out as a
+pack-class object that the vault copies under `pack/` and deletes by its existing pack rule, `RESTORE_WINDOW` after the
+install deleted it.
+- **What it weakens.** "Keeping each object as served lets a restore check it with the feed's own frames and digests,
+  with no second format": the feed gets a second form, and once an inline copy is deleted a restore checks that
+  entry by its carried digest, which the archive object's committed digest covers, and cannot recompute it from the
+  bytes.
+- **Why it is accepted.** `design/SHARED.md`'s Retention row (objects outside the refs and `ref_log` are deleted 14
+  days on) outranks a decision record's reason, and the vault already accepts the same trade for stored packs past GC,
+  whose copies it deletes `RESTORE_WINDOW` after the install does.
 
 ### `vault-release`: the vault Worker deploys only from a verified release, and a refused create-only put is judged by HEAD, 2026-11-23
 
@@ -13083,6 +13098,9 @@ Path case and empty segments are ignored, so a path the router serves is never j
 - **Plan.** The leader runs once a day per chain. It expires generations only on a network with one member chain, only past GC's first 35 days, and only once the push guard is enabled.
 - **The push side (`REPO_FORMAT_GC`, step 3).** A push that names objects it does not send carries `walked`, the disk's chain cursor that `/validate` answers. `decide` refuses such a push when `walked` is below the chain's newest expiring `Collect` (`gc_expired`). A push in an older form counts as `walked = 0`, so after the first expiring `Collect` a thin push from an old edge is refused, not trusted. This is safe because expiry starts no earlier than `Start` plus 35 days, well after the edge day. The refusal can meet committed history only after an expiring `Collect`, and none can commit before this release, so `gc_expired` is its activation point.
 - **Blobs.** A blob no `lfs_object` row or release asset names is deleted from the buckets 35 days after the sweeper first finds it unreferenced, and its row is dropped if it is named again (`gc::blob_deletable`).
+- **The tail is promoted first (step 2).** A `Collect` consumes only stored packs, so objects in the log above the last `Promoted` would wait for the next promotion, which a quiet chain reaches only at `LOG_KEEP` (30 days). The GC run therefore promotes the unpromoted tail first, through the archive alarm's own promotion, and collects after that `Promoted` commits. A chain with GC on gets one promotion a day, at most, that it would otherwise have taken later, so promotion is no longer driven by log size and age alone.
+- **The disk forgets expired objects (step 3, the lead's ruling of 2026-12-03).** A shard's catch-up, and a rehydrate's tail, stop at an entry whose `Collect` expires anything, and the shard rehydrates from the buckets, as the `NoRefs` path does. Its disk then holds only the live pack, the kept cruft and the tail, so `walked` at or past `gc_expired` means no expired object is on that disk. Clones it serves during that rehydrate answer 503 with `Retry-After`, never from the stale disk. One rehydrate per shard of the network per expiring `Collect`, at most daily per chain and only after GC's first 35 days.
+- **Retention for inline objects (M7-WP15, F230; the lead approved the plan 2026-12-03, not built).** An inline push's pack (under `INLINE_MAX`) lives in its entry, so in `archive/` and the vault. On a chain with GC on, entries archive at `CRUFT_KEEP` (14 days) of age, not `LOG_KEEP` (30 days): an object's unreachable time starts no earlier than its entry, so the entry is out of every member's log before the object's 14 days end, and GC never rewrites a live row that followers and `prev` depend on. That is SHARED's Retention row "30 days, 14 on a chain with GC on". At archive time each inline pack goes create-only under its own key in the network's pack prefix, and the archive row carries a reference (slot, SHA-256, length) and the entry's original digest, which the fold takes as `last` so every `prev` and fold digest is unchanged. The sweeper deletes an inline key under the rule for a covered stored pushed pack: its index lies in a `Collect`'s consumed range, that `Collect` is `CONSUMED_KEEP` old, and every shard is past it. The new archive and export forms wait for a site variable that a site day sets after the edge, the vault and the lifeboat read both. Archives written before it keep their bytes.
 
 **Why.** SHARED makes GC the only deleter of objects and requires both sides of the guard. Option B, which drops each shard's disk at an expiring run and rescues from expired packs, shrinks the push-side window but does not close it: a writer's crafted thin push validated on a stale disk could commit a ref to an object no pack holds. The lead ruled out B for that reason, and C because it leaves BF-84's object line with no path forward.
 
@@ -13104,6 +13122,8 @@ Path case and empty segments are ignored, so a path the router serves is never j
 **Flip.**
 - A hosted GC run whose `Collect` is refused for moves on most tries, on a hot repository: then the leader resubmits the same packs at the new count when no object it would drop became reachable, as G6's cheap rerun did.
 - A network chain built for forks: then `Collect` moves there (F229).
+- A shard's rehydrate after an expiring `Collect` on a large network takes long enough that clones see 503s past `Retry-After` for minutes: then the disk prunes the expired packs in place (`git repack` over the live and kept packs) instead of rehydrating, with a test that no expired object is left.
+- Archiving at 14 days on a chain with GC on raises the archive's cost or the installs' reads of `archive/` past what `scripts/cost.py` prices: then archive at 14 days only the entries that carry an inline pack.
 
 ### `answer-whole`: an answer crosses an outbound intercept into a container as one body, up to 16 MiB, 2026-12-03
 
@@ -13242,6 +13262,72 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Activation.** The rule changes refuse nothing that was allowed before: with no facts and no pusher row, the three rules refuse as every committed entry saw them refuse. Facts exist only in a `REPO_FORMAT_RULES` `Merge`, and a pusher row only after a `LastPush` entry, so no committed entry can meet the new allow paths.
 
 **Flip.** If GHES counts a code owner's approval only from a reviewer GHES asked for, the edge filters reviewers too. If BF-83 shows an install where verified addresses are not unique to one account, the signature rule needs keys by account rather than by address.
+
+### `rate-counter`: an isolate awaits its key's counter on the key's first request and before `RATE_FLUSH` unanswered requests, and a flush carries cumulative counts per isolate, 2026-12-03
+
+**Status.** M7-WP3, built at $0 on branch `m7-managed` for the lead (T-01a17bda). BF-66 runs in memory (`crates/wire/src/rate.rs`, `bf66_...`) and in local workerd (`tests/ratebed/run.sh`). plant373.
+
+**Decision.**
+- **The pure half** is `graftyard_wire::rate`. `RateKey` names the object (`rate:user:<id>`, `rate:installation:<id>`, `rate:job:<repo>`, `rate:token:<hash>`, `rate:ip:<addr or /64>`) and its limits are GitHub's: anonymous 60 an hour and 10 searches a minute; a user, installation or minted token 5,000 an hour, 30 searches a minute and 5,000 GraphQL requests an hour, one point each [inference: point costs are not computed]; a job's `GITHUB_TOKEN` 1,000 an hour per repository. Each window starts at an offset hashed from the key's name, so every isolate names the same window with no call.
+- **The counter** keeps one SQLite row per (resource, window, isolate) holding that isolate's cumulative count, and the total is their sum. A flush raises each row to the larger of the stored and the sent count, so a resent or reordered flush adds nothing. A counter that lost its storage rebuilds each window from the next flush of every isolate still serving the key. Only the counts of isolates that died with it are refunded, so the refund is at most one window. Windows older than the previous one are deleted.
+- **The isolate** admits against its view: the counter's newest total plus what it admitted since. It awaits the counter on a key's first request in a window and before it would hold `RATE_FLUSH` unanswered requests, and flushes beside a request once a second or at `RATE_FLUSH / 2` unsent. So each isolate admits at most `RATE_FLUSH` past what the counter last told it. A flush with no answer within 1.5 s [guess] makes the isolate count alone against the full limit for `DOWN_FOR_MS` (5 s [guess]).
+- **At the edge** the check runs inside `authenticate`, so every REST and GraphQL handler counts its caller once, and a spent window stops the handler there and answers GitHub's 403 with `x-ratelimit-remaining: 0` and `retry-after`. An anonymous request counts by its source address before any handler. `/rate_limit` reads the windows after one flush and counts nothing, and a `304` gives its count back. It is off unless the edge's `RATE_LIMITS` is `on`.
+- **The object** is `RateCounter`, defined by every site script and reached on the first active site's `RATE_<n>` binding with no location hint.
+
+**Why.** `design/SHARED.md`, "Public service concerns": "Limits do not multiply with the number of serving processes", with the stated error bound. Counting only every `RATE_FLUSH` requests in the background, as first written, lets an isolate that never hears back admit without bound: a slow counter answer is the case the bound must survive. Cumulative counts make the flush idempotent, which a delta flush is not under a retry or a kill.
+
+**What it beat.**
+- Delta flushes: a flush retried after a lost answer counts twice, and a counter that lost its storage forgets every earlier delta, refunding more than a window only if isolates resend nothing, and double counting if they resend.
+- One counter call per request: an object round trip on every API call, which the bound exists to avoid.
+- Windows aligned to the clock hour: every key's window would reset at once.
+
+**Evidence.** `cargo test -p graftyard-wire rate`: `bf66_twenty_isolates_overshoot_by_at_most_rate_flush_each_and_a_kill_refunds_at_most_one_window` drives 20 isolates over 40 seeds with answers delayed up to 1,500 steps and the counter killed mid-window, with and without its storage. `tests/ratebed/run.sh` runs the same in local workerd on the site's and the edge's own builds. Hosted on graft-m4a (`tests/m7/results/m7-wp3-bf66.md`): 138 of 400 admitted against 260 across the 10 isolates that admitted requests (14 served the key), no refund after a kill that kept storage and 11 after one that deleted it, and a counter wait of p50 20 ms and p99 43 ms from LAX.
+
+**Flip.** If a hosted BF-66 run shows the edge's added latency on a key's first request (one counter round trip) is over 50 ms at p50, the first request admits against the full limit and asks in the background instead, and the bound gains one `RATE_FLUSH` per cold isolate. If GraphQL point costs are computed, `Resource::Graphql` counts the cost instead of 1.
+
+### `front-ids`: a managed id with the front's own cell bits routes through its owner's `Placement` on the front's `Names`, 2026-12-03
+
+**Status.** M7-WP3, decided by the lead (T-01a17bda) on 2026-12-03.
+
+**Decision.** In managed mode the front edge routes an id whose cell bits name a cell by those bits. An id whose cell bits are the front account's own routes through its owner's `Placement` row on the front's `Names`, whose sites name the cell: account ids, App ids, and installation ids, which the front's `Names` groups assign from blocks the front's `Ids` group leases.
+
+**Why.** `design/DESIGN.md`, Shape, "Managed cells", said every id routes by its cell bits. Account, App and installation ids are assigned by `Names` groups (`NamesOp::ClaimLogin`, `ClaimSlug`, `RegisterInstallation`), which live on the front, so their cell bits are the front's and name no cell.
+
+**What it beat.** Leasing each owner's id from its cell's `Ids` group at signup: the claim would need a cross-account call to a cell before its commit, and the cell is not known until the owner's placement is chosen, which happens after the claim. A table of id ranges per cell on the front: a second source of truth beside `Placement`.
+
+**Evidence.** `crates/identity/src/names.rs`, `NamesOp::ClaimLogin` ("the account takes the next id of the group's block"); `crates/identity/src/ids.rs`, `IdsFold { cell }`.
+
+**Flip.** If the front's `Names` becomes a bottleneck for `/user/{id}` or installation routes, an id route cache per edge isolate (`READ_CACHE`) is the first step, and per-cell id leasing at signup the second.
+
+### `insights-consumer`: the `Insights` cursor sends every `InsightJob`, `graftyard-insights` commits each row through the edge under its installation token, and check runs name their ref so the controller passes verdicts to the harness, 2026-12-03
+
+**Status.** AM4-WP2 on branch `am4-predictor`, code at $0. Repository format `REPO_FORMAT_INSIGHTS` is 32.48, with `RepoEvent::InsightVerdict` at tag 55 and `IssueOp::PutInsight` at tag 53, as the lead assigned after M7-WP11 took 32.47 and tag 54. LF-14, LF-15 and LF-16 pass natively and LF-11's key half passes in `cli/src/apps.rs`. LM-4's "A5 and A6 pass on a seeded repository" is hosted and not run. plant336.
+
+**Decision.**
+- **One producer.** `insights::jobs` reads one committed entry: a `PathSet` written gives a job at its head, a pull request opened on a ref with a row gives one, and a close or merge gives a delete job. The site's `Insights` consumer (`workers/site/src/insights.rs`) reads batches from `consumer_cursor(Insights)` on the leader and commits `ConsumerCursorCmd { Insights }` after them, so a new leader restarts at the cursor. `apply` sends nothing.
+- **The row.** `PutInsight`'s `decide` refuses a head that is not the ref's tip (409) and writes nothing for a row equal to the stored one (200). Otherwise one entry holds the row, a neutral check run for each check that changed on the same head (both on a new head), and the label changes on the ref's open pull request: `agent:<app>` once and one `overlap:<cluster>`. Only an App whose record on the install's `Authz` has the slug `graftyard-insights` may commit it.
+- **Through the edge.** The consumer mints a `graftyard-insights` installation token at the edge with an App JWT signed by the `INSIGHTS_APP_KEY_A` Secrets Store binding, the key `graftyard apps init` stored in the install account, and posts each row to `POST /api/graftyard/v1/repos/{o}/{r}/insights`. The body adds `agent`, the slug for `agent:<app>`, which the consumer reads from the pull request's `AgentMeta` because `decide` cannot read `Names`.
+- **Clusters.** Connected components of two or more overlapping `PathSet` rows, bucketed by each glob's first literal segment, named by the lowest pull request number. Each job re-posts every stored row whose cluster moved; a closed pull request has no row and keeps its label.
+- **Reads.** The feed's `Verdict`, `GET .../overlaps`' `verdict`, and `graftyard_overlaps` on a pull request under the agent media type read only the row.
+- **F146.** Each check run's `external_id` is the ref. `graft-controller` takes a `check_run` delivery for `graftyard/overlap` or `graftyard/provenance` on `refs/heads/graftyard/<uuid>/...` to that task's box, which keeps it once per check and head while the task is not final. The harness reads `GET https://controller.graftyard.internal/verdicts`, and each verdict it read becomes a `graftyard/verdict` step of the session log.
+- **Deploy.** `workers/site/deploy.mjs --insights <store>[/<secret>] --edge-origin <origin>` sets `GRAFTYARD_INSIGHTS=1` and `GRAFTYARD_EDGE_ORIGIN` and binds the key. It is a site day, after `FormatsEnable` enables 32.48.
+
+**Why.** The design gives `InsightJob` one producer so a leader change cannot double or drop one (WK-Y2), and commits through `POST .../insights` so the App check, the head check and the unchanged check are `decide`'s, which followers verify. The edge already mints installation tokens and checks them, so the consumer is an ordinary App client and no request path calls the Cloudflare API. A check run's payload renders `pull_requests: []` and `head_branch: null` for a draftless ref (F146), and `external_id` is the field a check run's author owns, so the ref rides there.
+
+**What it beat.**
+- **Committing the row on the leader with `commit_here`.** It skips the App and installation check the design puts on `POST .../insights`, and the 409 and 200 would be the consumer's word, not `decide`'s.
+- **Mapping `head_sha` to a task in the controller.** The controller would need every task's pushed heads, and a head two tasks share has no answer.
+- **Resolving `agent:<app>` in `decide`.** `decide` reads the repository's fold and the install's `Authz`, not `Names`, so the slug would need a new dependency for one label.
+
+**Evidence.**
+- `crates/git/tests/insights.rs` (7 tests): LF-14 with every job twice and a stale head (409, no second entry or check run, each feed `verdict` at its row's index); LF-15's 1,000 agent pushes across a real leader change, one job per `PathSet` entry; LF-16's 4, 7 and 9; bucketed clusters against all pairs; followers replaying the rows.
+- `crates/git/tests/taskbox.rs`: a verdict reaches the harness once and lands in its session log. `crates/api/tests/coordination.rs`: `/overlaps` and `graftyard_overlaps` read the row through the whole and the narrow read.
+- `fold_corpus`: every earlier row folds unchanged, and version 48 rows were added. Edgeboot and ctlboot pass in both modes.
+- plant336 catches 11 of 11.
+
+**Activation.** `PutInsight` is a new op at a new format, so no committed entry carries one. `decide` refuses nothing it allowed before.
+
+**Flip.** If A5's hosted replay shows the edge round trip and token mint too slow for the 30 s verdict target, the consumer commits on the leader through a command that carries the installation check. If GHES clients read `external_id` on these check runs, the ref moves to `details_url`'s query.
 
 ### `second-factors`: second factors are `Identity` rows whose spends start the session in one entry, the OAuth pages authorize under the web session, and an org's two-factor requirement is enforced at the edge, 2026-12-03
 

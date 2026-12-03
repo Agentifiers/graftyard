@@ -1,0 +1,17 @@
+2026-12-03T14:55:13Z
+c8edd6eb
+graft-m4a today $3.71; the row $0.02 since $3.69 (stop $2)
+key rate:ip:<orb address>, window left 3269 s
+latency: first /rate_limit (a new counter object) rate 25 ms, status 200; then p50 20 ms, p90 28 ms over 59; used after them 3
+overshoot: 138 admitted of 400, 262 refused, other [], refusals shaped: True, isolates seen so far 10, allowed 260
+counted requests that waited on the counter: 1, rate p50 32 ms
+ratekill deployed
+kill: abort answered 200 '{"aborted":true}'
+kill: 0 admitted of 200, 200 refused, other [], refusals shaped: True, isolates seen so far 10, allowed 260
+kill+wipe: abort answered 500 'error code: 1101\n'
+kill+wipe: 11 admitted of 200, 189 refused, other [], refusals shaped: True, isolates seen so far 14, allowed 340
+ratekill deleted: True
+rate_limit after: 200 core {'limit': 60, 'remaining': 0, 'reset': 1796312983, 'used': 60}; isolates seen 14; colos ['LAX']
+FAIL: latency: /rate_limit counted (0 used before, 3 after)
+driver exit 1
+graft-m4a today $3.71; the row $0.02 since $3.69 (stop $2)

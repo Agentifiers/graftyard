@@ -1,0 +1,18 @@
+2026-12-03T11:39:52Z
+dc80cd0c3
+row since 2026-12-03T11:17:00Z: graft-m4a $0.1, graft-agents-m4a- $0, graft-runners $0.0, total $0.1 (stop $3.50)
+2026-12-03T11:40:22.629Z {"create":"fork-fh1-big","status":201}
+2026-12-03T11:40:27.400Z {"push":0,"ok":true}
+2026-12-03T11:40:30.125Z {"push":250,"ok":true}
+2026-12-03T11:40:33.303Z {"push":500,"ok":true}
+2026-12-03T11:40:36.095Z {"push":750,"ok":true}
+2026-12-03T11:40:38.700Z {"push":1000,"ok":true}
+2026-12-03T11:40:39.555Z {"heads":1002}
+2026-12-03T11:40:39.556Z {"check":"the base holds more than 1,000 branches (1002)","ok":true}
+2026-12-03T11:40:41.356Z {"fork":202,"full_name":"m3-fork/fork-fh1-big","fork_flag":true}
+2026-12-03T11:40:57.251Z {"fork_reads":[[16,200]]}
+2026-12-03T11:40:57.252Z {"check":"the fork create commits (202)","ok":true}
+2026-12-03T11:40:57.252Z {"check":"the fork never reaches Genesis (F200's refusal)","ok":false}
+2026-12-03T11:40:59.092Z {"delete_base":204}
+VERDICT big FAIL the fork never reaches Genesis (F200's refusal)
+big exit 1

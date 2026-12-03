@@ -35,6 +35,7 @@ mod heapcount;
 mod hookseq;
 mod host;
 mod inbox;
+mod insights;
 mod lifeboat;
 mod live;
 mod load;
@@ -45,6 +46,7 @@ mod member;
 mod merge_queue;
 mod openbytes;
 mod prsync;
+mod rate;
 // Also in unit tests, which drive a member over its fold (`host::tests`).
 #[cfg(any(test, feature = "test-faults"))]
 #[cfg_attr(not(feature = "test-faults"), allow(dead_code))]
@@ -68,6 +70,7 @@ pub use hookseq::HookSequencer;
 pub use inbox::Inbox;
 pub use logrelay::LogRelay;
 pub use member::Member;
+pub use rate::RateCounter;
 pub use registry::Registry;
 pub use search::SearchShard;
 pub use shard::GitShard;

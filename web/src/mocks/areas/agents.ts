@@ -46,6 +46,7 @@ import {
   readTask,
   recordDerived,
   release,
+  setInsightLabels,
   trustView,
   type RepoAgents,
 } from "./agents-db";
@@ -508,20 +509,19 @@ export const handlers = [
     const tip = core.state(params.owner, params.repo)?.pulls.find((p) => p.head.ref === branch)
       ?.head.sha;
     if (tip && tip !== body.head_sha) return response(409).json(error("The ref's head moved."));
+    // The mock keeps the row's head and cluster; the checks' contents are the consumer's.
+    const prev = s.verdicts.get(body.ref);
     const next = {
       head: body.head_sha,
-      checks: [...body.checks].sort().join(","),
+      with: prev?.with ?? [],
+      same_issue: prev?.same_issue ?? [],
       cluster: body.cluster ?? null,
     };
-    const prev = s.verdicts.get(body.ref);
-    if (
-      prev &&
-      prev.head === next.head &&
-      prev.checks === next.checks &&
-      prev.cluster === next.cluster
-    )
+    if (prev && prev.head === next.head && prev.cluster === next.cluster)
       return response(200).json({ ref: body.ref, head_sha: body.head_sha, written: false });
     s.verdicts.set(body.ref, next);
+    const pr = core.state(params.owner, params.repo)?.pulls.find((p) => p.head.ref === branch);
+    if (pr) setInsightLabels(s, pr.number, body.agent ?? null, next.cluster);
     emit(s, { type: "verdict", ref: body.ref, verdict: "clean" });
     return response(201).json({ ref: body.ref, head_sha: body.head_sha, written: true });
   }),

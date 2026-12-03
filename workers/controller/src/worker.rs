@@ -12,7 +12,9 @@
 //! `graftyard_task` delivery answers as its task's `TaskBox` does (`taskbox::deliver`). An `issues.edited` or
 //! `issues.assigned` delivery hands the base's state of the issue's open tasks to their boxes (`taskbox::follow`, the
 //! host pause), and one naming `graftyard-agent[bot]` on an issue with no open task answers as the task create it sends
-//! does (`taskbox::assigned`). No request path calls the Cloudflare API, and nothing logs a body or a secret.
+//! does (`taskbox::assigned`). A `check_run` delivery of `graftyard-insights`' overlap or provenance check on a
+//! Graftyard-run task's ref goes to that task's box, which the harness reads (F146). No request path calls the
+//! Cloudflare API, and nothing logs a body or a secret.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -124,6 +126,21 @@ async fn webhook(mut req: Request, env: &Env) -> Result<Response> {
             } else {
                 reply(202, json!({ "accepted": event, "followed": open }))
             }
+        }
+        // F146 (A3 step 8): a `graftyard-insights` verdict on a Graftyard-run task's ref goes to that task's box, which
+        // the running harness reads at `controller.graftyard.internal/verdicts`. The payload's `pull_requests` is `[]`,
+        // so the ref comes from `external_id` (`graftyard_git::taskbox::verdict_of`).
+        Intake::Accepted { event, .. } if event == "check_run" => {
+            let payload: serde_json::Value = serde_json::from_slice(&body)?;
+            let Some((task, v)) = graftyard_git::taskbox::verdict_of(&payload) else {
+                return reply(202, json!({ "accepted": event }));
+            };
+            let stub = env.durable_object("TASKBOX")?.get_by_name(&task.text())?;
+            let mut init = RequestInit::new();
+            init.with_method(Method::Post).with_body(Some(serde_json::to_string(&v)?.into()));
+            let code =
+                stub.fetch_with_request(Request::new_with_init("https://taskbox/verdict", &init)?).await?.status_code();
+            reply(202, json!({ "accepted": event, "task": task.text(), "box": code }))
         }
         Intake::Accepted { event, .. } => reply(202, json!({ "accepted": event })),
         Intake::Duplicate => reply(200, json!({ "duplicate": true })),

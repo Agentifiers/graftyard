@@ -73,6 +73,7 @@ mod oidc;
 mod precreate;
 mod probe;
 mod purge;
+mod rate;
 mod rcache;
 mod release;
 mod repos;
@@ -2049,6 +2050,14 @@ struct TokenRow {
 /// `Tokens` shard, never a cache, or a `ghs_` token verified offline (`ident::stateless`). The leader re-reads the
 /// row, or the `jti` row, at `decide` either way.
 pub(crate) async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
+    let who = authenticate_only(c, req).await?;
+    // Rate limits count once per request, against the caller found here (`rate::count`): a spent window fails, so
+    // the handler stops and `api::serve` answers the 403.
+    rate::count(c, who.as_ref(), req).await?;
+    Ok(who)
+}
+
+pub(crate) async fn authenticate_only(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
     if c.ssh_front {
         return ssh::principal(c, req).await;
     }
@@ -2510,6 +2519,8 @@ struct Ctx<'a> {
     /// A REST merge (`api::rest_merge`): its owner's `Authz` reads, the name lookup and the fold, go to the `Authz`
     /// group's leader by `call_opt`, as its rows go to the repository's (`merge-p99`). False for every other request.
     leader_reads: std::cell::Cell<bool>,
+    /// This request's rate-limit state (`rate::Slot`).
+    rate: std::cell::RefCell<rate::Slot>,
     /// This request's stages, for `server-timing` and the sampled log (`api::Timing`).
     timing: api::Timing,
     /// A push the edge may class Agent (`bounded`): when AGENT_PUSH_BOUND from its arrival ends, in ms since the epoch.
@@ -2594,6 +2605,7 @@ impl<'a> Ctx<'a> {
             write: std::cell::Cell::new(false),
             site_admin: std::cell::Cell::new(false),
             leader_reads: std::cell::Cell::new(false),
+            rate: Default::default(),
             timing: api::Timing::default(),
             bound: std::cell::Cell::new(None),
             probe: std::cell::Cell::new(false),
@@ -5071,6 +5083,7 @@ async fn serve(
         write: std::cell::Cell::new(false),
         site_admin: std::cell::Cell::new(false),
         leader_reads: std::cell::Cell::new(false),
+        rate: Default::default(),
         timing: api::Timing::default(),
         bound: std::cell::Cell::new(None),
         probe: std::cell::Cell::new(false),

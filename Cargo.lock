@@ -748,6 +748,7 @@ dependencies = [
  "base64",
  "clap",
  "getrandom 0.3.4",
+ "graftyard-actions",
  "graftyard-identity",
  "graftyard-lifeboat",
  "graftyard-ops",
@@ -1152,6 +1153,7 @@ name = "graftyard-wire"
 version = "0.1.0"
 dependencies = [
  "graftyard-types",
+ "serde",
  "serde_json",
  "sha2",
  "smallvec",

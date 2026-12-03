@@ -1,9 +1,27 @@
 //! Rate-limit headers and the `/rate_limit` body (`design/SHARED.md`, "Cross-cutting conventions": "GHES rate limits are
 //! off by default in BYOC and self-hosted, and on in managed"; `rest:rate-limit`; `research/wire-census.md` #18 and
-//! #19). The counts come from the `RateCounter` objects (`design/DESIGN.md`, Shape, Identity), which are not built yet;
-//! this module renders whatever window it is given.
+//! #19). The counts come from the `RateCounter` objects (`design/DESIGN.md`, Shape, Identity; M7-WP3).
+//!
+//! - **Rendering.** `RateLimits` renders the headers and `/rate_limit` for whatever windows it is given.
+//! - **The key and its limits.** `RateKey` names one `RateCounter` object, and `RateKey::limit` gives GitHub's
+//!   numbers (`design/SHARED.md`, "Public service concerns"; `research/wire-census.md` #18). Every window is aligned
+//!   to an offset hashed from the key (`RateKey::window_start`), so every isolate computes the same window without
+//!   asking the counter, and keys' resets are spread over the hour.
+//! - **The counter.** `Counter` holds, per resource and window, each isolate's cumulative count, and the window total
+//!   is their sum. A flush carries cumulative counts, so a resent flush adds nothing and a counter that lost its
+//!   storage rebuilds the total from the isolates' next flushes; only the counts of isolates that died with it are
+//!   refunded, within one window.
+//! - **The isolate.** `Isolate` admits a key's request against its view: the counter's total at its last answer plus
+//!   what it admitted since. It awaits the counter on a key's first request in a window, and again before it would
+//!   hold `RATE_FLUSH` unanswered requests, and flushes in the background once `FLUSH_EVERY_MS` has passed. So past
+//!   the limit each isolate admits at most `RATE_FLUSH` more before an answer stops it. A flush that fails counts
+//!   locally against the full limit, and the isolate asks again after `DOWN_FOR_MS`.
 
+use std::collections::{BTreeMap, HashMap};
+
+use graftyard_types::{AccountId, DbId, RepoId};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 /// One resource's window as a `RateCounter` reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +78,367 @@ impl RateLimits {
     }
 }
 
+/// Requests per isolate and key between flushes (`design/DESIGN.md`, Shape, Identity, `RATE_FLUSH`) [guess]. An isolate
+/// never holds more than this many unanswered requests of a key, so it admits at most this many past the limit.
+pub const RATE_FLUSH: u64 = 20;
+/// An isolate flushes a key whose count moved at least this often, beside a request (`RATE_FLUSH`'s "or 1 s").
+pub const FLUSH_EVERY_MS: u64 = 1_000;
+/// After a flush fails, the isolate counts locally against the full limit for this long before it asks again [guess].
+pub const DOWN_FOR_MS: u64 = 5_000;
+/// Keys one isolate tracks before it drops the ones whose windows ended [guess].
+pub const MAX_KEYS: usize = 4_096;
+
+/// What a `RateCounter` object counts (`design/DESIGN.md`, Shape, Identity, `RateKey`). `Ip` is the source address,
+/// the /64 for IPv6 (`design/SHARED.md`, "Public service concerns").
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RateKey {
+    User(AccountId),
+    /// An App installation's id.
+    Installation(DbId),
+    /// A job's `GITHUB_TOKEN`, per repository.
+    JobToken(RepoId),
+    /// A minted agent token, by its hash (`design/AGENT-LAYER.md`, A1.12; M7-WP14 keys `AgentApp` installations so).
+    Token([u8; 32]),
+    Ip(IpPrefix),
+}
+
+/// An IPv4 address, or an IPv6 address's /64, in canonical text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IpPrefix(Box<str>);
+
+impl IpPrefix {
+    pub fn parse(s: &str) -> Option<IpPrefix> {
+        match s.trim().parse::<std::net::IpAddr>().ok()? {
+            std::net::IpAddr::V4(a) => Some(IpPrefix(a.to_string().into())),
+            std::net::IpAddr::V6(a) => {
+                let mut seg = a.segments();
+                seg[4..].fill(0);
+                Some(IpPrefix(format!("{}/64", std::net::Ipv6Addr::from(seg)).into()))
+            }
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The resources a key's requests count against. GitHub's `/rate_limit` lists more; these are the ones a request
+/// spends (`rest:rate-limit`: the pinned overview requires `core` and `search`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Resource {
+    Core,
+    Search,
+    Graphql,
+}
+
+impl Resource {
+    pub const ALL: [Resource; 3] = [Resource::Core, Resource::Search, Resource::Graphql];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Resource::Core => "core",
+            Resource::Search => "search",
+            Resource::Graphql => "graphql",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Resource> {
+        Resource::ALL.into_iter().find(|r| r.name() == s)
+    }
+
+    /// The window's length in seconds: an hour, and a minute for search (`research/wire-census.md` #18; GHES 3.22's
+    /// search page: "up to 30 requests per minute").
+    pub fn window_s(self) -> u64 {
+        match self {
+            Resource::Search => 60,
+            Resource::Core | Resource::Graphql => 3_600,
+        }
+    }
+
+    /// The resource a REST path spends, `None` for `/rate_limit`, which "does not count against" the limit.
+    pub fn of_rest(path: &str) -> Option<Resource> {
+        match path.trim_end_matches('/') {
+            "/rate_limit" => None,
+            p if p == "/search" || p.starts_with("/search/") => Some(Resource::Search),
+            _ => Some(Resource::Core),
+        }
+    }
+}
+
+impl RateKey {
+    /// The `RateCounter` object's name.
+    pub fn name(&self) -> String {
+        match self {
+            RateKey::User(a) => format!("rate:user:{}", a.0.0),
+            RateKey::Installation(i) => format!("rate:installation:{}", i.0),
+            RateKey::JobToken(r) => format!("rate:job:{}", r.0.0),
+            RateKey::Token(h) => format!("rate:token:{}", h.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            RateKey::Ip(p) => format!("rate:ip:{}", p.0),
+        }
+    }
+
+    /// GitHub's limit for this key and resource, `None` where the resource is not served to it (GraphQL needs
+    /// authentication). Anonymous: 60 an hour and 10 searches a minute; a user, an installation, or a minted token:
+    /// 5,000 an hour, 30 searches a minute, and 5,000 GraphQL points an hour, one a request [inference: point costs
+    /// are not computed]; a job's `GITHUB_TOKEN`: 1,000 an hour per repository (`design/SHARED.md`, "Public service
+    /// concerns"; GHES 3.22's search page).
+    pub fn limit(&self, r: Resource) -> Option<u64> {
+        let anon = matches!(self, RateKey::Ip(_));
+        match r {
+            Resource::Core if anon => Some(60),
+            Resource::Core if matches!(self, RateKey::JobToken(_)) => Some(1_000),
+            Resource::Core => Some(5_000),
+            Resource::Search => Some(if anon { 10 } else { 30 }),
+            Resource::Graphql => (!anon).then_some(5_000),
+        }
+    }
+
+    /// The start, in epoch seconds, of the window holding `now_s`. Windows are aligned to an offset hashed from the
+    /// key, so every isolate names the same window with no call, and keys' resets spread over the window.
+    pub fn window_start(&self, r: Resource, now_s: u64) -> u64 {
+        window_start(&self.name(), r, now_s)
+    }
+}
+
+/// `RateKey::window_start` by the key's object name, which is all a `RateCounter` object knows of its key.
+pub fn window_start(name: &str, r: Resource, now_s: u64) -> u64 {
+    let len = r.window_s();
+    let h = Sha256::digest(name.as_bytes());
+    let off = u64::from_be_bytes(h[..8].try_into().expect("8 bytes")) % len;
+    if now_s < off { off.saturating_sub(len) } else { (now_s - off) / len * len + off }
+}
+
+/// One resource's count in one window, as an isolate sends it and a counter answers it: `own` is the isolate's count
+/// since the window began, `total` the counter's sum over every isolate.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Count {
+    pub resource: String,
+    pub window: u64,
+    pub own: u64,
+}
+
+/// A flush to a key's `RateCounter`: the isolate and its cumulative count in each resource's window.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Flush {
+    pub isolate: String,
+    pub counts: Vec<Count>,
+}
+
+/// The counter's answer to a flush: each resource window's total over every isolate.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Total {
+    pub resource: String,
+    pub window: u64,
+    pub total: u64,
+}
+
+/// What `Isolate::admit` decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admit {
+    /// Admitted and counted; the window as this request sees it.
+    Yes(Window),
+    /// Refused: the window is spent.
+    No(Window),
+    /// Ask the counter first (`Isolate::flush`, then `answered` or `failed`), then admit again.
+    Ask,
+    /// The resource is not counted for this key.
+    Uncounted,
+}
+
+#[derive(Clone, Debug, Default)]
+struct State {
+    window: u64,
+    answered: bool,
+    /// The counter's total at its newest answer, which includes `acked` of this isolate's own.
+    base: u64,
+    acked: u64,
+    own: u64,
+    /// The highest `own` sent.
+    sent: u64,
+    last_flush: u64,
+    down_until: u64,
+}
+
+impl State {
+    fn view(&self) -> u64 {
+        self.base + self.own.saturating_sub(self.acked)
+    }
+}
+
+/// One isolate's counts for every key it serves (`design/DESIGN.md`, Shape, Identity, `RateCounter`).
+#[derive(Debug)]
+pub struct Isolate {
+    id: String,
+    keys: HashMap<RateKey, BTreeMap<Resource, State>>,
+}
+
+impl Isolate {
+    /// `id` is random per isolate, so two isolates' counts never merge.
+    pub fn new(id: String) -> Isolate {
+        Isolate { id, keys: HashMap::new() }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn state(&mut self, key: &RateKey, r: Resource, now_ms: u64) -> &mut State {
+        if self.keys.len() >= MAX_KEYS && !self.keys.contains_key(key) {
+            let now_s = now_ms / 1_000;
+            self.keys.retain(|k, m| m.iter().any(|(r, s)| k.window_start(*r, now_s) == s.window));
+            if self.keys.len() >= MAX_KEYS {
+                self.keys.clear();
+            }
+        }
+        let w = key.window_start(r, now_ms / 1_000);
+        let s = self.keys.entry(key.clone()).or_default().entry(r).or_default();
+        if s.window != w {
+            *s = State { window: w, ..State::default() };
+        }
+        s
+    }
+
+    /// Admits one request of `key` in `r` at `now_ms`, counting it on `Yes`.
+    pub fn admit(&mut self, key: &RateKey, r: Resource, now_ms: u64) -> Admit {
+        let Some(limit) = key.limit(r) else { return Admit::Uncounted };
+        let s = self.state(key, r, now_ms);
+        let reset = s.window + r.window_s();
+        let down = now_ms < s.down_until;
+        if !down && (!s.answered || s.own - s.acked >= RATE_FLUSH) {
+            return Admit::Ask;
+        }
+        let used = s.view();
+        if used >= limit {
+            return Admit::No(Window { limit, used, reset });
+        }
+        s.own += 1;
+        Admit::Yes(Window { limit, used: used + 1, reset })
+    }
+
+    /// Takes back one admitted request that does not count (a `304`), if no flush has carried it yet.
+    pub fn release(&mut self, key: &RateKey, r: Resource, now_ms: u64) {
+        let s = self.state(key, r, now_ms);
+        if s.own > s.sent.max(s.acked) {
+            s.own -= 1;
+        }
+    }
+
+    /// The flush that carries every resource of `key`, including `ask`'s current window even if nothing counted.
+    pub fn flush(&mut self, key: &RateKey, ask: &[Resource], now_ms: u64) -> Flush {
+        for r in ask {
+            self.state(key, *r, now_ms);
+        }
+        let now_s = now_ms / 1_000;
+        let mut counts = Vec::new();
+        for (r, s) in self.keys.get_mut(key).into_iter().flatten() {
+            if s.window != key.window_start(*r, now_s) {
+                continue;
+            }
+            s.sent = s.sent.max(s.own);
+            s.last_flush = now_ms;
+            counts.push(Count { resource: r.name().to_owned(), window: s.window, own: s.own });
+        }
+        Flush { isolate: self.id.clone(), counts }
+    }
+
+    /// A flush to send beside a request: once `FLUSH_EVERY_MS` has passed since the last one, or half of
+    /// `RATE_FLUSH` is unsent, while some count moved and the counter answers.
+    pub fn flush_due(&mut self, key: &RateKey, now_ms: u64) -> Option<Flush> {
+        let due = self.keys.get(key)?.values().any(|s| {
+            s.own > s.sent
+                && now_ms >= s.down_until
+                && (now_ms >= s.last_flush + FLUSH_EVERY_MS || s.own - s.sent >= RATE_FLUSH / 2)
+        });
+        due.then(|| self.flush(key, &[], now_ms))
+    }
+
+    /// The counter answered `f` with `totals`. An answer older than one already applied changes nothing.
+    pub fn answered(&mut self, key: &RateKey, f: &Flush, totals: &[Total]) {
+        let Some(m) = self.keys.get_mut(key) else { return };
+        for c in &f.counts {
+            let Some(s) = Resource::parse(&c.resource).and_then(|r| m.get_mut(&r)) else { continue };
+            let Some(t) = totals.iter().find(|t| t.resource == c.resource && t.window == c.window) else { continue };
+            if s.window != c.window || c.own < s.acked {
+                continue;
+            }
+            s.answered = true;
+            s.down_until = 0;
+            s.acked = c.own;
+            s.base = s.base.max(t.total);
+        }
+    }
+
+    /// The flush `f` got no answer: count locally against the full limit for `DOWN_FOR_MS`.
+    pub fn failed(&mut self, key: &RateKey, f: &Flush, now_ms: u64) {
+        let Some(m) = self.keys.get_mut(key) else { return };
+        for c in &f.counts {
+            if let Some(s) = Resource::parse(&c.resource).and_then(|r| m.get_mut(&r)) {
+                s.down_until = now_ms + DOWN_FOR_MS;
+            }
+        }
+    }
+
+    /// Requests of `key` this isolate admitted that no counter answer has acknowledged, over every resource.
+    pub fn unflushed(&self, key: &RateKey) -> u64 {
+        self.keys.get(key).map_or(0, |m| m.values().map(|s| s.own - s.acked.min(s.own)).sum())
+    }
+
+    /// Every counted resource's window for `key` as this isolate sees it, `core` first: `/rate_limit`'s body.
+    pub fn windows(&mut self, key: &RateKey, now_ms: u64) -> Vec<(&'static str, Window)> {
+        let mut out = Vec::new();
+        for r in Resource::ALL {
+            let Some(limit) = key.limit(r) else { continue };
+            let s = self.state(key, r, now_ms);
+            out.push((r.name(), Window { limit, used: s.view().min(limit), reset: s.window + r.window_s() }));
+        }
+        out
+    }
+}
+
+/// A counter row a flush changed: (resource, window, isolate, its count).
+pub type Row = (String, u64, String, u64);
+
+/// A `RateCounter` object's state: per resource window, each isolate's cumulative count (`design/DESIGN.md`, Shape,
+/// Identity). The total is their sum. A count only rises, so a resent or reordered flush changes nothing, and a counter
+/// that lost its storage rebuilds each window from the next flush of every isolate still serving the key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Counter {
+    pub windows: BTreeMap<(String, u64), BTreeMap<String, u64>>,
+}
+
+impl Counter {
+    /// Applies `f` for `key` at `now_s` and answers each of its windows' totals. A count for a window that is neither
+    /// the current one nor the one before it is ignored: an isolate's clock a window ahead or behind adds nothing.
+    /// Returns the rows that changed, `(resource, window, isolate, own)`, for the object's storage.
+    pub fn apply(&mut self, key: &str, f: &Flush, now_s: u64) -> (Vec<Total>, Vec<Row>) {
+        let (mut totals, mut changed) = (Vec::new(), Vec::new());
+        for c in &f.counts {
+            let Some(r) = Resource::parse(&c.resource) else { continue };
+            let now = window_start(key, r, now_s);
+            if c.window != now && c.window + r.window_s() != now {
+                continue;
+            }
+            let w = self.windows.entry((c.resource.clone(), c.window)).or_default();
+            let own = w.entry(f.isolate.clone()).or_default();
+            if c.own > *own {
+                *own = c.own;
+                changed.push((c.resource.clone(), c.window, f.isolate.clone(), c.own));
+            }
+            totals.push(Total { resource: c.resource.clone(), window: c.window, total: w.values().sum() });
+        }
+        self.prune(key, now_s);
+        (totals, changed)
+    }
+
+    /// Keeps only each resource's current window and the one before it.
+    pub fn prune(&mut self, key: &str, now_s: u64) {
+        self.windows.retain(|(res, w), _| {
+            Resource::parse(res).is_some_and(|r| *w + r.window_s() >= window_start(key, r, now_s))
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +455,191 @@ mod tests {
         assert_eq!(r.headers("core")[1], ("x-ratelimit-remaining", "4988".to_owned()));
         assert_eq!(r.body(false).1["rate"]["remaining"], 4988);
         assert!(r.body(true).1.get("rate").is_none());
+    }
+
+    const IP: fn() -> RateKey = || RateKey::Ip(IpPrefix::parse("203.0.113.9").unwrap());
+
+    #[test]
+    fn keys_take_githubs_limits_and_a_v6_address_counts_by_its_64() {
+        assert_eq!(IP().limit(Resource::Core), Some(60));
+        assert_eq!(IP().limit(Resource::Graphql), None);
+        assert_eq!(RateKey::User(AccountId(DbId(7))).limit(Resource::Core), Some(5_000));
+        assert_eq!(RateKey::JobToken(RepoId(DbId(7))).limit(Resource::Core), Some(1_000));
+        assert_eq!(RateKey::User(AccountId(DbId(7))).limit(Resource::Search), Some(30));
+        let a = IpPrefix::parse("2001:db8:1:2:aaaa::1").unwrap();
+        assert_eq!(a, IpPrefix::parse("2001:db8:1:2:ffff:1:2:3").unwrap());
+        assert_ne!(a, IpPrefix::parse("2001:db8:1:3::1").unwrap());
+        assert_eq!(Resource::of_rest("/rate_limit"), None);
+        assert_eq!(Resource::of_rest("/search/issues"), Some(Resource::Search));
+        assert_eq!(Resource::of_rest("/searchable"), Some(Resource::Core));
+    }
+
+    #[test]
+    fn every_isolate_names_the_same_window_and_it_turns_at_the_keys_offset() {
+        let k = IP();
+        let w = k.window_start(Resource::Core, 1_800_000_000);
+        assert!(w <= 1_800_000_000 && 1_800_000_000 < w + 3_600);
+        assert_eq!(k.window_start(Resource::Core, w + 3_599), w);
+        assert_eq!(k.window_start(Resource::Core, w + 3_600), w + 3_600);
+    }
+
+    /// A resent or reordered flush adds nothing, and a counter that lost its storage rebuilds the total from the
+    /// isolates' next flushes.
+    #[test]
+    fn a_counter_sums_cumulative_counts_so_a_resend_or_a_lost_counter_double_counts_nothing() {
+        let (k, now) = (IP(), 1_800_000_000);
+        let w = k.window_start(Resource::Core, now);
+        let f =
+            |i: &str, own| Flush { isolate: i.into(), counts: vec![Count { resource: "core".into(), window: w, own }] };
+        let mut c = Counter::default();
+        c.apply(&k.name(), &f("a", 5), now);
+        c.apply(&k.name(), &f("b", 3), now);
+        let (t, changed) = c.apply(&k.name(), &f("a", 4), now);
+        assert_eq!((t[0].total, changed.len()), (8, 0));
+        let mut lost = Counter::default();
+        lost.apply(&k.name(), &f("a", 5), now);
+        assert_eq!(lost.apply(&k.name(), &f("b", 3), now).0[0].total, 8);
+        // A window two back, or one ahead of the counter's clock, adds nothing.
+        let old =
+            Flush { isolate: "c".into(), counts: vec![Count { resource: "core".into(), window: w - 7_200, own: 9 }] };
+        assert!(c.apply(&k.name(), &old, now).0.is_empty());
+    }
+
+    /// BF-66 (`build/BUILD-PLAN.md`, M7-WP3) in memory: 20 isolates hit one key past its limit in a random order, with
+    /// flushes answered late and out of order, and the counter is killed in the middle, once keeping its storage
+    /// (an abort) and once losing it. Admitted requests never pass the limit by `RATE_FLUSH` times the isolates, and
+    /// no isolate's `remaining` ever overstates by more; after a lost counter, a new isolate takes at most one more
+    /// window.
+    #[test]
+    fn bf66_twenty_isolates_overshoot_by_at_most_rate_flush_each_and_a_kill_refunds_at_most_one_window() {
+        for lose in [false, true] {
+            for seed in 1..=40u64 {
+                let (admitted, refunded) = bf66_run(seed, lose);
+                let limit = 60;
+                assert!(admitted <= limit + 20 * RATE_FLUSH, "seed {seed} lose {lose}: admitted {admitted}");
+                assert!(admitted >= limit, "seed {seed}: the isolates stopped early at {admitted}");
+                assert!(refunded <= limit, "seed {seed}: a new isolate took {refunded} after the kill");
+            }
+        }
+    }
+
+    /// One BF-66 run: returns the requests the 20 isolates admitted in the window, and what a 21st isolate admitted
+    /// after the counter was killed.
+    fn bf66_run(seed: u64, lose: bool) -> (u64, u64) {
+        let mut rng = seed;
+        let mut next = move |n: u64| {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (rng >> 33) % n
+        };
+        // A call's latency in steps: mostly short, and one in ten takes up to 1,500 steps, so an isolate keeps serving
+        // long after its counter last answered.
+        let slow = |next: &mut dyn FnMut(u64) -> u64| if next(10) == 0 { next(1_500) } else { next(40) };
+        let k = IP();
+        let t0 = k.window_start(Resource::Core, 1_800_000_000) * 1_000 + 10;
+        let mut counter = Counter::default();
+        let mut isos: Vec<Isolate> = (0..20).map(|i| Isolate::new(format!("i{i}"))).collect();
+        // Flushes in flight: (isolate, flush, the step it lands, the step its answer lands, the counter's answer).
+        type Flying = (usize, Flush, u64, u64, Option<Vec<Total>>);
+        let mut flying: Vec<Flying> = Vec::new();
+        let mut waiting = [false; 20];
+        let (mut admitted, mut now) = (0u64, t0);
+        let true_total = |c: &Counter| c.windows.values().flat_map(|m| m.values()).sum::<u64>();
+        for step in 0..6_000u64 {
+            now += next(3);
+            if step == 3_000 {
+                // The kill: in-flight flushes are lost; with `lose`, so is the counter's storage.
+                for (i, f, ..) in flying.drain(..) {
+                    isos[i].failed(&k, &f, now);
+                    waiting[i] = false;
+                }
+                if lose {
+                    counter = Counter::default();
+                }
+            }
+            // Land flushes and answers whose time has come, in any order.
+            let mut j = 0;
+            while j < flying.len() {
+                let (i, f, lands, answers, got) = &mut flying[j];
+                if got.is_none() && step >= *lands {
+                    *got = Some(counter.apply(&k.name(), f, now / 1_000).0);
+                }
+                if step >= *answers {
+                    let (i, f, _, _, got) = flying.swap_remove(j);
+                    isos[i].answered(&k, &f, &got.unwrap_or_default());
+                    waiting[i] = false;
+                    continue;
+                }
+                let _ = i;
+                j += 1;
+            }
+            let i = next(20) as usize;
+            if waiting[i] {
+                continue;
+            }
+            match isos[i].admit(&k, Resource::Core, now) {
+                Admit::Ask => {
+                    let f = isos[i].flush(&k, &[Resource::Core], now);
+                    let lands = step + 1 + slow(&mut next);
+                    flying.push((i, f, lands, lands + slow(&mut next), None));
+                    waiting[i] = true;
+                }
+                Admit::Yes(w) => {
+                    admitted += 1;
+                    // `remaining` overstates by at most `RATE_FLUSH` for each other isolate.
+                    let real = true_total(&counter) + isos.iter().map(|x| x.unflushed(&k)).sum::<u64>();
+                    assert!(real.saturating_sub(w.used) <= 20 * RATE_FLUSH, "step {step}: used {} real {real}", w.used);
+                    if let Some(f) = isos[i].flush_due(&k, now) {
+                        let lands = step + 1 + slow(&mut next);
+                        flying.push((i, f, lands, lands + slow(&mut next), None));
+                    }
+                }
+                Admit::No(_) | Admit::Uncounted => {}
+            }
+        }
+        // A new isolate after the kill: it asks the counter once and admits against what it answered.
+        let mut fresh = Isolate::new("new".into());
+        let mut refunded = 0;
+        for _ in 0..200 {
+            match fresh.admit(&k, Resource::Core, now) {
+                Admit::Ask => {
+                    let f = fresh.flush(&k, &[Resource::Core], now);
+                    let t = counter.apply(&k.name(), &f, now / 1_000).0;
+                    fresh.answered(&k, &f, &t);
+                }
+                Admit::Yes(_) => refunded += 1,
+                _ => break,
+            }
+        }
+        (admitted, refunded)
+    }
+
+    #[test]
+    fn an_isolate_that_cannot_reach_its_counter_counts_alone_against_the_full_limit_then_asks_again() {
+        let (k, now) = (IP(), 1_800_000_000_000);
+        let mut i = Isolate::new("a".into());
+        assert_eq!(i.admit(&k, Resource::Core, now), Admit::Ask);
+        let f = i.flush(&k, &[Resource::Core], now);
+        i.failed(&k, &f, now);
+        let yes = (0..100).filter(|_| matches!(i.admit(&k, Resource::Core, now + 1), Admit::Yes(_))).count();
+        assert_eq!(yes, 60);
+        assert_eq!(i.admit(&k, Resource::Core, now + DOWN_FOR_MS), Admit::Ask);
+    }
+
+    #[test]
+    fn a_304_gives_back_its_count_and_a_new_window_starts_from_nothing() {
+        let (k, now) = (IP(), 1_800_000_000_000);
+        let mut i = Isolate::new("a".into());
+        let f = i.flush(&k, &[Resource::Core], now);
+        i.answered(&k, &f, &[Total { resource: "core".into(), window: f.counts[0].window, total: 59 }]);
+        assert!(matches!(i.admit(&k, Resource::Core, now), Admit::Yes(w) if w.remaining() == 0));
+        assert!(matches!(i.admit(&k, Resource::Core, now), Admit::No(_)));
+        i.release(&k, Resource::Core, now);
+        assert!(matches!(i.admit(&k, Resource::Core, now), Admit::Yes(_)));
+        // Once a flush has carried the count, the counter holds it, so a 304 after the flush takes nothing back.
+        let f2 = i.flush(&k, &[], now);
+        i.release(&k, Resource::Core, now);
+        assert_eq!(i.flush(&k, &[], now).counts, f2.counts);
+        let next = (f.counts[0].window + 3_600) * 1_000;
+        assert_eq!(i.admit(&k, Resource::Core, next), Admit::Ask);
     }
 }

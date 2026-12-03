@@ -50,7 +50,10 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, rest: &str) -> Result<Respons
     // renders its refusal 401 (`tasks::refused`, `leases::refused`, `release::refused`), so its token row may come from
     // `rcache` (`Ctx::decided`, `write-identity`). The `Authz` routes read fresh: their refusal renders as
     // `agents::refused` gives it, and they read the owner's rows back after the commit.
-    c.decided.set(writes(&method) && matches!(route, Route::Policy { .. } | Route::Tasks(_) | Route::Leases(_)));
+    c.decided.set(
+        writes(&method)
+            && matches!(route, Route::Policy { .. } | Route::Tasks(_) | Route::Leases(_) | Route::Insights { .. }),
+    );
     // `graft-mcp` reads an org's `code_mode` with the `Graftyard MCP` client credentials ("API reference").
     if let (Route::Org(login), Method::Get) = (&route, &method) {
         let auth = req.headers().get("authorization")?;
@@ -72,6 +75,8 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, rest: &str) -> Result<Respons
             crate::forks::workspace(c, who.as_ref(), owner, repo).await?
         }
         Route::Workspace { .. } => Reply::error(405, "Method Not Allowed", "graftyard/agents"),
+        Route::Insights { owner, repo } if method == Method::Post => insights(c, who, owner, repo, &body).await?,
+        Route::Insights { .. } => Reply::error(405, "Method Not Allowed", "graftyard/agents"),
         Route::Tasks(t) => {
             let query = req.url()?.query().unwrap_or("").to_owned();
             crate::api::tasks(c, t, who, method, &body, &query).await?
@@ -96,6 +101,27 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, rest: &str) -> Result<Respons
 /// create and the refusals' policy `PUT`, `tests/am1/results/lm1-rows-m3f.md`).
 fn writes(method: &Method) -> bool {
     *method != Method::Get
+}
+
+/// `POST /api/graftyard/v1/repos/{o}/{r}/insights` (AM4-WP2): one ref's `InsightVerdict`, committed as
+/// `IssueOp::PutInsight` under the caller's token. `decide` takes it only from the install's `graftyard-insights`
+/// installation with `checks: write`, refuses a head that is not the ref's tip (409), and writes nothing for an
+/// unchanged row (200). Served once `FormatsEnable` enabled `REPO_FORMAT_INSIGHTS`; `commit_issue` answers 503 before.
+async fn insights(c: &Ctx<'_>, who: Option<Principal>, owner: &str, repo: &str, body: &Value) -> Result<Reply> {
+    let Some(who) = who else { return Ok(Reply::error(401, "Requires authentication", "rest")) };
+    if !matches!(who.actor, graftyard_identity::Actor::App { .. }) {
+        return Ok(agents::insight_refused(&graftyard_git::issue_ops::IssueErr::Forbidden));
+    }
+    let put = match agents::parse_insight(body) {
+        Ok(p) => p,
+        Err(r) => return Ok(r),
+    };
+    let rd = match crate::api::read(c, owner, repo, Some(&who)).await? {
+        Ok(r) => r,
+        Err(r) => return Ok(r),
+    };
+    let what = graftyard_api::hosted::What::Insight { put: Box::new(put.clone()) };
+    crate::api::commit_issue(c, &rd, &who, graftyard_git::issue_ops::IssueOp::PutInsight(Box::new(put)), what).await
 }
 
 /// `/agents/apps[/{id}]` on the install's chain, and `/orgs/{org}/agents` on the org's.

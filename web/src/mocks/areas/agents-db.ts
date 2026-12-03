@@ -128,6 +128,13 @@ const memberAuthor = (login: string): AuthorInput => ({
 
 type Pending = { at: number; run: () => void };
 
+export type VerdictRow = {
+  head: string;
+  with: { ref: string; pr_number: number | null; verdict: Verdict; files?: string[] }[];
+  same_issue: number[];
+  cluster: number | null;
+};
+
 type RepoAgents = {
   repo: Repository;
   tasks: Task[];
@@ -140,7 +147,8 @@ type RepoAgents = {
   workspaceCreated: boolean;
   // Pull request number to the task that opened it (AgentMeta).
   agentPulls: Map<number, string>;
-  verdicts: Map<string, { head: string; checks: string; cluster: number | null }>;
+  // Each ref's InsightVerdict row: what `graftyard_overlaps` and the overlap labels read.
+  verdicts: Map<string, VerdictRow>;
 };
 
 const RING = 200;
@@ -591,6 +599,57 @@ export function recordDerived(t: Task) {
   return state;
 }
 
+// ---- graftyard-insights' labels ----
+
+const INSIGHT_COLOR = { agent: "c5def5", overlap: "f9d0c4" };
+
+function insightLabel(repo: Repository, name: string) {
+  const color = name.startsWith("agent:") ? INSIGHT_COLOR.agent : INSIGHT_COLOR.overlap;
+  return {
+    id: parseInt(sha(`${repo.full_name}:label:${name}`).slice(0, 7), 16),
+    node_id: `LA_${sha(`${repo.full_name}:${name}`).slice(0, 12)}`,
+    url: `${repo.url}/labels/${encodeURIComponent(name)}`,
+    name,
+    description: "Set by graftyard-insights.",
+    color,
+    default: false,
+    archived_by: null,
+  };
+}
+
+// Puts `agent:<app>` once and moves `overlap:<cluster>` on the PR's issue record, which the
+// pulls area copies onto the PR, as an InsightVerdict entry's label changes do.
+export function setInsightLabels(
+  s: RepoAgents,
+  number: number,
+  app: string | null,
+  cluster: number | null,
+) {
+  const issue = core
+    .state(s.repo.owner.login, s.repo.name)
+    ?.issues.find((i) => i.number === number);
+  if (!issue) return;
+  const kept = issue.labels.filter((l) => typeof l === "string" || !l.name?.startsWith("overlap:"));
+  const names = new Set(kept.map((l) => (typeof l === "string" ? l : l.name)));
+  if (app && !names.has(`agent:${app}`)) kept.push(insightLabel(s.repo, `agent:${app}`));
+  if (cluster !== null) kept.push(insightLabel(s.repo, `overlap:${cluster}`));
+  issue.labels = kept;
+  const pr = core.state(s.repo.owner.login, s.repo.name)?.pulls.find((p) => p.number === number);
+  if (pr)
+    pr.labels = kept.flatMap((l) =>
+      typeof l === "string" ? [] : [l as (typeof pr.labels)[number]],
+    );
+}
+
+function openSeededPull(s: RepoAgents, seed: PullSeed) {
+  const state = core.state(s.repo.owner.login, s.repo.name)!;
+  const pr = pullRequest(s.repo, seed);
+  state.pulls.push(pr);
+  state.issues.push(issueForPull(s.repo, seed, pr));
+  state.files.set(seed.number, seed.files);
+  return pr;
+}
+
 // ---- Seeds ----
 
 const loadedAt = Date.now();
@@ -822,7 +881,7 @@ const pr9Verdict: Verdict = "path_overlap";
 for (const [name, summary] of [
   [
     "graftyard/overlap",
-    "Path overlap with refs/heads/codex/learner-bench on crates/raft/src/read.rs (Exclusive lease by codex-connector). Untrusted paths are escaped.",
+    "1 overlapping ref(s), worst path_overlap. - refs/heads/codex/learner-bench (#17): path_overlap. Other pull requests for the same issue: #17. Paths are untrusted: escaped and capped.",
   ],
   ["graftyard/provenance", `Session ${SESSION_PR9} (graftyard-agent), requested by lin from #6.`],
 ] as const) {
@@ -838,27 +897,100 @@ for (const [name, summary] of [
   );
   core.addCheckRun(pr9Head, { ...insight, app: insightsApp });
 }
-edgeState.verdicts.set("refs/heads/lin/learner-reads", {
+// A5 on graftyard/edge: codex-connector's draft #17 edits the same function as #9, so the
+// predictor calls the pair a conflict, and graftyard-insights labels both overlap:9 and
+// agent:<app>. #9's row lists #17 by its ref.
+const CODEX_REF = "refs/heads/codex/learner-bench";
+const pr17 = openSeededPull(edgeState, {
+  number: 17,
+  title: "Benchmark learner reads and pick the learner by lag",
+  body: "Opened by codex-connector for #6.\n\nAdds a read benchmark and picks the learner with the smallest lag.",
+  author: user("codex-connector[bot]", "codex-connector", "Bot"),
+  head: "codex/learner-bench",
+  draft: true,
+  created: "2026-11-08T09:30:00Z",
+  updated: ago(6),
+  files: [
+    file(
+      edge,
+      "codex/learner-bench",
+      "crates/raft/src/read.rs",
+      "modified",
+      `@@ -12,6 +12,12 @@ pub enum ReadPath {
+     Leader,
+     Lease,
++    /// The learner with the smallest lag behind the leader.
++    Learner { lag: u64 },
+ }
+ 
++pub fn pick(leader_warm: bool, lags: &[u64]) -> ReadPath {
++    match lags.iter().min() {
++        Some(&lag) if !leader_warm => ReadPath::Learner { lag },
++        _ => ReadPath::Lease,
++    }
++}`,
+    ),
+    file(
+      edge,
+      "codex/learner-bench",
+      "crates/raft/benches/read.rs",
+      "added",
+      `@@ -0,0 +1,6 @@
++use criterion::{criterion_group, criterion_main, Criterion};
++
++fn learner(c: &mut Criterion) {
++    c.bench_function("learner read", |b| b.iter(|| raft::read::pick(false, &[3, 1, 2])));
++}
++criterion_group!(benches, learner);`,
+    ),
+  ],
+});
+edgeState.agentPulls.set(17, CODEX_SESSION);
+core.addCheckRun(pr17.head.sha, {
+  ...checkRun(
+    edge,
+    pr17.head.sha,
+    "graftyard/overlap",
+    "completed",
+    "neutral",
+    "2026-11-08T09:31:00Z",
+    "2026-11-08T09:31:15Z",
+    "1 overlapping ref(s), worst path_overlap. - refs/heads/lin/learner-reads (#9): path_overlap. Other pull requests for the same issue: #9. Paths are untrusted: escaped and capped.",
+  ),
+  app: insightsApp,
+});
+const pr9Ref = "refs/heads/lin/learner-reads";
+edgeState.verdicts.set(pr9Ref, {
   head: pr9Head,
-  checks: "overlap,provenance",
+  with: [
+    { ref: CODEX_REF, pr_number: 17, verdict: pr9Verdict, files: ["crates/raft/src/read.rs"] },
+  ],
+  same_issue: [17],
   cluster: 9,
 });
+edgeState.verdicts.set(CODEX_REF, {
+  head: pr17.head.sha,
+  with: [{ ref: pr9Ref, pr_number: 9, verdict: pr9Verdict, files: ["crates/raft/src/read.rs"] }],
+  same_issue: [9],
+  cluster: 9,
+});
+setInsightLabels(edgeState, 9, "graftyard-agent", 9);
+setInsightLabels(edgeState, 17, "codex-connector", 9);
+// A closed cluster member keeps its label (LF-16): #14 overlapped #1 on the wire crate and
+// was closed, so #1, alone now, lost overlap:1 and #14 kept it.
+setInsightLabels(edgeState, 14, null, 1);
 
 export const pullAgentFields = (s: RepoAgents, number: number) => {
   const id = s.agentPulls.get(number);
   const t = id ? s.tasks.find((x) => x.id === id) : undefined;
-  const verdict: Verdict = number === 9 ? pr9Verdict : "clean";
+  const pr = core.state(s.repo.owner.login, s.repo.name)?.pulls.find((p) => p.number === number);
+  const row = pr && s.verdicts.get(`refs/heads/${pr.head.ref}`);
   return {
     agent: t
       ? { app_id: t.app_id, session: t.id, requester: t.requester }
       : (null as null | { app_id: number; session: string; requester: User | null }),
-    overlaps:
-      number === 9
-        ? {
-            with: [{ ref: "refs/heads/codex/learner-bench", pr_number: null, verdict }],
-            same_issue: [],
-          }
-        : { with: [], same_issue: [] },
+    // Null before graftyard-insights wrote the ref's row.
+    overlaps: row ? { with: row.with, same_issue: row.same_issue } : null,
     provenance: t ? [{ type: "session" as const, session: t.id }] : [],
   };
 };

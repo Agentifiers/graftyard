@@ -201,11 +201,35 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
             );
         }
     };
-    let m = Meta { rid: c.rid, version, rate: RateLimits::Off };
+    // Rate limits (`crate::rate`): REST and GraphQL spend a resource, and `/rate_limit` none. `authenticate` counts
+    // the request against its caller; a route that never authenticates counts here, by its source address.
+    let limits = crate::rate::on(c.env);
+    if limits {
+        c.rate.borrow_mut().resource = match &e {
+            Endpoint::Rest(p) => graftyard_wire::Resource::of_rest(p),
+            Endpoint::Graphql => Some(graftyard_wire::Resource::Graphql),
+            _ => None,
+        };
+    }
+    let rate_limit = matches!(e, Endpoint::Rest(p) if p.trim_end_matches('/') == "/rate_limit");
+    let mut m = Meta { rid: c.rid, version, rate: RateLimits::Off };
+    // Started before the count, so a counter wait shows as stage `rate` and in `total`.
+    c.timing.start();
+    if limits && rate_limit {
+        let who = crate::authenticate_only(c, req).await.ok().flatten();
+        m.rate = crate::rate::windows(c, who.as_ref(), req).await;
+    } else if limits && req.headers().get("authorization")?.is_none() {
+        // An anonymous request counts by its source address before any handler runs.
+        if crate::rate::count(c, None, req).await.is_err()
+            && let Some(no) = c.rate.borrow().refusal()
+        {
+            m.rate = c.rate.borrow().limits();
+            return frame(&i, no, s, &m);
+        }
+    }
     // The colo this edge ran in, so a latency gate can show where the client entered (BM-2's home-site clause).
     #[cfg(feature = "test-faults")]
     let colo = crate::colo(req);
-    c.timing.start();
     let kind = match &e {
         Endpoint::Graphql => "graphql",
         Endpoint::Rest(p) if p.starts_with("/repos/") => "rest-repo",
@@ -215,6 +239,23 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
         Ok(r) => r,
         Err(err) => unavailable(&format!("Service Unavailable: {err}")),
     };
+    if limits && !rate_limit {
+        // A spent window stopped the handler at its `authenticate`. A route that never authenticated (the root,
+        // `/meta`) counts now against the caller its token names.
+        if !c.rate.borrow().refused {
+            let who = crate::authenticate_only(c, req).await.ok().flatten();
+            let _ = crate::rate::count(c, who.as_ref(), req).await;
+        }
+        let refused = c.rate.borrow().refusal();
+        m.rate = c.rate.borrow().limits();
+        if let Some(no) = refused {
+            return frame(&i, no, s, &m);
+        }
+        // A `304` does not count against the limit (`graftyard_wire::counts_against_limit`).
+        if r.status == 200 && r.header("etag").is_some_and(|t| graftyard_wire::not_modified(i.if_none_match, t)) {
+            crate::rate::release(c);
+        }
+    }
     if js_sys::Math::random() * TIMING_SAMPLE < 1.0 {
         let stages: serde_json::Map<String, Value> =
             c.timing.phases().into_iter().map(|(n, d)| (n.to_owned(), json!(d.round()))).collect();
@@ -225,7 +266,8 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
         .with("server-timing", c.timing.header())
         .with("x-graft-trace", Value::from(c.timing.trace.take()).to_string())
         .with("x-graft-shard-timing", c.timing.shard.take())
-        .with("x-graft-colo", colo);
+        .with("x-graft-colo", colo)
+        .with("x-graft-rate-isolate", crate::rate::isolate());
     frame(&i, r, s, &m)
 }
 
@@ -2961,7 +3003,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 return Ok(Reply::error(404, "Not Found", graftyard_api::protection::DOC));
             }
             let branch = branch.join("/");
-            let what = What::Protection { branch: branch.clone() };
+            let what = What::Protection { branch: branch.clone(), signatures: None };
             let plan = match method {
                 Method::Get => Err(graftyard_api::protection::get(&r, &branch)),
                 Method::Put => graftyard_api::protection::plan_put(&r, &branch, &body(req.bytes().await?)),
@@ -2969,6 +3011,39 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
             };
             match plan {
                 Ok(op) => commit_issue(c, &rd, &who, to_wire(op), what).await?,
+                Err(x) => x,
+            }
+        }
+        // `required_signatures` (M7-WP11's signature rule), once `REPO_FORMAT_RULES` is enabled, so a client that does
+        // not opt in gets the 404 it got before: admin only, as the protection route; a `POST` or `DELETE` commits the
+        // branch's rule with only `signatures` changed.
+        (
+            method @ (Method::Get | Method::Post | Method::Delete),
+            ["branches", branch @ .., "protection", "required_signatures"],
+        ) if !branch.is_empty() && c.cfg.enabled.contains(&graftyard_git::merge::REPO_FORMAT_RULES) => {
+            use graftyard_api::protection as p;
+            let who = match need(&who) {
+                Ok(w) => w,
+                Err(x) => return Ok(x),
+            };
+            let access = graftyard_git::issue_ops::Access { repo: rd.repo.id, owner: rd.repo.owner, core: &rd.core };
+            let folds: Vec<&dyn graftyard_identity::AuthzRead> =
+                rd.dir.authz.iter().map(|a| a as &dyn graftyard_identity::AuthzRead).collect();
+            if graftyard_identity::permission(&who, &folds, &access) != Some(graftyard_identity::RepoPermission::Admin)
+            {
+                return Ok(Reply::error(404, "Not Found", p::DOC_SIGNATURES));
+            }
+            let branch = branch.join("/");
+            let on = method == Method::Post;
+            let plan = match method {
+                Method::Get => Err(p::get_signatures(&r, &branch)),
+                _ => p::plan_signatures(&r, &branch, on),
+            };
+            match plan {
+                Ok(op) => {
+                    let what = What::Protection { branch, signatures: Some(on) };
+                    commit_issue(c, &rd, &who, to_wire(op), what).await?
+                }
                 Err(x) => x,
             }
         }
