@@ -2020,6 +2020,8 @@ A self-hosted smoke on the test account passed on 2026-12-03 (`tests/m7/results/
 
 **Acceptance.** No gate row of its own. B0-17 decides whether it is built.
 
+**Carried by M7-WP3 (2026-12-03, the lead).** B0-17 passed, and a managed cell reaches the front account's `Names` and `Tokens` the same way, so M7-WP3 builds `SiteLink::Https`, ring keys in `Keys.ring`, the key-before-switch rule, and `sites add --link https` as this package describes. A cell's use of it is the first.
+
 ### M7-WP3. Managed front and cell accounts
 
 **Build.** A front account with the zone, `graft-front`, the edge, and the global `Names` and `Tokens` groups on its own three sites. The front edge resolves an owner's cell from `Names`, or from the cell bits of a `DbId`, and calls the cell's edge over Ed25519-signed HTTPS, and it reads each cell's pointers the same way (`design/DESIGN.md`, Shape, "Managed cells" and "Chains", `DbId`). The Data Localization Suite for EU cells. The managed public service rules: anonymous access, rate limits, abuse, takedowns, and public content behind a CDN (`design/SHARED.md`, "Public service concerns"). The rate limits count in `RateCounter` objects, one per `RateKey`, which isolates update every `RATE_FLUSH` requests or 1 s. An isolate that cannot reach its counter counts locally against the full limit (`design/DESIGN.md`, Shape, "Identity"; `design/SHARED.md`, `rest:rate-limit`). BYOC and self-hosted installs that turn GHES rate limits on use the same class ("Deployment modes", `derived stores`).
@@ -2033,6 +2035,10 @@ A self-hosted smoke on the test account passed on 2026-12-03 (`tests/m7/results/
 | BF-66 | 20 isolates hit one key at the limit, then the counter object is killed | `x-ratelimit-remaining` and enforcement overshoot by at most 20 requests times the number of isolates. The kill refunds at most one window | An overshoot above that bound, or more than one window refunded |
 
 It also carries the managed-cell half of BF-9.
+
+It also carries M7-WP2's build (above).
+
+**Status (2026-12-03).** In progress on branch `m7-managed`, at $0. Built: `RateCounter` (`crates/wire/src/rate.rs`, `workers/site/src/rate.rs`, `workers/edge/src/rate.rs`; `decisions/DECISIONS.md`, "`rate-counter`"), off unless the edge's `RATE_LIMITS` is `on`. BF-66 passes in memory over 40 seeds and in local workerd (`tests/ratebed/run.sh`): 20 edge isolates on one address admitted 226 of 400 against a bound of 460, and after a kill 242 and after a kill with its storage deleted 294 in the window, against 520. Its hosted run waits for the lead's GO. Decided: an id with the front's own cell bits routes through its owner's `Placement` ("`front-ids`"). Not yet built: `SiteLink::Https`, the front and cell accounts, the managed-cell half of BF-9, and the managed agents account.
 
 It also builds managed mode's agents account per cell with per-tenant App keys (`design/AGENT-LAYER.md`, "Deployment modes"; the operator, 2026-12-03, `FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes").
 
