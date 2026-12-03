@@ -120,9 +120,24 @@ pub fn placeholders(t: &str) -> Vec<&str> {
 
 // ---- the reply token ----
 
-/// The secret the install signs reply addresses with: a Secrets Store value, read by the consumer and the inbound
-/// handler, never on a request path's Cloudflare API.
+/// The secret the install signs reply addresses with: the Worker secret `EMAIL_REPLY_KEY`, which the site's consumer
+/// and the edge's inbound handler both read from their bindings, never through the Cloudflare API.
 pub struct ReplyKey(pub [u8; 32]);
+
+impl ReplyKey {
+    /// The key as the secret `EMAIL_REPLY_KEY` holds it, which the site and the edge both read: 64 hex digits.
+    pub fn from_hex(s: &str) -> Option<ReplyKey> {
+        let s = s.trim();
+        if s.len() != 64 {
+            return None;
+        }
+        let mut k = [0u8; 32];
+        for (i, b) in k.iter_mut().enumerate() {
+            *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+        }
+        Some(ReplyKey(k))
+    }
+}
 
 /// A reply address's claim: this account may comment on this thread by mail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,10 +412,12 @@ pub struct Inbound {
     pub from: String,
     /// The reply text above the quoted notification, trimmed.
     pub body: String,
+    /// The message's own `Message-ID`, which the handler's request id derives from, so a redelivered reply posts once.
+    pub message_id: Option<String>,
 }
 
 /// Why an inbound message posts nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drop {
     /// The recipient is not `reply+<token>@`, or the token's tag is not this install's.
     BadToken,
@@ -410,6 +427,9 @@ pub enum Drop {
     Empty,
     /// An auto-reply or a bounce (`Auto-Submitted`, a null return path).
     Automatic,
+    /// The `From` passed DMARC for its own domain but is not one of the token's account's verified addresses: a
+    /// forwarded notice, whose address names the account, sent on by someone else.
+    Unverified,
 }
 
 /// The largest reply body that becomes a comment; GitHub caps a comment at 65,536 characters.
@@ -417,8 +437,15 @@ pub const MAX_REPLY: usize = 65_536;
 
 impl Inbound {
     /// Reads `to` (the envelope recipient) and `raw` (the RFC 5322 message). The authentication check reads only the
-    /// first `Authentication-Results` field and only if Cloudflare's MX (`mx.cloudflare.net`) wrote it, as Email
-    /// Routing's docs require; a later field may be the sender's.
+    /// first `Authentication-Results` field and only if Cloudflare's MX (`mx.cloudflare.net`) wrote it: Email Routing
+    /// "prepends a standard Authentication-Results header", so a Worker should "read the first Authentication-Results
+    /// header ... and verify that its authentication service identifier is mx.cloudflare.net. Other
+    /// Authentication-Results headers may have been supplied by the sender and should not be trusted" [doc,
+    /// https://developers.cloudflare.com/email-routing/email-workers/, "Authentication results"]. A message with no
+    /// such field (workerd issue 6740 reports one on mail forwarded through Gmail) posts nothing. BF-81's hosted row
+    /// sends a forged `mx.cloudflare.net; dmarc=pass` field from a failing domain to check the prepend.
+    ///
+    /// A message that passes still needs `author`: the token says which account and thread, not who may use it.
     pub fn parse(to: &str, raw: &[u8], key: &ReplyKey) -> Result<Inbound, Drop> {
         let local = to.trim().to_ascii_lowercase();
         let local = local.split('@').next().unwrap_or_default();
@@ -447,7 +474,82 @@ impl Inbound {
         if body.is_empty() {
             return Err(Drop::Empty);
         }
-        Ok(Inbound { token, from, body: body.chars().take(MAX_REPLY).collect() })
+        let message_id = msg.message_id().map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+        Ok(Inbound { token, from, body: body.chars().take(MAX_REPLY).collect(), message_id })
+    }
+
+    /// The account the reply posts as: the token's, and only when `From` is one of that account's verified addresses
+    /// (`graftyard_identity::email::EmailRows::verified`, read from its `Identity` fold), as GHES checks the sender of
+    /// a reply too. The token alone is a capability anyone holding a forwarded notice has.
+    pub fn author<'a>(&self, mut verified: impl Iterator<Item = &'a str>) -> Result<AccountId, Drop> {
+        if verified.any(|a| a.eq_ignore_ascii_case(&self.from)) {
+            Ok(self.token.account)
+        } else {
+            Err(Drop::Unverified)
+        }
+    }
+}
+
+/// An account message (verify, reset, the sign-in and new-key notices, an invitation) ready for `send()`: the
+/// template filled with `vars`, no `Reply-To`, and `Auto-Submitted`, so an out-of-office reply never answers it. The
+/// edge sends these itself (`workers/edge/src/mail.rs`), and M7-WP10's notices go through the same call.
+pub fn account_mail(t: Template, subject: &str, vars: &[(&str, &str)]) -> Built {
+    Built {
+        subject: one_line(subject),
+        html: fill(t.html, vars, true),
+        text: fill(t.text, vars, false),
+        reply_to: String::new(),
+        headers: vec![("Auto-Submitted", "auto-generated".into()), ("X-Graftyard-Notice", t.name.into())],
+    }
+}
+
+/// What a failed `send()` means for its message, by the error's `code` (Email Sending's error table, [doc,
+/// https://developers.cloudflare.com/email-service/api/send-emails/workers-api/, "Error codes"]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendFailure {
+    /// The service or the install's sending setup: the consumer keeps its cursor and tries the batch again later, so
+    /// an outage delays mail and loses none (BF-80's block).
+    Hold,
+    /// This message or this recipient: it is logged and skipped, so one bad address never holds everyone's mail.
+    Skip,
+}
+
+pub fn send_failure(code: Option<&str>) -> SendFailure {
+    match code {
+        Some(
+            "E_RECIPIENT_SUPPRESSED"
+            | "E_RECIPIENT_NOT_ALLOWED"
+            | "E_RECIPIENT_PLAN_RESTRICTED"
+            | "E_VALIDATION_ERROR"
+            | "E_CONTENT_TOO_LARGE"
+            | "E_DELIVERY_FAILED",
+        ) => SendFailure::Skip,
+        Some(c) if c.starts_with("E_HEADER") => SendFailure::Skip,
+        _ => SendFailure::Hold,
+    }
+}
+
+/// One message through a `send_email` binding (`env.send_email("EMAIL")`), from `from` to `to`. The error's `code`
+/// says whether it is this message's (`send_failure`).
+#[cfg(feature = "worker")]
+pub async fn send(binding: &worker::SendEmail, from: &str, to: &str, b: &Built) -> Result<(), (SendFailure, String)> {
+    use wasm_bindgen::JsCast as _;
+    let headers = js_sys::Object::new();
+    for (k, v) in &b.headers {
+        let _ = js_sys::Reflect::set(&headers, &(*k).into(), &v.as_str().into());
+    }
+    let mut msg = worker::SendEmailBuilder::builder(from, to, &b.subject).text(&b.text).html(&b.html);
+    if !b.reply_to.is_empty() {
+        msg = msg.reply_to(&b.reply_to);
+    }
+    let msg = msg.headers(headers.unchecked_ref()).build();
+    match binding.send_with_builder(&msg).await {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let code = js_sys::Reflect::get(&e, &"code".into()).ok().and_then(|c| c.as_string());
+            let why = format!("{} {}", code.as_deref().unwrap_or("-"), String::from(e.message()));
+            Err((send_failure(code.as_deref()), why))
+        }
     }
 }
 

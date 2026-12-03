@@ -204,6 +204,9 @@ pub enum EmailOp {
     Use { hash: [u8; 32], password: Option<Secret<Box<str>>> },
     /// The account itself.
     SetDelivery(Delivery),
+    /// The operator, for a one-click unsubscribe (RFC 8058) whose signed link the edge checked: the account's thread
+    /// subscription is set off, as `SetRecord(Subscription { subscribed: false })` would set it.
+    Unsubscribe(crate::identity::ThreadId),
 }
 
 pub(crate) fn encode_event(e: &mut Enc, ev: &EmailEvent) {
@@ -255,6 +258,11 @@ pub(crate) fn encode_op(e: &mut Enc, op: &EmailOp) {
         EmailOp::SetDelivery(d) => {
             e.u8(4);
             e.u8(*d as u8);
+        }
+        EmailOp::Unsubscribe(t) => {
+            e.u8(5);
+            enc::repo(e, t.repo);
+            e.u32(t.number);
         }
     }
 }

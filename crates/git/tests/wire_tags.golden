@@ -812,6 +812,7 @@ id::email::EmailOp 1 Remove 010161
 id::email::EmailOp 2 Issue 02010101010101010101010101010101010101010101010101010101010101010100016101
 id::email::EmailOp 3 Use 03010101010101010101010101010101010101010101010101010101010101010100
 id::email::EmailOp 4 SetDelivery 0400
+id::email::EmailOp 5 Unsubscribe 050201
 id::email::CodeFor 0 Verify 000161
 id::email::CodeFor 1 Reset 01
 id::email::Delivery 0 Web 00

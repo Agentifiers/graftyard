@@ -155,6 +155,10 @@ export type NotificationSettings = {
   routes: { org: string; email: string }[];
 };
 
+// Where notifications go: the web inbox, email to the first verified address, or both.
+export type Delivery = "Web" | "Email" | "Both";
+export type DeliverySetting = { delivery: Delivery; verified: string[] };
+
 export type EmailVisibility = { visibility: "public" | "private"; block_push: boolean };
 
 export type DeviceRequest = {
@@ -425,6 +429,46 @@ export type UiPaths = {
         200: Json<{ login: string; two_factor: boolean; attempt: string }>;
         401: Failed;
       };
+    };
+  };
+  // M7-WP9: signup with email verification, the verify and reset links, and where notifications go.
+  "/signup": {
+    parameters: NoParams;
+    post: {
+      parameters: NoParams;
+      requestBody: Body<{ login: string; email: string; password: string }>;
+      responses: { 201: Json<{ login: string; email: string }>; 422: Invalid };
+    };
+  };
+  "/login/verify": {
+    parameters: NoParams;
+    post: {
+      parameters: NoParams;
+      requestBody: Body<{ account: string; code: string }>;
+      responses: { 200: Json<{ login: string; email: string }>; 410: Failed };
+    };
+  };
+  "/login/reset": {
+    parameters: NoParams;
+    // Always 202, whether or not the login or address names an account.
+    post: {
+      parameters: NoParams;
+      requestBody: Body<{ login: string }>;
+      responses: { 202: Json<Record<string, never>> };
+    };
+    put: {
+      parameters: NoParams;
+      requestBody: Body<{ account: string; code: string; password: string }>;
+      responses: { 204: Empty; 410: Failed; 422: Invalid };
+    };
+  };
+  "/settings/delivery": {
+    parameters: NoParams;
+    get: { parameters: NoParams; responses: { 200: Json<DeliverySetting> } };
+    put: {
+      parameters: NoParams;
+      requestBody: Body<{ delivery: Delivery }>;
+      responses: { 200: Json<DeliverySetting>; 422: Invalid };
     };
   };
   "/login/two-factor": {
