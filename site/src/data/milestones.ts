@@ -159,7 +159,7 @@ export const milestones: Milestone[] = [
     ],
   },
   {
-    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'now', when: 'Drill passed 1 December, SSH row 3 December',
+    id: 'm6', code: 'M6', name: 'Region loss, SSH and the lifeboat', state: 'done', when: 'Closed 3 December',
     lead: 'Replacing a lost region\'s members with every account API token revoked, opt-in native SSH on port 22 through Cloudflare Spectrum, and the lifeboat: a read-only copy on the customer\'s own hosts that serves clones and reads when Cloudflare is down.',
     groups: [
       { title: 'Started early', items: [

@@ -293,7 +293,7 @@ const latencyRows = [
         </div>
         <div class="prose span-7 start-6">
           <ul>
-            <li>The retired SSH path through Cloudflare Tunnel held 99.59% to 99.89% of sessions through container kills, between the 99% and 99.9% lines. SSH now runs through Spectrum, where stock clone and push pass. Its day-long kill test on Spectrum is being rerun in Milestone 6.</li>
+            <li>The retired SSH path through Cloudflare Tunnel held 99.59% to 99.89% of sessions through container kills, between the 99% and 99.9% lines. SSH now runs through Spectrum, where stock clone and push pass. Its day-long kill test on Spectrum passed in Milestone 6: 99.951% of 28,675 sessions with the kills counted apart, and no acknowledged push lost. Five of those sessions got corrupted bytes that git refused (F182), which is being fixed next.</li>
             <li>In Milestones 0 and 1, one planted bug of 85 went uncaught: a resumed leader sending entries before they were durable. Later rounds catch every plant, though some needed a new test after a first run missed one; each results file records which.</li>
           </ul>
           <p class="muted">Sources: <a href="https://github.com/Graftyard/graftyard/blob/main/tests/RESULTS.md"><code>tests/RESULTS.md</code></a>, the results files it cites, and <code>tests/m2</code>, <code>tests/m3</code>, <code>tests/m4</code> and <code>tests/am1</code>'s results, in the <a href="https://github.com/Graftyard/graftyard">Graftyard repository</a> on GitHub. <a href="/evidence/all/">All results</a> lists every row of the ledger and every gate.</p>

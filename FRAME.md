@@ -504,3 +504,10 @@ These are outside what Graftyard builds. Each one names where the design says so
 - Ref lanes for agent prefixes, a coordination Durable Object per repository, and a WebSocket feed (`design/AGENT-LAYER.md`, "Alternatives considered").
 - Surfaces whose tier is Out in `design/SHARED.md`, "Surfaces, tiers, and oracles".
 - Pricing for an Enterprise contract, Actions runner compute, and the Sandbox compute and model tokens of Graftyard-run agents. The cost tables state these exclusions (`design/DESIGN.md`, "Cost").
+
+### Operator decision, 2026-12-03, M6 closed
+
+> "GO, close M6 and start on F182"
+
+- **M6 is closed.** Every M6 gate row passed hosted: BF-50 and BM-6 on graft-m6a (2026-11-27 to 12-01), BF-51, BF-52, BF-53 and B0-24d, and B0-24a on the Spectrum ingress, MET by the FRAME rule on d6 (graft-m3f, 2026-12-02 to 03): 99.951% of 28,675 sessions with kills apart (99.777% as written), 143 kills, and 9,535 of 9,535 acknowledged pushes in the log (`build/BUILD-PLAN.md`, Milestone 6, "State (2026-12-03)"; `tests/m6/results/m6-wp2.md`, "B0-24a d6").
+- **What stays open, not as gate lines:** F182, upload-pack answers that reached git with their bytes corrupted in 5 of d6b's sessions, all through site a's shard, each refused by git; it is a correctness item and comes first. Then F179 and F180, the SSH key-lookup budget and the 90 s stall, and the edge-refusal revisit (A50) the 2026-12-02 decision deferred until after M6. F165 and F168 passed on 12-01.
