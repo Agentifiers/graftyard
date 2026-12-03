@@ -4,7 +4,9 @@
 // narrow-reads-3.md (gates 17 to 19), tests/m4/results/m4-wp1-hosted.md, m4-wp2.md, m4-wp3.md, m4-wp5.md,
 // tests/m5/results/m5-wp1.md to m5-wp6.md, tests/am1/results/b033-closing.md, b034-mt19.md, b029-m3fmf.md,
 // tests/am2/results/am2-wp1.md, am2-wp3.md, am2-wp4.md, tests/am3/results/lm3-gate.md, lm3-kill.md, lm3-kill-real.md,
-// lm3-inrepo.md, lf7.md, lf8.md, and tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md. The plan wins wherever this file is shorter or older.
+// lm3-inrepo.md, lf7.md, lf8.md, tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md, tests/am4/results/am4-wp1.md and
+// lf18.md, and tests/m7/results/m7-wp1-smoke.md, m7-wp9-bf80.md, m7-wp10-bf82.md, m7-wp11-bf83.md, m7-wp11-f264.md,
+// bf85.md and m7-wp3-bf66.md. The plan wins wherever this file is shorter or older.
 export const asOf = '3 December 2026';
 const row = (id: string) => ` <span class="rid">${id}</span>`;
 
@@ -180,24 +182,40 @@ export const milestones: Milestone[] = [
     ],
   },
   {
-    id: 'am4', code: 'AM4', name: 'Insights, the predictor and Code Mode', state: 'next', when: 'After Milestone 6',
+    id: 'am4', code: 'AM4', name: 'Insights, the predictor and Code Mode', state: 'now', when: 'Under way since 3 December',
     lead: 'Conflict prediction between agents\' branches before a pull request exists, insights behind an agents page, and Code Mode behind an org switch.',
-    groups: [{ title: 'Gate', items: [
-      'Every textual conflict on current tips found, with at most 5% false conflicts' + row('LM-4'),
-    ] }],
+    groups: [
+      { title: 'Passed on a hosted test install', items: [
+        'The predictor found 66 of 66 textual conflicts on current tips with 0 false ones, push to verdict p95 26.2 s' + row('L0-05'),
+        'The predictor\'s site stayed under half its CPU, worst minute 47.9%, and ran 0 predictions while that site led' + row('L0-06'),
+        'Code Mode behind the org switch: 0 of 600 approvals and merges served through it or a token scoped to it' + row('LF-18'),
+      ] },
+      { title: 'Still to pass', items: [
+        'Overlap verdicts and agent labels on a seeded repository, and the insights App with no agents account' + row('LM-4, LF-11'),
+        'Verdicts kept through a metadata child group split, built in Milestone 7' + row('LF-17'),
+      ] },
+    ],
   },
   {
     id: 'm7', code: 'M7', name: 'Breadth and modes', state: 'now', when: 'Under way since 3 December',
     lead: 'Self-hosted installs and installs in the customer\'s own Cloudflare account, managed cell accounts, metadata child groups for very large repositories, a single-site evaluation mode, import from GHES, whole-install restore, and email.',
     groups: [
       { title: 'Started early', items: ['Metadata child groups, built early for AM1\'s storage run' + row('M7-WP4')] },
-      { title: 'Email', items: ['Pull request, review and issue notifications by email, reply-by-email, and signup and password email, in on-brand templates' + row('BF-80, BF-81')] },
-      { title: 'Launch readiness', items: [
-        'Real sign-in pages for <code>gh auth login</code>, and two-factor sign-in with TOTP, security keys and recovery codes' + row('BF-82'),
-        'Raw file URLs, the git object API, and the CODEOWNERS, last-push and signed-commit merge rules' + row('BF-83'),
+      { title: 'Passed on a hosted test install', items: [
+        'A self-hosted install from Terraform with no vendor key, and after sealing it every deploy tool refused it' + row('M7-WP1'),
+        'Email: notifications threaded within 2.4 s, 5 of 5 replies posted as comments, forged and unverified replies posted nothing, and mail held through a 10-minute sending outage arrived once each' + row('BF-80'),
+        'Signup, verify and password reset links by email, each link good once' + row('BF-81'),
+        '<code>gh auth login</code> through real sign-in pages, web and device flows, with TOTP, a security key or a recovery code, every replay refused, and an org\'s two-factor requirement' + row('BF-82'),
+        'Renovate opened its pull request through the git object API; raw file URLs; the CODEOWNERS, last-push and signed-commit merge rules with GPG and SSH keys' + row('BF-83'),
+        'An admin console with audited site-admin access, and undelete of a repository, a user and an org with their history; a repository and a user still came back on day 89 and were refused on day 91' + row('BF-85'),
+        'API rate limits held across 14 edge isolates on one key, each refusal a 403 with retry-after, for 20 ms at the median' + row('BF-66'),
+      ] },
+      { title: 'Still to pass', items: [
+        'Email rendering in Gmail, Outlook.com and iCloud' + row('BF-81'),
+        'S/MIME-signed commits' + row('BF-83'),
         'Operations: object garbage collection, traffic metrics and SLOs, paging, learner placement, and a bucket health probe' + row('BF-84'),
-        'An admin console, site-admin access, and undelete within 90 days' + row('BF-85'),
         'SAML, SCIM and LDAP, residency rules, per-tenant limits, deployment approvals and a container registry' + row('BF-86'),
+        'Metadata child groups under load, a single-site evaluation mode, and import from GHES' + row('BF-62, BF-64, BF-65'),
       ] },
       { title: 'Gate', items: ['A self-hosted install with no vendor key passes the gates of Milestones 1 to 6, and two restores into new accounts lose no entry up to their cutoff' + row('BM-7')] },
     ],
