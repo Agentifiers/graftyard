@@ -1,0 +1,9 @@
+2026-12-03T21:42:53Z
+bb7d26c7a
+before {"script":"graft-m4a-edge","created_on":"2026-12-03T19:41:36.145329Z","versions":["d095a660 100"]}
+deploy exit 0
+Current Version ID: 054ea9e1-9523-4f20-a7f5-27b50dafc675
+binding diff (plain text; only HOST and FORMATS_ENABLED by ADDFMT may change):
+after {"script":"graft-m4a-edge","created_on":"2026-12-03T21:47:15.425763Z","versions":["054ea9e1 100"]}
+edge: graft-m4a-edge serves 054ea9e1 at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/wt-fb1/tests/m4/raw/wp3/fork/fb1/edge-deploy.raw deployed
+edgever exit 0

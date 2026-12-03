@@ -1,0 +1,190 @@
+[INFO]: 🎯  Checking for the Wasm target...
+[INFO]: 🌀  Compiling to Wasm...
+   Compiling web-sys v0.3.107
+   Compiling worker-sys v0.8.7
+   Compiling wasm-streams v0.7.0
+   Compiling worker v0.8.7
+   Compiling graftyard-git v0.1.0 (~/wt-fb1/crates/git)
+   Compiling graftyard-lookup v0.1.0 (~/wt-fb1/crates/lookup)
+   Compiling graftyard-lifeboat v0.1.0 (~/wt-fb1/lifeboat)
+   Compiling graftyard-actions v0.1.0 (~/wt-fb1/crates/actions)
+   Compiling graftyard-api v0.1.0 (~/wt-fb1/crates/api)
+   Compiling graftyard-edge v0.1.0 (~/wt-fb1/workers/edge)
+    Finished `release` profile [optimized] target(s) in 3m 21s
+[INFO]: Optimizing wasm binaries with `wasm-opt`...
+[INFO]: ✨  Done in 4m 08s
+[INFO]: 📦   Your wasm pkg is ready to publish at ~/wt-fb1/workers/edge/build/.tmp.
+
+  index.js  34.3kb
+
+⚡ Done in 10ms
+npm notice run npx
+npm notice run 'wrangler' deploy -c graft-m4a-edge.jsonc
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+🌀 Building list of assets...
+✨ Read 408 files from the assets directory /tmp/bf71web
+🌀 Starting asset upload...
+🌀 Found 153 new or modified static assets to upload. Proceeding with upload...
++ /assets/_owner._repo.settings-B1Fd-E8k.js
++ /assets/_owner._repo.actions.index-DHSc8f6h.js
++ /assets/orgs._org.settings.teams-Cs8NjnCh.js
++ /assets/_owner._repo.settings.actions.runners-76a5h4GG.js
++ /assets/orgs._org.settings.secrets.actions-zLZsKIO4.js
++ /assets/_owner._repo.releases.new-HZqvhyiU.js
++ /assets/_owner._repo.settings.autolinks-D3zBcnqt.js
++ /assets/_owner._repo.settings.installations-CBExzmvx.js
++ /assets/_owner._repo.settings.branches.index-Chu6Jw6c.js
++ /assets/_owner._repo.watchers-paqwJ6-m.js
++ /assets/orgs._org.settings.rules.index-DTNpgPnI.js
++ /assets/install-fields-CsHbK2IQ.js
++ /assets/people-BQxzD2MO.js
++ /assets/_owner._repo.index-CtrDOO8g.js
++ /assets/orgs_._org.invitation-Bd-ZwPTH.js
++ /assets/signup-DmLHhQ8g.js
++ /assets/_owner._repo.releases.index-aiBqSjZM.js
++ /assets/orgs._org.settings.authentication-security-BZydEQNr.js
++ /assets/useLiveSuspenseQuery-Cs10BtoB.js
++ /assets/repos-B-5BkpdJ.js
++ /assets/_owner._repo.blame._-D-w3saDB.js
++ /assets/ui-QQc6zwCo.js
++ /assets/milestone-form-BYXeJgED.js
++ /assets/orgs._org.settings.agents-BkuLcnfV.js
++ /assets/_owner._repo.settings.actions.caches-DoT6JPzj.js
++ /assets/stafftools.users.index-T1DVLrmX.js
++ /assets/settings.apps.new-n30Xs2Qh.js
++ /assets/settings.emails-Cc2c4q1p.js
++ /assets/orgs._org.settings.audit-log-BGqKkJge.js
++ /assets/_owner._repo.settings.environments.index-BXzqaKlF.js
++ /assets/radio-group-DfHzRDEh.js
++ /assets/_owner.index-DR04iDzB.js
++ /assets/_owner._repo.pulls-D5DFGW4L.js
++ /assets/undelete-BFW_Wd4C.js
++ /assets/stafftools.agents.apps-CEgQ8GGV.js
++ /assets/teams-DbLv9Jq4.js
++ /assets/_owner._repo.___graftyard.sessions._uuid-Dd9eiF2X.js
++ /assets/_owner._repo.compare-BpsxuTNe.js
++ /assets/integrations-CpA8rS90.js
++ /assets/_owner._repo.issues._number-DE3SHmfj.js
++ /assets/settings.keys-_E7Z_vge.js
++ /assets/stafftools.pre-receive-hooks-CJ9KplGQ.js
++ /assets/_owner._repo.actions.runs_._runId.job._jobId-qtGxTE54.js
++ /assets/stafftools.manage-BrKpEcBm.js
++ /assets/file-tree-BMqJMFI3.js
++ /assets/notifications-ZICAeGMx.js
++ /assets/_owner._repo.actions.runs._runId-Jh8rAwYa.js
++ /assets/rulesets-BRwuj3yy.js
++ /assets/stafftools.migrations-DbH0q0cP.js
++ /assets/_owner._repo.labels-a5hiweBl.js
++ /assets/core-D26e7FxW.js
++ /assets/orgs._org.settings-fNiXuEti.js
++ /assets/_owner._repo.milestones.new-DnZpCPQ4.js
++ /assets/stafftools-lyA3Xlt6.js
++ /assets/orgs._org.settings.variables.actions-D0fsPvjn.js
++ /assets/_owner._repo.milestones._number_.edit-CG4HhdXw.js
++ /assets/orgs._org.settings.actions.runners-R7CLuvsl.js
++ /assets/tab-nav-DkT6K-Cw.js
++ /assets/orgs._org.settings.hooks._hookId-C1TRIQaU.js
++ /assets/orgs._org.settings.rules._rulesetId-BH_KSR-S.js
++ /assets/_owner._repo.settings.hooks._hookId-DknL49JV.js
++ /assets/side-nav-CfcqxDvx.js
++ /assets/_owner._repo.settings.rules.index-D6i1P-zq.js
++ /assets/_owner._repo.stargazers-9pqkEKV0.js
++ /assets/routes-DeiCaGNP.js
++ /assets/_owner._repo-FH-hEYVD.js
++ /assets/login.verify-s6NadIcB.js
++ /assets/settings.appearance-Jh8JNRRV.js
++ /assets/orgs._org.settings.pre-receive-hooks-X8gCSmu1.js
++ /assets/rate-limit-CpCfKHYi.js
++ /assets/_owner._repo.tree._-CcAucIO2.js
++ /assets/_owner._repo.settings.secrets.actions-MjAMafID.js
++ /assets/orgs._org.index-DNqR0ahK.js
++ /assets/_owner._repo.tags-D9qdvNYX.js
++ /assets/stafftools.tokens-DWBAvn6m.js
++ /assets/stafftools.announcement-CbQGckNg.js
++ /assets/settings.account-BW9uqVNL.js
++ /assets/_owner._repo.milestones._number-Dlxtx4Z_.js
++ /assets/_owner._repo.settings.agents-Df_pIuGL.js
++ /assets/_owner._repo.commits._-DCDR7Ul9.js
++ /assets/stafftools.release-C5pYjpYE.js
++ /assets/toggle-group-HQJ_N6o5.js
++ /assets/settings.profile-CHn74Upo.js
++ /assets/_owner._repo.actions.workflows._workflowId-Ddiqwj7w.js
++ /assets/settings.notifications-B4U7WFWw.js
++ /assets/data-grid-column-header-HoiWlKhU.js
++ /assets/runners-BxRW7ffa.js
++ /assets/stafftools.hooks-BL3UWEy0.js
++ /assets/_owner._repo.commit._sha-DTmO9Y2y.js
++ /assets/conversation-D3PmwCRy.js
++ /assets/settings.tokens-C0tp_hyk.js
++ /assets/hooks-DJLR7hF9.js
++ /assets/settings-Cc5pqBto.js
++ /assets/secrets-jAj6NxYw.js
++ /assets/settings.security-XOe1PN_Q.js
++ /assets/orgs._org.people-ZGjngfSM.js
++ /assets/search-CF9Qp-2s.js
++ /assets/release-form-rKo9e1Mc.js
++ /_shell.html
++ /assets/code-block-B3errNlo.js
+   (truncating changed assets log, set `WRANGLER_LOG=debug` environment variable to see full diff)
+Uploaded 51 of 153 assets
+Uploaded 102 of 153 assets
+Uploaded 153 of 153 assets
+✨ Success! Uploaded 153 files (254 already uploaded) (1.50 sec)
+
+Total Upload: 8823.52 KiB / gzip: 2947.03 KiB
+Worker Startup Time: 4 ms
+Your Worker has access to the following bindings:
+Binding                                                                      Resource                     
+env.MEMBER_0 (Member, defined in graft-m4a-site-a)                           Durable Object               
+env.REGISTRY_0 (Registry, defined in graft-m4a-site-a)                       Durable Object               
+env.SHARD_0 (GitShard, defined in graft-m4a-site-a)                          Durable Object               
+env.HOOKSEQ_0 (HookSequencer, defined in graft-m4a-site-a)                   Durable Object               
+env.SEARCH_0 (SearchShard, defined in graft-m4a-site-a)                      Durable Object               
+env.INBOX_0 (Inbox, defined in graft-m4a-site-a)                             Durable Object               
+env.LOGRELAY_0 (LogRelay, defined in graft-m4a-site-a)                       Durable Object               
+env.BROKER_0 (RunnerBroker, defined in graft-m4a-site-a)                     Durable Object               
+env.RATE_0 (RateCounter, defined in graft-m4a-site-a)                        Durable Object               
+env.MEMBER_1 (Member, defined in graft-m4a-site-b)                           Durable Object               
+env.REGISTRY_1 (Registry, defined in graft-m4a-site-b)                       Durable Object               
+env.SHARD_1 (GitShard, defined in graft-m4a-site-b)                          Durable Object               
+env.HOOKSEQ_1 (HookSequencer, defined in graft-m4a-site-b)                   Durable Object               
+env.SEARCH_1 (SearchShard, defined in graft-m4a-site-b)                      Durable Object               
+env.INBOX_1 (Inbox, defined in graft-m4a-site-b)                             Durable Object               
+env.LOGRELAY_1 (LogRelay, defined in graft-m4a-site-b)                       Durable Object               
+env.BROKER_1 (RunnerBroker, defined in graft-m4a-site-b)                     Durable Object               
+env.RATE_1 (RateCounter, defined in graft-m4a-site-b)                        Durable Object               
+env.MEMBER_2 (Member, defined in graft-m4a-site-c)                           Durable Object               
+env.REGISTRY_2 (Registry, defined in graft-m4a-site-c)                       Durable Object               
+env.SHARD_2 (GitShard, defined in graft-m4a-site-c)                          Durable Object               
+env.HOOKSEQ_2 (HookSequencer, defined in graft-m4a-site-c)                   Durable Object               
+env.SEARCH_2 (SearchShard, defined in graft-m4a-site-c)                      Durable Object               
+env.INBOX_2 (Inbox, defined in graft-m4a-site-c)                             Durable Object               
+env.LOGRELAY_2 (LogRelay, defined in graft-m4a-site-c)                       Durable Object               
+env.BROKER_2 (RunnerBroker, defined in graft-m4a-site-c)                     Durable Object               
+env.RATE_2 (RateCounter, defined in graft-m4a-site-c)                        Durable Object               
+env.BUCKET_0 (graft-m4a-site-a-packs)                                        R2 Bucket                    
+env.BUCKET_1 (graft-m4a-site-b-packs)                                        R2 Bucket                    
+env.BUCKET_2 (graft-m4a-site-c-packs)                                        R2 Bucket                    
+env.OPS (graft-m4a-ops)                                                      Worker                       
+env.ASSETS                                                                   Assets                       
+env.VERSION                                                                  Worker Version Metadata      
+env.PLAN ("pro")                                                             Environment Variable         
+env.SSH_OPTION ("off")                                                       Environment Variable         
+env.EDGE_CAP_BYTES ("80000000")                                              Environment Variable         
+env.FORMATS_ENABLED ("32.1,32.4,32.5,32.6,32.7,32.9,32.11,3...")             Environment Variable         
+env.PART_BYTES ("5242880")                                                   Environment Variable         
+env.HOST ("graft-m4a-edge.<workers-subdomain>.work...")                        Environment Variable         
+env.GRAFTYARD_SITES ("[{"id":0,"script":"graft-m4a-site-a",...")             Environment Variable         
+env.GRAFTYARD_INSTALL ("01M79F6BJFJSQCH68C772935XB")                         Environment Variable         
+env.GRAFTYARD_CUSTOMER_KEY ("<redacted>...")      Environment Variable         
+env.OPS_SCRIPT ("graft-m4a-ops")                                             Environment Variable         
+env.RUN_SERVICE_PUBLIC ("35f3192f9087eceb3316c4abecb151fd3f324...")          Environment Variable         
+env.GRAFTYARD_CACHE_LIMIT ("1073741824")                                     Environment Variable         
+env.GRAFTYARD_ARTIFACTS ("1")                                                Environment Variable         
+
+Uploaded graft-m4a-edge (7.05 sec)
+Deployed graft-m4a-edge triggers (0.38 sec)
+  https://graft-m4a-edge.<sub>.workers.dev
+Current Version ID: 054ea9e1-9523-4f20-a7f5-27b50dafc675

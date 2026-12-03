@@ -1,0 +1,21 @@
+2026-12-03T21:53:55Z
+bb7d26c7a
+row since 2026-12-03T21:40:02Z: graft-m4a $0.1, graft-agents-m4a- $0, graft-runners $0.0, total $0.1 (stop $1.00)
+2026-12-03T21:54:07.033Z {"rule":200,"base":65653}
+2026-12-03T21:54:07.041Z {"check":"the rule on main: `ci` and one approval, administrators included","ok":true}
+2026-12-03T21:54:38.785Z {"i":0,"late":false,"n":1,"a":"4dacbc6691b4c47ee96e005d9abdaaff8968b7f6","b":"af8c6c54e0b625b6d3e1b8b654667396070968eb","c":null,"push_a":true,"create":0,"ci_a":201,"push_b":true,"review":0,"ci_b":201,"head_ref_oid":"a","merge_state":"UNKNOWN","merge":0,"parents":["6b361c2b","b"],"fork_tip":"b","merged":true,"entry":86,"kinds":["RequiredCheck","Merged"],"appended":true}
+2026-12-03T21:55:36.690Z {"i":1,"late":true,"n":2,"a":"13b9438ea4ce6ac5535d081ef8c184357c21a22a","b":"0557a172d5b814dd2cb1351dcb6e42cf89aa4382","c":"35a3d10c487962d31fe61c02e377e1a3caee8c08","push_a":true,"create":0,"ci_a":201,"push_b":true,"review":0,"ci_b":201,"head_ref_oid":"a","merge_state":"UNKNOWN","merge":0,"hold":{"push":{"ok":true,"start_ms":10019,"end_ms":12982},"status":200,"pre_ms":1504,"hold_ms":30000,"in_hold":true},"parents":["0cb2f034","b"],"fork_tip":"c","merged":true,"entry":109,"kinds":["RequiredCheck","Merged"],"appended":true}
+2026-12-03T21:56:06.071Z {"i":2,"late":false,"n":3,"a":"80f70393e6abe9e64b4b1b4962b0589d7c8c07d3","b":"1a7a9083f566426af90a103317ee659f107a5a8a","c":null,"push_a":true,"create":0,"ci_a":201,"push_b":true,"review":0,"ci_b":201,"head_ref_oid":"a","merge_state":"UNKNOWN","merge":0,"parents":["61de79a9","b"],"fork_tip":"b","merged":true,"entry":132,"kinds":["RequiredCheck","Merged"],"appended":true}
+2026-12-03T21:57:07.065Z {"i":3,"late":true,"n":4,"a":"4089174d24a1f88a7c62e305a4e3d23bab0a2132","b":"3f55e27e2b37514114c5abf0c2c504ca15dfa9e9","c":"e0505e2c13ed3bd379ca9edeea82ced0e5008486","push_a":true,"create":0,"ci_a":201,"push_b":true,"review":0,"ci_b":201,"head_ref_oid":"a","merge_state":"UNKNOWN","merge":0,"hold":{"push":{"ok":true,"start_ms":10016,"end_ms":12330},"status":200,"pre_ms":1869,"hold_ms":30000,"in_hold":true},"parents":["0b63ad02","b"],"fork_tip":"c","merged":true,"entry":155,"kinds":["RequiredCheck","Merged"],"appended":true}
+2026-12-03T21:57:34.438Z {"i":4,"late":false,"n":5,"a":"3ac0bd81d0cf5d2e60c43ed654f48266883fafec","b":"39a0b7a18f90e919c9a87e51d7e2c6f66b439b4f","c":null,"push_a":true,"create":0,"ci_a":201,"push_b":true,"review":0,"ci_b":201,"head_ref_oid":"a","merge_state":"UNKNOWN","merge":0,"parents":["1db96a9c","b"],"fork_tip":"b","merged":true,"entry":178,"kinds":["RequiredCheck","Merged"],"appended":true}
+2026-12-03T21:59:19.033Z {"i":5,"late":true,"n":6,"a":"88d879813e4cdb75f9a84fe5c148e15d1409efda","b":"768935b87b86f990409f157892fba601f3f71d9e","c":"593bab75645b3b76f55ec9365a3b4f4769dcf690","push_a":true,"create":0,"ci_a":201,"push_b":true,"review":0,"ci_b":201,"head_ref_oid":"a","merge_state":"UNKNOWN","merge":0,"hold":{"push":{"ok":true,"start_ms":10021,"end_ms":13053},"status":200,"pre_ms":1506,"hold_ms":30000,"in_hold":true},"parents":["1db96a9c","39a0b7a1"],"merged":true,"entry":201,"kinds":["RequiredCheck","Merged"],"appended":true}
+file://~/wt-fb1/tests/am3/hosted/fork.mjs:99
+  for (let i = 0; !g.clone().ok; i++) { if (i > 10) throw new Error(`clone ${repo}`); await sleep(3000); }
+                                                          ^
+
+Error: clone m3fj6/fork-fb1
+    at clone (file://~/wt-fb1/tests/am3/hosted/fork.mjs:99:59)
+    at async file://~/wt-fb1/tests/am3/hosted/fork.mjs:393:16
+
+Node.js v26.12.0
+j2 exit 1

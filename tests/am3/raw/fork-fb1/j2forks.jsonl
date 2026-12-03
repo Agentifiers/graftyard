@@ -1,0 +1,12 @@
+{"t":1796334639438,"org":"m3fj0","status":202,"full_name":"m3fj0/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334658240,"org":"m3fj1","status":202,"full_name":"m3fj1/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334677504,"org":"m3fj2","status":202,"full_name":"m3fj2/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334696285,"org":"m3fj3","status":202,"full_name":"m3fj3/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334715565,"org":"m3fj4","status":202,"full_name":"m3fj4/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334735203,"org":"m3fj5","status":202,"full_name":"m3fj5/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334753618,"org":"m3fj6","status":202,"full_name":"m3fj6/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334771702,"org":"m3fj7","status":202,"full_name":"m3fj7/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334791368,"org":"m3fj8","status":202,"full_name":"m3fj8/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334808996,"org":"m3fj9","status":202,"full_name":"m3fj9/fork-fb1","fork":true,"parent":"m3org/fork-fb1"}
+{"t":1796334808997,"check":"10 forks into m3fj*, each named fork-fb1 with parent m3org/fork-fb1","ok":true}
+{"t":1796334834752,"check":"every j2 fork holds the base's branches after its finish","ok":true}

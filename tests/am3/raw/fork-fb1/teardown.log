@@ -1,0 +1,41 @@
+2026-12-03T22:18:56Z
+bb7d26c7a
+box namespaces before: []
+box alarm lines in 60 s before: 0
+2026-12-03T22:19:04.168Z {"delete":"m3-fork/fork-fb1-stopped","status":404}
+2026-12-03T22:19:04.538Z {"delete":"m3-fork/fork-fb1-big","status":404}
+2026-12-03T22:19:04.832Z {"delete":"m3-fork/fork-fb1-big2","status":404}
+2026-12-03T22:19:11.305Z {"delete":"m3fj0/fork-fb1","status":204}
+2026-12-03T22:19:18.184Z {"delete":"m3fj1/fork-fb1","status":204}
+2026-12-03T22:19:25.397Z {"delete":"m3fj2/fork-fb1","status":204}
+2026-12-03T22:19:32.454Z {"delete":"m3fj3/fork-fb1","status":204}
+2026-12-03T22:19:38.751Z {"delete":"m3fj4/fork-fb1","status":204}
+2026-12-03T22:19:45.989Z {"delete":"m3fj5/fork-fb1","status":204}
+2026-12-03T22:19:51.858Z {"delete":"m3fj6/fork-fb1","status":204}
+2026-12-03T22:19:58.354Z {"delete":"m3fj7/fork-fb1","status":204}
+2026-12-03T22:20:05.192Z {"delete":"m3fj8/fork-fb1","status":204}
+2026-12-03T22:20:12.089Z {"delete":"m3fj9/fork-fb1","status":204}
+2026-12-03T22:20:16.203Z {"delete":"m3org-agents/fork-fb1","status":404}
+2026-12-03T22:20:19.568Z {"delete":"m3org/fork-fb1-x","status":404}
+2026-12-03T22:20:19.894Z {"delete":"m3org/fork-fb1-big","status":404}
+2026-12-03T22:20:20.233Z {"delete":"m3org/fork-fb1-big2","status":404}
+2026-12-03T22:20:24.417Z {"delete":"m3org/fork-fb1","status":204}
+2026-12-03T22:20:26.053Z {"mode":"in_repo","was":"in_repo","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}}
+2026-12-03T22:20:26.882Z {"policy":404}
+fork teardown exit 0
+row token and secret files shredded
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []
+agents container applications: []
+{"torn_down": 0, "codes": {}}
+sweep: no shard container running
+agents apps after: []
+kill-row teardown exit 0
+box namespaces after: []
+graft-runners Sandboxes running: 0
+shardkill deployed: https://graft-m4a-shardkill.<sub>.workers.dev
+{"torn_down": 0, "codes": {}}
+sweep: no shard container running
+shardkill deleted: True
+sweep exit 0
