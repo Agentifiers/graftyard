@@ -931,6 +931,12 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
     // M4-WP2 (`crate::activity`): only once 32.19 and 0x14.3 are enabled; before that every path falls through.
     if let Endpoint::Rest(p) = e {
         let segs: Vec<&str> = p.trim_end_matches('/').split('/').skip(1).collect();
+        // M7-WP11 (`crate::gpg`): only once 0x14.6 is enabled.
+        if c.cfg.enabled.contains(&graftyard_identity::IDENTITY_FORMAT_V6)
+            && let Some(r) = crate::gpg::route(c, req, &segs).await?
+        {
+            return Ok(r);
+        }
         if let Some(r) = crate::activity::route(c, req, host, &segs, &query).await? {
             return Ok(r);
         }

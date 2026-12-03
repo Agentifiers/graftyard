@@ -3762,3 +3762,37 @@ fn rest_git_writes_plan_the_cache_job_and_render_201_with_location() {
         keep_rest_as(case, "POST", path, reply);
     }
 }
+
+/// `GET /user/gpg_keys/{id}` and the list (M7-WP11), from a key gpg made: GHES 3.22's `gpg-key` with the primary's
+/// `name` and `raw_key`, an `emails` entry per user ID verified only when the account verified it, and the subkey's
+/// `primary_key_id`, flags and expiry as gpg printed them.
+#[test]
+fn gpg_keys_render_ghes_s_gpg_key_from_the_armored_text() {
+    use graftyard_api::gpg_keys::{gpg_id, gpg_key_json};
+    let armored = include_str!("../../identity/tests/fixtures/gpg-mona.asc");
+    let k = graftyard_identity::gpg::parse(armored).unwrap();
+    let v = gpg_key_json(&k, "laptop", armored, &["mona@example.com"]);
+    assert_eq!(v["id"], json!(gpg_id(0x67963F9E586A0DDA)));
+    assert_eq!((v["key_id"].as_str(), v["name"].as_str()), (Some("67963F9E586A0DDA"), Some("laptop")));
+    assert_eq!(v["raw_key"].as_str(), Some(armored));
+    assert_eq!((v["created_at"].as_str(), &v["expires_at"]), (Some("2026-12-03T10:53:45Z"), &Value::Null));
+    let mut emails: Vec<(String, bool)> = v["emails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["email"].as_str().unwrap().to_owned(), e["verified"].as_bool().unwrap()))
+        .collect();
+    emails.sort();
+    assert_eq!(emails, [("mona@example.com".into(), true), ("mona@work.example".into(), false)]);
+    let s = &v["subkeys"][0];
+    assert_eq!((s["key_id"].as_str(), &s["primary_key_id"]), (Some("FDB8AA77BCBE15D3"), &v["id"]));
+    assert_eq!(s["expires_at"].as_str(), Some("2028-12-02T10:53:46Z"));
+    assert_eq!((s["can_sign"].as_bool(), s["can_encrypt_storage"].as_bool()), (Some(false), Some(true)));
+    // `public_key` is the key packet, so it decodes to a v4 EdDSA key.
+    let p = graftyard_git::pack::b64::decode(v["public_key"].as_str().unwrap()).unwrap();
+    assert_eq!((p[0], p[2], p[7]), (0xC6, 4, 22));
+    let one = graftyard_api::wire::Reply::json(200, v.clone());
+    keep_rest("gpg_key_get", "/user/gpg_keys/{gpg_key_id}", &one);
+    keep_rest("gpg_keys_list", "/user/gpg_keys", &graftyard_api::wire::Reply::json(200, json!([v.clone()])));
+    keep_rest_as("gpg_key_create", "POST", "/user/gpg_keys", &graftyard_api::wire::Reply::json(201, v));
+}

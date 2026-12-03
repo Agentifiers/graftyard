@@ -2052,7 +2052,8 @@ impl Family for Identity {
     /// once `FormatsEnable` enabled it. 0x14.3 is M4-WP2's `SetRecord` and the `Counts` consumer's `CountsCursor`, on
     /// the same terms: the edge sends `SetRecord` only once 0x14.3 is enabled, and the consumer runs only under
     /// `GRAFTYARD_ACTIVITY` (`crate::activity`). 0x14.4 is AM2-WP1's `McpGrant` rows, sent by the edge only once
-    /// 0x14.4 is enabled. 0x14.5 is M7-WP9's email rows (`graftyard_identity::email`), on the same terms.
+    /// 0x14.4 is enabled. 0x14.5 is M7-WP9's email rows (`graftyard_identity::email`), on the same terms, and 0x14.6
+    /// M7-WP11's GPG keys (`graftyard_identity::gpg`).
     fn reads() -> Vec<Format> {
         vec![
             id::IDENTITY_FORMAT,
@@ -2060,6 +2061,7 @@ impl Family for Identity {
             id::IDENTITY_FORMAT_V3,
             id::IDENTITY_FORMAT_V4,
             id::IDENTITY_FORMAT_V5,
+            id::IDENTITY_FORMAT_V6,
         ]
     }
     /// A leader's alarm right after it applies entries runs the `Counts` consumer (`crate::activity`).
@@ -2120,6 +2122,20 @@ impl Family for Identity {
             let e = f.email();
             let verified: Vec<&str> = e.verified().map(|a| a.as_str()).collect();
             return json!({ "delivery": e.delivery, "verified": verified });
+        }
+        // `{"gpg": true}` (format 0x14.6): each GPG key's id, name and armored text, and the verified addresses,
+        // which `GET /user/gpg_keys` and the signature rule read.
+        if q.get("gpg").is_some() {
+            let keys: Vec<Value> = f
+                .gpg()
+                .keys
+                .iter()
+                .map(
+                    |(k, r)| json!({ "key_id": k.to_string(), "name": r.name.as_ref(), "armored": r.armored.as_ref() }),
+                )
+                .collect();
+            let verified: Vec<&str> = f.email().verified().map(|a| a.as_str()).collect();
+            return json!({ "keys": keys, "verified": verified });
         }
         let credentials: Vec<Value> = f
             .credentials
