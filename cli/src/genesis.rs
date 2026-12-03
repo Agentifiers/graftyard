@@ -22,11 +22,16 @@ use crate::placement::install_account;
 pub const ENTRIES_PATH: &str = "/api/graftyard/v1/release/entries";
 /// The body is the entry's stored bytes.
 pub const ENTRY_CONTENT_TYPE: &str = "application/octet-stream";
-/// The path the edge creates `Tokens` shard groups on, a range at a time, with the signed genesis as the body.
+/// The paths the edge creates `Tokens` and `Names` shard groups on, a range at a time, with the signed genesis as the
+/// body.
 pub const TOKENS_PATH: &str = "/api/graftyard/v1/release/tokens";
+pub const NAMES_PATH: &str = "/api/graftyard/v1/release/names";
 /// Shards per request (the edge's `RANGE_MAX`) and requests at once.
 const TOKENS_RANGE: u16 = 16;
 const TOKENS_AT_ONCE: usize = 8;
+/// What install creates every group of: `Tokens` (R20) and `Names` (`decisions/DECISIONS.md`, "`signup-groups`").
+const PRECREATE: [(&str, &str, u16); 2] =
+    [("Tokens", TOKENS_PATH, graftyard_identity::TOKEN_SHARDS), ("Names", NAMES_PATH, graftyard_identity::NAME_SHARDS)];
 
 const SYSTEM: [SystemChain; 4] = [SystemChain::Release, SystemChain::Names, SystemChain::Tokens, SystemChain::Ids];
 
@@ -326,10 +331,10 @@ pub fn post_entry(edge: &str, bytes: &[u8]) -> Res<Answer> {
     })
 }
 
-/// Creates every `Tokens` shard's group after the genesis commits (R20): `TOKEN_SHARDS` in ranges of `TOKENS_RANGE`,
-/// `TOKENS_AT_ONCE` ranges at a time. The edge's create is idempotent, so a failed range is retried by running
-/// `install` again. Returns the ranges that failed, with the edge's answer.
-pub fn precreate_tokens(edge: &str, bytes: &[u8]) -> Vec<(u16, String)> {
+/// Creates every shard's group of one sharded system chain after the genesis commits: `shards` through `path` in ranges
+/// of `TOKENS_RANGE`, `TOKENS_AT_ONCE` ranges at a time. The edge's create is idempotent, so a failed range is retried
+/// by running `install` again. Returns the ranges that failed, with the edge's answer.
+pub fn precreate(edge: &str, path: &str, shards: u16, bytes: &[u8]) -> Vec<(u16, String)> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU16, Ordering};
     let next = AtomicU16::new(0);
@@ -340,10 +345,10 @@ pub fn precreate_tokens(edge: &str, bytes: &[u8]) -> Vec<(u16, String)> {
             s.spawn(|| {
                 loop {
                     let from = next.fetch_add(TOKENS_RANGE, Ordering::Relaxed);
-                    if from >= graftyard_identity::TOKEN_SHARDS {
+                    if from >= shards {
                         return;
                     }
-                    let url = format!("{base}{TOKENS_PATH}?from={from}&count={TOKENS_RANGE}");
+                    let url = format!("{base}{path}?from={from}&count={TOKENS_RANGE}");
                     let r = ureq::post(&url)
                         .timeout(std::time::Duration::from_secs(600))
                         .set("content-type", ENTRY_CONTENT_TYPE)
@@ -395,27 +400,36 @@ pub fn install(config: &Path, genesis: &Path, edge: Option<&str>) -> Res<()> {
     }
     t.genesis = Some(ours);
     t.save(config)?;
-    // A restore's `Tokens` shards come from the source's rows first; `restore apply` creates the rest after them.
+    // A restore's `Tokens` and `Names` shards come from the source's rows first; `restore apply` creates the rest after
+    // them.
     if SignedEntry::decode(&bytes).is_ok_and(|e| matches!(&e.body, ReleaseEntry::Genesis(g) if g.restore.is_some())) {
-        println!("a restore genesis: run `graftyard restore apply`, which creates the Tokens shards the source lacks");
+        println!("a restore genesis: run `graftyard restore apply`, which creates the shards the source lacks");
         return Ok(());
     }
-    tokens_or_err(&edge, &bytes)
+    precreate_all(&edge, &bytes)
 }
 
-/// Creates every `Tokens` shard's group (`precreate_tokens`) and reports the ranges that did not start.
-pub fn tokens_or_err(edge: &str, bytes: &[u8]) -> Res<()> {
-    let failed = precreate_tokens(edge, bytes);
-    if !failed.is_empty() {
+/// Creates every `Tokens` and every `Names` shard's group (`precreate`) and reports each family's ranges that did not
+/// start. Every family is tried before any failure is reported, so one rerun retries them all.
+pub fn precreate_all(edge: &str, bytes: &[u8]) -> Res<()> {
+    let mut errors = Vec::new();
+    for (name, path, shards) in PRECREATE {
+        let failed = precreate(edge, path, shards, bytes);
+        if failed.is_empty() {
+            println!("created all {shards} {name} shard groups");
+            continue;
+        }
         let first: Vec<String> = failed.iter().take(5).map(|(f, e)| format!("from {f}: {e}")).collect();
-        return Err(format!(
-            "installed, but {} of {} Tokens shard ranges did not start; run install again ({})",
+        errors.push(format!(
+            "{} of {} {name} shard ranges did not start ({})",
             failed.len(),
-            graftyard_identity::TOKEN_SHARDS.div_ceil(TOKENS_RANGE),
+            shards.div_ceil(TOKENS_RANGE),
             first.join("; ")
         ));
     }
-    println!("created all {} Tokens shard groups", graftyard_identity::TOKEN_SHARDS);
+    if !errors.is_empty() {
+        return Err(format!("installed, but {}; run install again", errors.join("; ")));
+    }
     Ok(())
 }
 
@@ -536,7 +550,11 @@ pub(crate) mod tests {
         let mut fold = graftyard_release::ReleaseFold::default();
         let mut index = 1; // the bootstrap Config entry
         serve(n, move |seen| match fold.decide(&anchor, graftyard_types::Timestamp(0), &seen.body) {
-            _ if seen.line.starts_with(&format!("POST {TOKENS_PATH}")) => (200, "{}".into()),
+            _ if seen.line.starts_with(&format!("POST {TOKENS_PATH}"))
+                || seen.line.starts_with(&format!("POST {NAMES_PATH}")) =>
+            {
+                (200, "{}".into())
+            }
             Ok(ev) => {
                 fold.apply(&ev, graftyard_types::Timestamp(0));
                 index += 2; // the leader's term Noop, then the entry
@@ -631,8 +649,8 @@ pub(crate) mod tests {
         // The unsigned file is refused by the edge's own rule before anything is sent.
         assert!(install(&config, &unsigned, Some("http://127.0.0.1:9")).is_err_and(|e| e.contains("WrongKey")));
 
-        // The entry three times, and after each of the two that install accepts, every Tokens range.
-        let ranges = usize::from(graftyard_identity::TOKEN_SHARDS.div_ceil(TOKENS_RANGE));
+        // The entry three times, and after each of the two that install accepts, every Tokens and Names range.
+        let ranges = PRECREATE.iter().map(|(_, _, n)| usize::from(n.div_ceil(TOKENS_RANGE))).sum::<usize>();
         let (url, seen) = edge(t.anchor().unwrap(), 3 + 2 * ranges);
         install(&config, &signed, Some(&url)).unwrap();
         let first = seen.recv().unwrap();
@@ -824,27 +842,31 @@ pub(crate) mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// R20: install creates every `Tokens` shard once, in ranges, and reports the ranges the edge did not start.
+    /// R20 and `signup-groups`: install creates every `Tokens` and every `Names` shard once, each family on its own
+    /// path, in ranges, and reports the ranges the edge did not start.
     #[test]
-    fn install_creates_every_tokens_shard_and_reports_the_ranges_that_failed() {
-        let ranges = usize::from(graftyard_identity::TOKEN_SHARDS.div_ceil(TOKENS_RANGE));
-        let (url, seen) =
-            serve(ranges, |s| if s.line.contains("from=32&") { (503, "{}".into()) } else { (200, "{}".into()) });
-        let failed = precreate_tokens(&url, b"genesis bytes");
-        assert_eq!(failed.iter().map(|(f, _)| *f).collect::<Vec<_>>(), vec![32]);
-        let mut covered = vec![0u8; usize::from(graftyard_identity::TOKEN_SHARDS)];
-        for _ in 0..ranges {
-            let s = seen.recv().unwrap();
-            assert_eq!(s.body, b"genesis bytes", "the signed genesis is the credential");
-            let q = s.line.split(['?', ' ']).nth(2).unwrap();
-            let get = |k: &str| q.split('&').find_map(|p| p.strip_prefix(k)).unwrap().parse::<usize>().unwrap();
-            let (from, count) = (get("from="), get("count="));
-            let end = (from + count).min(covered.len());
-            for c in &mut covered[from..end] {
-                *c += 1;
+    fn install_creates_every_tokens_and_names_shard_and_reports_the_ranges_that_failed() {
+        for (_, path, shards) in PRECREATE {
+            let ranges = usize::from(shards.div_ceil(TOKENS_RANGE));
+            let (url, seen) =
+                serve(ranges, |s| if s.line.contains("from=32&") { (503, "{}".into()) } else { (200, "{}".into()) });
+            let failed = precreate(&url, path, shards, b"genesis bytes");
+            assert_eq!(failed.iter().map(|(f, _)| *f).collect::<Vec<_>>(), vec![32]);
+            let mut covered = vec![0u8; usize::from(shards)];
+            for _ in 0..ranges {
+                let s = seen.recv().unwrap();
+                assert_eq!(s.body, b"genesis bytes", "the signed genesis is the credential");
+                assert!(s.line.starts_with(&format!("POST {path}?")), "{}", s.line);
+                let q = s.line.split(['?', ' ']).nth(2).unwrap();
+                let get = |k: &str| q.split('&').find_map(|p| p.strip_prefix(k)).unwrap().parse::<usize>().unwrap();
+                let (from, count) = (get("from="), get("count="));
+                let end = (from + count).min(covered.len());
+                for c in &mut covered[from..end] {
+                    *c += 1;
+                }
             }
+            assert!(covered.iter().all(|c| *c == 1), "every {path} shard exactly once");
         }
-        assert!(covered.iter().all(|c| *c == 1), "every shard exactly once");
     }
 
     #[test]

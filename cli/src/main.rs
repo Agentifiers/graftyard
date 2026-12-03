@@ -225,8 +225,8 @@ enum RestoreCmd {
         edge: Option<String>,
         #[arg(long, default_value = "restore-apply.json")]
         out: PathBuf,
-        /// Leave the `Tokens` shards the source lacked uncreated (beds and drills); a later run without it creates
-        /// them.
+        /// Leave the `Tokens` and `Names` shards the source lacked uncreated (beds and drills); a later run without
+        /// it creates them.
         #[arg(long)]
         no_tokens: bool,
     },

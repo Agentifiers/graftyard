@@ -9,6 +9,8 @@
 // The bed token is read from ~/.graft-wp6/bed.token (or BED_TOKEN_FILE) and sent as a header only. With
 // R20_GENESIS=<genesis.signed>, an install that holds a `Release` group is driven through the product route itself,
 // `POST /api/graftyard/v1/release/tokens`, with the signed genesis as the body, as `graftyard install` does.
+// FAMILY=names does the same for the 1,024 `Names` shards (`/release/names`, `/_bed/precreate?family=names`;
+// `decisions/DECISIONS.md`, "`signup-groups`").
 import { appendFileSync, readFileSync } from "node:fs";
 
 const EDGE = process.env.GRAFT_EDGE ?? `https://graft-m1-edge.${process.env.CF_WORKERS_SUBDOMAIN}.workers.dev`;
@@ -16,7 +18,9 @@ const GENESIS = process.env.R20_GENESIS ? readFileSync(process.env.R20_GENESIS) 
 const TOKEN = GENESIS ? "" : readFileSync(process.env.BED_TOKEN_FILE ?? `${process.env.HOME}/.graft-wp6/bed.token`, "utf8").trim();
 const [out, atOnce = "8"] = process.argv.slice(2);
 if (!out) throw new Error("usage: precreate.mjs <out.jsonl> [AT_ONCE]");
-const SHARDS = 3072, RANGE = Number(process.env.PRECREATE_RANGE ?? 8);
+const FAMILY = process.env.FAMILY ?? "tokens";
+if (!["tokens", "names"].includes(FAMILY)) throw new Error(`FAMILY ${FAMILY} is not tokens or names`);
+const SHARDS = FAMILY === "names" ? 1024 : 3072, RANGE = Number(process.env.PRECREATE_RANGE ?? 8);
 // The edge clamps `count` to 16 (RANGE_MAX), so a larger range would leave its tail uncreated.
 if (!(RANGE >= 1 && RANGE <= 16)) throw new Error(`PRECREATE_RANGE ${RANGE} is not 1 to 16`);
 const starts = process.env.ONLY
@@ -32,10 +36,10 @@ async function worker() {
     let row;
     try {
       const r = GENESIS
-        ? await fetch(`${EDGE}/api/graftyard/v1/release/tokens?from=${from}&count=${RANGE}`, {
+        ? await fetch(`${EDGE}/api/graftyard/v1/release/${FAMILY}?from=${from}&count=${RANGE}`, {
           method: "POST", headers: { "content-type": "application/octet-stream" }, body: GENESIS, signal: AbortSignal.timeout(900_000),
         })
-        : await fetch(`${EDGE}/_bed/precreate?from=${from}&count=${RANGE}`, {
+        : await fetch(`${EDGE}/_bed/precreate?family=${FAMILY}&from=${from}&count=${RANGE}`, {
           method: "POST", headers: { "x-bed-token": TOKEN }, signal: AbortSignal.timeout(900_000),
         });
       const text = await r.text();

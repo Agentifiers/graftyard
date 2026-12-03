@@ -248,26 +248,44 @@ pub(crate) async fn open_account(
         Ok(None) => return Err(unavailable("the install account has no placement record")),
         Err(e) => return Err(unavailable(&e)),
     };
+    // The `Names` steps in order (`InitPlacement` writes the record both owner chains are created under), then a
+    // user's `Identity` step and the `Authz` `Open` at once: neither reads the other, and each creates its own group
+    // (F215, `decisions/DECISIONS.md`, "`signup-groups`").
+    let mut identity = None;
     for step in graftyard_identity::edge::after_signup(account, login, kind, crate::now(), &default) {
         let (chain, cmd) = match step {
             graftyard_identity::finish::Step::Names(chain, cmd) => (chain, serde_json::to_value(&cmd)),
-            graftyard_identity::finish::Step::Identity(chain, cmd) => (chain, serde_json::to_value(&cmd)),
+            graftyard_identity::finish::Step::Identity(chain, cmd) => {
+                identity = Some((chain, serde_json::to_value(&cmd).map_err(|e| unavailable(&e.to_string()))?));
+                continue;
+            }
             _ => unreachable!("a signup's follow-ups are Names and Identity steps"),
         };
         let cmd = cmd.map_err(|e| unavailable(&e.to_string()))?;
-        let done = match chain {
-            ChainId::Identity(_) => commit_owner_as(c, chain, account, rid(), cmd).await?,
-            _ => commit_system_as(c, chain, rid(), cmd).await?,
-        };
+        let done = commit_system_as(c, chain, rid(), cmd).await?;
         if refused(&done).is_some_and(|e| e != "RecordExists") {
             return Err(unavailable(&format!("the {chain} step was refused: {}", done["refused"]["err"])));
         }
     }
-    let open = json!({ "cred": OPERATOR, "op": { "Open": { "kind": kind, "enterprise": null } } });
-    let done = commit_owner_as(c, ChainId::Authz(account), account, rid(), open).await?;
-    if refused(&done).is_some_and(|e| e != "AlreadyOpened") {
-        return Err(unavailable(&format!("the account's Authz was refused: {}", done["refused"]["err"])));
-    }
+    let create = async {
+        let Some((chain, cmd)) = identity else { return Ok(()) };
+        let done = commit_owner_as(c, chain, account, rid(), cmd).await?;
+        if refused(&done).is_some_and(|e| e != "RecordExists") {
+            return Err(unavailable(&format!("the {chain} step was refused: {}", done["refused"]["err"])));
+        }
+        Ok(())
+    };
+    let open = async {
+        let open = json!({ "cred": OPERATOR, "op": { "Open": { "kind": kind, "enterprise": null } } });
+        let done = commit_owner_as(c, ChainId::Authz(account), account, rid(), open).await?;
+        if refused(&done).is_some_and(|e| e != "AlreadyOpened") {
+            return Err(unavailable(&format!("the account's Authz was refused: {}", done["refused"]["err"])));
+        }
+        Ok(())
+    };
+    let (created, opened) = futures_util::future::join(create, open).await;
+    created?;
+    opened?;
     Ok(Some(account))
 }
 

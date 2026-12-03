@@ -13634,3 +13634,28 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - **The outcome.** If an audit must record whether the op committed, add a second line after the op, keeping the first.
 - **Scopes.** If classic tokens get named scope bits (F265), the token stores the scopes asked for and the reply says them.
 - **`PUT /users/{u}/site_admin`.** If promoting a site admin through the API is wanted, it is `SetMember` on the install's `Authz` under the same audit.
+
+### `signup-groups`: a join measures its peers at once, signup creates `Identity` and `Authz` together, and install precreates every `Names` shard, 2026-12-03
+
+**Status.** M7-WP9, for F215, at $0, under the lead's ruling of 2026-12-03 (fixes 2 and 3 of F215's list plus concurrent peer measurement; not the site's RTT). It amends "Install creates every `Tokens` shard" for `Names`. No format version, R number, or row id was taken. The hosted timing waits for the next hosted row.
+
+**Decision.**
+- **Peers at once.** `Routes::join` and the daily near check (`recheck`) in `workers/site/src/member.rs` measure every other voter at the same time. Each peer still gets `RTT_SAMPLES` (20) sequential pings and its own median, so what a row holds is unchanged; only the peers overlap. A join then costs about the slower peer's measurement, not the sum of both.
+- **Owner chains together.** `open_account` (`workers/edge/src/mail.rs`), which signup and a site admin's `POST /admin/users` and `/admin/organizations` share, commits the `Names` steps in order, since `InitPlacement` writes the record both owner chains are created under, then a user's `Identity` `Create` and the `Authz` `Open` at once (an org has no `Identity` step and opens `Authz` alone). Each keeps its own refusal handling (`RecordExists`, `AlreadyOpened`), and either failing fails the signup as before.
+- **`Names` precreated.** The edge's `POST /api/graftyard/v1/release/names?from&count` creates up to 16 `Names` shards a request under the held genesis's `Names` record, as `/release/tokens` does (`workers/edge/src/precreate.rs`, now one route per sharded family). `graftyard install` drives both families' ranges and reports each family's failed ranges for one idempotent rerun (`cli/src/genesis.rs`, `precreate`). An existing install gets its `Names` shards on its next `graftyard install`; until then a missing shard is still created on first use. `tests/m3/hosted/precreate.mjs` takes `FAMILY=names` for test installs.
+
+**Why.** F215's trace: a signup created four groups one after another, each 12 to 14 s, and most of each was a joining member pinging its two peers 20 times each in turn: 6 to 8 s on sites a and b, 9 to 10 s on site c [measured, `tests/m7/raw/bf80/f215-trace.txt`]. With `Names` precreated, signup creates two groups, and they now overlap; each creation's join is the far peer's 20 pings rather than both peers' 40.
+
+**What it beat.**
+- **Reusing the site's day-fresh RTT on join** (F215's first candidate). `design/DESIGN.md`, "Placement is checked by latency", measures from the joining object because location hints are best effort: a new object in the same region can land in another city. Placing from the site's figure would place by a number the group's members never measured.
+- **Fewer samples per peer.** It changes what a row means and the noise of every placement decision, where overlapping peers changes only the wait.
+- **Precreating `Names` lazily from a cron.** It still leaves the first signups on each shard slow, as "Install creates every `Tokens` shard" found for codes.
+
+**Evidence.** `tests/joinbed` (the site's own wasm in local workerd, each `/ping` held 60 ms): one join through the member's `/join` route measures both peers with 20 pings each; their pings overlap by 1,221 ms and the join takes 1,472 ms. On the sequential join (main ce300e80) the same bed fails: site 2's pings start after site 1's end, and the join takes 2,713 ms. `cli/src/genesis.rs`'s install tests: every `Tokens` and every `Names` shard exactly once, each on its own path, and a failed range reported. `tests/invitebed` signs up through the changed edge (201, 4.1 s in local workerd, sign-in refused until verify). The F215 target is a hosted signup under 15 s on an install with `Names` precreated [guess, until the next hosted row times it].
+
+**Activation.** No `decide` changed. Install's new route is idempotent and answers only under the held genesis.
+
+**Flip.**
+- **Concurrent pings skew the medians.** If hosted rows measured concurrently differ from sequential ones on the same pair by more than placement's margin (`NEAR_RTT` against `NEAR_RECHECK`), peers go back to one at a time.
+- **Idle `Names` groups cost.** The flip of "Install creates every `Tokens` shard": idle groups measured billing duration or storage the cost scripts do not carry, or install time with 4,096 creations measured over an hour.
+- **Signup still over 15 s hosted** with `Names` precreated: the next wait is named from the trace before another change, as F215's was.

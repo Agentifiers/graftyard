@@ -336,12 +336,13 @@ pub fn apply(
         ));
     }
     println!("restored {} chains to cutoff {} ms", p.chains.len(), cutoff.0);
-    // Every `Tokens` shard the source lacked: a restored shard's group answers the create's probe and is left as is.
+    // Every `Tokens` and `Names` shard the source lacked: a restored shard's group answers the create's probe and is
+    // left as is.
     if !tokens {
-        println!("--no-tokens: the Tokens shards the source lacked are not created; run apply again without it");
+        println!("--no-tokens: the shards the source lacked are not created; run apply again without it");
         return Ok(());
     }
-    crate::genesis::tokens_or_err(&edge, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
+    crate::genesis::precreate_all(&edge, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
 }
 
 fn post(url: &str, body: &Value) -> Res<(u16, Value)> {

@@ -5230,8 +5230,8 @@ async fn serve(
     if path == release::ERRORS_PATH {
         return release::errors(&c, &mut req).await;
     }
-    if path == precreate::TOKENS_PATH {
-        return precreate::tokens(&c, &mut req).await;
+    if let Some(family) = precreate::Family::of_path(&path) {
+        return precreate::shards(&c, &mut req, family).await;
     }
     if path == restore::RESTORE_PATH {
         return restore::restore(&c, &mut req).await;
