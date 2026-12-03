@@ -15,11 +15,11 @@
 
 use graftyard_types::{AccountId, ChainId, CredentialShard, PlacementRecord, Timestamp};
 
-use crate::authz::AccountKind;
+use crate::authz::{AccountKind, AuthzRead};
 use crate::credential::WebSessionId;
 use crate::finish::Step;
 use crate::identity::{AccountCapture, CredentialRef, IdentityCmd, IdentityOp};
-use crate::names::{Login, NameKey, NamesCmd, NamesOp, account_shard, name_shard};
+use crate::names::{AccountRow, Login, NameKey, NamesCmd, NamesOp, account_shard, name_shard};
 use crate::org::SignInMethod;
 
 fn on_names(chain: ChainId, cred: CredentialShard, op: NamesOp) -> Step {
@@ -73,6 +73,19 @@ pub fn rename(account: AccountId, cred: CredentialShard, old: &Login, new: &Logi
             NamesOp::SetAccountLogin { account, login: new.clone() },
         ),
     ]
+}
+
+/// F237: whether an account's token, key or session acts at all, reads included. Not while its `Account` row is
+/// suspended, which a site admin's delete sets in band and the `Audit` finisher sets if the edge did not
+/// (`crate::finish::put_account`). An account with no row is left to `decide`, which refuses its writes (`NoAccount`).
+pub fn account_acts(row: Option<&AccountRow>) -> bool {
+    !row.is_some_and(|r| r.suspended)
+}
+
+/// F237: whether an account shows at `GET /users/{login}`: not while it holds a tombstone, so its login resolves to
+/// nothing (`design/SHARED.md`, "Repository repair, tombstones, and retention").
+pub fn account_shown(authz: &dyn AuthzRead) -> bool {
+    authz.tombstone().is_none()
 }
 
 /// After a new credential's `Tokens` row committed.

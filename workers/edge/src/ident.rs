@@ -1039,6 +1039,15 @@ pub async fn get_user(c: &Ctx<'_>, req: &Request) -> Result<Reply> {
 pub async fn get_named_user(c: &Ctx<'_>, login: &str) -> Result<Reply> {
     match account_of(c, login).await.map_err(Error::RustError)? {
         Some((id, kind)) => {
+            // F237: a deleted account's login resolves to nothing. Its `Authz` fold is read through the same cache as
+            // the read gate's, so this is a cache hit while the isolate holds it.
+            if authz_of(c, id)
+                .await
+                .map_err(Error::RustError)?
+                .is_some_and(|f| !graftyard_identity::edge::account_shown(&f))
+            {
+                return Ok(Reply::error(404, "Not Found", "rest/users/users#get-a-user"));
+            }
             let shown = login_of(c, id).await.unwrap_or_else(|| login.to_owned());
             Ok(Reply::json(200, user_json(c, id, &shown, kind == graftyard_identity::AccountKind::Org)))
         }
