@@ -14,14 +14,21 @@
 //             no pack under the fork's own network prefix in any site's bucket, a clone of each fork equals the base
 //   stopped   BF-79 c: one fork create with `x-graft-kill: after_fork`; Genesis through the finisher alone
 //   cross     BF-79 d: a pull request on the base whose head is <name>-x (another network): 422
+//   j2forks   BF-79 b's forks: one per org m3fj0..m3fj9 (FORKS), each keeping the base's name, so `gh pr create
+//             -H <org>:<branch>` finds it as gh names a fork's head
+//   j2        BF-79 b: journey 2 from each j2 fork with gh through a local socket proxy; in the odd cells the proxy
+//             holds gh's `mergePullRequest` at the edge (test-faults `x-graft-merge-hold-ms`) and the line pushes to
+//             the fork during the hold
 //   lf9 | b036 | a3 | a3inrepo | l012      the fork-mode lines (see each)
-//   teardown  forks and repositories deleted, the org's mode back to in_repo
+//   teardown  forks and repositories deleted (j2's with m3-admin), the org's mode back to in_repo
 // Each appends JSON rows to <out>/<line>.jsonl and prints `VERDICT <line> PASS|FAIL|INCOMPLETE <why>`. No token is
 // printed (`lib.mjs`'s `scan`). Tokens of graftyard-agent and graftyard-workspace come from the probe's `/mint`.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Git, OP, accountShard, api, be64, ghs, log, loginShard, must, pat, secret, sleep, state, tokens } from "../../am1/hosted/lib.mjs";
+import { BED, EDGE, Git, HOST, OP, accountShard, api, be64, ghs, log, logFrom, loginShard, must, pat, scan, secret, sleep, state, statuses, tokens } from "../../am1/hosted/lib.mjs";
 import { createHash } from "node:crypto";
 
 const [line, out, name] = process.argv.slice(2);
@@ -32,6 +39,8 @@ const admin = tokens.admin, member = tokens.member;
 const ORG = state.org, ADMIN_ID = state.admin;
 const FORK_ORG = { id: 7100021, login: "m3org-agents" };
 const FORKER = { id: 7100022, login: "m3-fork" };
+// BF-79 b's fork owners: GHES gives one fork per owner, and gh names a fork's head `<owner>:<branch>`.
+const J2 = Array.from({ length: Number(process.env.FORKS ?? 10) }, (_, i) => ({ id: 7100030 + i, login: `m3fj${i}` }));
 // graftyard-agent and graftyard-workspace on m3org (kill.mjs), and graftyard-workspace on m3org-agents.
 const INST = { agent: 7190003, workspace: 7190004, ws_org: 7190005 };
 const AGENT_APP = 3801088, WS_APP = 3866624;
@@ -168,6 +177,59 @@ const setMode = async (workspace) => {
   return r.status === 200;
 };
 
+// ---- BF-79 b: gh through a local socket ----
+// gh sends every request over `http_unix_socket` when its config names one, as plain HTTP with the edge's Host; this
+// proxy forwards each to the edge. While `holdNext` is set, the next `mergePullRequest` also carries the test-faults
+// hold with the bed token (`Ctx::merge_hold_ms`), and the proxy reports when it arrived and the edge's answer, so the
+// line pushes to the fork between the merge's plan and its commit. It logs nothing; no token leaves the request.
+const HOLD_MS = Number(process.env.HOLD_MS ?? 30_000);
+const PUSH_AFTER_MS = Number(process.env.PUSH_AFTER_MS ?? 10_000);
+let holdNext = null;
+async function ghProxy() {
+  const dir = mkdtempSync(join(tmpdir(), "bf79b-"));
+  const sock = join(dir, "gh.sock");
+  const srv = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const body = Buffer.concat(chunks);
+    const headers = {};
+    for (const [k, v] of Object.entries(req.headers)) if (!["host", "connection", "content-length", "accept-encoding"].includes(k)) headers[k] = v;
+    const hold = req.url === "/api/graphql" && /mergePullRequest\s*\(/.test(body.toString()) ? holdNext : null;
+    if (hold) { holdNext = null; headers["x-graft-merge-hold-ms"] = String(HOLD_MS); headers["x-bed-token"] = BED; hold.arrived(Date.now()); }
+    try {
+      const r = await fetch(`${EDGE}${req.url}`, { method: req.method, headers, body: body.length ? body : undefined, signal: AbortSignal.timeout(180_000) });
+      const reply = Buffer.from(await r.arrayBuffer());
+      if (hold) hold.done({ status: r.status, timing: r.headers.get("server-timing") });
+      const h = {};
+      r.headers.forEach((v, k) => { if (!["content-encoding", "content-length", "transfer-encoding", "connection"].includes(k)) h[k] = v; });
+      res.writeHead(r.status, { ...h, "content-length": reply.length });
+      res.end(reply);
+    } catch (e) {
+      if (hold) hold.done({ status: 0, error: short(e.message) });
+      res.writeHead(502);
+      res.end();
+    }
+  });
+  await new Promise((ok) => srv.listen(sock, ok));
+  execFileSync("gh", ["config", "set", "http_unix_socket", sock], { env: { ...process.env, GH_CONFIG_DIR: dir } });
+  return { dir, close: () => { srv.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+// gh 2.102.1 as `token` (in the environment only), without stopping the proxy's event loop.
+const gh = (cfg, token, cwd, args) => new Promise((done) => {
+  execFile("gh", args, { cwd, timeout: 180_000, env: { ...process.env, HOME: cfg, GH_CONFIG_DIR: cfg, GH_HOST: HOST, GH_ENTERPRISE_TOKEN: token, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" } },
+    (e, stdout, stderr) => done({ code: e ? (typeof e.code === "number" ? e.code : 1) : 0, out: scan(`${stdout ?? ""}${stderr ?? ""}`.trim().replaceAll(`https://${HOST}`, "<edge>")).slice(-300) }));
+});
+// A commit on the work tree's current HEAD.
+const commitOn = (g, path, k) => {
+  mkdirSync(join(g.wt, path, ".."), { recursive: true });
+  writeFileSync(join(g.wt, path), `${k} ${Math.random()}\n`);
+  g.run(["add", "-A"]);
+  g.run(["commit", "-q", "-m", `j2 ${k}`]);
+  return g.run(["rev-parse", "HEAD"]).out.trim();
+};
+// The edge's `server-timing` stages as a map (the last of a repeated name).
+const stages = (t) => Object.fromEntries(String(t ?? "").split(", ").filter(Boolean).map((x) => { const [k, d] = x.split(";dur="); return [k, Number(d)]; }));
+
 if (line === "repo") {
   const made = await api("POST", "/api/v3/orgs/m3org/repos", admin, { name, private: false, auto_init: true });
   ev({ create: R, status: made.status, id: made.body?.id });
@@ -296,6 +358,104 @@ if (line === "repo") {
   const network = (x) => /network/i.test(x);
   check(out1.length === 5 && out1.every(network), `a GraphQL pull request whose head is another network's repository is refused for its network (5 of 5): ${[...new Set(out1)].join("; ")}`);
   ev({ refusals: out1 });
+} else if (line === "j2forks") {
+  const made = [];
+  for (const o of J2) {
+    await openOrg(o);
+    const f = await api("POST", `${V3}/forks`, admin, { organization: o.login });
+    made.push({ org: o.login, status: f.status, full_name: f.body?.full_name, fork: f.body?.fork, parent: f.body?.parent?.full_name });
+    ev(made.at(-1));
+  }
+  writeFileSync(join(out, "j2forks.json"), JSON.stringify(made.map((m) => `${m.org}/${name}`)));
+  check(made.every((m) => m.status === 202 && m.full_name === `${m.org}/${name}` && m.parent === R), `${J2.length} forks into m3fj*, each named ${name} with parent ${R}`);
+  const live = await until("every j2 fork's Genesis", async () => (await Promise.all(made.map((m) => genesis(`${m.org}/${name}`, admin)))).every(Boolean), 5 * 60_000, 10_000);
+  check(!!live, "every j2 fork holds the base's branches after its finish");
+} else if (line === "j2") {
+  // Journey 2 from each fork (`design/DESIGN.md`, journey 2): push A to the fork, `gh pr create` to the base, CI's
+  // `ci` on A, a push B to the fork after the pull request opened, m3-member's `gh pr review --approve`, CI's `ci` on B,
+  // then m3-admin's `gh pr merge --merge`. The rule includes administrators, so the merge is judged on it: the fork's
+  // tip B has no `RequiredCheck` on the base chain, and only F195 lets it merge (`fork-merge-checks`). In the odd
+  // cells the merge is held HOLD_MS after its plan, and the line pushes C to the fork PUSH_AFTER_MS after gh's
+  // `mergePullRequest` reached the edge: the merge must land B, with C on the fork and not on main.
+  const forks = JSON.parse(readFileSync(join(out, "j2forks.json"), "utf8"));
+  const base = await repoGet(R);
+  const chain = `repo:${base.body?.id}`;
+  const rule = await api("PUT", `${V3}/branches/main/protection`, admin, { required_status_checks: { strict: false, contexts: ["ci"] },
+    enforce_admins: true, required_pull_request_reviews: { required_approving_review_count: 1 }, restrictions: null });
+  ev({ rule: rule.status, base: base.body?.id });
+  check(rule.status === 200, "the rule on main: `ci` and one approval, administrators included");
+  const px = await ghProxy();
+  const gb = await clone(admin);
+  const ci = async (sha) => (await api("POST", `${V3}/statuses/${sha}`, admin, { state: "success", context: "ci" })).status;
+  const cells = [];
+  for (let i = 0; i < forks.length; i++) {
+    const late = i % 2 === 1, fork = forks[i], owner = fork.split("/")[0], br = `j2-${i}`;
+    const gf = await clone(admin, fork);
+    gf.run(["checkout", "-q", "--detach", "origin/main"]);
+    const a = commitOn(gf, `j2/${i}-a.txt`, `a${i}`);
+    const pushA = gf.run(["push", "-q", "origin", `HEAD:refs/heads/${br}`]).ok;
+    const create = await gh(px.dir, admin, gf.wt, ["pr", "create", "-R", `${HOST}/${R}`, "-H", `${owner}:${br}`, "-B", "main", "-t", `bf79b ${i}`, "-b", "BF-79 b"]);
+    const n = Number(create.out.match(/\/pull\/(\d+)/)?.[1]);
+    const ciA = await ci(a);
+    const b = commitOn(gf, `j2/${i}-b.txt`, `b${i}`);
+    const pushB = gf.run(["push", "-q", "origin", `HEAD:refs/heads/${br}`]).ok;
+    const review = await gh(px.dir, member, gf.wt, ["pr", "review", String(n), "-R", `${HOST}/${R}`, "--approve", "-b", "lgtm"]);
+    const ciB = await ci(b);
+    const pv = (await gql(admin, "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){headRefOid mergeStateStatus}}}", { o: "m3org", r: name, n })).body?.data?.repository?.pullRequest;
+    const from = Math.max(1, ...(await statuses(chain)).map((x) => x.commit ?? 0));
+    let held = null;
+    if (late) {
+      held = {};
+      held.arrived = new Promise((r) => (held.onArrive = r));
+      held.answered = new Promise((r) => (held.onDone = r));
+      holdNext = { arrived: held.onArrive, done: held.onDone };
+    }
+    const merging = gh(px.dir, admin, gf.wt, ["pr", "merge", String(n), "-R", `${HOST}/${R}`, "--merge"]);
+    let c = null, push = null, answer = null;
+    if (late) {
+      const at = await Promise.race([held.arrived, merging.then(() => null)]);
+      if (at) {
+        await sleep(PUSH_AFTER_MS);
+        c = commitOn(gf, `j2/${i}-c.txt`, `c${i}`);
+        const t0 = Date.now();
+        const r = await gf.runAsync(["push", "-q", "origin", `HEAD:refs/heads/${br}`]);
+        push = { ok: r.ok, start_ms: t0 - at, end_ms: Date.now() - at };
+        answer = await held.answered;
+      }
+    }
+    const merged = await merging;
+    holdNext = null;
+    gb.run(["fetch", "-q", "origin"]);
+    const tip = gb.run(["rev-parse", "origin/main"]).out.trim();
+    const parents = gb.run(["show", "-s", "--format=%P", tip]).out.trim().split(" ");
+    const forkTip = gf.remoteHead(`refs/heads/${br}`);
+    const pull = await api("GET", `${V3}/pulls/${n}`, admin);
+    const entries = await logFrom(chain, from, 200);
+    const entry = entries.find((e) => (e.kinds ?? []).some((k) => k[0] === "Merged" && k[1] === n));
+    const kinds = (entry?.kinds ?? []).map((k) => k[0]);
+    const appended = kinds.indexOf("RequiredCheck") >= 0 && kinds.indexOf("RequiredCheck") < kinds.indexOf("Merged");
+    // The push must start after everything the edge did before the hold (the plan's fork read among it), with 1 s for
+    // the proxy's way to the edge, and end before the hold did; otherwise the cell is not the case the gate names.
+    const ph = stages(answer?.timing);
+    const pre = (ph.total ?? 0) - (ph.hold ?? 0) - (ph.commit ?? 0);
+    const inHold = !late || (push && ph.hold >= HOLD_MS - 50 && push.start_ms >= pre + 1000 && push.end_ms <= pre + ph.hold);
+    const cell = { i, late, n, a, b, c, push_a: pushA, create: create.code, ci_a: ciA, push_b: pushB, review: review.code, ci_b: ciB,
+      head_ref_oid: pv?.headRefOid === a ? "a" : pv?.headRefOid === b ? "b" : pv?.headRefOid, merge_state: pv?.mergeStateStatus,
+      merge: merged.code, merge_out: merged.code ? merged.out.slice(-160) : undefined, hold: late ? { push, status: answer?.status, pre_ms: Math.round(pre), hold_ms: ph.hold, in_hold: !!inHold } : undefined,
+      parents: parents.map((p) => (p === a ? "a" : p === b ? "b" : p === c ? "c" : p.slice(0, 8))), fork_tip: forkTip === b ? "b" : forkTip === c ? "c" : forkTip?.slice(0, 8),
+      merged: pull.body?.merged, entry: entry?.index, kinds, appended };
+    ev(cell);
+    if (late && !inHold) gap(`cell ${i}: the push was not inside the hold (${JSON.stringify(cell.hold)})`);
+    cells.push(cell);
+  }
+  const lands = cells.filter((x) => x.merge === 0 && x.merged === true && x.parents[1] === "b");
+  check(cells.every((x) => x.create === 0 && x.review === 0 && x.ci_a === 201 && x.ci_b === 201 && x.push_a && x.push_b), `${cells.length} cells: push, gh pr create, gh pr review, CI's checks`);
+  check(lands.length === cells.length, `${lands.length} of ${cells.length} merges land at the reviewed head (main's merge has parent B)`);
+  const lateCells = cells.filter((x) => x.late && x.hold?.in_hold);
+  check(lateCells.every((x) => x.hold.push?.ok && x.fork_tip === "c" && x.parents[1] !== "c"), `${lateCells.length} of ${cells.filter((x) => x.late).length} late pushes inside the hold: C on the fork, not merged`);
+  check(cells.every((x) => x.merge !== 0 || x.appended), "each merge's entry appends RequiredCheck before Merged (F195)");
+  ev({ rule_removed: (await api("DELETE", `${V3}/branches/main/protection`, admin)).status });
+  px.close();
 } else if (line === "lf9") {
   // LF-9's fork lines, with the org in fork mode and a live task whose fork exists.
   await setMode("fork");
@@ -415,7 +575,8 @@ if (line === "repo") {
   const t = forker();
   const names = existsSync(join(out, "forks.json")) ? JSON.parse(readFileSync(join(out, "forks.json"), "utf8")) : [];
   for (const f of [...names, `${FORKER.login}/${name}-stopped`, `${FORKER.login}/${name}-big`, `${FORKER.login}/${name}-big2`]) ev({ delete: f, status: (await api("DELETE", `/api/v3/repos/${f}`, t ?? admin)).status });
-  for (const f of [WS, `${R}-x`, `m3org/${name}-big`, `m3org/${name}-big2`, R]) ev({ delete: f, status: (await api("DELETE", `/api/v3/repos/${f}`, admin)).status });
+  const j2 = existsSync(join(out, "j2forks.json")) ? JSON.parse(readFileSync(join(out, "j2forks.json"), "utf8")) : [];
+  for (const f of [...j2, WS, `${R}-x`, `m3org/${name}-big`, `m3org/${name}-big2`, R]) ev({ delete: f, status: (await api("DELETE", `/api/v3/repos/${f}`, admin)).status });
   await setMode("in_repo");
   await must(`authz:${FORK_ORG.id}`, { cred: OP, op: { Uninstall: { id: INST.ws_org } } }, "NotFound");
   ev({ policy: (await api("PUT", `${V1}/agents/policy`, admin, { leases: "advisory" })).status });
@@ -426,7 +587,7 @@ if (line === "repo") {
     ev({ forker_pat: "revoked" });
   }
 } else {
-  console.error("line: repo reader big forks stopped cross lf9 b036 a3 a3inrepo l012 teardown");
+  console.error("line: repo reader big forks stopped cross j2forks j2 lf9 b036 a3 a3inrepo l012 teardown");
   process.exit(2);
 }
 if (!["repo", "teardown"].includes(line)) verdict();

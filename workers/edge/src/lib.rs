@@ -1366,6 +1366,19 @@ fn test_retain_asked(header: Option<&str>, token: Option<&str>, secret: Option<&
     (bed && (1..=graftyard_identity::RETAIN_DELETED_MS).contains(&ms)).then_some(ms)
 }
 
+/// BF-79 b's late push, test installs only: the header that holds a merge between its plan and its commit
+/// (`Ctx::merge_hold_ms`).
+#[cfg(feature = "test-faults")]
+const MERGE_HOLD_HEADER: &str = "x-graft-merge-hold-ms";
+
+/// The hold `x-graft-merge-hold-ms` asks for, honoured only with the bed token and only from 1 ms to 60 s.
+#[cfg_attr(not(feature = "test-faults"), allow(dead_code))]
+fn merge_hold_asked(header: Option<&str>, token: Option<&str>, secret: Option<&str>) -> Option<u64> {
+    let ms: u64 = header?.trim().parse().ok()?;
+    let bed = matches!((token, secret), (Some(t), Some(s)) if t == s);
+    (bed && (1..=60_000).contains(&ms)).then_some(ms)
+}
+
 /// How long a delete this request commits keeps its tombstone: 90 days, or a test install's `x-graft-test-retain-ms`.
 pub(crate) fn retain_ms(c: &Ctx<'_>) -> u64 {
     #[cfg(feature = "test-faults")]
@@ -2534,6 +2547,10 @@ struct Ctx<'a> {
     /// on the members' own clock. A product edge refuses the header (`TEST_RETAIN_HEADER`).
     #[cfg(feature = "test-faults")]
     test_retain_ms: Option<u64>,
+    /// BF-79 b on a test install: `x-graft-merge-hold-ms: N` with the bed token holds a direct merge N ms after its
+    /// plan and before its commit (`api::commit_merge`), so a driver can push to a fork head between the two.
+    #[cfg(feature = "test-faults")]
+    merge_hold_ms: Option<u64>,
     /// `authenticate`'s token's App, when it is a user-to-server token.
     token_app: std::cell::Cell<Option<graftyard_identity::AppId>>,
     /// `authenticate`'s token's optional fields: a `github_pat_`'s scope, which REST reads check (`usertok::reaches`).
@@ -2639,6 +2656,8 @@ impl<'a> Ctx<'a> {
             advert_force: None,
             #[cfg(feature = "test-faults")]
             test_retain_ms: None,
+            #[cfg(feature = "test-faults")]
+            merge_hold_ms: None,
             token_app: std::cell::Cell::new(None),
             token_fields: std::cell::RefCell::new(token_fields),
             scope_refused: std::cell::Cell::new(false),
@@ -5203,6 +5222,12 @@ async fn serve(
             req.headers().get("x-bed-token")?.as_deref(),
             env.secret("BED_TOKEN").ok().map(|s| s.to_string()).as_deref(),
         ),
+        #[cfg(feature = "test-faults")]
+        merge_hold_ms: merge_hold_asked(
+            req.headers().get(MERGE_HOLD_HEADER)?.as_deref(),
+            req.headers().get("x-bed-token")?.as_deref(),
+            env.secret("BED_TOKEN").ok().map(|s| s.to_string()).as_deref(),
+        ),
     };
     // A product edge never shortens a retention: the test hook's header is refused, not ignored, so a driver pointed at
     // the wrong edge fails at once instead of deleting for 90 days.
@@ -5604,8 +5629,8 @@ mod tests {
     use super::{
         CommitFail, Cut, NO_REPO_OWNER, ReadBasis, Repo, ShardRefusal, beside_rows, bound_at_send, capped, chained,
         client_push_id, commit_result, fivexx_line, gate_ng, git_class, gunzip, lean_asked, ls_refs_at_edge,
-        read_basis, reopened, repo_owner_of, route_kind, shard_fail_line, shard_refusal, shard_url, streamed_site,
-        test_retain_asked, validate_failed, validate_sites, validate_timing, validate_url, warm_first,
+        merge_hold_asked, read_basis, reopened, repo_owner_of, route_kind, shard_fail_line, shard_refusal, shard_url,
+        streamed_site, test_retain_asked, validate_failed, validate_sites, validate_timing, validate_url, warm_first,
     };
 
     /// F169: only a fresh leader read that finds no `RepoOwner` row is the absence the export answers 404, which a
@@ -5738,6 +5763,12 @@ mod tests {
         assert_eq!(ms(Some("0"), Some("bed")), None, "no zero retention");
         assert_eq!(ms(Some("7776000001"), Some("bed")), None, "never longer than 90 days");
         assert_eq!(test_retain_asked(Some("1000"), Some("bed"), None), None, "an install with no bed token");
+        let hold = |h, t| merge_hold_asked(h, t, Some("bed"));
+        assert_eq!(hold(Some("25000"), Some("bed")), Some(25_000), "a merge held 25 s, with the bed token");
+        assert_eq!(hold(Some("25000"), Some("guess")), None, "a wrong token holds nothing");
+        assert_eq!(hold(Some("25000"), None), None, "no token holds nothing");
+        assert_eq!(hold(Some("60001"), Some("bed")), None, "never past 60 s");
+        assert_eq!(merge_hold_asked(Some("1000"), Some("bed"), None), None, "an install with no bed token");
         assert_eq!(client_push_id(Some("mwm4d2ho-a17-3")).as_deref(), Some("mwm4d2ho-a17-3"));
         assert_eq!(client_push_id(Some("x\", \"end\": 1")), None);
         assert_eq!(client_push_id(Some(&"a".repeat(65))), None);

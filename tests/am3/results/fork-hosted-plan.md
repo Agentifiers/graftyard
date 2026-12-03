@@ -36,7 +36,7 @@ file sets `CF_SECRETS_STORE_ID`, and the driver stops at its first line when it 
 | Line | What runs | Pass | Fail |
 | --- | --- | --- | --- |
 | BF-79 a | `gh repo fork` of a base with history into another owner, 10 times | 201, `fork: true`, `parent` the base, `forks_count` +1 each; no pack copied (the fork's pack list is the network's); a fork clone matches the base | Any copy, or a count off |
-| BF-79 b | Journey 2 from each fork: push to the fork, `gh pr create` to the base, a review, a required check, `gh pr merge`; one more push to the fork between plan and commit in 5 of 10 | Each merge lands at the reviewed head; the late push is not merged | A merge of the late head. **Waits for head 5** and F195's fix (branch `f195-fork-checks`, DECISIONS "`fork-merge-checks`"): the required check runs on the fork's tip after the pull request opened, which on main refuses `CheckExpected` |
+| BF-79 b | Journey 2 from each fork: push to the fork, `gh pr create` to the base, a review, a required check, `gh pr merge`; one more push to the fork between plan and commit in 5 of 10 | Each merge lands at the reviewed head; the late push is not merged | A merge of the late head. Head 5 and F195 are on main (`0c8c362c`); its own run is planned below, "BF-79 b's row" |
 | BF-79 c | A fork create whose edge is stopped after the name commits (test-faults kill `after_fork`) | `Genesis` through the finisher within `CREATE_ABORT_AFTER` | A create left without `Genesis` |
 | BF-79 d | A pull request from a repository of another network | 422 | Accepted |
 | LF-9 fork | `graftyard-agent` token pushes to the base and the fork; `graftyard-workspace` token pushes to the base; a third App's `graftyard_task`; a fourth repository | 100 of 100 refused each | Any accepted |
@@ -66,6 +66,111 @@ Estimates from earlier graft-m4a rows (`tests/am3/results/lm3-inrepo.md`, `f160-
 
 FRAME's lines also hold: each row stops at $10, and graft-m4a at $40 per UTC day. If head 5 is not merged by the GO,
 run everything but BF-79 b now (about $0.9 to $2.4) and BF-79 b later with its own edge day (about $0.25 to $0.70).
+
+## BF-79 b's row (planned 2026-12-03)
+
+BF-79 b runs as its own row on graft-m4a, after head 5 (`forks-h5`) and F195 (`f195-fork-checks`) merged into main
+`0c8c362c`. The fork-mode thread runs it. Built at $0 on branch `bf79b`: the test-faults merge hold and two
+`fork.mjs` lines.
+
+**The merge hold.** Nothing on main could push to the fork between a merge's plan and its commit: `gh pr merge` sends
+one `mergePullRequest`, and the edge reads the fork's tip, plans, and commits inside that one request, so a push from
+the driver lands before the read or after the commit, and neither is the case the gate names. The edge now takes
+`x-graft-merge-hold-ms: N` with the bed token on a test-faults build (`Ctx::merge_hold_ms`, 1 ms to 60 s). It holds a
+direct merge N ms after the plan, the fork-tip read and the rule facts, and before the commit, and reports the hold as
+the `hold` stage of `server-timing` (`workers/edge/src/api.rs`, `commit_merge`). A product build never reads the
+header, and without the bed token a test build ignores it, as `x-graft-test-retain-ms`.
+
+**gh through a socket.** gh cannot add a header, so `j2` runs gh 2.102.1 with `http_unix_socket` naming a local socket
+whose proxy forwards each request to graft-m4a-edge as it came. Only in a late cell does the proxy add the hold and the
+bed token to the one `mergePullRequest`. Every other request, gh's `pr create`, `pr review`, the field queries and
+`pr merge`'s own reads, reaches the edge unchanged. Checked locally with gh 2.102.1 and a stand-in edge: of the four
+requests `gh pr merge` sent, only the mutation carried the hold.
+
+**Forks.** gh names a fork's head `<owner>:<branch>`, and the edge finds it as that owner's repository of the base's
+name (`fork_head_tip`), as `gh pr create` relies on GHES's one fork per owner. BF-79 a's ten forks are one owner's,
+`m3-fork`, under ten names, so `j2forks` makes ten more: one per org `m3fj0` to `m3fj9` (accounts 7100030 to 7100039,
+opened by the line as `openOrg` opens `m3org-agents`), each forked by m3-admin and keeping the base's name. They join
+`forks.json`'s teardown through `j2forks.json`.
+
+**Each cell** (`fork.mjs j2`, cell i on fork i, m3-admin and m3-member as the two people):
+1. m3-admin pushes A to the fork's `j2-i`, then `gh pr create -H m3fj<i>:j2-i -B main`.
+2. CI's `POST /statuses/A` `ci` success, then a push B to `j2-i`. The pull request now differs from what the base chain
+   recorded at open, which is A. A's green `ci` also keeps `mergeStateStatus`, which reads A, from `BLOCKED`, where gh
+   would stop before it sent the merge (F274).
+3. m3-member's `gh pr review --approve`, then CI's `ci` success on B. The base chain does not guard B, so that status
+   commits no `RequiredCheck` (F195).
+4. m3-admin's `gh pr merge --merge`. The rule on `main` (`PUT .../branches/main/protection`, `ci` and one approval,
+   `enforce_admins: true`) applies to the admin, so the merge is judged on B's checks. Only F195's appended
+   `RequiredCheck` lets it land.
+5. In cells 1, 3, 5, 7 and 9, the proxy holds the merge 30 s (`HOLD_MS`). 10 s after the mutation reached the edge
+   (`PUSH_AFTER_MS`), the line pushes C to `j2-i`. The cell counts only if the push started at least 1 s after
+   the edge's pre-hold stages (`server-timing` total minus `hold` and `commit`) and ended before the hold did. Otherwise it is
+   reported incomplete, not passed.
+
+Each cell records the base's main tip and its parents (A, B or C), the fork's tip, `GET /pulls/n`'s `merged`, and the
+merge's entry on the base chain from the leader's test-faults `/log` (its `kinds`). Before the merge it also records
+GraphQL's `headRefOid` and `mergeStateStatus`, which read what the base chain recorded at open.
+
+| Clause | Pass | Fail |
+| --- | --- | --- |
+| Each merge lands at the reviewed head | 10 of 10 `gh pr merge` exit 0, `merged: true`, and main's merge commit has parent B | A merge refused, or a parent other than B |
+| The late push is not merged | In each late cell whose push was inside the hold: the fork's tip is C, and main's parent is B, not C | C on main |
+| F195 on the hosted chain | Each merge's entry carries `RequiredCheck` before `Merged` | A merge with no appended check, where B's check is in Metadata only |
+| A metadata tier loading (`fork-merge-checks` Flip) | No merge waits on `Store` past the cell | Any 503 `Store` that holds the cell; it reopens the Flip |
+
+The gate's "a push after the plan is not merged" holds even as GHES words it: `Merged { head }` is the pinned B, and C
+stays on the fork's branch. The pull request is then merged at B, while its branch has moved on to C. GHES does the
+same when the head moves after the merge's check [inference]. OPEN-QUESTIONS F274 records what gh shows for such a
+pull request.
+
+**Days.** BF-79 b needs the hold, which no live edge has. fh2 left graft-m4a on edge `68507d95` and sites
+`aa178d72` / `212797d1` / `6404679a`, with shard image `40badd3e`, all from main `0c8c362c` without `bf79b`, and with
+`FORMATS_ENABLED` at 56. AM4 took graft-m4a back at 19:20Z and re-adds Insights on its next day, so the row first agrees
+a window with AM4 and runs no day while another row is mid-run. Then a site day and an edge day both run from the main
+that holds `bf79b`:
+1. **Site day**, test-faults, every live `GRAFTYARD_*` flag of site a kept as found. If AM4's day has re-added
+   Insights, it passes `--insights`, which keeps `GRAFTYARD_INSIGHTS`, `GRAFTYARD_EDGE_ORIGIN`, the `INSIGHTS_APP_KEY_A`
+   binding and `global_fetch_strictly_public`. The shard image is rebuilt from `containers/git` at that main (`IMGV`),
+   because main's `containers/git` has changed since `0c8c362c`. `state` must show all three sites on the new script
+   before the edge day.
+2. **Edge day**, test-faults, the live `FORMATS_ENABLED` kept whole, and `ADDFMT=` empty, since every fork format is
+   on already. The binding diff must show nothing but the new version, and `edgever` must exit 0. Both days are logged
+   in `tests/am1/results/install-m4a.md`'s site-day log.
+3. **No agents half.** BF-79 b uses no task, App token or controller.
+
+**Run.**
+
+```
+source tests/am1/lf13/env-m4a.sh
+TAG=fb1
+bash tests/am3/hosted/fork-row.sh $TAG state
+bash tests/am3/hosted/fork-row.sh $TAG site      # TREE, BUILD_LOG, IMGV
+bash tests/am3/hosted/fork-row.sh $TAG state     # all three sites on the new script
+bash tests/am3/hosted/fork-row.sh $TAG edge      # ADDFMT= (empty), TREE, WEB
+bash tests/am3/hosted/fork-row.sh $TAG repo
+bash tests/am3/hosted/fork-row.sh $TAG j2forks
+bash tests/am3/hosted/fork-row.sh $TAG j2
+bash tests/am3/hosted/fork-row.sh $TAG teardown
+bash tests/am3/hosted/fork-row.sh $TAG cost
+```
+
+`repo` makes `m3org/fork-fb1` with history. `j2` stops at the row's spend line. Teardown deletes the base, the ten
+`m3fj*` forks and the protection rule, then runs the shard sweep, which must find no container running. The sweep and
+the agents prefix are read even though no agents half ran.
+
+**Cost.** Estimated from fh1's costs, read with `m2bcost.py`'s method on graft-m4a.
+
+| Step | Estimate |
+| --- | --- |
+| Site day with the shard image | $0.04 to $0.10 (fh1's two site days were about $0.06 together) |
+| Edge day | $0.01 to $0.03 |
+| `repo`, `j2forks` (ten forks, no clone but the line's own) | $0.05 to $0.15 |
+| `j2` (ten journeys, five 30 s holds, shards warm about 25 min) | $0.20 to $0.50 |
+| Teardown and sweep | under $0.02 |
+| **Total** | **$0.30 to $0.80**; **stop at $1.00** (`STOP=1.00`), teardown at $0.90 |
+
+FRAME's lines also hold: each row stops at $10, and graft-m4a at $40 per UTC day.
 
 ## A60: the lead's ruling
 

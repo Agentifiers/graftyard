@@ -12160,6 +12160,8 @@ Container calls:
 - A hosted BF-79 b cell whose fork merge waits on `Store` for a loading metadata tier past its row's bound: then the edge's merge plan names the conclusions it read from the fork-side check rows, and `decide` checks them against the tier.
 - A fork's check reported only to the fork's chain, as a fork's own Actions run does: then those conclusions reach the base chain's metadata tier first.
 
+**BF-79 b's merge hold** (the lead, 2026-12-03): `x-graft-merge-hold-ms` holds a direct merge between its plan and its commit on a test-faults edge only, behind the bed token (`Ctx::merge_hold_ms`, 1 ms to 60 s); a product build never reads the header.
+
 ### `fork-network-read`: on the `o/r` path the edge learns a fork's network from the access rows it already reads; `RepoOwner` carries it for id-only routes, 2026-11-26
 
 **Status.** Ruled by the lead (T-01a17bda), 2026-11-26, option (B), for AM3-WP2a (`build/BUILD-PLAN.md`). Built in AM3-WP2a's head 1 at $0 (repository format 32.34, first numbered 32.31 and moved by "`format-order`"; Names 0x10.4). AM2's review of head 1 (T-01a1d805) fixed the request's network and the clone front's key. Head 2 carries the network the request fixed onto every shard call (`graftyard_git::shard_query`, `&net=` only for a fork) and keys a fork's packs by it on the site, the vault and the lifeboat (`build/BUILD-PLAN.md`, AM3-WP2a, Progress). Not hosted.

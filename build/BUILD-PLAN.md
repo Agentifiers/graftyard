@@ -1708,6 +1708,8 @@ Head 5 (DECISIONS, "`fork-merge-head`"; plant324):
 
 F195 (DECISIONS, "`fork-merge-checks`"; plant325): a fork merge appends, in its own entry, the conclusions on the pinned tip of each required check the base chain never recorded, from the metadata tier. F201: `GET /repos/{o}/{r}` renders the fork fields on the narrow-read path too (`tests/f201bed`). F202: a member's `IssueCall` reads a cross-repository head's `Names` shard, so `decide` checks the network (422) instead of failing closed (401).
 
+BF-79 b (2026-12-03, branch `bf79b`, $0): the test-faults merge hold (`x-graft-merge-hold-ms` with the bed token, `Ctx::merge_hold_ms`) puts the driver's fork push between a merge's plan and its commit, and `fork.mjs`'s `j2forks` and `j2` lines run journey 2 from ten forks with gh through a local socket proxy. Planned in `tests/am3/results/fork-hosted-plan.md`, "BF-79 b's row", for the fork-mode thread to run hosted; OPEN-QUESTIONS F274 records the stale head a fork pull request reads.
+
 Left: slice 2. A fork-head `createPullRequest` came in with fork mode's hosted head (DECISIONS "`fork-mode-hosted`").
 
 **Acceptance.**
