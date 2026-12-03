@@ -58,6 +58,8 @@ const cfg = {
     AGENT_APP_ID: appId,
     CONTROLLER_SCRIPT: controller,
   },
+  // `--pages <dataset>` (M7-WP12): the agents account's `pages` dataset, which its `graft-ops` pager reads.
+  ...(flag("--pages") ? { analytics_engine_datasets: [{ binding: "PAGES", dataset: flag("--pages") }] } : {}),
   observability: { enabled: true },
 };
 writeFileSync(join(gen, `${name}.jsonc`), JSON.stringify(cfg, null, 2));

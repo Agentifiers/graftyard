@@ -5,6 +5,7 @@
 
 mod admin;
 mod agents;
+mod alerts;
 mod apps;
 mod cf;
 mod config;
@@ -154,6 +155,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: LifeboatCmd,
     },
+    /// The install's paging destination, which `graft-ops`'s pager sends every `PAGE` to (`cli/src/alerts.rs`).
+    Alerts {
+        #[command(subcommand)]
+        cmd: AlertsCmd,
+    },
+    /// SLO history in Basin SQL, from the edge's `SLO_STREAM` table (`cli/src/alerts.rs`).
+    Slo {
+        #[command(subcommand)]
+        cmd: SloCmd,
+    },
     /// Sends the signed genesis to the edge, which writes it to the empty Release group.
     Install {
         #[arg(long)]
@@ -161,6 +172,40 @@ enum Cmd {
         /// The edge's base URL (default: https://<zone>).
         #[arg(long)]
         edge: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AlertsCmd {
+    /// Sends a test page and the heartbeat to the destination, then writes it as `PAGER_DEST` in Secrets Store.
+    /// The destination is JSON: `{"kind": "pagerduty", "routing_key": ...}`, `{"kind": "slack", "url": ...}` or
+    /// `{"kind": "webhook", "url": ...}`, each with an optional `"heartbeat": <https URL>`.
+    Init {
+        /// The destination's JSON, or `@<file>`.
+        #[arg(long)]
+        dest: String,
+        /// The Secrets Store id `graft-ops` binds its secrets from.
+        #[arg(long)]
+        store: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SloCmd {
+    /// Each journey's bad minutes since a day, or `--sql`, with the Basin SQL token in `GRAFTYARD_BASIN_SQL_TOKEN`.
+    Query {
+        /// The R2 bucket that holds the SLO table's Basin Catalog warehouse.
+        #[arg(long)]
+        bucket: String,
+        /// The table, `namespace.table`.
+        #[arg(long, default_value = "graftyard.slo")]
+        table: String,
+        /// The first day counted, `YYYY-MM-DD`.
+        #[arg(long)]
+        since: Option<String>,
+        /// A query of your own instead.
+        #[arg(long)]
+        sql: Option<String>,
     },
 }
 
@@ -682,6 +727,32 @@ fn run(cli: Cli) -> Res<()> {
             init(config, account, zone, &customer_key, evaluation, mode)
         }
         Cmd::Seal { executor } => genesis::seal(config, &executor),
+        Cmd::Alerts { cmd: AlertsCmd::Init { dest, store } } => {
+            let t = config::InstallToml::load(config)?;
+            let text = match dest.strip_prefix('@') {
+                Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?,
+                None => dest,
+            };
+            alerts::init(&cf::Cf::from_env(&t.account)?, &t.install, &store, &text, config::now().0)
+        }
+        Cmd::Slo { cmd: SloCmd::Query { bucket, table, since, sql } } => {
+            let t = config::InstallToml::load(config)?;
+            let token = std::env::var("GRAFTYARD_BASIN_SQL_TOKEN")
+                .map_err(|_| "GRAFTYARD_BASIN_SQL_TOKEN is not set: a token with Basin SQL Read on the bucket")?;
+            let sql = match (sql, since) {
+                (Some(q), _) => q,
+                (None, Some(d)) => alerts::bad_minutes(&table, &d)?,
+                (None, None) => return Err("slo query takes --since or --sql".into()),
+            };
+            let v = alerts::query(&t.account, &token, &bucket, &sql)?;
+            println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
+            if sql.contains("bad_minutes") {
+                for (j, b) in alerts::BUDGETS {
+                    println!("  {j}: budget {b} bad minutes a month");
+                }
+            }
+            Ok(())
+        }
         Cmd::Sites { cmd: SitesCmd::Add { script, region, jurisdiction, link, account, bundle, image } } => {
             if link != "binding" || account.is_some() {
                 return Err("--link https and --account are the account-separated option: its signed-HTTPS ring \

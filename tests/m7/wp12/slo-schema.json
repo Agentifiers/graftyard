@@ -1,0 +1,9 @@
+{
+  "fields": [
+    { "name": "minute", "type": "int64", "required": true },
+    { "name": "journey", "type": "string", "required": true },
+    { "name": "region", "type": "string", "required": true },
+    { "name": "total", "type": "int64", "required": true },
+    { "name": "bad", "type": "int64", "required": true }
+  ]
+}

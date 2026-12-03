@@ -41,7 +41,8 @@ use graftyard_identity::{
 use graftyard_raft::{COMMAND_MAX, Format, Record};
 use graftyard_release::Anchor;
 use graftyard_types::{
-    AccountId, ChainId, DbId, Digest, NetworkId, PlacementRecord, RepoId, RequestId, SiteId, SiteTable, Timestamp, Ulid,
+    AccountId, ChainId, DbId, Digest, NetworkId, PlacementRecord, RepoId, RequestId, SiteId, SiteSet, SiteTable,
+    Timestamp, Ulid,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -67,12 +68,14 @@ mod lifeboat;
 mod mcp;
 mod oidc;
 mod precreate;
+mod probe;
 mod purge;
 mod rcache;
 mod release;
 mod repos;
 mod secrets;
 mod ssh;
+mod traffic;
 mod transfer;
 mod twirp;
 mod ui;
@@ -280,7 +283,11 @@ pub(crate) async fn resolve_on(
     let guess = held_guess(owner).or_else(|| linked.map(|r| (r.owner, r.record.clone())));
     // Boxed: `chained` holds each read twice (its guessed and its fresh run), and inline in every caller's future it
     // took the edge past wasm's 1 MiB stack on every request (mt16's first edge, `beside`).
-    Ok(Box::pin(chained(guess, account_of(c, owner), |a| placement(c, a), |a, r| named(c, a, r, &name))).await)
+    let r = Box::pin(chained(guess, account_of(c, owner), |a| placement(c, a), |a, r| named(c, a, r, &name))).await;
+    if let (Ok(Some(repo)), None) = (&r, c.chain.get()) {
+        c.chain.set(Some(ChainId::Repo(repo.id)));
+    }
+    Ok(r)
 }
 
 /// This isolate's last login and `Placement` answers for `owner`, at any age: `resolve`'s guess.
@@ -1329,16 +1336,38 @@ fn client_push_id(h: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether this request sees placement failing. Only test installs can (`Ctx::place_fail`); a production edge has
-/// no bucket probe yet, so it learns of an outage only from a failed `place_teed`.
-fn placement_failing(c: &Ctx<'_>) -> bool {
+/// The buckets the bucket readiness probe holds red as this isolate last read them (`probe`), starting a background
+/// refresh after the reply when the read is `PROBE_EVERY_MS` old. A test install's `x-graft-place-fail` with the bed
+/// token reads every bucket red, as B0-31's placement-failing half did before the probe.
+fn red_buckets(c: &Ctx<'_>) -> SiteSet {
     #[cfg(feature = "test-faults")]
-    return c.place_fail;
-    #[cfg(not(feature = "test-faults"))]
-    {
-        let _ = c;
-        false
+    if c.place_fail {
+        return SiteSet::of(c.sites.0.iter().map(|s| s.id));
     }
+    let (red, due) = probe::red(now().0);
+    if due {
+        c.ctx.wait_until(probe::refresh(c.env.clone(), c.sites.clone()));
+    }
+    red
+}
+
+/// Whether placement fails for this request's writes, install-wide: the ready buckets of the active sites do not span
+/// two regions (`design/DESIGN.md`, Failure modes, pack buckets, R2-wide outage). The admission sent to a leader
+/// carries it as `placement_ok`, before the request has a placement in hand.
+fn placement_failing(c: &Ctx<'_>) -> bool {
+    let active: Vec<SiteId> = c.sites.0.iter().filter(|s| !s.spare).map(|s| s.id).collect();
+    graftyard_git::probe::failing(c.sites, &active, red_buckets(c), Copies::TwoRegions)
+}
+
+/// Whether placement fails for `repo`'s own placement, and the buckets a pack of it goes to meanwhile: its ready ones
+/// while they span two regions, else all of them (`graftyard_git::probe::usable`).
+fn placement_for(c: &Ctx<'_>, repo: &Repo) -> (bool, Vec<SiteId>) {
+    let red = red_buckets(c);
+    let sites: Vec<SiteId> = repo.record.sites.to_vec();
+    (
+        graftyard_git::probe::failing(c.sites, &sites, red, Copies::TwoRegions),
+        graftyard_git::probe::usable(c.sites, &sites, red, Copies::TwoRegions),
+    )
 }
 
 /// The admission a command by `who` carries to its leader (`graftyard_git::agent::admit_class`), or `None` for an
@@ -2433,6 +2462,8 @@ struct Ctx<'a> {
     /// (`ssh`): its caller is the SSH key in `x-graftyard-ssh-key`, and no other credential counts. A public request
     /// has no props, so no client can set this.
     ssh_front: bool,
+    /// The repository chain this request resolved first, for its traffic point (`traffic`).
+    chain: std::rc::Rc<std::cell::Cell<Option<ChainId>>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -2498,6 +2529,7 @@ impl<'a> Ctx<'a> {
             push_rows: std::cell::RefCell::new(None),
             install: std::cell::RefCell::new(None),
             ssh_front,
+            chain: Default::default(),
         }
     }
 }
@@ -2547,10 +2579,23 @@ impl Ctx<'_> {
     /// outcome is logged; the isolate submits it again after `MINT_RESEND_MS` while the errors last.
     fn submit_mint_undo(&self, e: graftyard_release::SignedEntry) {
         let Some(record) = graftyard_lookup::view::release_record() else {
-            console_error!("PAGE mint errors past MINT_ERROR_RATIO, but this isolate has no Release record");
+            graftyard_lookup::page(
+                self.env,
+                "edge",
+                "PAGE mint errors past MINT_ERROR_RATIO, but this isolate has no Release record",
+            );
             return;
         };
-        console_error!("graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer");
+        // The design's mint-error alarm: paged once per isolate, not at every resend.
+        if !MINT_PAGED.with(|p| p.replace(true)) {
+            graftyard_lookup::page(
+                self.env,
+                "edge",
+                "PAGE graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer",
+            );
+        } else {
+            console_error!("graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer");
+        }
         let (env, sites, colo) = (self.env.clone(), self.sites.clone(), self.colo);
         self.ctx.wait_until(async move {
             let b = graftyard_lookup::Bindings { env: &env, sites: &sites };
@@ -2721,8 +2766,9 @@ async fn receive_pack(
         // A group whose leader asked this isolate to stage within HOT_WINDOW, or an Agent pack past
         // AGENT_INLINE_ENTRY: stage now rather than after a refused commit (`hot`). Any other push keeps its inline
         // pack. A Human push classes without a read, and `admission` reads the install's `Authz` once per request.
+        let (failing, usable) = placement_for(c, repo);
         let first = inline
-            && !placement_failing(c)
+            && !failing
             && admission(c, &push.actor, &[], true, 0).await.is_some_and(|a| {
                 hot::stage_first(repo.id, now(), pack.len(), a.class == graftyard_git::group::ClassWire::Agent)
             });
@@ -2733,7 +2779,7 @@ async fn receive_pack(
         }
         // While placement fails a pack that cannot go inline cannot be placed: an agent's is refused at once in the
         // admission shape (B0-31's placement-failing half), any other's is a 503 (Failure modes, R2 outage).
-        if placement_failing(c) && !inline {
+        if failing && !inline {
             let agentish = matches!(
                 admission(c, &push.actor, &[], true, 0).await,
                 Some(a) if a.class == graftyard_git::group::ClassWire::Agent
@@ -2747,9 +2793,8 @@ async fn receive_pack(
         }
         let tips: Vec<String> = push.updates.iter().filter_map(|u| u.new.map(|o| o.hex())).collect();
         let raw = buckets(c.env, c.sites)?;
-        // The three site buckets of the network's placement.
-        let refs: Vec<(SiteId, &R2)> =
-            raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+        // The site buckets of the network's placement, less any the probe holds red while the rest span two regions.
+        let refs: Vec<(SiteId, &R2)> = raw.iter().filter(|(s, _)| usable.contains(s)).map(|(s, b)| (*s, b)).collect();
         let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
         let id = PackId(Ulid::new(now(), rand10()));
         let meta = ObjectMeta { chain: ChainId::Repo(repo.id), request: c.rid };
@@ -2880,13 +2925,13 @@ async fn receive_pack(
         hot::staged(repo.id, now());
     }
     // `AdmitError::Stage`: the leader asks for the inline pack as a stored one, sent again under the same request id.
-    if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), true) = (&reply, placement_failing(c)) {
+    let (failing, usable) = placement_for(c, repo);
+    if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), true) = (&reply, failing) {
         return refuse(Refusal::agent_full(OUTAGE_RETRY_S));
     }
     if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), Some(ix), Some(mut a)) = (&reply, index, admit) {
         let raw = buckets(c.env, c.sites)?;
-        let refs: Vec<(SiteId, &R2)> =
-            raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+        let refs: Vec<(SiteId, &R2)> = raw.iter().filter(|(s, _)| usable.contains(s)).map(|(s, b)| (*s, b)).collect();
         let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
         let stage = Stage {
             network: repo.network(),
@@ -4722,7 +4767,14 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     // the client's response, so no client response changes.
     let report = req.headers().has(FRONT_HEADER)?;
     let method = req.method();
-    let r = serve(req, &env, &ctx, rid, &cfg, url, path.clone(), &sites, anchor).await;
+    let region = traffic::client_region(&req);
+    let chain = std::rc::Rc::new(std::cell::Cell::new(None));
+    let r = serve(req, &env, &ctx, rid, &cfg, url, path.clone(), &sites, anchor, chain.clone()).await;
+    let status = match &r {
+        Ok(res) => res.status_code(),
+        Err(_) => 500,
+    };
+    traffic::count(&env, &ctx, chain.get(), region, route_kind(&method, &path), method == Method::Get, status);
     // The lifeboat's front: every response carries the copy's lag (`LifeboatStatus`), and `/api/v3/meta` its status.
     let r = match r {
         Ok(res) if boat => Ok(lifeboat::stamp(&env, res, &path).await?),
@@ -4827,6 +4879,8 @@ pub const OPS_VERSION_HEADER: &str = "x-graftyard-ops-version";
 thread_local! {
     /// This isolate's mint counts for `MINT_ERROR_RATIO` (`Ctx::ops`).
     static MINTS: std::cell::RefCell<graftyard_release::gate::MintWatch> = std::cell::RefCell::default();
+    /// Whether this isolate paged its mint errors (`submit_mint_undo`).
+    static MINT_PAGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The request header `graft-front` sends, asking for `EDGE_VERSION_HEADER`.
@@ -4845,6 +4899,7 @@ async fn serve(
     path: String,
     sites: &SiteTable,
     anchor: Option<Anchor>,
+    chain: std::rc::Rc<std::cell::Cell<Option<ChainId>>>,
 ) -> Result<Response> {
     let c = Ctx {
         env,
@@ -4867,6 +4922,7 @@ async fn serve(
         push_rows: std::cell::RefCell::new(None),
         install: std::cell::RefCell::new(None),
         ssh_front: ssh::from_front(ctx),
+        chain,
         #[cfg(feature = "test-faults")]
         kill: req.headers().get("x-graft-kill")?,
         #[cfg(feature = "test-faults")]

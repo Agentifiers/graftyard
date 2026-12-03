@@ -43,11 +43,11 @@ fn answer(status: u16, v: Value) -> Result<Response> {
 }
 
 /// 422 with the refusal. A refusal the group pages on (`graftyard_release::pages`: a release, pointer, `Rollback`, or
-/// `Abort` below an enabled format, or a second drain-key drain) also writes a `PAGE` line, which the install's log
-/// alert matches (`design/DESIGN.md`, Shape, "Release group").
-fn refused(variant: &str, message: String) -> Result<Response> {
+/// `Abort` below an enabled format, or a second drain-key drain) also writes a `PAGE` line and its point, which
+/// `graft-ops`'s pager sends (`graftyard_lookup::page`; `design/DESIGN.md`, Shape, "Release group").
+fn refused(env: &Env, variant: &str, message: String) -> Result<Response> {
     if graftyard_release::pages(variant) {
-        console_error!("PAGE release {variant}: {message}");
+        graftyard_lookup::page(env, "edge", &format!("PAGE release {variant}: {message}"));
     }
     answer(422, json!({ "message": message, "refusal": variant }))
 }
@@ -61,6 +61,7 @@ pub async fn entries(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     }
     let Some(anchor) = c.anchor else {
         return refused(
+            c.env,
             "BadGenesis",
             "this edge has no trust anchor (GRAFTYARD_INSTALL, GRAFTYARD_CUSTOMER_KEY)".into(),
         );
@@ -68,7 +69,7 @@ pub async fn entries(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     let bytes = req.bytes().await?;
     let entry = match SignedEntry::decode(&bytes) {
         Ok(e) => e,
-        Err(e) => return refused("Malformed", format!("malformed entry: {e}")),
+        Err(e) => return refused(c.env, "Malformed", format!("malformed entry: {e}")),
     };
     if !matches!(entry.body, ReleaseEntry::Genesis(_)) {
         let b = c.bindings();
@@ -78,7 +79,7 @@ pub async fn entries(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
             view::refresh_now(&b, &anchor).await;
         }
         if let Err(e) = view::with(|v| v.precheck(&entry)) {
-            return refused(e.variant(), e.to_string());
+            return refused(c.env, e.variant(), e.to_string());
         }
         let record = match view::release_record() {
             Some(r) => r,
@@ -100,11 +101,11 @@ pub async fn entries(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     }
     let genesis = match accept_genesis(&anchor, &bytes) {
         Ok(g) => g,
-        Err(e) => return refused(e.variant(), e.to_string()),
+        Err(e) => return refused(c.env, e.variant(), e.to_string()),
     };
     let record: PlacementRecord = match genesis.placement(SystemChain::Release) {
         Some(r) => r.clone(),
-        None => return refused("BadGenesis", "the genesis has no Release record".into()),
+        None => return refused(c.env, "BadGenesis", "the genesis has no Release record".into()),
     };
     let b = c.bindings();
     if let Err(e) = create(&b, ChainId::Release, &record, &json!({ "genesis": graftyard_lookup::hex(&bytes) })).await {
@@ -274,7 +275,7 @@ async fn pending(c: &Ctx<'_>, record: &PlacementRecord, bytes: &[u8]) -> Result<
     if let Err(e) = view::with(|v| {
         graftyard_release::view::verify_stale(&v.fold, bytes, graftyard_types::Timestamp(graftyard_lookup::now_ms()))
     }) {
-        return refused(e.variant(), e.to_string());
+        return refused(c.env, e.variant(), e.to_string());
     }
     let b = c.bindings();
     let mut members: Vec<(graftyard_types::SiteId, String)> =
@@ -298,7 +299,7 @@ async fn pending(c: &Ctx<'_>, record: &PlacementRecord, bytes: &[u8]) -> Result<
         .flatten()
         .find_map(|(_, v)| v.pointer("/refused/err").and_then(Value::as_str).map(str::to_owned));
     match (kept.len(), refusal) {
-        (0, Some(r)) => refused(&r, "every member that answered refused the StaleMode".into()),
+        (0, Some(r)) => refused(c.env, &r, "every member that answered refused the StaleMode".into()),
         (0, None) => {
             answer(503, json!({ "message": "the StaleMode did not commit, and no Release member kept it pending" }))
         }
@@ -334,7 +335,11 @@ async fn submit(
     if let Some(r) = done.get("refused") {
         return match r["status"].as_u64() {
             Some(409) => Ok((409, json!({ "message": "stale prev", "prev": r["prev"], "index": r["index"] }))),
-            _ => Err(refused(r["err"].as_str().unwrap_or("Malformed"), r["message"].as_str().unwrap_or("").into())),
+            _ => Err(refused(
+                c.env,
+                r["err"].as_str().unwrap_or("Malformed"),
+                r["message"].as_str().unwrap_or("").into(),
+            )),
         };
     }
     Err(answer(503, json!({ "message": format!("no outcome: {done}") })))
