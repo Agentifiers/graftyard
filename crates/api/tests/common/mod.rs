@@ -34,6 +34,9 @@ pub const REPO: RepoId = RepoId(DbId(7));
 pub const OWNER: i64 = 100;
 pub const WRITER: i64 = 101;
 pub const READER: i64 = 102;
+/// The install's `graftyard-agent` and `graftyard-workspace` Apps (`Chain::agents`).
+pub const AGENT: i64 = 30;
+pub const WORKSPACE: i64 = 31;
 pub const DAY: u64 = 86_400_000;
 
 pub fn tiers() -> RepoTiers {
@@ -270,6 +273,69 @@ impl Chain {
             }
         }
         p
+    }
+
+    /// The install's `graftyard-agent` (App `AGENT`) and `graftyard-workspace` (App `WORKSPACE`), registered and
+    /// flagged `GraftyardRun` on the install's `Authz` chain; `graftyard-agent` installed on the owner for this
+    /// repository, and `graftyard-workspace` too when `workspace`; and the owner's `agents_workspace` set to `mode`.
+    /// Every later command's `decide` reads these folds, and `folds` hands them to a test's directory.
+    pub fn agents(&mut self, workspace: bool, mode: graftyard_identity::WorkspaceMode) {
+        use graftyard_identity::{
+            AgentApp, AgentKind, AppId, AppRecord, ClientId, InstallationId, InstallationRow, PermissionSet, RepoScope,
+            Slug,
+        };
+        let install = graftyard_identity::install_account();
+        for (c, d) in &mut self.deps {
+            let IdentityDep::Authz(a) = d else { continue };
+            if *c == ChainId::Authz(install) {
+                for (app, slug) in [(AGENT, "graftyard-agent"), (WORKSPACE, "graftyard-workspace")] {
+                    let id = AppId(DbId(app));
+                    let record = AppRecord {
+                        id,
+                        slug: Slug::parse(slug).unwrap(),
+                        name: slug.into(),
+                        client: ClientId::for_app(id),
+                        keys: SmallVec::new(),
+                        permissions: PermissionSet::default(),
+                        events: SmallVec::new(),
+                        webhook: None,
+                        webhook_secret: None,
+                        client_secrets: SmallVec::new(),
+                        callbacks: SmallVec::new(),
+                        public: false,
+                    };
+                    a.apply(&AuthzEvent::App { app: id, record: Some(Box::new(record)) });
+                    let row = AgentApp { app: id, kind: AgentKind::GraftyardRun, confine: None };
+                    a.apply(&AuthzEvent::AgentApp { app: id, row: Some(row) });
+                }
+            } else if *c == ChainId::Authz(AccountId(DbId(OWNER))) {
+                let apps = if workspace { &[AGENT, WORKSPACE][..] } else { &[AGENT][..] };
+                for app in apps {
+                    let row = InstallationRow {
+                        app: AppId(DbId(*app)),
+                        repos: RepoScope::Selected(smallvec![REPO]),
+                        permissions: PermissionSet::default(),
+                    };
+                    let id = InstallationId(DbId(app + 1000));
+                    a.apply(&AuthzEvent::Installation { id, row: Some(row), not_before: Timestamp(0) });
+                }
+                a.apply(&AuthzEvent::OrgAgents { enabled: true, workspace: mode });
+            }
+        }
+    }
+
+    /// The owner's and the install's `Authz` folds as the leader reads them, for a directory the edge would build.
+    pub fn folds(&self) -> (AuthzFold, AuthzFold) {
+        let fold = |o: AccountId| {
+            self.deps
+                .iter()
+                .find_map(|(c, d)| match (c, d) {
+                    (ChainId::Authz(x), IdentityDep::Authz(a)) if *x == o => Some(a.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        (fold(AccountId(DbId(OWNER))), fold(graftyard_identity::install_account()))
     }
 
     /// An outside collaborator's row, as an accepted invitation's entry writes it.

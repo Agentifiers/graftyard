@@ -525,6 +525,18 @@ pub fn run_apps(
     Some((agent, installed(agent)?))
 }
 
+/// The one App whose bot account an issue may be assigned to on `repo` (F20): `graftyard-agent`, where `run_apps`
+/// finds it under the owner's `agents_workspace` (`fork-mode`). `Assign`'s `decide` keeps no other bot, and GraphQL's
+/// `Repository.suggestedActors` lists no other, so the list never offers a bot that `decide` would drop.
+pub fn assignable_bot(
+    install: &graftyard_identity::AuthzFold,
+    owner: &graftyard_identity::AuthzFold,
+    repo: RepoId,
+) -> Option<AppId> {
+    let fork = owner.policy().agents_workspace == graftyard_identity::WorkspaceMode::Fork;
+    run_apps(install, owner, repo, fork).map(|(app, _)| app)
+}
+
 /// Why a task command was refused. Each maps to the API reference's status (`graftyard_api::tasks`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TaskErr {
