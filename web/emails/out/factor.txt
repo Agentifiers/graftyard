@@ -1,0 +1,23 @@
+Security · {{login}}
+
+Your two-factor settings changed
+
+Your account {{login}} has a two-factor change: {{factor}} {{action}}.
+
+Change
+{{factor}} {{action}}
+
+When
+{{when}}
+
+If this was you, there is nothing to do. If not, sign in now, review your second factors, and reset your password.
+
+Review security settings https://{{host}}/settings/security
+
+----------------------------------------
+
+You are receiving this because the second factors on {{login}} changed. Graftyard sends this for every change.
+
+Security settings https://{{host}}/settings/security
+
+Graftyard · Git hosting compatible with GHES 3.22 · {{host}}

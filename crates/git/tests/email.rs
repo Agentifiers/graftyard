@@ -157,11 +157,13 @@ fn every_template_names_only_known_placeholders() {
         "where",
         "key_title",
         "fingerprint",
+        "factor",
+        "action",
         "org",
         "inviter",
         "role",
     ];
-    assert_eq!(ALL.len(), 14);
+    assert_eq!(ALL.len(), 15);
     for t in ALL {
         for p in placeholders(t.html).into_iter().chain(placeholders(t.text)) {
             assert!(known.contains(&p), "{}: unknown placeholder {{{{{p}}}}}", t.name);

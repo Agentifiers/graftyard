@@ -62,6 +62,7 @@ templates! {
     RESET = "reset",
     SIGN_IN = "sign-in",
     NEW_KEY = "new-key",
+    FACTOR = "factor",
     INVITATION = "invitation",
 }
 
