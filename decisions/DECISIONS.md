@@ -13436,3 +13436,28 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - **The ids.** If a client's retry of a whole signup must commit nothing new, the ids become derived from the request's id and the step.
 - **The keep-led cost.** If `leader_due` keeps idle repositories led for long (a cursor stuck behind a send that always holds, such as a sending domain removed for good), the consumer moves its cursor past a hold older than a bound and logs the loss.
 
+### `ring-key-switch`: a ring call names its key, a site accepts any key the latest `Keys.ring` lists, and a site switches to a key only once `Keys` lists it, 2026-12-03
+
+**Status.** M7-WP3, carrying M7-WP2's build, ruled by the lead (T-01a17bda) on 2026-12-03.
+
+**Decision.**
+- **The call.** A caller with no binding to a site whose link is `Https` posts the member call to `https://{ring_host}/_graftyard/ring/{class}/{object}{path}` (`crates/lookup/src/ring.rs`, `Link`). It sends its ring public key, the time, and an Ed25519 signature over a domain tag and the length-prefixed key, target host, time, method, path with query, and the body's SHA-256 (`crates/release/src/ring.rs`). The site Worker answers 401 unless the key is listed, the time is within 30 s of its own clock, and the signature verifies. Then it forwards the call to its own binding, and only to a class it binds (`workers/site/src/ring.rs`).
+- **Which keys.** A site accepts every key the `Release` view's latest `Keys.ring` lists. An isolate whose view holds no `Keys` yet (cold, or a `Release` group that has not elected) accepts the `Https` keys of its own `GRAFTYARD_SITES`. The rule below keeps those keys inside `Keys.ring`.
+- **Callers.** A site script signs with its own site's seed (`RING_KEY`, Secrets Store). The edge and `graft-ops` in the install account bind one of that account's site keys. A caller is named by its key, not a site id, because a managed cell's table and the front's table number each other's sites differently.
+- **Key before switch.** `graftyard sites ring-check`, which `workers/site/deploy.mjs` runs on any table with an `Https` site, refuses a table whose `Https` site names a key that the latest signed genesis or `Keys` entry does not list for that site. `graft-ops` refuses to upload a site version whose `GRAFTYARD_SITES` breaks the rule against its view (`ops::ring_check_upload`). `graftyard genesis` lists each `Https` site's key in the first `Keys`. The rotation order is: a `Keys` entry adding the new key beside the old, then the site day that switches the site, then a `Keys` entry dropping the old key.
+
+**Why.** Committed `Keys` reach every site's view before any site signs with the new key, so no peer refuses a call during a rotation. The design states that order ("Install operations", Rotation runbook). The rule is a CLI and site-day check, not a refusal in `Release`'s `decide`, because no `Release` entry sets a site's link. The table lives in each script's `GRAFTYARD_SITES` and changes only by a site day. A refusal in `decide` could see only `Keys` and not the table it guards. Signing the target host and the body digest means a captured call cannot be replayed against another site, object, or body. A replay of the same call within the skew repeats a member call, which members already tolerate from retried binding calls.
+
+**What it beat.**
+- **A refusal in `decide`** of a `Keys` entry that drops a key some site still uses. The group does not hold the site table, so it would need a new `Release` entry kind to carry it.
+- **Naming the caller by site id** (B0-17's `from`). A managed front and its cells number sites independently.
+- **Signing only the headers.** A body swapped in flight would then pass.
+
+**Evidence.**
+- `crates/release/src/ring.rs` has 4 tests. They cover the skew bound on both sides; refusal of another host, body, path, method, an unlisted key, and a listed key carrying another key's signature; routes round-tripping with percent-encoded names; and `switch_check` and `ring_check_upload` refusing an unlisted key or a key claimed by another site.
+- `cli/src/sites.rs`, `an_https_site_is_recorded_and_never_bound_or_probed`.
+- `tests/ringbed/run.sh` runs the site's own build as three workerd processes, one per account, each binding only its own classes with every site `Https`. A test-register group elected, committed two puts, and both followers reached the leader's commit index over signed calls alone. The Python-signed checks passed: listed key answered; unlisted key, changed body, a time 31 s old, a call signed for another host, and an unsigned call each answered 401. No wasm trap.
+
+**Activation.** Nothing committed changes: no `Release` refusal is added, and no installed table has an `Https` site.
+
+**Flip.** If a `Release` entry ever sets a site's link (for example a `SiteLink` change carried by `ReplaceMember`), the rule moves into that entry's `decide`, against the `Keys` in the same fold. If B0-17's hosted overhead rises past the option's 60 ms p50 bound, the account-separated option is withdrawn and only managed cells keep the link.

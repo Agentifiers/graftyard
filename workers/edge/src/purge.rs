@@ -153,7 +153,7 @@ async fn purge_repo(c: &Ctx<'_>, repo: RepoId, early: bool) -> std::result::Resu
     }
     let network = purge::network(repo);
     let mut found = 0;
-    for s in &c.sites.0 {
+    for s in c.sites.0.iter().filter(|s| matches!(s.link, graftyard_types::SiteLink::Binding { .. })) {
         let bucket = R2(c.env.bucket(&format!("BUCKET_{}", s.id.0)).map_err(|e| e.to_string())?);
         let (n, left) = purge::purge_bucket(&bucket, network).await.map_err(|e| format!("site {}: {e}", s.id.0))?;
         if left > 0 {

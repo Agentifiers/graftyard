@@ -130,7 +130,7 @@ fn desired_bindings(t: &InstallToml, site: &Site, targets: &[&Site], bundle: &Bu
         json!({ "type": "plain_text", "name": "GRAFTYARD_CUSTOMER_KEY", "text": t.customer_key }),
         json!({ "type": "plain_text", "name": "GRAFTYARD_BUNDLE", "text": bundle.hash }),
     ];
-    for s in targets {
+    for s in targets.iter().filter(|s| matches!(s.link, SiteLink::Binding { .. })) {
         for (prefix, class) in [("MEMBER", "Member"), ("REGISTRY", "Registry")] {
             let mut d = json!({ "type": "durable_object_namespace", "name": format!("{prefix}_{}", s.id.0), "class_name": class });
             if s.id != site.id {
@@ -507,11 +507,14 @@ fn reading(t: &InstallToml, a: SiteId, b: SiteId) -> Option<u16> {
     t.rtt.iter().filter(|r| (r.from == a && r.peer == b) || (r.from == b && r.peer == a)).map(|r| r.median_ms).min()
 }
 
-/// The pairs that may share a group and have no reading yet, each with the side that measures it.
+/// The pairs that may share a group and have no reading yet, each with the side that measures it. A pair with an
+/// `Https` site is not measured here, since the probe binds only the install account's sites, so `Placement::new`
+/// refuses it as unmeasured until a reading is recorded.
 fn missing_pairs(t: &InstallToml, measurer_ok: impl Fn(&Site, &Site) -> bool) -> Vec<(SiteId, SiteId)> {
     let mut out = Vec::new();
-    for (i, a) in t.sites.iter().enumerate() {
-        for b in &t.sites[i + 1..] {
+    let own: Vec<&Site> = t.sites.iter().filter(|s| matches!(s.link, SiteLink::Binding { .. })).collect();
+    for (i, a) in own.iter().enumerate() {
+        for b in &own[i + 1..] {
             if !may_share_a_group(a, b) || reading(t, a.id, b.id).is_some() {
                 continue;
             }
@@ -630,6 +633,82 @@ fn plan(t: &InstallToml, specs: &[SiteSpec]) -> Res<Vec<Site>> {
     Ok(new)
 }
 
+/// A site on another account, reached through its Worker (`--link https`).
+pub struct Ring {
+    pub account: String,
+    pub host: String,
+    pub key: graftyard_release::KeyId,
+}
+
+/// `sites add --link https`: records a site that lives in another account, reached through its Worker at `ring.host`
+/// with calls signed under `ring.key` (`design/DESIGN.md`, Shape, "Account-separated sites (option)"). Nothing is
+/// created here: the site's own account deploys its script with `workers/site/deploy.mjs --ring-key`, which binds the
+/// seed as `RING_KEY` and refuses the table unless the latest `Keys` lists the key (`ring_check`), and every other
+/// site and script takes the new table in its next site day. Only an install with no genesis yet adds sites this way;
+/// a live install's table changes through a site day too.
+pub fn add_https(config: &Path, spec: SiteSpec, ring: Ring) -> Res<()> {
+    let mut t = InstallToml::load(config)?;
+    if t.mode.as_ref().is_some_and(|m| m.sealed) {
+        return Err("this install is sealed: a new site version ships only through graft-ops".into());
+    }
+    if ring.account == t.account {
+        return Err(format!("--account {}: an Https site lives outside the install's own account", ring.account));
+    }
+    if ring.host.is_empty() || ring.host.contains('/') || ring.host.len() > 253 {
+        return Err(format!("--ring-host {:?}: a hostname, with no scheme or path", ring.host));
+    }
+    let mut new = plan(&t, std::slice::from_ref(&spec))?;
+    let Some(mut site) = new.pop() else {
+        let s = t.site_by_script(&spec.script).expect("plan found it");
+        return match &s.link {
+            SiteLink::Https { ring_host, key } if *ring_host == ring.host && *key == ring.key.0 => {
+                println!("  {} is already site {} at {ring_host}", s.script, s.id.0);
+                Ok(())
+            }
+            _ => Err(format!(
+                "{} is already site {} with another link; a site's link does not change here",
+                s.script, s.id.0
+            )),
+        };
+    };
+    site.account = ring.account;
+    site.bucket = format!("{}-packs", site.script);
+    site.link = SiteLink::Https { ring_host: ring.host, key: ring.key.0 };
+    println!(
+        "recorded site {} {} ({}) in account {} at {}; ring key {}",
+        site.id.0,
+        site.script,
+        site.region.hint(),
+        site.account,
+        ring_host(&site),
+        ring.key.hex()
+    );
+    println!(
+        "  next: a signed Keys entry adding [{}, \"{}\"] to ring, then `deploy.mjs --ring-key` in that account",
+        site.id.0,
+        ring.key.hex()
+    );
+    t.sites.push(site);
+    t.save(config)
+}
+
+fn ring_host(s: &Site) -> &str {
+    match &s.link {
+        SiteLink::Https { ring_host, .. } => ring_host,
+        SiteLink::Binding { .. } => "",
+    }
+}
+
+/// `sites ring-check`: the key-before-switch rule over a site table file (`graftyard_release::ring::switch_check`).
+pub fn ring_check(sites: &Path, keys: &graftyard_release::Keys) -> Res<()> {
+    let text = fs::read_to_string(sites).map_err(|e| format!("{}: {e}", sites.display()))?;
+    let table: Vec<Site> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", sites.display()))?;
+    graftyard_release::ring::switch_check(&table, keys)?;
+    let n = table.iter().filter(|s| matches!(s.link, SiteLink::Https { .. })).count();
+    println!("ring keys: {n} Https sites, each key listed in Keys generation {}", keys.generation);
+    Ok(())
+}
+
 pub fn add(config: &Path, bundle_dir: &Path, image: &str, specs: Vec<SiteSpec>) -> Res<()> {
     let mut t = InstallToml::load(config)?;
     if t.mode.as_ref().is_some_and(|m| m.sealed) {
@@ -664,13 +743,14 @@ pub fn add(config: &Path, bundle_dir: &Path, image: &str, specs: Vec<SiteSpec>) 
     // Set once an existing site may bind a new one: from then a rollback would leave a binding to a deleted script.
     let committed = std::cell::Cell::new(false);
     let result = (|| -> Res<Vec<(SiteId, SiteId, u16)>> {
-        // 2. Phase one: scripts that do not exist yet bind only their own classes.
-        let missing: Vec<Site> = t.sites.iter().filter(|s| !d.exists(&s.script)).cloned().collect();
+        // 2. Phase one: scripts that do not exist yet bind only their own classes. Only the install account's own
+        // sites are deployed and bound here: an `Https` site's script lives in its own account (`add_https`).
+        let all: Vec<Site> = t.sites.iter().filter(|s| matches!(s.link, SiteLink::Binding { .. })).cloned().collect();
+        let missing: Vec<Site> = all.iter().filter(|s| !d.exists(&s.script)).cloned().collect();
         for s in &missing {
             d.deploy(&t, s, &[s], 1)?;
         }
         // 3. Phase two for the new sites.
-        let all: Vec<Site> = t.sites.clone();
         let refs: Vec<&Site> = all.iter().collect();
         for s in all.iter().filter(|s| new_ids.contains(&s.id)) {
             d.deploy(&t, s, &refs, 2)?;
@@ -681,14 +761,14 @@ pub fn add(config: &Path, bundle_dir: &Path, image: &str, specs: Vec<SiteSpec>) 
         let mut generation = (now().0 / 1000) as u32;
         let first = missing_pairs(&t, |a, _| new_ids.contains(&a.id));
         let rest_needed = !missing_pairs(&t, |_, _| true).is_empty();
-        let probe = if t.sites.len() < 3 {
+        let probe = if all.len() < 3 {
             println!("  latency check: fewer than three sites, so no pair is measured yet");
             None
         } else if first.is_empty() && !rest_needed {
             println!("  latency check: every pair already measured");
             None
         } else {
-            Some(Probe::start(&cf, probe_script, &t.sites)?)
+            Some(Probe::start(&cf, probe_script, &all)?)
         };
         if let Some(p) = &probe {
             let close = measure(&mut t, &|f, a, b, g| p.join(f, a, b, g), &first, &mut generation)?;
@@ -1006,6 +1086,39 @@ mod tests {
         let (cf, _rx2) = account(vec![("s2-gitshard", "app-new", "ns-new")], log.clone());
         ensure_container_app(&cf, &site(2, Region::Apac, false)).unwrap();
         assert_eq!(*log.lock().unwrap(), ["GET /workers/scripts/s2/settings", "GET /containers/applications/ns-new"]);
+    }
+
+    #[test]
+    fn an_https_site_is_recorded_and_never_bound_or_probed() {
+        let d = std::env::temp_dir().join(format!("graftyard-https-{}", hex(&crate::config::random::<6>())));
+        fs::create_dir_all(&d).unwrap();
+        let cfg = d.join("install.toml");
+        let t = install(vec![site(0, Region::Enam, false), site(1, Region::Weur, false)]);
+        t.save(&cfg).unwrap();
+        let key = graftyard_release::public_key(&[5; 32]);
+        let spec =
+            |script: &str| SiteSpec { script: script.into(), region: Region::Apac, jurisdiction: None, spare: false };
+        let ring = |account: &str, host: &str| Ring { account: account.into(), host: host.into(), key };
+        assert!(add_https(&cfg, spec("c"), ring("a", "ring-c.example")).is_err_and(|e| e.contains("outside")));
+        assert!(add_https(&cfg, spec("c"), ring("acct-c", "https://ring-c.example")).is_err());
+        add_https(&cfg, spec("c"), ring("acct-c", "ring-c.example")).unwrap();
+        // A rerun with the same link converges; another link is refused.
+        add_https(&cfg, spec("c"), ring("acct-c", "ring-c.example")).unwrap();
+        assert!(add_https(&cfg, spec("c"), ring("acct-c", "ring-d.example")).is_err());
+        let t = InstallToml::load(&cfg).unwrap();
+        let c = t.site_by_script("c").unwrap();
+        assert_eq!((c.id, c.account.as_str()), (SiteId(2), "acct-c"));
+        assert_eq!(c.link, SiteLink::Https { ring_host: "ring-c.example".into(), key: key.0 });
+        // The install account's scripts bind only their own account's sites, and the probe measures only those pairs.
+        let bundle = Bundle { files: Vec::new(), image: "i@sha256:0".into(), hash: "h".into() };
+        let refs: Vec<&Site> = t.sites.iter().collect();
+        let names: Vec<String> = desired_bindings(&t, &t.sites[0], &refs, &bundle)
+            .iter()
+            .filter_map(|b| b["name"].as_str().filter(|n| n.starts_with("MEMBER_")).map(String::from))
+            .collect();
+        assert_eq!(names, ["MEMBER_0", "MEMBER_1"]);
+        assert_eq!(missing_pairs(&t, |_, _| true), [(SiteId(0), SiteId(1))]);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

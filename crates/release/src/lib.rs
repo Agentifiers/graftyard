@@ -17,6 +17,7 @@ pub mod gate;
 mod group;
 pub mod ops;
 pub mod pager;
+pub mod ring;
 pub mod traffic;
 mod types;
 pub mod view;

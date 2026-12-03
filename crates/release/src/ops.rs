@@ -370,6 +370,24 @@ pub fn version_tag(fold: &ReleaseFold, r: &ReleaseId) -> String {
     format!("{seq}-{}", hex(r))
 }
 
+/// The key-before-switch rule on an upload (`decisions/DECISIONS.md`, "`ring-key-switch`"): the site table the new
+/// version would carry, `source`'s `GRAFTYARD_SITES` binding (`upload_metadata` copies it), names no `Https` site key
+/// that `keys.ring` does not list, as after a `Keys` entry that dropped a key before its site switched away. A version
+/// with no such binding passes.
+pub fn ring_check_upload(source: &Value, keys: &crate::Keys) -> Result<(), String> {
+    let Some(text) = source["resources"]["bindings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|b| b["name"] == "GRAFTYARD_SITES" && b["type"] == "plain_text")
+        .and_then(|b| b["text"].as_str())
+    else {
+        return Ok(());
+    };
+    let sites: Vec<graftyard_types::Site> = serde_json::from_str(text).map_err(|e| format!("GRAFTYARD_SITES: {e}"))?;
+    crate::ring::switch_check(&sites, keys)
+}
+
 /// The seq and release a `version_tag` names, or `None` for any other tag: a wrangler deploy's, or one from before
 /// tags carried a seq, which is a bare release id.
 pub fn parse_version_tag(tag: &str) -> Option<(u32, ReleaseId)> {

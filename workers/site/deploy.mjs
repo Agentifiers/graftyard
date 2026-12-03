@@ -9,6 +9,7 @@
 //                                [--ssh <store id> --ssh-image <digest-pinned image> --edge <edge script>] [--ssh-off]
 //                                [--export-bucket <bucket>] [--insights <store id>[/<secret name>] --edge-origin <https origin>]
 //                                [--email <secrets.json>]
+//                                [--ring-key <store id>/<secret name>] [--keys <signed genesis or Keys entry>]
 // `--test-faults` builds with the `test-faults` feature, for test installs only, and with `--ssh` sets `SSH_KILL=1`,
 // which lets the SSH front answer B0-24a's `POST /kill` (`ssh.mjs`, `kill`); `--vars` adds variables to every site
 // (the 24-hour run's GRAFTYARD_FAULTS and GRAFTYARD_REQUEST_RETENTION_S, and `GRAFTYARD_HOST`, the API host webhook
@@ -49,6 +50,14 @@
 // and mints installation tokens at, and binds that store's secret (default `INSIGHTS_APP_KEY_A`; with apps init's
 // `--secret-prefix`, the prefixed name apps.json records) as `INSIGHTS_APP_KEY_A`: the `graftyard-insights` App key
 // `graftyard apps init` stored in the install account. Pass it only once `FormatsEnable` enabled 32.48.
+// `--ring-key <store id>/<secret name>` binds that Secrets Store secret as `RING_KEY`, the Ed25519 seed (hex) this
+// account's site signs its ring calls with (design/DESIGN.md, Shape, "Account-separated sites (option)";
+// src/ring.rs). A sites table with any `Https` site needs `--keys <latest signed genesis or Keys entry>`: the run
+// refuses unless that `Keys.ring` lists every `Https` site's key (`graftyard sites ring-check`, the key-before-switch
+// rule, decisions/DECISIONS.md "`ring-key-switch`"). The install account's sites bind each other as before and never
+// bind an `Https` site, whose script lives in its own account: it is deployed only with `--only <its id>` and that
+// account's credentials, and gets its public route, `ring_host` (`workers_dev` when it ends in `.workers.dev`, else a
+// custom domain). Its first `--only` run creates the script without its own `SITE` binding; run it once more to add it.
 // `--genesis` (test-faults installs only) names the system chains' records, which each site reads from
 // GRAFTYARD_GENESIS in place of the `Release` view; a product install reads them from the genesis its `Release`
 // group accepted, and needs `--anchor` (the trust anchor `graftyard init` wrote: GRAFTYARD_INSTALL and
@@ -70,6 +79,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const [sitesPath, ...flags] = process.argv.slice(2);
 if (!sitesPath) throw new Error("usage: node workers/site/deploy.mjs <sites.json> [--genesis <genesis.json>] [--skip-build] [--test-faults] [--vars <vars.json>]");
 const sites = JSON.parse(readFileSync(sitesPath, "utf8"));
+const ringHost = (s) => s.link?.https?.ring_host ?? null;
+// The install account's own sites: each binds the others. An `Https` site binds only itself.
+const local = sites.filter((s) => !ringHost(s));
 // Without `--ssh`, refuse while a Spectrum app points at this install, unless `--ssh-off` (sshguard.mjs).
 await refuseSshOff(flags, { siteScripts: sites.map((s) => s.script) });
 const gi = flags.indexOf("--genesis");
@@ -90,6 +102,13 @@ const image = ii >= 0 ? flags[ii + 1] : null;
 const imagePrev = flags.indexOf("--image-prev") >= 0 ? flags[flags.indexOf("--image-prev") + 1] : null;
 const si = flags.indexOf("--audit-stream");
 const auditStream = si >= 0 ? flags[si + 1] : null;
+if (sites.some(ringHost)) {
+  const keysFile = flags.indexOf("--keys") >= 0 ? flags[flags.indexOf("--keys") + 1] : null;
+  if (!keysFile) throw new Error("an Https site in the table needs --keys <latest signed genesis or Keys entry>");
+  execFileSync("cargo", ["run", "-q", "-p", "graftyard", "--", "sites", "ring-check", "--sites", resolve(sitesPath),
+    "--keys", resolve(keysFile)], { cwd: resolve(here, "../.."), stdio: "inherit" });
+}
+const ringKey = flags.indexOf("--ring-key") >= 0 ? flags[flags.indexOf("--ring-key") + 1].split("/") : null;
 const rki = flags.indexOf("--run-key");
 const runKey = rki >= 0 ? flags[rki + 1].split("/") : null;
 const flagValue = (name) => (flags.indexOf(name) >= 0 ? flags[flags.indexOf(name) + 1] : null);
@@ -103,7 +122,7 @@ const [insightsStore, insightsSecret = "INSIGHTS_APP_KEY_A"] = (flagValue("--ins
 const edgeOrigin = flagValue("--edge-origin");
 if (insightsStore && !/^https:\/\/[^/]+$/.test(edgeOrigin ?? "")) throw new Error("--insights needs --edge-origin <https origin>, with no path");
 const emailSecrets = flagValue("--email") ? resolve(flagValue("--email")) : null;
-const feedSite = Math.min(...sites.map((s) => s.id));
+const feedSite = Math.min(...local.map((s) => s.id));
 const oi = flags.indexOf("--ops");
 const ops = oi >= 0 ? flags[oi + 1] : null;
 const ai = flags.indexOf("--anchor");
@@ -137,8 +156,8 @@ const wrangler = (args) =>
 // exist, so phase 1 binds only a site's own; phase 2, once every site has the class, binds every site's.
 const NEW_CLASSES = ["HOOKSEQ", "SEARCH", "INBOX", "LOGRELAY", "BROKER", "RATE"];
 function bindings(self, targets, phase1 = false) {
-  const own = targets.filter((s) => s.id === self.id);
-  const order = [...own, ...targets.filter((s) => s.id !== self.id)];
+  targets = targets.filter((s) => s.id === self.id || (!ringHost(self) && !ringHost(s)));
+  const order = [...targets.filter((s) => s.id === self.id), ...targets.filter((s) => s.id !== self.id)];
   return [["MEMBER", "Member"], ["REGISTRY", "Registry"], ["SHARD", "GitShard"], ["HOOKSEQ", "HookSequencer"],
     ["SEARCH", "SearchShard"], ["INBOX", "Inbox"], ["LOGRELAY", "LogRelay"], ["BROKER", "RunnerBroker"],
     ["RATE", "RateCounter"],
@@ -162,7 +181,10 @@ function config(site, targets, own = true, phase1 = false) {
     // The consumer fetches the edge, which on a test install is a Worker on the same account's workers.dev: without
     // this flag that fetch answers Cloudflare's error 1042, as graft-mcp's CIMD fetch did (DECISIONS, m3fa2's finding).
     ...(insightsStore ? { compatibility_flags: ["global_fetch_strictly_public"] } : {}),
-    workers_dev: false,
+    // An `Https` site's Worker is public at its `ring_host`, where it serves only signed ring calls (src/ring.rs).
+    workers_dev: !!ringHost(site)?.endsWith(".workers.dev"),
+    ...(ringHost(site) && !ringHost(site).endsWith(".workers.dev")
+      ? { routes: [{ pattern: ringHost(site), custom_domain: true }] } : {}),
     preview_urls: false,
     vars: {
       SITE_ID: String(site.id),
@@ -186,10 +208,11 @@ function config(site, targets, own = true, phase1 = false) {
       ...(ops ? [{ binding: "OPS", service: ops }] : []),
       ...(edgeScript && sshStore ? [{ binding: "EDGE", service: edgeScript, props: { ssh: true } }] : []),
     ],
-    r2_buckets: sites.map((s) => ({ binding: `BUCKET_${s.id}`, bucket_name: s.bucket }))
+    r2_buckets: (ringHost(site) ? [site] : local).map((s) => ({ binding: `BUCKET_${s.id}`, bucket_name: s.bucket }))
       .concat(exportBucket && site.id === feedSite ? [{ binding: "EXPORT", bucket_name: exportBucket }] : []),
-    ...((runKey || sshStore || oidcStore || insightsStore) ? { secrets_store_secrets: [
+    ...((runKey || ringKey || sshStore || oidcStore || insightsStore) ? { secrets_store_secrets: [
       ...(runKey ? [{ binding: "RUN_SERVICE_KEY", store_id: runKey[0], secret_name: runKey[1] }] : []),
+      ...(ringKey ? [{ binding: "RING_KEY", store_id: ringKey[0], secret_name: ringKey[1] }] : []),
       ...(sshStore ? ["SSH_HOST_KEY_A", "SSH_HOST_KEY_B"].map((n) => ({ binding: n, store_id: sshStore, secret_name: n })) : []),
       ...(oidcStore ? ["ACTIONS_OIDC_KEY_A", "ACTIONS_OIDC_KEY_B"].map((n) => ({ binding: n, store_id: oidcStore, secret_name: n })) : []),
       ...(insightsStore ? [{ binding: "INSIGHTS_APP_KEY_A", store_id: insightsStore, secret_name: insightsSecret }] : []),
@@ -235,7 +258,9 @@ const cfApi = (path) => execFileSync("curl", ["-sf", "-H", "@-",
 const buckets = JSON.parse(
   cfApi("r2/buckets?per_page=1000"),
 ).result.buckets.map((b) => b.name);
-for (const s of sites.filter((s) => !buckets.includes(s.bucket))) {
+// The sites this run deploys, in this account.
+const deployed = only !== null ? sites.filter((s) => s.id === only) : local;
+for (const s of deployed.filter((s) => !buckets.includes(s.bucket))) {
   wrangler(["r2", "bucket", "create", s.bucket, "--location", s.region]);
 }
 if (exportBucket && !buckets.includes(exportBucket)) {
@@ -257,24 +282,25 @@ const queueOf = (s) => s.script.replace(/-site-/, "-prsync-");
 const queues = JSON.parse(
   cfApi("queues?per_page=100"),
 ).result.map((q) => q.queue_name);
-for (const s of sites.filter((s) => !queues.includes(queueOf(s)))) wrangler(["queues", "create", queueOf(s)]);
+for (const s of deployed.filter((s) => !queues.includes(queueOf(s)))) wrangler(["queues", "create", queueOf(s)]);
 
 if (only !== null) {
   const site = sites.find((s) => s.id === only);
-  if (!site || !listed.includes(site.script)) throw new Error(`--only ${only}: no deployed site with that id`);
-  writeFileSync(join(gen, `${site.script}.jsonc`), JSON.stringify(config(site, sites), null, 2));
+  // An `Https` site's script may be new: it lives in its own account and binds only itself.
+  if (!site || (!ringHost(site) && !listed.includes(site.script))) throw new Error(`--only ${only}: no deployed site with that id`);
+  writeFileSync(join(gen, `${site.script}.jsonc`), JSON.stringify(config(site, sites, listed.includes(site.script)), null, 2));
   deploy(`${site.script}.jsonc`);
   process.exit(0);
 }
 
 // Phase 1: every site gets its own classes (a new site binds only itself; an existing one keeps its member and
 // registry bindings to the sites that exist).
-for (const site of sites) {
-  const targets = listed.includes(site.script) ? sites.filter((s) => s === site || listed.includes(s.script)) : [site];
+for (const site of local) {
+  const targets = listed.includes(site.script) ? local.filter((s) => s === site || listed.includes(s.script)) : [site];
   writeFileSync(join(gen, `${site.script}.jsonc`), JSON.stringify(config(site, targets, listed.includes(site.script), true), null, 2));
   deploy(`${site.script}.jsonc`);
 }
-for (const site of sites) {
+for (const site of local) {
   writeFileSync(join(gen, `${site.script}.jsonc`), JSON.stringify(config(site, sites), null, 2));
   deploy(`${site.script}.jsonc`);
 }

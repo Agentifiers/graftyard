@@ -173,9 +173,16 @@ impl Config {
     }
 }
 
-/// Every site's bucket, by its `BUCKET_<n>` binding, which the edge binds for every site of `GRAFTYARD_SITES`.
+/// Every site's bucket, by its `BUCKET_<n>` binding, which the edge binds for every site of `GRAFTYARD_SITES` in its
+/// own account. An `Https` site, in another account, has no binding and holds no pack this edge writes: a managed
+/// cell's table lists the front's sites that way, for `Names` and `Tokens` only (`design/DESIGN.md`, "Managed cells").
 fn buckets(env: &Env, sites: &SiteTable) -> Result<Vec<(SiteId, R2)>> {
-    sites.0.iter().map(|s| Ok((s.id, R2(env.bucket(&format!("BUCKET_{}", s.id.0))?)))).collect()
+    sites
+        .0
+        .iter()
+        .filter(|s| matches!(s.link, graftyard_types::SiteLink::Binding { .. }))
+        .map(|s| Ok((s.id, R2(env.bucket(&format!("BUCKET_{}", s.id.0))?))))
+        .collect()
 }
 
 /// A repository the edge serves: its id, its owner, the owner's placement record, and its network once a read of its

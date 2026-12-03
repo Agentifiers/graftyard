@@ -17,14 +17,16 @@ use std::time::Duration;
 
 use futures_util::future::{Either, select};
 use graftyard_raft::{GroupConfig, RequestId, Ulid};
-use graftyard_types::{ChainId, MemberRegistry, PlacementRecord, RegistryRow, SiteId, SiteTable, Timestamp};
+use graftyard_types::{ChainId, MemberRegistry, PlacementRecord, RegistryRow, SiteId, SiteLink, SiteTable, Timestamp};
 use serde_json::{Value, json};
 use worker::*;
 
 mod page;
+pub mod ring;
 pub mod view;
 
 pub use page::page;
+pub use ring::Link;
 
 /// How long one lookup-and-call keeps trying.
 pub const LOOKUP_FOR: Duration = Duration::from_secs(20);
@@ -70,36 +72,52 @@ pub fn lifeboat() -> bool {
 }
 
 impl Bindings<'_> {
-    fn stub(&self, class: &str, site: SiteId, do_name: &str) -> Result<Stub> {
+    /// `class`'s object on `site`: through this script's `{class}_{site}` binding when it has one, else as a signed
+    /// call to the site's Worker when the site's link is `Https` (`ring`).
+    fn stub(&self, class: &str, site: SiteId, do_name: &str, jurisdiction: Option<&str>) -> Result<Link> {
         if lifeboat() && class == "MEMBER" {
             let chain = chain_of_object(do_name).ok_or_else(|| Error::RustError(format!("no chain in {do_name}")))?;
-            return self.env.durable_object("MEMBER")?.get_by_name(&lifeboat_object(chain));
+            return Ok(Link::Stub(self.env.durable_object("MEMBER")?.get_by_name(&lifeboat_object(chain))?));
         }
-        let region = self.sites.get(site).ok_or_else(|| Error::RustError(format!("unknown site {site:?}")))?.region;
-        self.env.durable_object(&format!("{class}_{}", site.0))?.get_by_name_with_location_hint(do_name, region.hint())
+        let s = self.sites.get(site).ok_or_else(|| Error::RustError(format!("unknown site {site:?}")))?;
+        let ns = match (self.env.durable_object(&format!("{class}_{}", site.0)), &s.link) {
+            (Ok(ns), _) => ns,
+            (Err(_), SiteLink::Https { ring_host, .. }) => {
+                let target = graftyard_release::ring::Target {
+                    class: class.into(),
+                    jurisdiction: jurisdiction.map(str::to_string),
+                    name: do_name.into(),
+                    path: "/".into(),
+                };
+                return Ok(Link::Ring { env: self.env.clone(), host: ring_host.clone(), target });
+            }
+            (Err(e), _) => return Err(e),
+        };
+        let Some(j) = jurisdiction else {
+            return Ok(Link::Stub(ns.get_by_name_with_location_hint(do_name, s.region.hint())?));
+        };
+        // `worker` 0.8 has no `jurisdiction()`, so the namespace's own JavaScript method is called. A jurisdiction
+        // object takes no location hint: the jurisdiction decides where it runs.
+        let raw: &wasm_bindgen::JsValue = ns.as_ref();
+        let f: js_sys::Function = js_sys::Reflect::get(raw, &"jurisdiction".into())?.into();
+        let sub: ObjectNamespace = wasm_bindgen::JsCast::unchecked_into(f.call1(raw, &j.into())?);
+        Ok(Link::Stub(sub.get_by_name(do_name)?))
     }
 
     /// The member-class binding for `site`. Every `get()` passes the site's hint, because only the first call
     /// respects it.
-    pub fn member(&self, site: SiteId, do_name: &str) -> Result<Stub> {
-        self.stub("MEMBER", site, do_name)
+    pub fn member(&self, site: SiteId, do_name: &str) -> Result<Link> {
+        self.stub("MEMBER", site, do_name, None)
     }
 
-    pub fn registry(&self, site: SiteId, do_name: &str) -> Result<Stub> {
-        self.stub("REGISTRY", site, do_name)
+    pub fn registry(&self, site: SiteId, do_name: &str) -> Result<Link> {
+        self.stub("REGISTRY", site, do_name, None)
     }
 
     /// An object of `class` on `site` by name, made under DO jurisdiction `jurisdiction` (`"eu"`, `"us"`) when one is
-    /// given, as a `SearchShard` is (`design/DESIGN.md`, Shape, "Identity"). `worker` 0.8 has no `jurisdiction()`, so
-    /// the namespace's own JavaScript method is called. A jurisdiction object takes no location hint: the
-    /// jurisdiction decides where it runs.
-    pub fn object(&self, class: &str, site: SiteId, do_name: &str, jurisdiction: Option<&str>) -> Result<Stub> {
-        let Some(j) = jurisdiction else { return self.stub(class, site, do_name) };
-        let ns = self.env.durable_object(&format!("{class}_{}", site.0))?;
-        let raw: &wasm_bindgen::JsValue = ns.as_ref();
-        let f: js_sys::Function = js_sys::Reflect::get(raw, &"jurisdiction".into())?.into();
-        let sub: ObjectNamespace = wasm_bindgen::JsCast::unchecked_into(f.call1(raw, &j.into())?);
-        sub.get_by_name(do_name)
+    /// given, as a `SearchShard` is (`design/DESIGN.md`, Shape, "Identity").
+    pub fn object(&self, class: &str, site: SiteId, do_name: &str, jurisdiction: Option<&str>) -> Result<Link> {
+        self.stub(class, site, do_name, jurisdiction)
     }
 }
 
