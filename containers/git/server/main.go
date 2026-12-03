@@ -128,6 +128,9 @@
 //	                                 validate, and ingest or ref write, each in ms or 0 for none (`mark`)
 //	POST /evict?net=N                deletes the repository; 409 while a request holds it, so a clone streaming
 //	                                 from it is never cut
+//	POST /predict?net=N              body {"base","head","against":[oid, <= 8],"wait_ms"?}: GitCacheShard::predict
+//	                                 (predict.go), one verdict per against, clean, conflict with its files, or
+//	                                 stale; at most PREDICT_CPU of the vCPUs in merge-trees at once. Nothing written
 //	GET  /procs[?net=N]              {"procs": [{"pid","cmd","nice","cpu_s","rss_mb"}], "maint"}: every running git
 //	                                 process, most CPU first, for the shard object's /status, and maintenance's hold
 //	                                 (maint.go, `maintStats`); with net, also "packs":
@@ -2828,8 +2831,12 @@ func handleRefs(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "%v", err)
 			return
 		}
+		// prefix=: only refs under it, as a fork's re-join lists its namespace (`catchup::join`, F159).
+		prefix := r.URL.Query().Get("prefix")
 		for ref, oid := range refs {
-			fmt.Fprintf(w, "%s %s\n", oid, ref)
+			if strings.HasPrefix(ref, prefix) {
+				fmt.Fprintf(w, "%s %s\n", oid, ref)
+			}
 		}
 		return
 	}
@@ -3325,6 +3332,10 @@ func upload(w http.ResponseWriter, r *http.Request, advertise bool) {
 		return
 	}
 	mark(rp, markFetch)
+	// F182: the answer's length, SHA-256 and first write sizes as they left this process, one line at its end.
+	al := newAnswerLog(net)
+	defer al.end()
+	w = al.response(w)
 	// The client's Git-Protocol header, which the object forwards; git 2.26 and later ask for version 2.
 	proto := r.Header.Get("git-protocol")
 	// The body is read before the network's lock, as /validate's is.
@@ -3893,6 +3904,7 @@ func mux() *http.ServeMux {
 	m.HandleFunc("/spooled", handleSpooled)
 	m.HandleFunc("/fsck", handleFsck)
 	m.HandleFunc("/merge", handleMerge)
+	m.HandleFunc("POST /predict", handlePredict)
 	m.HandleFunc("/archive", handleArchive)
 	m.HandleFunc("/repos", handleRepos)
 	m.HandleFunc("/evict", handleEvict)
@@ -3909,6 +3921,8 @@ func mux() *http.ServeMux {
 	m.HandleFunc("GET /ui/blob", handleUIBlob)
 	m.HandleFunc("GET /ui/raw", handleUIRaw)
 	m.HandleFunc("GET /ui/object", handleUIObject)
+	m.HandleFunc("POST /objects", handleObjects)
+	m.HandleFunc("POST /rules", handleRules)
 	return m
 }
 

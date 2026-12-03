@@ -14,7 +14,8 @@ use smallvec::SmallVec;
 
 use crate::issues::{IssueNumber, MergeMethod};
 use crate::merge::{
-    EngineVersion, Merge, MergeCmd, MergeCmdOut, MergeError, MergePlan, REPO_FORMAT_V4, TreeDiffDigest,
+    EngineVersion, Merge, MergeCmd, MergeCmdOut, MergeError, MergePlan, REPO_FORMAT_RULES, REPO_FORMAT_V4, RuleFacts,
+    TreeDiffDigest,
 };
 use crate::pack::{DurablePack, PackRef};
 use crate::queue::{EjectReason, MergeQueueEntry, QueueAction, QueueMerge, QueueOp};
@@ -53,10 +54,7 @@ impl PrincipalWire {
             app: matches!(p.actor, Actor::App { .. })
                 .then(|| crate::pack::b64::encode(&crate::repo::principal_bytes(p))),
             session,
-            account: match p.actor {
-                Actor::User(u) => Some(u.0.0.0),
-                Actor::App { .. } | Actor::Anonymous => None,
-            },
+            account: p.actor.user().map(|u| u.0.0.0),
             scopes: p.scopes.0,
             token: Digest(token),
             sso: p.sso_orgs.iter().map(|o| o.0.0.0).collect(),
@@ -88,6 +86,9 @@ struct PlanWire {
     up_to_date: bool,
     verified: TreeDiffDigest,
     engine: EngineVersion,
+    /// `REPO_FORMAT_RULES` only, so every earlier plan keeps its JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rules: Option<RuleFacts>,
 }
 
 impl PlanWire {
@@ -101,6 +102,7 @@ impl PlanWire {
             up_to_date: p.up_to_date,
             verified: p.verified,
             engine: p.engine.clone(),
+            rules: p.rules.clone(),
         }
     }
 
@@ -114,6 +116,7 @@ impl PlanWire {
             up_to_date: self.up_to_date,
             verified: self.verified,
             engine: self.engine,
+            rules: self.rules,
         }
     }
 }
@@ -206,6 +209,7 @@ impl<'de> Deserialize<'de> for MergeCall {
         if f != serde_json::json!([REPO_FORMAT_V4.family, REPO_FORMAT_V4.version])
             && f != serde_json::json!([a.family, a.version])
             && f != serde_json::json!([t.family, t.version])
+            && f != serde_json::json!([REPO_FORMAT_RULES.family, REPO_FORMAT_RULES.version])
         {
             return Err(serde::de::Error::custom(format!("merge command format {f} is not one this release reads")));
         }
@@ -247,6 +251,7 @@ mod tests {
             up_to_date: false,
             verified: TreeDiffDigest(Digest([4; 32])),
             engine: EngineVersion("git version 2.56.0".into()),
+            rules: None,
         }
     }
 

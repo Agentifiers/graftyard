@@ -1172,6 +1172,13 @@ impl ShardHost<'_> {
         self.ok(Method::Put, &path, Some(body.into_bytes())).await.map(|_| ())
     }
 
+    /// The names of the container's refs under `prefix`: `GET /refs` with `prefix=`.
+    pub async fn ref_names(&self, network: NetworkId, prefix: &str) -> Result<BTreeSet<String>, StoreError> {
+        let path = format!("/refs?net={}&prefix={}", network.0.0, js_sys::encode_uri_component(prefix));
+        let text = self.ok(Method::Get, &path, None).await?.text().await.map_err(|e| StoreError(e.to_string()))?;
+        Ok(text.lines().filter_map(|l| l.split_once(' ').map(|(_, n)| n.to_owned())).collect())
+    }
+
     /// Applies ref changes (`crate::ingest::ref_changes`) to the container's refs: `POST /refs`, deletes then sets.
     /// An update to an object the shard does not hold is skipped by the container, as a rehydrate's is.
     /// With `head`, HEAD points at it too (the default branch, G26), and with no changes that is all the call does.
@@ -1253,6 +1260,27 @@ impl ShardHost<'_> {
         let v: serde_json::Value = r.json().await.map_err(worker_err)?;
         let cpu = v["cpuMs"].as_f64().map(|c| c as f32);
         Ok((Some(serde_json::from_value(v).map_err(|e| StoreError(format!("{path}: {e}")))?), cpu))
+    }
+
+    /// `GitCacheShard::predict`: the container's `/predict`, `head` landed on `base` and each of `against` merged into
+    /// it as the queue would, under `PREDICT_CPU` (`crate::predict`). One verdict per ref of `against`, in order.
+    /// `None` when a commit, or the whole repository, is not on the disk (`crate::merge_cache::needs_catch_up`).
+    pub async fn predict(
+        &self,
+        network: NetworkId,
+        base: crate::refs::ObjectId,
+        head: crate::refs::ObjectId,
+        against: &[(crate::refs::RefName, crate::refs::ObjectId)],
+    ) -> Result<Option<crate::predict::PredictAnswer>, StoreError> {
+        let path = format!("/predict?net={}", network.0.0);
+        let body = serde_json::to_vec(&crate::predict::PredictRequest::new(base, head, against))
+            .map_err(|e| StoreError(e.to_string()))?;
+        let mut r = self.call(Method::Post, &path, Some(body), &[("content-type", "application/json")]).await?;
+        match r.status_code() {
+            c if crate::merge_cache::needs_catch_up(c) => Ok(None),
+            c if c >= 300 => Err(StoreError(format!("{path}: {c} {}", r.text().await.unwrap_or_default()))),
+            _ => r.json().await.map(Some).map_err(worker_err),
+        }
     }
 
     /// `GitCacheShard::merge` for a real merge or a merge-queue group: each head in turn on the previous result, from
@@ -1559,6 +1587,18 @@ impl ShardHost<'_> {
     /// status and JSON pass through unchanged.
     pub async fn ui(&self, network: NetworkId, route: &str, query: &str) -> Result<Response, StoreError> {
         self.call(Method::Get, &format!("/ui/{route}?net={}&{query}", network.0.0), None, &[]).await
+    }
+
+    /// `rest:git`'s write (`POST /objects`, `containers/git/server/ui.go`, `handleObjects`) on `network`: the body is
+    /// the edge's JSON, and the container's status and answer pass through unchanged.
+    pub async fn objects(&self, network: NetworkId, body: Vec<u8>) -> Result<Response, StoreError> {
+        self.call(Method::Post, &format!("/objects?net={}", network.0.0), Some(body), &[]).await
+    }
+
+    /// The merge rules' facts of a pull request (`POST /rules`, M7-WP11): the base's `CODEOWNERS` lines that own a
+    /// changed path, and whether each commit is signed by a key the body passed for its committer.
+    pub async fn rules(&self, network: NetworkId, body: Vec<u8>) -> Result<Response, StoreError> {
+        self.call(Method::Post, &format!("/rules?net={}", network.0.0), Some(body), &[]).await
     }
 
     fn cursor_key(network: NetworkId) -> String {
@@ -2025,6 +2065,9 @@ impl ShardIo for Io<'_, '_> {
         head: Option<&str>,
     ) -> Result<(), StoreError> {
         self.host.put_refs_page(self.network, refs, start, done, repack, head).await
+    }
+    async fn ref_names(&self, prefix: &str) -> Result<BTreeSet<String>, StoreError> {
+        self.host.ref_names(self.network, prefix).await
     }
     async fn apply_refs(
         &self,

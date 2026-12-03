@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -116,6 +117,16 @@ func TestForkNamespaces(t *testing.T) {
 		fork+" refs/namespaces/42/refs/heads/dev\n"+fork+" refs/namespaces/42/refs/heads/main\n")
 	if got := run(t, repo("7"), "", "rev-parse", "refs/namespaces/42/HEAD"); got != fork {
 		t.Fatalf("fork HEAD after a PUT: %s", got)
+	}
+	// GET /refs with prefix= lists one namespace's refs, as a fork's re-join reads them (F159); without it, all.
+	code, listed, _ := nsDo(t, "GET", s.URL+"/refs?net=7&prefix=refs/namespaces/42/", "", "")
+	got := strings.Split(strings.TrimSpace(listed), "\n")
+	sort.Strings(got)
+	if want := []string{fork + " refs/namespaces/42/refs/heads/dev", fork + " refs/namespaces/42/refs/heads/main"}; code != 200 || strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("GET /refs prefix: %d %q", code, got)
+	}
+	if _, all, _ := nsDo(t, "GET", s.URL+"/refs?net=7", "", ""); strings.Count(all, "\n") != 4 {
+		t.Fatalf("GET /refs: %q", all)
 	}
 
 	// The root: no refs/namespaces/ ref anywhere, and the same bytes as before the fork existed.

@@ -122,3 +122,68 @@ fn the_read_gate_hides_a_private_repository_from_everyone_who_cannot_read_it() {
     assert_eq!(read(&a, None, None, &r), Decision::Allow, "public, anonymous");
     assert_eq!(read(&a, Some(&user(outsider)), Some(&elsewhere), &r), Decision::Allow, "public, any token");
 }
+
+/// FX-24, "the host enforces `WriteScope` from the scoped token's row" (`scope_allows`, which the edge's
+/// `authenticate` runs on every request): a scoped `ghu_` approves and merges only at `WriteApproveMerge`, writes only
+/// at `Write`, reaches nothing outside what `graft-mcp` calls, and a path spelled another way is judged as the route it
+/// reaches. A token whose row has no `write` (a PAT, an unscoped `ghu_`) is not limited here.
+#[test]
+fn an_mcp_scoped_token_acts_only_within_its_write_scope() {
+    use graftyard_identity::{WriteScope as W, scope_allows};
+    let at = |w| TokenFields { write: Some(w), ..TokenFields::default() };
+    let ok = |w, m: &str, p: &str| scope_allows(Some(&at(w)), m, p, None);
+    let repo = "/api/v3/repos/acme/mono";
+    for p in [&format!("{repo}/issues?state=open"), "/api/v3/user", "/api/graftyard/v1/repos/acme/mono/activity"] {
+        assert!(ok(W::Read, "GET", p), "{p}");
+    }
+    let merges = [
+        ("PUT", format!("{repo}/pulls/2/merge")),
+        ("POST", format!("{repo}/pulls/2/reviews")),
+        ("POST", format!("{repo}/pulls/2/reviews/9/events")),
+        ("POST", format!("{repo}/merges")),
+        ("PUT", format!("{repo}/pulls/2/auto-merge")),
+        ("PATCH", format!("{repo}/git/refs/heads/main")),
+        ("PUT", "/api/v3/repositories/7/pulls/2/merge".into()),
+        ("PUT", "/API/v3/Repos/acme/mono/Pulls/2/MERGE".into()),
+        ("PUT", format!("{repo}//pulls/2/merge/")),
+    ];
+    for (m, p) in &merges {
+        assert!(!ok(W::Write, m, p), "{m} {p} at Write");
+        assert!(ok(W::WriteApproveMerge, m, p), "{m} {p} at WriteApproveMerge");
+    }
+    for (m, p) in
+        [("POST", format!("{repo}/issues")), ("POST", format!("{repo}/git/refs")), ("POST", format!("{repo}/pulls"))]
+    {
+        assert!(!ok(W::Read, m, &p) && ok(W::Write, m, &p), "{m} {p}");
+    }
+    // Out of reach at any scope: another token, a key, a push, a repository create, the account.
+    for (m, p) in [
+        ("POST", "/api/v3/applications/Iv1.7/token/scoped"),
+        ("POST", "/api/graftyard/v1/user/tokens"),
+        ("POST", "/api/v3/user/keys"),
+        ("POST", "/acme/mono.git/git-receive-pack"),
+        ("GET", "/acme/mono.git/info/refs"),
+        ("POST", "/api/v3/user/repos"),
+        ("PATCH", "/api/v3/user"),
+        ("GET", "/api/graftyard/v1/orgs/acme/agents"),
+    ] {
+        assert!(!ok(W::WriteApproveMerge, m, p), "{m} {p}");
+    }
+    // GraphQL: the request's need, from its root fields; one the edge could not judge is refused.
+    let gql = |w, need| scope_allows(Some(&at(w)), "POST", "/api/graphql", need);
+    let merge = W::graphql_need(true, "mergePullRequest", None);
+    let approve = W::graphql_need(true, "addPullRequestReview", Some(&serde_json::json!({ "event": "APPROVE" })));
+    let comment = W::graphql_need(true, "addPullRequestReview", Some(&serde_json::json!({ "event": "COMMENT" })));
+    let pending = W::graphql_need(true, "submitPullRequestReview", None);
+    for need in [merge, approve, pending, W::graphql_need(true, "updateRef", None)] {
+        assert!(!gql(W::Write, need) && gql(W::WriteApproveMerge, need), "{need:?}");
+    }
+    assert!(gql(W::Write, comment) && !gql(W::Read, comment));
+    assert!(gql(W::Read, W::graphql_need(false, "repository", None)));
+    assert!(!gql(W::WriteApproveMerge, W::graphql_need(true, "createRepository", None)));
+    assert!(!gql(W::WriteApproveMerge, None), "a request the edge did not parse");
+    // Not a scoped token: the row's other limits apply, not this one.
+    let pat = TokenFields { repos: Some(RepoScope::All), ..TokenFields::default() };
+    assert!(scope_allows(Some(&pat), "PUT", &format!("{repo}/pulls/2/merge"), None));
+    assert!(scope_allows(None, "POST", "/api/v3/user/keys", None));
+}

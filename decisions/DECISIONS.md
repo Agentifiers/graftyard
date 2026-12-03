@@ -12096,7 +12096,29 @@ Container calls:
 - A root ref inside a known fork's namespace (`refs/namespaces/<fork id>/...`, which a push to the root may name) is in the root's fold and API but never on the disk (`fork_ref` answers `None`), so git does not serve it. A client that needs it served flips this to per-repository disks.
 - Composed answers wanted for forked networks: then the chain checks a want against the view's refs.
 - The clone cache wanted for forks: then the key takes the repository for forks only.
-- A re-join after an archive never clears the fork's namespace, so a fork branch deleted inside the archived span stays on the disk until the next rehydrate [inference: rare]. If it turns out not to be rare, the container lists a namespace's refs so `join` can delete the ones the pages miss.
+- A re-join after an archive now lists the fork's namespace on the disk and deletes what its pages miss (head 5, OPEN-QUESTIONS F159). If a namespace grows past what one `GET /refs?prefix=` answers in a catch-up's time, the listing pages.
+
+### `fork-merge-head`: a fork merge plans at the fork's tip read through the fork's own `fresh`, pins it in the plan, and lands it on the base chain alone, 2026-12-03
+
+**Status.** The lead's GO (T-01a17bda), 2026-12-03: B0-02 / AM3-WP2a head 5, branch `forks-h5`, at $0. No new format or wire number. Not hosted.
+
+**Decision.**
+- **The request names the fork.** `merge_request(core, repo, n, method)` sets `MergeRequest::fork` to the pull request's `HeadSpec` when its head is another repository of the network. `head` is still the head the base chain recorded at open.
+- **The planner reads the fork fresh.** For such a request the edge reads the head branch's ref on the fork's chain through the fork's own `fresh` (`refs_page` with the branch as prefix, under the fork owner's record from `repo_by_id`) and calls `MergeRequest::at_tip(tip, sha)`. The request is then planned at that tip. A branch that is gone, or GitHub's `sha` (REST) or `expectedHeadOid` (GraphQL) other than that tip, refuses `HeadModified` (409). REST's `plan_rest_merge` leaves a fork head's `sha` to `at_tip`.
+- **The shard learns the fork's chain.** The merge plan's `/merge` call carries `headfork=` and `headrecord=`. The shard stores the fork as a fork's own call would (`fork_seen`), so its catch-up reads the fork's chain and the fork's commits are on the disk it merges on.
+- **`decide` lands the pinned head.** For a fork head `Merge::decide` takes the plan's head as the head: the rules, the required checks, `AgentGate`, and `Merged { head }` are all judged and written at it. `Merged` goes on the base chain alone, and `also` never deletes the fork's branch. A same-repository head is read from the fold `decide` commits on, as before.
+
+**Why.** SHARED, "Fork merge": "The plan proves it fresh and pins the head SHA, and GitHub's `sha` parameter, when given, must match. The `Merged` entry goes on the base chain alone. A push to the fork between plan and commit is not merged, and the pull request closes merged at the reviewed head." DESIGN, journey 2 step 1: "The merge plan reads the fork head through the fork group's `fresh`." Before this head the base chain's `pull_head.head_sha` for a fork head moved only at `OpenPr`: `write_ref` moves the heads of pull requests from the same repository (`pulls_from(w, self.repo, ..)`), so a push to the fork never moved it. A merge then landed the head recorded at open, not the fork's tip, and `decide` compared the plan with that stale head [code read of main `4d9a6c2a`: `crates/git/src/tiers.rs`, `write_ref`; `crates/git/src/merge.rs`, `merge_request` and `Merge::decide`].
+
+**What it beat.**
+- The fork's head ref as a `deps` read of `Merge` (`IdentityDep::Repo` with a `ref` row): the base leader would read the fork's chain once per entry, a cross-owner read on every fork merge's commit, and `BaseRows` would grow a ref table for one row. Pinning keeps `decide` pure on its own fold. A push to the fork after the plan is a valid later ordering, as SHARED says.
+- Moving the base chain's `pull_head` on each fork push: it needs a writer on the base chain for every fork push, which is the cross-chain fan-out "Fork networks" avoids.
+
+**Evidence.** `crates/git/tests/merge_queue.rs`, `a_fork_merge_lands_the_forks_fresh_head` and `a_merge_planned_before_a_head_or_base_push_is_refused`; `crates/api/tests/surfaces.rs`, `a_fork_heads_rest_merge_checks_sha_against_the_forks_fresh_tip`; plant324.
+
+**Flip.**
+- A required check on a fork's tip: `record_check` commits a `RequiredCheck` only for a SHA the base chain's fold guards (`open_head`), and a fork head's row there is the head at open, so a check on a later fork tip is never required and the merge refuses `CheckExpected` [inference, OPEN-QUESTIONS F195]. If fork pull requests under required checks are a target, the base chain learns a fork's tip on each fork push (a `PrSync` read of the fork's chain), or the planner appends the conclusion as SHARED's "merge planner appends that conclusion" says.
+- A reviewed head: a review's verdict names the commit it reviewed, so a rule with `dismiss_stale` counts approvals of the planned tip only. A pull request whose approvals named the head at open needs a review of the fork's tip, which is GitHub's rule too.
 
 ### `fork-network-read`: on the `o/r` path the edge learns a fork's network from the access rows it already reads; `RepoOwner` carries it for id-only routes, 2026-11-26
 
@@ -12869,3 +12891,354 @@ restore that finds a config index past 0 on one of its members.
 **Evidence.** A7 in `decisions/OPEN-QUESTIONS.md`. Native: `workers/mcp/tests/wp2a.rs`, `lf18_codemode_follows_the_org_switch_within_60_s_and_never_serves_a_user_repository` and `codemode_request_applies_calls_deny_list_and_the_trust_view`; `crates/identity/tests/agents.rs`, `code_mode_is_an_org_admins_switch_off_by_default_and_keeps_older_folds_bytes`; `crates/git/tests/wire_tags.golden`. Local workerd: `bash tests/codemodebed/run.sh`, 14 of 14 checks against graft-mcp's own build with real Dynamic Workers. LF-18 hosted is not yet run.
 
 **Flip.** If Cloudflare ships `openApiMcpServer()` on the MCP SDK v2 (`@modelcontextprotocol/server` 2.x) so that it serves 2026-07-28, and it can take the same deny-list on its request capability: then adopt it and drop `codemode.rs`'s two tools and `entry.mjs`'s loader. If a Dynamic Worker per call costs more than the $0.06 a session priced (`scripts/cost_agents.py`): reprice, and keep Code Mode off by default either way.
+
+### `email-templates`: notification and account mail are React Email templates rendered at build time, filled by a pure Rust half, threaded by `References`, and answered through a signed reply address, 2026-12-03
+
+**Status.** M7-WP9's code half on branch `m7-email`, at $0, for the operator's decision of 2026-12-03 (`FRAME.md`, "transactional email in Milestone 7"). Repository format 32.41 (`Consumer::Email`'s cursor) and Identity format 0x14.5 (`IdentityEvent::Email`), both assigned by the lead (T-01a17bda), 32.40 being AM4-WP2's. plant343. Not built yet: the site's `Email` consumer and its sends, the `email()` handler that posts a routed reply, and the edge's signup, verify, reset and unsubscribe routes. Nothing is set up on a zone.
+
+**Decision.**
+- **Templates.** Fourteen React Email components in `web/emails/` (nine notification kinds, five account messages) share one frame on graftyard.com's brand: the logo from `site/src/components/Logo.astro` on its dark band, the site's palette and Geist with system fallbacks, its pill buttons and sharp cards. `npm run emails` renders each to HTML and text with `{{name}}` placeholders in `web/emails/out/`, which `crates/git/src/email.rs` includes at compile time and `npm run check` keeps current. No React runs on the send path.
+- **Dark mode.** Light colours are inline; dark is a class override under `prefers-color-scheme: dark` and Outlook.com's `[data-ogsc]`. The logo is a PNG on a dark band in both schemes, so a client that inverts colours (Gmail, Outlook for Windows) cannot lose its branches.
+- **Filling.** `email::fill` escapes every value for the HTML part and leaves it verbatim for the text part. React escaped the template's own text at build time, so a comment body is never markup and a `{{x}}` inside a value is never filled again.
+- **Threading.** Email Sending sets each message's `Message-ID` and refuses one from the caller [doc, https://developers.cloudflare.com/email-service/reference/headers/]. So every message of a thread carries `In-Reply-To` and `References` naming one root id, `<owner/repo/N@host>`, that no message carries, plus GitHub's subject `[owner/repo] Title (#N)`. It also carries `List-Unsubscribe` with RFC 8058's one-click POST, `List-Id`, `Auto-Submitted`, and `X-Graftyard-Notice` naming `(chain, index, account, thread)`.
+- **Reply-by-email.** `Reply-To` is `reply+<account>.<thread>.<tag>@<reply domain>`, where the tag is 80 bits of HMAC-SHA256 under the install's reply key, compared in constant time. A routed reply posts only when the tag checks, the first `Authentication-Results` field is Cloudflare's MX with `dmarc=pass` (as Email Routing's docs require), the message is not automatic, and the `From` address is one of the token's account's verified addresses. The comment is the text above the quoted notification.
+- **Account rows.** Addresses with their verification time, the web, email, or both delivery setting, and single-use codes by hash with an `expires` sit on the account's `Identity` chain (0x14.5), in a trailing part after `McpRows`, so a fold with none keeps 0x14.4's bytes. `IdentityScratch` now carries the entry's time, as `TokensScratch` does: `decide` and every follower's `verify` compare a code with it, so a lapsed link is refused on replay too. A reset spends its code and sets the password in one entry. Only the edge (the operator credential) issues and spends codes.
+- **The consumer's cursor.** `Email` keeps its own `consumer_cursor` row beside `Notify`'s, so a mail outage holds only mail. Its readers and reasons are `inbox::notices`'s, so mail and the `Inbox` agree, and a review request mails only the requested reviewers.
+
+**Why.** `design/DESIGN.md`, "Stack", puts Email Sending "off every core path" and Email Routing on reply-by-email. The operator asked for beautifully styled, on-brand React Email templates. Rendering at build time keeps React out of the Workers bundle and the send path, and makes the placeholders a checked contract (`every_template_names_only_known_placeholders`). `design/SHARED.md`, "Identity and tokens", keeps plaintext addresses and their verification state on the owner's `Identity` chain.
+
+**What it beat.**
+- **Rendering per send in a Worker.** It puts React and a renderer in the edge's or the site's wasm-adjacent JS on every send, and any failure there sits on the mail path.
+- **Hand-written HTML in Rust.** It loses React Email's client-tested table layout and the operator's stated tool.
+- **Setting `Message-ID` per thread.** Email Sending refuses it with `E_HEADER_NOT_ALLOWED`.
+- **A random reply token stored in a table.** That is a lookup on every routed reply and a store to keep; an HMAC needs neither, and rotating the key revokes every old address.
+- **Codes on a `Tokens` shard.** The reset must set the password on the `Identity` chain anyway; one entry spending the code and setting the password cannot leave a spent code with no password, or a password set twice.
+
+**Evidence.** `crates/git/tests/email.rs` (9 tests) and `crates/identity/tests/email.rs` (3 tests on real members). Chromium screenshots of all 14 templates in both schemes (`web/emails/shots.sh`). `tests/m0carried/plant343.py`, 7 of 7 caught: a lapsed code live, a verify that spends nothing, the account spending its own code, the tag unchecked, a value unescaped, a DMARC pass from any server, and the last `Authentication-Results` read.
+
+**Flip.**
+- **Mail clients.** If BF-81's clients break the layout or lose the brand (OPEN-QUESTIONS F213), the frame changes. A client that drops the band for a light background is the likely case.
+- **The root id.** If Email Sending starts accepting a caller's `Message-ID`, the first message of a thread carries the root id itself.
+- **Bounces.** If a reply's `From` proves unreliable behind forwarding (DMARC fails at a mailing list), replies need a per-account sending token instead.
+
+### `predict-built`: the predictor runs the queue-order merge in the shard container under a slot cap, sheds a pair at 30 s, spreads jobs over the network's pool shards, and answers a planned-only overlap without a run, 2026-12-03
+
+**Status.** AM4-WP1 on branch `am4-predictor`, code and a local bed at $0, merged (`tests/am4/results/am4-wp1.md`). LM-4's hosted rerun of L0-05 and L0-06 on k = 7 `standard-4` shards passed on `graft-m4p` for about $0.60.
+
+**Decision.**
+- **The contract.** `POST /predict?net=N` on the shard container takes `{base, head, against: [oid, at most PREDICT_PAIRS], wait_ms?}` and answers one verdict per `against`, in order, with `cpuMs`, `pairs` and `late`. It answers 409 when a commit is missing, so the shard object catches up and asks again, as `/merge` does.
+- **The method.** The head is landed on base as a merge commit (`merge-tree`, then `commit-tree` at a fixed date), and each other ref is merged into that commit with git's own merge base. A side that conflicts with base itself is `stale`. Whether another ref lands on base is remembered per (base, ref). Every object goes to a quarantine directory removed with the request.
+- **The cap.** `PREDICT_CPU` is a semaphore of floor(0.5 × vCPU) `merge-tree` slots per container, at least one. vCPU comes from the cgroup's `cpu.max`. A pair still waiting 30 s after its job arrived answers `stale` and counts in `late`.
+- **The spread.** The site's `GitShard` forwards a job to the pool shard that rendezvous on the head picks, the way a push's validation is spread (`push_validator`). A forwarded job is marked `via` and never forwarded again, and a pool shard that does not answer leaves the job to the first one.
+- **Planned-only overlaps.** A ref whose overlap with the job is only through `planned` globs, its own or the job's, answers `PathOverlap` and takes none of the `PREDICT_PAIRS`.
+- **Where.** `predict::predictor_site` is the second warm site, or `None` on a one-site record. `predict::paused` holds while that site leads the network's group or there is none. Both are the caller's checks, made before it sends a job.
+
+**Why.** M0-WP16 measured that only the queue-order method matched queue truth (77 of 77, 0 false in 5,637 pairs), and that one shard at A1's rate queued without limit until it ran out of file descriptors (`tests/m0/results/m0-wp16.md`, L0-05). A slot cap with a deadline keeps the shard's CPU at `PREDICT_CPU` and turns overload into `Stale`, which the next push reruns, rather than into errors. Spreading over the pool is how the design's k = 7 was measured. A planned glob names work that is not pushed yet, so `merge-tree` has no change there to find, and running it would spend a slot to answer `Clean` about a clash it cannot see.
+
+**What it beat.**
+- **Tip against tip, and two landed trees with `--merge-base=base`.** They gave 32 of 33 and 8 of 9 false conflicts on the sample (M0-WP16).
+- **A per-job slot count.** It lets the number of jobs multiply the CPU, as M0-WP16's one shard did.
+- **Queueing past the deadline.** p95 364 s and file-descriptor exhaustion on one shard (M0-WP16).
+- **Running planned-only overlaps.** That spends a slot for a `Clean` that hides the overlap the lease already shows.
+
+**Evidence.**
+- `crates/git/tests/predict.rs` (5 tests) and `containers/git/server/predict_test.go` (`TestPredict`, real git). plant335 catches 10 of 10.
+- `tests/am4/predictbed` on M0-WP16's linux replay against its own oracle:
+  - 0 false conflicts, and every verdict that ran agreed with queue truth (5,608 of 5,608 at k = 4's rate);
+  - every missed conflict was a late `stale` from the 30 s shed, at rank 0 to 4 of 8, with none past the cap;
+  - at most 2 `merge-tree`s at once on a 4-vCPU shard, and its worst 60 s at 49.7%;
+  - 0 pairs while the site led.
+- LM-4's hosted rerun on `graft-m4p`, k = 7 `standard-4` shards at A1's rate: 66 of 66 conflicts found, 0 false, 0 of 5,645 run pairs wrong, p95 26.2 s, the site's CPU 25.3% (worst minute 47.9%), at most 2 `merge-tree`s at once per shard. CPU per run pair was 0.98 s against M0-WP16's 0.32 s (OPEN-QUESTIONS F205).
+
+**Flip.**
+- **Latency on real shards.** If LM-4's hosted run on k = 7 misses the 30 s p95 with the cap holding, the 30 s shed becomes a shorter one per pair, or k for the predictor rises above the push path's.
+- **A planned glob that hides a conflict.** A textual conflict needs both sides to change one file, and a pushed `PathSet` lists every changed path or its directory. So a conflict on a ref that overlapped only through `planned` would mean a `PathSet` missed a changed path. If A5's replay or a hosted row shows one, the planned-only rule comes out until that is fixed.
+### `m7-byoc`: Terraform owns a customer install's zone, buckets, queues and WAF, `graftyard seal` ends the Wrangler phase, and `install.toml` records the mode and its three accounts, 2026-12-03
+
+**Status.** M7-WP1, built at $0 on branch `m7-byoc` for the lead (T-01a17bda). It has no gate row of its own. BM-7's self-hosted install runs it, and M7-WP5, WP6 and WP7 build on it. Nothing has been applied to a Cloudflare account. plant368.
+
+**Decision.**
+- **Terraform.** `deploy/install/` (cloudflare provider 5.x) creates the zone (imported when `zone_id` is set, `prevent_destroy`), and reads the plan from `cloudflare_zone_subscription`. It creates each site's bucket `<script>-packs[-n]` with its location, jurisdiction and 90-day `actions/artifacts/` rule, keeping R2's multipart abort rule. It creates the export bucket with `expire7` on `export/`, the release bucket, and one `PrSync` queue per site named as `workers/site/deploy.mjs` names it. Once `front_script` is set, it creates `graft-front`'s Workers Custom Domains for the host and `mcp.<host>`. It also creates the lifeboat's ACME CNAME, and the zone's whole `http_ratelimit` entrypoint, with preconditions on the plan and on the plan's rule count. This answers R36 for a customer install: the deploy tools still create what they find missing, which a test install relies on, and on a customer install they find Terraform's resources.
+- **Mode.** `graftyard init --mode byoc|self-hosted --vault-account A [--runner-account B]` writes `install.toml`'s `[mode]` table. It refuses a vault account equal to the install's, and a runner account equal to either. `vault init`, `vault upgrade`, `release roll`'s vault step, `runners init` and `runners upgrade` then refuse any `--account` other than the one recorded. A self-hosted `genesis` refuses `--vendor-key`, so its `Keys` has `vendor: None`. A BYOC `genesis` requires it. A test install has no `[mode]` table, and none of these checks applies to it.
+- **Buckets on a mode install.** `sites add` finds the first of `<script>-packs`, `-1` and `-2` that exists and checks its location. It never creates or deletes a bucket, and its rollback leaves buckets alone. A misplaced bucket is fixed in Terraform with `bucket_suffix`.
+- **Seal.** `graftyard seal --executor executor.json` sets `[mode] sealed = true`. It refuses on a test install, before the genesis has committed, and unless the executor file's `scripts` names every site in install.toml (`site/<id>`, with the same script name) plus `edge`, `front`, `ops` and `workflows`. From then `workers/site/installguard.mjs` makes `workers/{site,front,mcp,ops,workflows}/deploy.mjs` and `tests/m1/integ/deploy-edge.mjs` refuse that install's anchor, and `sites add` refuses too. So after install, only `graft-ops` creates versions.
+
+**Why.** `design/DESIGN.md`, "Install operations", Tools: "Terraform owns zone, DNS, buckets, queues, and WAF", and "At install, Wrangler creates the site scripts, `graft-front`, the edge, `graft-ops`, and the Workflows script with the customer's deploy token. After that only `graft-ops` creates versions." AGENTS.md's invariant says a new site-script version ships only through a site day. Before this change, any operator with the deploy token could still run `workers/site/deploy.mjs` against a customer install. "What each mode requires of the customer" names three accounts, and before this change nothing stopped a `vault init` under the install's token.
+
+**What it beat.**
+- A second deploy path in Terraform for scripts and containers: the provider has no container resource, and Wrangler already builds each script's bindings (`workers/*/deploy.mjs`), so Terraform would split one script's config across two tools.
+- Terraform owning the Spectrum app and the OIDC `http_config_settings` rule: `graftyard ssh spectrum` and `oidc bic-rule` already own them idempotently and read them back (M6-WP2, F130).
+- A seal enforced by removing the operator's deploy token: the customer creates that token and `graft-ops` stores it, so the tools must refuse on their own. A guard in each tool also covers an operator who still holds a copy.
+- `sites add` still creating buckets on a mode install: then the bucket would have two owners, and a `terraform apply` would plan to recreate it.
+
+**Evidence.** `terraform validate` on provider 5.x. `cargo test -p graftyard`: `a_mode_install_keys_its_vendor_by_mode_and_seals_once_complete` and `a_mode_install_keeps_its_three_accounts_apart`. `node --test workers/site/tests/installguard.test.mjs`. `tests/m0carried/plant368.py` catches 5 of 5 mutants. Rate rule limits per plan come from https://developers.cloudflare.com/waf/rate-limiting-rules/ (Availability). The default numbers are F238's guess.
+
+**Flip.** If BM-7's self-hosted install needs a Wrangler deploy after the seal that no signed intent can express, such as a binding `graft-ops` does not carry over, then that change becomes an intent before the seal can stay. If the provider gains a Workers Logs alert resource, then the `PAGE` alert moves from `graftyard alerts init` into this module.
+### `fork-mode-hosted`: a hosted fork head is read at the edge, the task's own App holds its Shared lease on the base without push, and the task delivery names the workspace mode, 2026-12-03
+
+**Status.** Built at $0 on branch `am3-fork-hosted` (the lead, T-01a17bda), from main `4d9a6c2a`. Native tests and plant329 (12 of 12 caught). Not hosted: BF-79's plan on graft-m4a is `tests/am3/results/fork-hosted-plan.md`, and no row runs before the lead's GO. Closes the three gaps OPEN-QUESTIONS A60 recorded; A60's `default_branch_only` half stays open for the lead.
+
+**Decision.**
+- **The fork head.** A hosted GraphQL `createPullRequest` whose `headRepositoryId` names another repository, or whose `headRefName` is gh's `owner:branch`, has its head read at the edge before `plan` (`graphql::fork_head`, `workers/edge/src/api.rs`, `fork_head_tip`): the head repository by id, or `owner/<base name>`, and the head branch's tip through the fork's refs page, into `HostedDir`'s heads. The head is read only when the read gate allows it, or when the token carries a task claim whose workspace base is this pull request's base, which is the controller's agent token, that cannot read the fork. `decide`'s `OpenPr` still checks the head's network (422 outside it).
+- **The lease.** `LeaseView::task_app` is an App installation whose live Graftyard-run task row names that App and installation. It may acquire a Shared lease for that task without push, and the lease stays held while the task is live. Exclusive still needs push. In fork mode the controller takes the task's lease with the agent token; in-repo it still uses the workspace token.
+- **The delivery.** The `graftyard_task` payload carries `workspace: fork | in_repo`, the owner's `agents_workspace` when the site rendered it. The controller reads it (`controller::delivery_mode`) and an `in_repo` delivery never asks for a workspace fork. A delivery without it falls back to the installation lookup as before. The site renders the payload, so this ships through a site day.
+
+**Why.** A60's gaps: a fork-mode task took no lease, since `graftyard-agent` reads contents on the base and `graftyard-workspace` is installed only on `<owner>-agents`; `HostedDir::repo` and `ref_of` answered only the home repository, so the controller's fork draft could not open hosted; and the controller guessed the workspace mode from installations.
+
+**What it beat.**
+- Resolving the fork head inside `decide`: `decide` is pure and reads only `deps` folds, and the base's `OpenPr` already checks the network. Reading the tip is a read, and the edge already reads the base's refs for the plan.
+- Giving `graftyard-agent` `contents: write` on the base, or installing `graftyard-workspace` there: it would widen every fork-mode token to push the base, which fork mode exists to avoid.
+- Gating the lease rule behind a new repository format: the rule only accepts a Shared acquire that was refused before, and a Shared lease refuses no command, so no other command decides differently on a member that reads it. The acquire itself is a lease command that already takes 32.12's leases format [inference, `crates/git/src/lease.rs`, `decide`].
+
+**Evidence.** `crates/api/tests/surfaces.rs`, `a_hosted_fork_head_plans_the_forks_repository_and_tip`; `crates/git/tests/fork_mode.rs`, `the_task_s_own_app_holds_its_shared_lease_on_the_base_without_push` (a read-only agent holds Shared; Exclusive refused; another App refused; a final task's lease lapses); `crates/api/tests/task_api.rs`, `the_graftyard_task_payload_is_what_the_controller_starts_from` (no Authz names no mode, both modes render and read back); `tests/m0carried/plant329.py`, 12 of 12 caught. The edge's `fork_head_tip` is wasm only and is covered by wasm32 clippy and both edgeboots, not by plants.
+
+**Flip.** If a mixed-version group shows a member that refuses the task App's Shared acquire after another member accepted it (a follower on a release without `task_app` replaying the entry): gate the rule behind a repository format. If an org needs the controller's draft to open from a fork the agent token's read gate denies for another reason than the fork: read the head under the workspace token instead.
+### `pager-from-ae`: every `PAGE` also writes an Analytics Engine point, and `graft-ops`'s minute cron sends new pages to the operator's destination, 2026-12-03
+
+**Status.** The lead's ruling (T-01a17bda), 2026-12-03, on M7-WP12's paging. Built on branch `m7-ops` at $0; BF-84's page row is hosted and waits on its plan.
+
+**Decision.**
+- Every `PAGE` writer keeps its `PAGE ...` line in Workers Logs and also writes one point to the install's `pages` dataset through its `PAGES` binding (`graftyard_lookup::page`; `graft-agents-front` has its own copy, as it links no lookup). The writers: the edge's paging refusals (`release::refused`) and mint-error alarm (`submit_mint_undo`, once per isolate), `graft-ops`'s and the agents `graft-ops`'s `Exec::page` and "cannot start", and `graft-agents-front`'s refused view. A point is a binding call, so no request path calls the Cloudflare API.
+- `graft-ops`'s Cron Trigger runs every minute (`crate::jobs`). Each run reads the dataset's last 15 minutes through the Analytics Engine SQL API with the read token (`graftyard_release::pager::query`), sends each page with no `sent` marker to the destination in the `PAGER_DEST` secret (PagerDuty Events v2 with the page id as `dedup_key`, a Slack webhook, or any HTTPS webhook), and writes a `sent` marker point for each page sent. The isolate also holds the ids it sent for 5 minutes, for a marker not yet queryable. A failed send writes no marker, so the next run sends it again, and logs its own `PAGE graft-ops pager` line with no point, so a dead destination does not page about itself.
+- A run whose read and sends all succeeded calls the destination's `heartbeat` URL, so the operator's tool alerts when the heartbeat stops: `graft-ops` stopped, cannot read the dataset, or cannot reach the destination (DESIGN, Failure modes, `release control`).
+- `graftyard alerts init --dest <json> --store <id>` sends a test page and the heartbeat from the operator's machine, then writes `PAGER_DEST`. It touches nothing in Cloudflare's alerting products. Email waits for M7-WP9.
+- The executor keeps its 5-minute cadence on the minute trigger (`OPS_EXEC_EVERY_MIN`), and the daily jobs run at 07:00 UTC.
+
+**Why.** BUILD-PLAN M7-WP12 names an alert on `PAGE` lines created by install tooling. Workers Observability's Monitors (alerts on log queries) is beta with no published price, no documented create API, and an evaluation cadence of 10 minutes or more [doc, per the lead's ruling and `research/cloudflare.md`]. Analytics Engine is GA and already in Stack, and the read token already holds Account Analytics Read (DESIGN, Install operations).
+
+**What it beat.**
+- **Monitors on `PAGE` lines.** Beta, unpriced, no create API for `alerts init`, and too slow for BF-84's 5 minutes.
+- **A Tail Worker on every paging script.** A Tail Worker is a new script and a binding on each producer, so every site-script producer would need a site day, and a tail event can drop under load.
+- **Paging from each writer directly.** Every writer would hold the destination's secret and call outside Cloudflare from a request path or an alarm.
+
+**Evidence.** `crates/release/src/pager.rs` tests: a page is due until its marker or this isolate says it went, oldest first, capped at `SEND_MAX`; the query reads a page with its marker and takes only a dataset name; a point's line is cut on a char boundary; each destination's body, PagerDuty's `dedup_key`, and https-only URLs. `workers/ops/src/lib.rs`: the minute trigger runs the pager every minute, the executor on its minutes and the daily jobs once.
+
+**Flip.** A published Monitors price that is included or small, a documented create API, and a cadence of 5 minutes or less on Analytics Engine or log datasets: then `alerts init` creates a Monitor and the pager cron goes.
+
+### `bucket-probe`: each site probes its own bucket from a `Registry` alarm, and the edge reads every verdict per isolate, 2026-12-03
+
+**Status.** Built on branch `m7-ops` at $0 (M7-WP12). The probe's object ships with the site script, so a hosted install gets it only through a site day.
+
+**Decision.** Each site's `Registry` object `bucket_probe` runs one round every `PROBE_EVERY_MS` on its alarm: a create-only put of a fresh canary under `probe/<site>/`, a get that must return the same bytes, then a delete, bounded by `PROBE_CALL_MS`. `PROBE_STRIKES` rounds in a row against the current verdict flip it (`graftyard_git::probe::Readiness`). The site cron reads the object, which starts its alarm if none is set. The edge keeps every non-spare site's verdict per isolate and refreshes it after the reply once it is `PROBE_EVERY_MS` old; a verdict older than `PROBE_STALE_MS`, or none, reads ready. Placement fails install-wide (`placement_ok: false`, the R2-outage path) when the active sites' ready buckets no longer span two regions, and a push's pack goes to its placement's ready buckets while they span two regions, else to all of them. The constants are guesses (OPEN-QUESTIONS F228).
+
+**Why.** DESIGN, Failure modes, pack buckets: "A readiness probe writes and reads a canary object per bucket. Placement fails over to the other two." The edge had no probe and learned of an outage only from a failed `place_teed`.
+
+**What it beat.**
+- **The edge probing every bucket.** Every isolate would put canaries, many times the operations, and a far edge would judge a bucket by its own path to it.
+- **`graft-ops` probing.** Its cron runs at most every minute, two strikes would pass BF-84's 2 minutes, and a `graft-ops` outage would stop failover.
+- **The probe taking a bucket out even when the rest cannot meet two regions.** It would turn one red bucket in a two-region placement into a refused push that the buckets themselves might still take.
+
+**Evidence.** `crates/git/src/probe.rs` tests: a verdict flips only after strikes in a row both ways; a stale red is no verdict; red buckets leave placement only while the rest span two regions; a round fails on a refused put or an unreadable bucket and leaves no canary. Edgeboot in both modes.
+
+**Flip.** A false red on a healthy install (a flip with no R2 incident): raise `PROBE_STRIKES`. A real outage the probe saw after placement failed on its own: lower `PROBE_EVERY_MS`.
+
+### `logs-sample`: the edge may sample Workers Logs below 1 once every failure it logs is also counted in Analytics Engine, 2026-12-03
+
+**Status.** Built on branch `m7-ops` at $0 (M7-WP12): `tests/m1/integ/deploy-edge.mjs --log-sample <rate>`. Not set on any install yet.
+
+**Decision.** The edge's deploy may set Workers Logs' `head_sampling_rate` below 1. Head sampling keeps or drops all of a request's logs together. Before it is set, every failure the edge logs is also a point: each request's traffic point carries its status (`graftyard_release::traffic::point`, `double3`), so 5xx, 422 refusals and 429 or 503 sheds are counted in full, and every `PAGE` has its `pages` point. Site scripts, `graft-ops` and the vault stay at 1, so `ng`, step-down and member error lines are kept in full.
+
+**Why.** DESIGN, Stack, Workers Logs: "Head sampling never drops an error, refusal, shed, 5xx, `ng`, or step-down: those lines go to Analytics Engine and Basin in full, and only ok invocation logs sample." `scripts/cost.py`'s `logs-sample` lever keeps 25% of log bytes [guess]. After 5 billion logs per account per day Cloudflare samples at 1% anyway [doc, Workers Logs limits].
+
+**What it beat.** Sampling every script: a member's `ng` and step-down lines have no point yet, and the site scripts change only through a site day. Dropping only ok lines with a Tail Worker: a new script and producer bindings, which `pager-from-ae` rejected for the same reasons.
+
+**Evidence.** `crates/release/src/traffic.rs` test `each_route_class_counts_in_its_journey`: a 503's point carries `503.0` and counts bad.
+
+**Flip.** A failure class seen in Workers Logs that no point counts, on an edge sampled below 1: set the rate back to 1 until a point carries it.
+
+### `mcp-scope-at-edge`: the edge refuses an MCP-scoped token outside its `WriteScope` on every route, at `authenticate`, 2026-12-03
+
+**Status.** Asked by the lead (T-01a17bda) before LF-18: FX-24 says "the host enforces `WriteScope` from the scoped token's row", and nothing on the edge or in any `decide` read `TokenFields.write`. Only `graft-mcp`'s tool table and `codemode::deny` enforced it, so the scoped `ghu_` that `CodeModeCap` seals, sent straight to the edge, would have approved and merged at `Write`. Built at $0 on branch `am4-codemode`, after its merge. Plant 341.
+
+**Decision.** `graftyard_identity::scope_allows` decides from the token row's `write`, and the edge's `authenticate` runs it on every request before it returns a caller, so no route is missed: a refused token is no caller, and REST and GraphQL answer 403 (`crate::refused`). A row without `write` (a PAT, an unscoped `ghu_`, a session) is not limited by it. The need of a request (`WriteScope::rest_need`, `WriteScope::graphql_need`):
+- `GET` and `HEAD` on a repository path (`/api/v3/repos/{o}/{r}/...`, `/api/v3/repositories/{id}/...`, `/api/graftyard/v1/repos/{o}/{r}/...`) and `GET /api/v3/user` need `Read`, as does a GraphQL query.
+- `WriteApproveMerge`: any REST pull request review write (the edge serves none; decided before the body is read, so no `event` is trusted), a merge, auto-merge, `POST /merges`, `PATCH git/refs/...`; GraphQL `mergePullRequest`, `enablePullRequestAutoMerge`, `enqueuePullRequest`, `mergeBranch`, `updateRef(s)`, and a review whose `event` is not `COMMENT` or `REQUEST_CHANGES`. The list is `codemode::deny`'s.
+- Any other repository write, or GraphQL mutation, needs `Write`.
+- Every other route, `createRepository`, and a GraphQL request that does not parse are out of reach at any scope: `graft-mcp` calls none of them, and each (a token mint, a key, a push, a repository create) is a way around the scope.
+Path case and empty segments are ignored, so a path the router serves is never judged as a lesser one.
+
+**Why.** FX-24 and L0-15's Code Mode half: the property is the host's, and step 7 of LF-18 went through `codemode::deny`, so it tested `graft-mcp` and not the host. `authenticate` is the one place every edge route reads the token row (`c.token_fields`), so a check there needs no route to remember it.
+
+**What it beat.**
+- A check in each write handler (merge, review, ref update): the REST and GraphQL surfaces, the agents routes, and git each have their own, and a route added later would have to remember it.
+- A refusal in the repository chain's `decide`: it would also hold on a follower, but `decide` sees `TokenFields` only through `stored_fields`, a new refusal there needs replay over committed history and an activation point, and the edge already refuses before any command is built.
+- Limiting the scoped token to the paths alone, with no write levels: a `Write` token could still merge.
+
+**Evidence.** `crates/identity/tests/access.rs`, `an_mcp_scoped_token_acts_only_within_its_write_scope` (merges, reviews, `/merges`, auto-merge, ref `PATCH`, by id and in other spellings, refused at `Write` and served at `WriteApproveMerge`; token mints, keys, git, repository creates out of reach). `workers/mcp/tests/wp2a.rs`, `the_hosts_write_scope_check_passes_every_call_a_tool_makes_within_its_scope`: every tool's edge calls pass at the tool's own `needs`, so no tool loses a call. `bash tests/edgeboot/run.sh` and `PRODUCT=1 bash tests/edgeboot/run.sh`. Hosted: LF-18 step 7b, 100 approve and merge calls sent straight to the edge with a `Write`-scoped token.
+
+**Flip.** If `graft-mcp` gains a tool that calls a route outside this reach: add the route to `rest_need` with the level the tool's `needs` names, in the same change, and the wp2a test fails until then. If a client other than `graft-mcp` needs a scoped token: this rule is for `token/scoped`'s `graftyard_write` alone and would need its own.
+
+### `object-gc`: GC on each repository chain, with `ref_log` from a `Start` entry and both sides of the read-index guard, 2026-12-03
+
+**Status.** The lead's rulings (T-01a17bda), 2026-12-03: option A, the push guard as SHARED says it, on single-chain networks only; one repository format for all of GC, `REPO_FORMAT_GC`, which takes main's newest plus one when it merges (versions follow merge order, as positions do; 32.42 was retired unused, as 27 was); `RepoEvent::Gc` at the next position after main's last, tag 52. Built on branch `m7-ops` at $0 in steps. Step 1, the fold half, is built: `RepoEvent::Gc(GcEvent)`, the `ref_log` core tables, `verify`'s guards, and the leader's pure plan (`crates/git/src/gc.rs`). Not built yet: the leader's run (the shard's repack into live and cruft packs), the sweeper's deletion of consumed packs and of unreferenced blobs, and the push form that carries `walked`. No leader records `Gc` until a site day sets `GRAFTYARD_GC`, and none expires an object until the push guard is enabled too.
+
+**Decision.**
+- **Start.** `GcEvent::Start` turns GC on for one chain. From the next entry every ref move (a push, a merge, a queue ref, a release tag, a test merge) writes the value it replaced to `ref_log`, keyed by ref and the index that replaced it, and counts one move in `gc_moves`. A write that leaves the value unchanged is no move. Before `Start`, nothing is written, so every entry committed on any release folds to the digests its members kept (`fold_corpus.golden`: every earlier row unchanged). The activation point is the fold's own `gc_start` row, not a time or a format, so no committed entry can meet the new rows.
+- **Prune.** A `ref_log` value leaves once `RESTORE_WINDOW` (35 days) has passed since the entry that replaced it, not since it was set, and the ref's `ref_log_pruned` watermark names the newest pruned index, so a restore below it refuses rather than read an absent ref (`tests/m0/results/m0-wp8.md`, `wp8-win-r1`).
+- **Collect.** One GC run reads the roots (`ref` plus `ref_log`) and the pack set, writes the live objects to one pack and the newly unreachable ones to one cruft generation, and commits `Collect { read_at, moves, consumed, live, cruft, expire }`. `verify` refuses it when:
+  - `moves` is not the fold's `gc_moves`, which means a ref moved after the read (SHARED's "decide refuses it if any ref changed after it"; G6's guard, 0 losses in 145 raced trials with it);
+  - it consumes a pack outside the chain's stored pack set;
+  - a cruft generation is consumed without expiring, or expired without being consumed;
+  - a generation it expires is under 14 days old, or GC started under 35 days ago.
+- **Plan.** The leader runs once a day per chain. It expires generations only on a network with one member chain, only past GC's first 35 days, and only once the push guard is enabled.
+- **The push side (`REPO_FORMAT_GC`, step 3).** A push that names objects it does not send carries `walked`, the disk's chain cursor that `/validate` answers. `decide` refuses such a push when `walked` is below the chain's newest expiring `Collect` (`gc_expired`). A push in an older form counts as `walked = 0`, so after the first expiring `Collect` a thin push from an old edge is refused, not trusted. This is safe because expiry starts no earlier than `Start` plus 35 days, well after the edge day. The refusal can meet committed history only after an expiring `Collect`, and none can commit before this release, so `gc_expired` is its activation point.
+- **Blobs.** A blob no `lfs_object` row or release asset names is deleted from the buckets 35 days after the sweeper first finds it unreferenced, and its row is dropped if it is named again (`gc::blob_deletable`).
+
+**Why.** SHARED makes GC the only deleter of objects and requires both sides of the guard. Option B, which drops each shard's disk at an expiring run and rescues from expired packs, shrinks the push-side window but does not close it: a writer's crafted thin push validated on a stale disk could commit a ref to an object no pack holds. The lead ruled out B for that reason, and C because it leaves BF-84's object line with no path forward.
+
+**What it beat.**
+- **Gating `ref_log` on the entry format:** a `REPO_FORMAT_GC` entry on a chain without `Start` would then write rows a member reading only the event's own rules could not tell apart; the fold row is one bit every member already holds.
+- **Reading `ref_log` at the `Collect`'s index:** a fold holds only the current rows, so the guard compares a move count instead, which needs no history.
+- **Tag 54 with placeholder variants at 52 and 53:** postcard stores a variant by position, and the lead ruled that positions follow merge order.
+
+**Evidence.** `crates/git/tests/gc.rs`, six tests:
+- `ref_log_records_moves_only_after_start`: pre-`Start` history folds equal to a release without GC.
+- `ref_log_prunes_by_replacement_time_and_keeps_a_watermark`
+- `verify_guards_every_collect`
+- `cruft_expires_only_fourteen_days_after_its_run`
+- `the_plan_expires_only_where_every_guard_holds`
+- `a_blob_goes_only_after_the_window_unreferenced`
+
+`fold_corpus` holds `Gc 45` and every earlier row unchanged. `tests/m0carried/plant361.py` catches 10 of 10 mutants.
+
+**Flip.**
+- A hosted GC run whose `Collect` is refused for moves on most tries, on a hot repository: then the leader resubmits the same packs at the new count when no object it would drop became reachable, as G6's cheap rerun did.
+- A network chain built for forks: then `Collect` moves there (F229).
+
+### `answer-whole`: an answer crosses an outbound intercept into a container as one body, up to 16 MiB, 2026-12-03
+
+**Status.** Built and tested at $0 on the lead's GO of 2026-12-03, on branch `f182-buffer`. It ships through a site day
+after it merges, then one hosted row of row f182's shape (no kills, six clone workers and one pusher) at a $3 stop for
+2 to 3 h, about 10,000 clones; 0 F182 cases is the pass (the lead, 2026-12-03).
+
+**Decision.**
+- `SshOutbound` (`workers/site/ssh.mjs`, `answerLogged`) reads the edge's upload-pack answer into one buffer until it
+  ends or passes ANSWER_WHOLE (16 MiB [guess]), and answers graft-sshd with that buffer as one body.
+- A longer answer sends what was read as one piece and streams the rest as graft-sshd asks, with no read-ahead. It is
+  not refused: a retry would get the same answer, so a clone over the bound could never succeed over SSH.
+- The task box's Graftyard-host path (`workers/controller/src/taskbox.rs`, the Sandbox's smart HTTP and REST
+  answers, which streamed) does the same through `graftyard_git::outbound::read_answer` with the same bound. Its model
+  and push answers were already read whole.
+- The answer log stays, with `sent: "whole"` or `"stream"`, so the fix's row reads the hops as row f182 did.
+
+**Why.** F182's #3781 (`decisions/OPEN-QUESTIONS.md`, F182) left `SshOutbound` in nine chunks with the shard's digest
+and reached graft-sshd with its last 241-byte chunk ahead of four others, the length unchanged [measured, row f182].
+The hop is the outbound intercept's path back into the container. A body of one piece has no chunks to reorder
+[inference: the hosted fix row measures it]. Row f182's 9,370 `SshOutbound` answers were 4,165 bytes at p50, 16,591
+at p99 and 17,635 at most [measured], so every ls-refs answer, where 4 of the 5 earlier cases fell, crosses whole.
+
+**What it beat.**
+- **Refusing an answer over the bound and retrying.** The same clone would fail on every retry.
+- **Streaming as before with a framing check in graft-sshd that drops the session.** It turns a refused clone into
+  another refused clone; the answer would still arrive reordered.
+- **Waiting for a workerd or Containers fix.** The local workerd bed did not reorder 20,000 answers, and the real
+  intercept does not run on the orb (`proxy-everything` needs `xt_socket`), so there is no repro to file yet. A hosted
+  repro is held until after the fix's row (the lead, 2026-12-03).
+
+**Cost.** Up to 16 MiB of isolate memory per answer in flight on a front or a task box, and the answer's first byte
+waits for its last up to the bound: under 20 KB for every answer row f182 saw.
+
+**Evidence.** `workers/site/tests/ssh.test.mjs`, "F182: an upload-pack answer under the bound crosses the intercept as
+one piece, so a chunk reorder cannot change it": a stand-in intercept moves chunk 9 after chunk 4, as #3781's transport
+did, and the answer must still arrive byte for byte; it fails on the code before this change. The same file's answer-log
+test covers the stream past the bound (the head as one piece, then the rest in order, at most one chunk read ahead).
+`crates/git/tests/outbound.rs`, `an_answer_within_the_bound_is_one_body_and_a_longer_one_streams_after_its_head`.
+`tests/m0carried/plant315.py`: 7 of 7 planted bugs caught.
+
+**Flip.** An F182 case on the fix's row with `sent: "whole"` on its outbound line: then one body is not enough, and
+the next step is the hosted intercept repro. Or a front or task box over its memory under answers near the bound: then
+lower ANSWER_WHOLE toward row f182's measured sizes.
+
+### `site-admin`: a site admin bypasses only under an audited, lapsing unlock, and deletes and undeletes accounts and repositories within 90 days, 2026-12-03
+
+**Status.** M7-WP13's code half on branch `m7-admin`, at $0, for the operator's decision of 2026-12-03 (`FRAME.md`, "the plan's gaps get homes"). Repository format 32.46 (`RepoEvent::SiteAdmin`, tag 53), the next version and tag after main's newest when it merged, as the lead's ruling of 2026-12-03 sets for both (32.45 and tag 52 are M7-WP12's `REPO_FORMAT_GC` and `RepoEvent::Gc`, so no entry of an older format can carry tag 53), and Authz format 0x12.18 (`AuthzEvent::Deleted` and `Undeleted`, `AuthzOp::DeleteAccount`, `UndeleteAccount` and `UndeleteRepo`), 0x12.18 assigned by the lead (T-01a17bda). Neither is enabled on any install until the branch merges. Closes F54's build; hosted BF-85 is F236.
+
+**Decision.**
+- **Who is a site admin.** An admin of the install account's own org, as `SetInstanceAuth` already checked. Each command an `Actor::SiteAdmin` signs reads the install's `Authz` chain as one more dependency (`with_install`), so `decide` checks it fresh, and every follower replays the same check.
+- **The bypass needs an unlock.** A site admin is the plain user they are on a repository until an audited `SiteAdminCmd` unlocks it for at most 2 hours (F234) with a reason. The unlock commits `RepoEvent::SiteAdmin { Unlock }` and a `site_unlock` row. A write under it is decided as an org admin's would be and appends `RepoEvent::SiteAdmin { Bypass }`, with the admin, the unlock's reason and `until`, in the same entry. A write that produces no events appends nothing, and a lapsed unlock or a site admin who lost the role is decided as the plain user. The edge lets an unlocked site admin read the repository through the API and fetch it with git (the read gate's read class), and sends their issue writes as `Actor::SiteAdmin`. A push never takes the bypass (F235, the lead's ruling).
+- **Undelete.** `graftyard admin undelete` posts to `/api/graftyard/v1/admin/repos/{owner}/{name}/undelete` or `/accounts/{login}/undelete` with a reason. A repository's undelete commits on the owner's `Authz` first (`UndeleteRepo`: the name entry `Live` at the next epoch and `Undeleted { repo }`), then the in-band `LifecycleOp::Undelete` drops the chain's tombstone and appends `SiteAdmin { Undelete }`; the finisher owes it (`Owed::Undelete`) if the edge dies between. An account's delete is `Deleted { retain_until }` on its `Authz` chain, within 90 days of the entry; while tombstoned its login resolves to nothing, its repositories hide, and its own commands are refused, and the finisher suspends or restores the account row (`Owed::Account`). After `retain_until` every undelete is refused `RetentionEnded` (409).
+- **The console.** `/stafftools` in `web/`, in the web app's own components, lists accounts and repositories with their deleted state, undeletes with a reason and shows "Restorable until" the date, unlocks or extends an unlock, and shows a repository's site-admin audit. It is served behind Cloudflare Access (F233); every edge route behind it checks the site admin again and answers 404 otherwise.
+
+**Why.** `design/SHARED.md` says a `SiteAdmin` bypasses org and repository permissions and every bypass is audited in the same entry. A standing bypass would make every site admin a silent reader of every private repository; GHES's site admins unlock a repository for a time with a reason, and the unlock entry is the audit of the reads it allows, which have no entry of their own. Recording the bypass on the repository's chain keeps the audit where its history is, so a repository's own owners and the vault see it.
+
+**What it beat.**
+- **A standing bypass for every site admin.** Unaudited reads, and an audit on every write by an admin who did not mean to act as one.
+- **The audit on the install's `Authz` chain.** Two chains per write, so the write and its audit could commit apart, and the repository's owners would not see it.
+- **Undelete as a customer-signed intent, like `RepoRestore`.** SHARED says undelete is an audited site-admin API call, and an intent would need the customer key for a support action that the 90-day window bounds anyway.
+- **One more `RepoEvent` per action.** One `SiteAdmin { action }` event covers the unlock, the bypass and the undelete with one table, `site_admin_log`.
+
+**Evidence.** `crates/identity/tests/site_admin.rs` (5 tests on real members: delete and undelete of a user and an org on day 1 and day 89 and refusal on day 91, non-admins refused, a deleted account's repositories hidden, a repository undelete with the finisher's plan, the account row suspended and restored, and the committed history verified on a fresh follower). `crates/git/tests/lifecycle.rs` (the unlock, the audited bypass and its lapse, an undelete that keeps every ref and entry, and a fresh follower verifying the site-admin history). `wire_tags` and `fold_corpus` pin the new tags with no existing row moved. Screenshots of the console's states, rendered from the web app's mocks.
+
+**Activation.** The new refusals replay on committed history unchanged: a tombstoned account exists only after a 0x12.18 entry, `Actor::SiteAdmin` and `RepoEvent::SiteAdmin` exist only at 32.46, and the repository's rules sit in `decide` for those actors alone, so no entry committed before either format can meet them. The replay tests above verify committed site-admin history on a fresh follower.
+
+**Flip.**
+- **Push.** If a repair ever has to be a push, `Push::decide` takes the unlock under the same `Bypass` audit; the lead ruled it out for BF-85 as a far larger trust surface (F235).
+- **The window.** If operators find 2 hours too short or too long (F234), `UNLOCK_MAX_MS` changes; it is a cap on what the command asks, not a format.
+- **Access.** If Access cannot be set up per install without a request-path call or a paid plan (F233), the console moves behind the install's own sign-in with the site-admin check alone.
+### `email-edge`: the site's `Email` consumer sends beside `Notify` from its own cursor, a routed reply posts under a one-comment session the edge mints, and account mail is sent after its commit, 2026-12-03
+
+**Status.** M7-WP9's hosted-free half on branch `m7-email`, at $0, under the lead's GO of 2026-12-03 for the consumer, the `email()` handler, and the edge's account routes. It builds on "`email-templates`". No format version, R number, or row id was taken: everything rides Identity 0x14.5 and repository 32.41, already assigned, and 32.32's REST comment. Nothing is set up on a zone.
+
+**Decision.**
+- **The consumer** (`workers/site/src/email.rs`) runs on a repository leader's alarm after `activity`, from `consumer_cursor(Email)`, at most 100 entries a round. It mails each reader `inbox::notices` names whose `Identity` delivery is `Email` or `Both` and who has a verified address, at its first one. A send Email Sending refuses for the service or the setup (`SendFailure::Hold`) stops the round with the cursor unmoved and tries again in 30 s; one refused for its message or recipient (`Skip`) is logged and passed. Each sent message's `notice_key` goes into the object's `email_sent` table, cleared once the cursor past it commits, so a held batch sends only what it had not. `activity::own` counts the `Email` cursor's events as the consumers' own, so the cursor commits do not wake each other. Off unless the site variable `GRAFTYARD_EMAIL` is `1`.
+- **The reply** (Email Routing's `email()` event on the edge, `workers/edge/src/mail.rs`) parses the message (`Inbound::parse`), reads the token's account's `Identity` fold, and requires `From` to be one of its verified addresses (`Inbound::author`), as the lead's review asked. It posts `IssueOp::Comment` through `commit_issue_as` with `What::IssueCommentCreated` under a fresh `Credential::Session` for that account. The request id is SHA-256 of the `Message-ID` and the token, so a redelivered reply commits once within `REQUEST_RETENTION`. Every refusal is logged and dropped, never bounced. Only a failed commit throws.
+- **Account mail** (`send_account`) sends `account_mail` from `GRAFTYARD_MAIL_FROM` in `waitUntil` after the commit it reports. M7-WP10's notices call it.
+- **Routes**, under `/_t/ui/` and only once 0x14.5 is enabled and `EMAIL_REPLY_KEY` is set: `POST signup` (the login claim, `after_signup`, `Authz` `Open`, `EmailOp::Add`, the password, a verify code and its mail); `POST login/verify` (`EmailOp::Use`, then `NamesOp::ClaimEmail`, which `Invitee::Email` reads); `POST login/reset` (always 202) and `PUT login/reset` (one entry spends the code and sets the password, then `sessions_not_before` moves to now); `POST settings/emails/verify` (a new link); `GET` and `PUT settings/delivery`. `POST /notifications/unsubscribe/{token}` is RFC 8058's one-click unsubscribe (`EmailOp::Unsubscribe`); its `GET` only shows a confirm button, so a link scanner unsubscribes nobody. Sign-in refuses, 403, an account that has addresses and none verified.
+
+**Why.** A session is the one existing credential that names an account with no key for `check_credential` to read, and the leader still refuses a suspended or signed-out account. An operator credential would post as nobody, and a new credential kind would need a format version for something a session already does. Minting it only after the edge's three checks keeps the token from being a credential by itself. The cursor and `email_sent` keep a mail outage off every commit, as "Stack" requires, and keep a retried batch from mailing twice.
+
+**What it beat.**
+- **A new operator-on-behalf credential.** It needs a repository format and a new `check_credential` arm for the same result.
+- **Mailing from the `Notify` round.** One failing send would hold the `Inbox`.
+- **Suspending the account at signup until verification.** It would make a suspended account's first sign-in look like a ban, and `PutAccount` is the operator's tool for real suspensions. Refusing sign-in while no address is verified is enough, since a new account holds no token.
+- **Unsubscribing on `GET`.** Mail scanners open every link.
+
+**Evidence.** `crates/git/tests/email.rs` (12 tests, including the stranger's-domain reply refused `Unverified` and the `Message-ID` kept). `crates/identity/tests/email.rs` (the operator-only, idempotent `Unsubscribe`). plant343 now catches 8 of 8, adding a `From` left unchecked. The site and the edge pass wasm32 clippy with and without `test-faults`, and edgeboot runs in both modes. Screenshots of the signup, verify, reset and delivery pages in both themes come from the mock app.
+
+**Flip.**
+- **The session as author.** If BF-80 shows a reply posting for a suspended or signed-out account, or the comment's audit needs to say "by email", replies need their own credential kind and a format.
+- **Retries.** If Email Routing does not retry a throwing `email()` event (F214), a failed commit loses the reply, and the handler should forward to an operator mailbox instead.
+- **First verified address.** If people want notification mail at a chosen address, `EmailRows` needs a primary, and the consumer reads it.
+
+### `rest-git-objects`: a `rest:git` object write is a `Push` with a pack and no ref update, in repository format 32.44, 2026-12-03
+
+**Status.** Built and merged at $0 (M7-WP11, branch `m7-m2-surfaces`). Format 32.44 is not enabled on any install yet.
+
+**Decision.** `POST /repos/{o}/{r}/git/blobs`, `trees`, `commits` and `tags` go to the git cache's `POST /objects`. It writes the objects into a quarantine, packs only the new ones, and answers their ids with the pack. The edge stores that pack as a push stores one and commits a `Push` whose `updates` are empty, in format 32.44 (`REPO_FORMAT_OBJECTS`). The objects then reach every shard through the chain's log, as a push's do. A ref still moves only through `POST`/`PATCH /git/refs`, which commits a ref update naming objects already committed.
+
+**Why.** SHARED says objects are written by the git cache as a small pack, with refs through `commit`. A ref update must name objects some committed entry carried, or another shard cannot serve them. An empty-update `Push` keeps the one path by which packs enter the log.
+
+**What it beat.**
+- **Writing the objects to the shard's disk alone.** No other shard would hold them, and a ref write naming them would be refused or served by only one shard.
+- **A new `RepoEvent` for objects.** The existing `Refs` event with no updates already carries a pack.
+
+**Evidence.** `crates/api/tests/surfaces.rs` (`rest_git_`): replies validated against GHES 3.22's schema; `containers/git/server` tests for `/objects`.
+
+**Flip.** If Renovate's `platformCommit` on BF-83 needs a ref write in the same request as its objects, the two are committed in one entry instead.
+
+### `merge-rule-facts`: the code-owner and signature rules read facts the edge puts in the `MergePlan`, and the last-push rule reads a pusher `PrSync` records, 2026-12-03
+
+**Status.** Built at $0 on branch `m7-m2-surfaces` (M7-WP11). Repository format `REPO_FORMAT_RULES` is 32.47 as built: main's newest plus one when it merges, with `RepoEvent::LastPush` at main's last tag plus one (54 as built), both on the lead's ruling of 2026-12-03 and both in one constant each. Not enabled on any install until the branch merges.
+
+**Decision.**
+- **Code owners and signatures.** The edge reads the base's branch rules with the merge's rows. When the format is enabled and a rule asks for code owners or signatures, the edge asks the git cache's `POST /rules` for the base's `CODEOWNERS` lines that own a changed path and for each commit's committer address. It reads the keys of the accounts that verified those addresses, then asks again with the keys, and the git cache runs `git verify-commit` on each commit with only its committer's keys. The edge resolves each line's owners (`@login`, `@org/team`, an address) to accounts with write access and drops a line with none. It puts `RuleFacts { owners, signed }` in the plan. `check_protection` needs an approving review from one account of every owned line, and `signed` for the signature rule. A plan without facts refuses both rules as before.
+- **Last push.** `PrSync` takes each head push's pusher from the push's `Refs` entry and, while that head is still the pull request's head, commits `RepoEvent::LastPush { n, head, pusher }`, which writes the core table `pull_pusher`. The rule needs an approval of the current head by an account other than that pusher. A push with no account (an App's) accepts any account's approval. A pull request with no row for its current head is refused as before. A site records pushers only with `GRAFTYARD_LAST_PUSH=1`, set once the format is enabled.
+
+**Why.** Each rule needs a fact `decide` cannot compute from the fold. The plan is already the git cache's input to `decide`, which the leader trusts as it trusts `up_to_date`, so code owners and signatures ride on it and replay exactly. The last pusher is a fact of the log, not the git cache, and `PrSync` already reads every committed `Refs` entry in order.
+
+**What it beat.**
+- **Gating the pusher row on the push's own format.** Pushes commit at many formats, so the row would be missing for most pushes.
+- **Writing the row from every committed `Refs` entry in `apply`.** It changes what every earlier entry folds to (F88).
+- **A marker in every `Push`.** It changes every push's bytes for one rule.
+- **Matching all `CODEOWNERS` lines through one excludes file.** A directory pattern hides every later line from the paths under it.
+
+**Evidence.**
+- `crates/git/tests/merge_queue.rs`: each rule refuses its case and allows the other on three real members whose followers verify every entry, and a plan from before the format is refused as before.
+- `crates/git/tests/prsync.rs`: a head push records its pusher only where the site records pushers, and a late stale pusher command records nothing.
+- `containers/git/server/rules_test.go`: real GPG, SSH and S/MIME keys made with gpg, ssh-keygen and openssl.
+- `fold_corpus`: every earlier row folds to unchanged digests, including a corpus without `LastPush`.
+- Plants 354 and 355: 10 of 10 planted bugs caught.
+
+**Activation.** The rule changes refuse nothing that was allowed before: with no facts and no pusher row, the three rules refuse as every committed entry saw them refuse. Facts exist only in a `REPO_FORMAT_RULES` `Merge`, and a pusher row only after a `LastPush` entry, so no committed entry can meet the new allow paths.
+
+**Flip.** If GHES counts a code owner's approval only from a reviewer GHES asked for, the edge filters reviewers too. If BF-83 shows an install where verified addresses are not unique to one account, the signature rule needs keys by account rather than by address.

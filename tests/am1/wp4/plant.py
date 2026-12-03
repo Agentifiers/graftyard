@@ -25,11 +25,11 @@ BOTH = ['-p', 'graftyard-git', '-p', 'graftyard-api', '--test', 'lease_gates', '
 # (name, file, old, new, test args)
 MUTANTS = [
     ('holds ignores expiry', L,
-     '        if self.at >= l.expires || !self.can_push(l.holder.actor, l.granted) {',
-     '        if !self.can_push(l.holder.actor, l.granted) {', BOTH),
+     '        if self.at >= l.expires {',
+     '        if false {', BOTH),
     ('holds ignores the holder losing push access', L,
-     '        if self.at >= l.expires || !self.can_push(l.holder.actor, l.granted) {',
-     '        if self.at >= l.expires {', GIT),
+     '        if !task_app && !self.can_push(l.holder.actor, l.granted) {',
+     '        if false {', GIT),
     ('a final task does not release its leases in holds', L,
      '            && crate::task::effective(&t, self.owner, self.repo, self.at).is_final()',
      '            && crate::task::effective(&t, self.owner, self.repo, self.at).is_final() && false', GIT),

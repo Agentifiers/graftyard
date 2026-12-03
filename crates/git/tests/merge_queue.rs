@@ -128,7 +128,7 @@ fn config(me: SiteId) -> MemberConfig {
         },
         regions: vec![(SITES[0], Region::Enam), (SITES[1], Region::Weur), (SITES[2], Region::Apac)],
         release: ReleaseTag { id: ReleaseId([3; 32]), seq: 1 },
-        reads: vec![REPO_FORMAT_V1, REPO_FORMAT_V4],
+        reads: vec![REPO_FORMAT_V1, REPO_FORMAT_V4, graftyard_git::merge::REPO_FORMAT_RULES],
     }
 }
 
@@ -412,6 +412,11 @@ impl G {
 
     fn open(&mut self, n: u32, branch: &str) {
         let head = self.get(&name(branch)).unwrap();
+        self.open_from(n, HeadSpec { repo: REPO, branch: name(branch) }, head);
+    }
+
+    /// Pull request `n` from `head` at `head_sha`, which for a fork's branch is the tip `OpenPr` read on the fork.
+    fn open_from(&mut self, n: u32, head: HeadSpec, head_sha: ObjectId) {
         let base_sha = self.get(&main_ref()).unwrap();
         let issue = IssueCapture {
             id: DbId((1 << 40) + i64::from(n)),
@@ -422,19 +427,14 @@ impl G {
             assignees: Default::default(),
         };
         let capture = PrCapture {
-            head_sha: head,
+            head_sha,
             base_sha,
             state: PrState::Open { draft: false },
             labels: Vec::new(),
             issue,
             changes_from: None,
         };
-        let ev = RepoEvent::PrOpened {
-            n: IssueNumber(n),
-            head: HeadSpec { repo: REPO, branch: name(branch) },
-            base: main_ref(),
-            capture,
-        };
+        let ev = RepoEvent::PrOpened { n: IssueNumber(n), head, base: main_ref(), capture };
         self.record(vec![ev]);
     }
 
@@ -534,6 +534,7 @@ fn plan_of(base_old: ObjectId, head: ObjectId, method: MergeMethod) -> MergePlan
         up_to_date: true,
         verified: TreeDiffDigest(Digest([1; 32])),
         engine: EngineVersion("git 2.51".into()),
+        rules: None,
     }
 }
 
@@ -867,9 +868,20 @@ fn direct() -> G {
     g
 }
 
+/// `direct`, with pull request #1's head `f` in `fork`, recorded at oid(201) when it opened.
+fn direct_from(fork: RepoId) -> G {
+    let mut g = G::new();
+    g.push("refs/heads/main", oid(1));
+    let RepoEvent::Rule(mut r) = rule(Grouping::AllGreen) else { unreachable!() };
+    r.protection.as_mut().unwrap().merge_queue = None;
+    g.record(vec![RepoEvent::Settings(settings()), RepoEvent::Rule(r)]);
+    g.open_from(1, HeadSpec { repo: fork, branch: name("refs/heads/f") }, oid(201));
+    g
+}
+
 /// The edge's merge: the request from the fresh core tier, the git cache's plan, then `Merge` committed.
 fn merge(g: &mut G, method: MergeMethod) -> Result<MergeCmdOut, (IssueNumber, MergeError)> {
-    let req = merge_request(&g.fold().core, IssueNumber(1), method).map_err(|e| (IssueNumber(1), e))?;
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), method).map_err(|e| (IssueNumber(1), e))?;
     let plan = plan_of(req.base_old, req.head, method);
     g.commit(MergeCmd::Merge(Merge { n: IssueNumber(1), plan, expected_head: None, actor: who(WRITER) }))
 }
@@ -1090,17 +1102,55 @@ fn bf1_a_group_landing_and_a_bot_batch_in_one_entry_commit_on_all_three() {
 
 // ---- direct merges and the rules ----
 
+/// M7-WP11 on three members: under a signatures rule, a 32.4 plan is refused as before and a `REPO_FORMAT_RULES` plan
+/// whose head is signed merges, at that format, and every follower verifies the entry; one whose head is not is
+/// refused `Signatures`.
+#[test]
+fn a_rules_plan_merges_under_the_signature_rule_and_an_old_plan_is_refused_as_before() {
+    use graftyard_git::merge::{REPO_FORMAT_RULES, RuleFacts};
+    let signed_rule = |g: &mut G| {
+        let RepoEvent::Rule(mut r) = rule(Grouping::AllGreen) else { unreachable!() };
+        let p = r.protection.as_mut().unwrap();
+        p.merge_queue = None;
+        p.checks = None;
+        p.signatures = true;
+        g.record(vec![RepoEvent::Rule(r)]);
+    };
+    let mut g = direct();
+    signed_rule(&mut g);
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), MergeMethod::Merge).unwrap();
+    let cmd = |rules| {
+        let plan = MergePlan { rules, ..plan_of(req.base_old, req.head, MergeMethod::Merge) };
+        MergeCmd::Merge(Merge { n: IssueNumber(1), plan, expected_head: None, actor: who(WRITER) })
+    };
+    assert_eq!(graftyard_raft::Command::format(&cmd(None)), REPO_FORMAT_V4);
+    assert_eq!(g.commit(cmd(None)).unwrap_err().1, MergeError::Protection(RuleViolation::Signatures));
+    let unsigned = Some(RuleFacts { owners: vec![], signed: false });
+    assert_eq!(g.commit(cmd(unsigned)).unwrap_err().1, MergeError::Protection(RuleViolation::Signatures));
+    let signed = cmd(Some(RuleFacts { owners: vec![], signed: true }));
+    assert_eq!(graftyard_raft::Command::format(&signed), REPO_FORMAT_RULES);
+    g.commit(signed).expect("a signed head merges");
+    assert_eq!(g.get(&main_ref()), Some(merged(oid(1), oid(201))));
+    g.assert_agree();
+}
+
 /// The merge `decide` re-checks the plan on the fold it commits on: a head push or a base push between plan and
 /// commit refuses it with GitHub's text, and nothing moves.
 #[test]
 fn a_merge_planned_before_a_head_or_base_push_is_refused() {
     let mut g = direct();
     g.check(oid(201), 10, 1, Some(CheckConclusion::Success));
-    let req = merge_request(&g.fold().core, IssueNumber(1), MergeMethod::Merge).unwrap();
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), MergeMethod::Merge).unwrap();
+    // A same-repository head is the base chain's own ref: no fork read, and no tip moves the request.
+    assert_eq!(req.fork, None);
+    assert_eq!(req.clone().at_tip(Some(oid(202)), None), Ok(req.clone()));
     let plan = plan_of(req.base_old, req.head, MergeMethod::Merge);
     let cmd =
         |plan: MergePlan| MergeCmd::Merge(Merge { n: IssueNumber(1), plan, expected_head: None, actor: who(WRITER) });
     g.push("refs/heads/f", oid(202));
+    // A plan at the pushed head is refused too: `decide` reads a same-repository head on its own fold.
+    let ahead = plan_of(req.base_old, oid(203), MergeMethod::Merge);
+    assert_eq!(g.commit(cmd(ahead)).unwrap_err().1, MergeError::HeadModified);
     let err = g.commit(cmd(plan.clone())).unwrap_err().1;
     assert_eq!(err, MergeError::HeadModified);
     assert_eq!(err.message(), "Head branch was modified. Review and try the merge again.");
@@ -1112,10 +1162,50 @@ fn a_merge_planned_before_a_head_or_base_push_is_refused() {
     assert_eq!(err.message(), "Base branch was modified. Review and try the merge again.");
     assert_eq!(g.get(&main_ref()), Some(oid(2)));
     // GitHub's `sha` parameter must match the head.
-    let req = merge_request(&g.fold().core, IssueNumber(1), MergeMethod::Merge).unwrap();
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), MergeMethod::Merge).unwrap();
     let plan = plan_of(req.base_old, req.head, MergeMethod::Merge);
     let m = Merge { n: IssueNumber(1), plan, expected_head: Some(oid(9)), actor: who(WRITER) };
     assert_eq!(g.commit(MergeCmd::Merge(m)).unwrap_err().1, MergeError::HeadModified);
+}
+
+/// A fork head (`design/SHARED.md`, "Fork merge"): the base chain recorded the fork's tip at open, oid(201), and the
+/// fork has since moved to oid(202). The planner reads the fork's tip fresh and pins it, and the merge lands that head
+/// on the base chain alone, with the rules judged on it: a check on the head recorded at open does not count, GitHub's
+/// `sha` must match the fresh tip, and a fork branch that is gone refuses as a moved head.
+#[test]
+fn a_fork_merge_lands_the_forks_fresh_head() {
+    let fork = RepoId(DbId(8));
+    let mut g = direct_from(fork);
+    let req = merge_request(&g.fold().core, REPO, IssueNumber(1), MergeMethod::Merge).unwrap();
+    assert_eq!(req.fork, Some(HeadSpec { repo: fork, branch: name("refs/heads/f") }));
+    assert_eq!(req.clone().at_tip(None, None), Err(MergeError::HeadModified), "the fork's branch is gone");
+    let stale = req.clone().at_tip(Some(oid(202)), Some(oid(201)));
+    assert_eq!(stale, Err(MergeError::HeadModified), "GitHub's `sha` is checked against the fork's fresh tip");
+    let req = req.at_tip(Some(oid(202)), Some(oid(202))).unwrap();
+    assert_eq!(req.head, oid(202), "planned at the fork's fresh tip, not the head recorded at open");
+    let plan = plan_of(req.base_old, req.head, MergeMethod::Merge);
+    let cmd = |plan: &MergePlan, expected_head| {
+        MergeCmd::Merge(Merge { n: IssueNumber(1), plan: plan.clone(), expected_head, actor: who(WRITER) })
+    };
+    // The rule's check passed on the head recorded at open, which is not the head being merged.
+    g.check(oid(201), 10, 1, Some(CheckConclusion::Success));
+    let err = g.commit(cmd(&plan, None)).unwrap_err().1;
+    assert!(matches!(err, MergeError::Protection(RuleViolation::CheckExpected { .. })), "{err:?}");
+    // Recorded here directly: `record_check` records no `RequiredCheck` for a fork tip the base chain has not seen
+    // (`issue_ops::required` reads `open_head`), which OPEN-QUESTIONS F195 records.
+    g.check(oid(202), 11, 1, Some(CheckConclusion::Success));
+    assert_eq!(g.commit(cmd(&plan, Some(oid(201)))).unwrap_err().1, MergeError::HeadModified, "`sha` is the tip");
+    let out = g.commit(cmd(&plan, Some(oid(202)))).expect("the fresh head merges");
+    let MergeCmdOut::Merged(out) = out else { panic!("{out:?}") };
+    assert_eq!(out.merge_commit, merged(oid(1), oid(202)));
+    assert_eq!(g.get(&main_ref()), Some(merged(oid(1), oid(202))));
+    let ph = pull_head(&g.fold().core, IssueNumber(1)).unwrap();
+    assert!(matches!(ph.state, PrState::Merged { final_head, .. } if final_head == oid(202)), "{:?}", ph.state);
+    // The base chain alone: no update of the fork's branch, which `delete_branch_on_merge` leaves to the fork.
+    let merged_ev = g.committed().into_iter().flatten().find(|e| matches!(e, RepoEvent::Merged { .. })).unwrap();
+    let RepoEvent::Merged { head, also, .. } = merged_ev else { unreachable!() };
+    assert_eq!((head, also), (oid(202), Vec::new()));
+    g.assert_agree();
 }
 
 /// A rule's failing check, and a missing one, refuse a direct merge; a merge queue on the base refuses it too.
@@ -1172,6 +1262,8 @@ mod rules {
             actor: Some(UserId(AccountId(DbId(101)))),
             admin: false,
             via: Via::Direct,
+            facts: None,
+            pusher: None,
         }
     }
 
@@ -1259,6 +1351,72 @@ mod rules {
         admin.admin = true;
         assert_eq!(check(only5.clone(), &admin, &[], &[]), Ok(()));
         assert!(check(Protection { enforce_admins: true, ..only5 }, &admin, &[], &[]).is_err());
+    }
+
+    fn by(who: i64, commit: ObjectId) -> ReviewView {
+        ReviewView { reviewer: Some(AccountId(DbId(who))), state: ReviewState::Approved, commit }
+    }
+
+    /// M7-WP11: each rule refuses the case BF-83 names and allows the other, and refuses as before without its facts
+    /// (a plan from before `REPO_FORMAT_RULES`, or a head no `LastPush` named), so it never refuses every merge.
+    #[test]
+    fn code_owner_last_push_and_signature_rules_refuse_their_case_and_allow_the_other() {
+        use graftyard_git::merge::RuleFacts;
+        use graftyard_git::tiers::PusherRow;
+        let a = |n: i64| AccountId(DbId(n));
+        let owners = Protection { reviews: Some(RequiredReviews { code_owners: true, ..reviews(1) }), ..base() };
+        // Two owned lines: one owned by 102 or a team of 103 and 104, one by 105.
+        let facts = RuleFacts { owners: vec![vec![a(102), a(103), a(104)], vec![a(105)]], signed: false };
+        let mut p = pr();
+        assert_eq!(check(owners.clone(), &p, &[], &[by(102, HEAD)]), Err(RuleViolation::CodeOwnerReview), "no facts");
+        p.facts = Some(facts);
+        assert_eq!(
+            check(owners.clone(), &p, &[], &[by(106, HEAD)]),
+            Err(RuleViolation::CodeOwnerReview),
+            "a non-owner"
+        );
+        assert_eq!(check(owners.clone(), &p, &[], &[by(103, HEAD)]), Err(RuleViolation::CodeOwnerReview), "one of two");
+        assert_eq!(check(owners.clone(), &p, &[], &[by(103, HEAD), by(105, HEAD)]), Ok(()));
+        // A changes-requested owner is no owner's approval.
+        let no = ReviewView { reviewer: Some(a(105)), state: ReviewState::ChangesRequested, commit: HEAD };
+        assert_eq!(check(owners.clone(), &p, &[], &[by(103, HEAD), no]), Err(RuleViolation::CodeOwnerReview));
+        // Under `dismiss_stale` an owner's approval of an older head does not count.
+        let stale = Protection {
+            reviews: Some(RequiredReviews { code_owners: true, dismiss_stale: true, ..reviews(1) }),
+            ..base()
+        };
+        let old = ObjectId([1; 20]);
+        assert_eq!(check(stale, &p, &[], &[by(103, HEAD), by(105, old)]), Err(RuleViolation::CodeOwnerReview));
+        // No line owns a changed path: no owner's review is needed.
+        p.facts = Some(RuleFacts { owners: vec![], signed: false });
+        assert_eq!(check(owners, &p, &[], &[by(106, HEAD)]), Ok(()));
+
+        let last = Protection { reviews: Some(RequiredReviews { last_push: true, ..reviews(1) }), ..base() };
+        let mut p = pr();
+        assert_eq!(check(last.clone(), &p, &[], &[by(102, HEAD)]), Err(RuleViolation::LastPushApproval), "no row");
+        p.pusher = Some(PusherRow { head: HEAD, pusher: Some(a(102)) });
+        assert_eq!(
+            check(last.clone(), &p, &[], &[by(102, HEAD)]),
+            Err(RuleViolation::LastPushApproval),
+            "the pusher's"
+        );
+        assert_eq!(
+            check(last.clone(), &p, &[], &[by(103, old)]),
+            Err(RuleViolation::LastPushApproval),
+            "an older head"
+        );
+        assert_eq!(check(last.clone(), &p, &[], &[by(102, HEAD), by(103, HEAD)]), Ok(()));
+        // A push no account made (an App's): any account's approval of the head is someone else's.
+        p.pusher = Some(PusherRow { head: HEAD, pusher: None });
+        assert_eq!(check(last, &p, &[], &[by(102, HEAD)]), Ok(()));
+
+        let sig = Protection { signatures: true, ..base() };
+        let mut p = pr();
+        assert_eq!(check(sig.clone(), &p, &[], &[]), Err(RuleViolation::Signatures), "no facts");
+        p.facts = Some(RuleFacts { owners: vec![], signed: false });
+        assert_eq!(check(sig.clone(), &p, &[], &[]), Err(RuleViolation::Signatures), "an unsigned commit");
+        p.facts = Some(RuleFacts { owners: vec![], signed: true });
+        assert_eq!(check(sig, &p, &[], &[]), Ok(()));
     }
 }
 

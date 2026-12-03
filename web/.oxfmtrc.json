@@ -1,4 +1,9 @@
 {
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
-  "ignorePatterns": ["src/routeTree.gen.ts", "src/api/ghes.d.ts", "public/mockServiceWorker.js"]
+  "ignorePatterns": [
+    "src/routeTree.gen.ts",
+    "src/api/ghes.d.ts",
+    "public/mockServiceWorker.js",
+    "emails/out/**"
+  ]
 }

@@ -90,6 +90,8 @@ pub enum RepoStep {
         network: NetworkId,
         parent: RepoId,
     },
+    /// M7-WP13: a site admin's undelete of the chain (32.46), after its name went `Live` again on the owner's chain.
+    Undelete { admin: AccountId, reason: Box<str> },
 }
 
 /// How long the finisher keeps trying a create's first settings before it aborts the create and releases its name
@@ -250,6 +252,51 @@ pub fn delete(
         RepoLife::Deleted => None,
         RepoLife::Open | RepoLife::Created => Some(Step::Repo(repo, RepoStep::Delete { retain_until })),
     })
+}
+
+/// The next step of a repository's undelete (M7-WP13), whose name went `Live` again for `repo` on `owner`'s chain with
+/// `Undeleted { repo }`: the chain's own undelete while it still holds its tombstone. `Err(())` asks for the chain's
+/// state, as for `delete`.
+#[allow(clippy::result_unit_err)]
+pub fn undelete(
+    owner: AccountId,
+    repo: RepoId,
+    admin: AccountId,
+    reason: &str,
+    authz: &AuthzFold,
+    repo_owner: Option<AccountId>,
+    life: Option<RepoLife>,
+) -> Result<Option<Step>, ()> {
+    let live = authz.names.values().any(|e| matches!(e, RepoEntry::Live { repo: r, .. } if *r == repo));
+    if !live || repo_owner != Some(owner) {
+        return Ok(None);
+    }
+    Ok(match life.ok_or(())? {
+        RepoLife::Deleted => Some(Step::Repo(repo, RepoStep::Undelete { admin, reason: reason.into() })),
+        RepoLife::NoGroup | RepoLife::Open | RepoLife::Created => None,
+    })
+}
+
+/// The next step of an account's delete or undelete (M7-WP13): its `Account` row's `suspended` set to `suspended`,
+/// while the account's `Authz` fold still says what owed it (`deleted`: a tombstone is held, or none is). An account
+/// with no row is left alone unless it is to be suspended.
+pub fn account_suspend(
+    account: AccountId,
+    suspended: bool,
+    deleted: bool,
+    authz: &AuthzFold,
+    home: &dyn NamesRead,
+) -> Option<Step> {
+    if authz.tombstone().is_some() != deleted {
+        return None;
+    }
+    let row = home.account(account);
+    if row.as_ref().map_or(!suspended, |r| r.suspended == suspended) {
+        return None;
+    }
+    let sessions_not_before = row.map_or(Timestamp(0), |r| r.sessions_not_before);
+    let op = NamesOp::PutAccount { id: account, suspended, sessions_not_before };
+    Some(Step::Names(ChainId::Names(account_shard(account)), NamesCmd { cred: CredentialShard::NONE, op }))
 }
 
 fn names(key: NameKey, op: NamesOp) -> Step {

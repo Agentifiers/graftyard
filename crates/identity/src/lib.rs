@@ -19,11 +19,13 @@ mod cache;
 mod compat;
 mod credential;
 pub mod edge;
+pub mod email;
 mod enc;
 pub mod export_token;
 pub mod factors;
 pub mod finish;
 pub mod glob;
+pub mod gpg;
 pub mod group_move;
 mod identity;
 mod ids;
@@ -41,7 +43,7 @@ pub mod webauthn;
 
 pub use access::{
     Decision, ReadAction, RepoAccess, Visibility, WriteAction, app_permission, authorize, authorize_app,
-    authorize_read, authorize_write, permission, token_allows,
+    authorize_read, authorize_write, permission, site_admin, token_allows,
 };
 pub use agents::{AgentApp, AgentKind, SessionId, WorkspaceMode, install_account};
 pub use apps::{
@@ -49,10 +51,10 @@ pub use apps::{
     PermissionSet, RsaPublic, SecretHash, Slug, Url, redirect_allowed,
 };
 pub use authz::{
-    AccountKind, ActionsRows, ActionsSubstitution, AgentRows, AuthzCmd, AuthzErr, AuthzEvent, AuthzFold, AuthzMore,
-    AuthzOp, AuthzOut, AuthzRead, AuthzScratch, CREATE_INIT_MAX, CodeModeRows, CursorRows, InstallationRow,
-    InstallationState, NameEpoch, OrgRole, OrgRows, RepoEntry, RepoPermission, SubstitutionRows, TwoFactorRows,
-    actions_row, sole_admin_of_requiring,
+    AccountKind, AccountTombstone, ActionsRows, ActionsSubstitution, AgentRows, AuthzCmd, AuthzErr, AuthzEvent,
+    AuthzFold, AuthzMore, AuthzOp, AuthzOut, AuthzRead, AuthzScratch, CREATE_INIT_MAX, CodeModeRows, CursorRows,
+    InstallationRow, InstallationState, NameEpoch, OrgRole, OrgRows, RETAIN_DELETED_MS, RepoEntry, RepoPermission,
+    SITE_ADMIN_REASON_MAX, SubstitutionRows, TombstoneRows, TwoFactorRows, actions_row, sole_admin_of_requiring,
 };
 pub use cache::{IDENTITY_BUDGET_PER_ISOLATE, IdentityCache, Lookup, READ_CACHE, RequestClass};
 pub use credential::{
@@ -61,9 +63,10 @@ pub use credential::{
 };
 pub use identity::{
     AUDIT_KEEP, AccountCapture, AuditEvent, CredentialEvent, CredentialRef, GrantRow, IDENTITY_FORMAT,
-    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V7, IdentityCmd, IdentityErr,
-    IdentityEvent, IdentityFold, IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant, McpRows, RecordAt,
-    SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
+    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V5, IDENTITY_FORMAT_V6,
+    IDENTITY_FORMAT_V7, IdentityCmd, IdentityErr, IdentityEvent, IdentityFold, IdentityMore, IdentityOp, IdentityOut,
+    IdentityScratch, McpGrant, McpRows, RecordAt, SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows,
+    WatchRow, key_fingerprint,
 };
 pub use ids::{IdBlock, IdCursor, IdsCmd, IdsErr, IdsEvent, IdsFold, IdsScratch};
 pub use names::{
@@ -81,7 +84,7 @@ pub use tokens::{
     OpaqueToken, RedrawExhausted, RepoScope, SHARDS_PER_FAMILY, SIGN_IN_LINK_TTL, ScopeSet, SshKeyRow, TOKEN_SHARDS,
     TokenError, TokenFields, TokenKind, TokenRow, TokensCmd, TokensErr, TokensEvent, TokensFold, TokensMore, TokensOp,
     TokensRead, TokensScratch, VerifyingKeyRow, WriteScope, code_hash, draw_device_code, draw_secret, draw_secret_on,
-    family_of, fingerprint_shard, jti_shard, lifeboat_shard, shard_of_hash, token_shard,
+    family_of, fingerprint_shard, jti_shard, lifeboat_shard, scope_allows, shard_of_hash, token_shard,
 };
 
 use graftyard_raft::Format;
@@ -129,8 +132,13 @@ pub const AUTHZ_FORMAT_V16: Format = Format { family: 0x12, version: 16 };
 /// AM4-WP3: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode`, an org's `OrgPolicy.code_mode` (`decisions/DECISIONS.md`,
 /// "`codemode-own-lane`"). Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V17: Format = Format { family: 0x12, version: 17 };
+/// M7-WP13: a site admin's account delete and undelete and repository undelete (`AuthzOp::DeleteAccount`,
+/// `UndeleteAccount`, `UndeleteRepo`; `AuthzEvent::Deleted` and `Undeleted`, canonical tags 11 and 12, which M3 kept
+/// for them). Read and enabled on the same terms as version 2. No entry before it holds an account tombstone, so the
+/// refusals it adds bind only entries after its first `Deleted` (`decisions/DECISIONS.md`, "`site-admin`").
+pub const AUTHZ_FORMAT_V18: Format = Format { family: 0x12, version: 18 };
 /// M7-WP10: `AuthzOp::SetTwoFactorRequired` and `AuthzEvent::TwoFactorRequired`, an org's
-/// `OrgPolicy.two_factor_required`. Read and enabled on the same terms as version 2. Version 18 is M7-WP13's.
+/// `OrgPolicy.two_factor_required`. Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V19: Format = Format { family: 0x12, version: 19 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.

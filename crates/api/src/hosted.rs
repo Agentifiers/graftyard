@@ -189,6 +189,11 @@ impl TierRows {
                 c.extend(row(core, "pull_head", vec![n_key(n)]));
                 if let Some(ph) = pull_head(core, n) {
                     c.extend(row(core, "ref", vec![ref_key(&ph.base)]));
+                    // The base's branch rules, whose code-owner and signature rules tell the edge to read the plan's
+                    // `RuleFacts` (M7-WP11); a member built before answers without them, and the plan has none.
+                    for r in graftyard_git::merge::rules_over(core, &ph.base) {
+                        c.extend(row(core, "rule", vec![Val::Int(r.id.0)]));
+                    }
                 }
             }
         }
@@ -457,6 +462,11 @@ pub struct HostedDir {
     /// render's bytes are unchanged before then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub milestones: bool,
+    /// Another repository of the network a `createPullRequest` names as its head (`graphql::fork_head`), with that
+    /// head branch's tip, which the edge read fresh on the head's own group before planning. Never crosses the
+    /// binding: only the plan reads it, and the leader's render names the head by `PullHead`.
+    #[serde(skip)]
+    pub heads: Vec<(RepoRef, RefName, ObjectId)>,
 }
 
 mod authz_hex {
@@ -501,11 +511,20 @@ impl Directory for HostedDir {
         if a.is_admin(user) { Some(RepoPermission::Admin) } else { a.grant(home.id, user) }
     }
     fn repo(&self, id: RepoId) -> Option<RepoRef> {
-        self.home.clone().filter(|h| h.id == id)
+        self.home
+            .clone()
+            .filter(|h| h.id == id)
+            .or_else(|| self.heads.iter().find(|h| h.0.id == id).map(|h| h.0.clone()))
     }
-    /// A fork's ref needs another repository's group; Milestone 2's repositories are roots, so none is read.
-    fn ref_of(&self, _: RepoId, _: &RefName) -> Option<ObjectId> {
-        None
+    /// A fork head's tip, as the edge read it on the head's group (`heads`); none for any other ref.
+    fn ref_of(&self, repo: RepoId, name: &RefName) -> Option<ObjectId> {
+        self.heads.iter().find(|h| h.0.id == repo && h.1 == *name).map(|h| h.2)
+    }
+    fn workspace(&self) -> Option<graftyard_identity::WorkspaceMode> {
+        self.authz.as_ref().map(|a| a.policy().agents_workspace)
+    }
+    fn heads_by_owner(&self, login: &str) -> Option<RepoRef> {
+        self.heads.iter().find(|h| h.0.owner.eq_ignore_ascii_case(login)).map(|h| h.0.clone())
     }
     fn team(&self, _: DbId) -> Option<(String, String, String)> {
         None

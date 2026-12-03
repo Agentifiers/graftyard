@@ -53,7 +53,9 @@ COPY --from=static-git /out/usr/local /usr/local
 COPY --from=server /shard-server /shard-server
 
 FROM alpine:3.22
-RUN apk add --no-cache zlib pcre2 expat libcurl ca-certificates
+# gnupg (gpg and gpgsm) and openssh-keygen for /rules' signature checks (server/rules.go, M7-WP11), which git's
+# verify-commit runs for GPG, S/MIME, and SSH signatures.
+RUN apk add --no-cache zlib pcre2 expat libcurl ca-certificates gnupg gpgsm openssh-keygen
 COPY --from=git /out/usr/local /usr/local
 COPY --from=server /shard-server /usr/local/bin/shard-server
 RUN mkdir -p /data && git --version

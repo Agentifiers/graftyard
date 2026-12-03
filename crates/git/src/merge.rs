@@ -32,6 +32,11 @@ use crate::tiers::{RequiredRow, VerdictRow, get_rec, n_key, pull_head, sha_key, 
 /// events. A member reads it only once a release enables it (`design/SHARED.md`, "Record formats and the two-release
 /// rule"). M2-WP5 took version 3 for `PrSync`.
 pub const REPO_FORMAT_V4: Format = Format { family: 0x20, version: 4 };
+/// M7-WP11's merge rules: a `Merge` whose plan carries `RuleFacts`, and `PrSync`'s `LastPush` (tag 54). It is main's
+/// newest repository format plus one when it merges (the lead, 2026-12-03: formats follow merge order, as
+/// `fold_corpus`'s order rule forces), so this constant is the one line a renumber changes. The edge sends such a
+/// `Merge` and the site's `PrSync` records pushers only once `FormatsEnable` enabled it.
+pub const REPO_FORMAT_RULES: Format = Format { family: 0x20, version: 47 };
 
 /// The digest of the tree diff the git cache checked: the result is the base plus the pull request's own diff
 /// (`research/uptime.md#49`).
@@ -50,6 +55,24 @@ pub struct MergeRequest {
     pub base_old: ObjectId,
     pub head: ObjectId,
     pub method: MergeMethod,
+    /// The head branch when it is another repository's (a fork of the network): `head` is then the tip the base chain
+    /// recorded, and the planner reads the fork's chain fresh and plans `at_tip` (`design/SHARED.md`, "Fork merge").
+    pub fork: Option<crate::issues::HeadSpec>,
+}
+
+impl MergeRequest {
+    /// The request at the head the planner read through the fork's `fresh`: a fork head is planned at its fresh tip,
+    /// pinned in the plan, and a fork branch that is gone, or GitHub's `sha` other than that tip, refuses as a moved
+    /// head. A same-repository request is as it was, since `decide` reads its head on the fold it commits on.
+    pub fn at_tip(mut self, tip: Option<ObjectId>, sha: Option<ObjectId>) -> Result<MergeRequest, MergeError> {
+        if self.fork.is_some() {
+            self.head = tip.ok_or(MergeError::HeadModified)?;
+            if sha.is_some_and(|s| s != self.head) {
+                return Err(MergeError::HeadModified);
+            }
+        }
+        Ok(self)
+    }
 }
 
 /// Produced by the git cache. The tree-diff check has already passed when this exists.
@@ -65,6 +88,22 @@ pub struct MergePlan {
     pub up_to_date: bool,
     pub verified: TreeDiffDigest,
     pub engine: EngineVersion,
+    /// What the code-owner and signature rules read, which only the git cache and the edge can know: `None` in a plan
+    /// from before `REPO_FORMAT_RULES`, and then both rules refuse as they did.
+    pub rules: Option<RuleFacts>,
+}
+
+/// The facts of a plan's head the code-owner and signature rules read (`build/BUILD-PLAN.md`, M7-WP11). The git cache
+/// reads the base's `CODEOWNERS` and checks each commit's signature; the edge resolves owners to accounts and passes
+/// the keys of the committers' accounts. The leader trusts them as it trusts `up_to_date`: the plan is an input.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleFacts {
+    /// One set per `CODEOWNERS` line that owns a changed path, each the accounts whose approval satisfies it (a team
+    /// as its members). A path no line owns, or whose owners name no account, needs no owner (GHES's rule).
+    pub owners: Vec<Vec<AccountId>>,
+    /// Every commit the pull request adds (merge base to head) carries a signature verified against a key of the
+    /// account whose verified address is its committer's: GPG, SSH, or S/MIME.
+    pub signed: bool,
 }
 
 /// SHARED's `Merge`. `expected_head` is GitHub's `sha` parameter.
@@ -231,6 +270,12 @@ pub struct PrView {
     pub actor: Option<UserId>,
     pub admin: bool,
     pub via: Via,
+    /// The plan's `RuleFacts`: `None` before `REPO_FORMAT_RULES`, and for a queue action, which has no plan of its
+    /// own head (the code-owner and signature rules then refuse as they did).
+    pub facts: Option<RuleFacts>,
+    /// Who pushed `head` (`crate::tiers::pull_pusher`): `None` when no `LastPush` names it, which the last-push rule
+    /// refuses as it did, until the next head push records one.
+    pub pusher: Option<crate::tiers::PusherRow>,
 }
 
 /// One required check's state on a SHA, over every source the rule accepts: a failed conclusion first, then a
@@ -294,25 +339,39 @@ pub fn check_protection(
     if p.linear_history && pr.method == MergeMethod::Merge {
         return Err(RuleViolation::LinearHistory);
     }
-    if p.signatures {
+    if p.signatures && !pr.facts.as_ref().is_some_and(|f| f.signed) {
         return Err(RuleViolation::Signatures);
     }
     if let Some(r) = &p.reviews
         && !pr.actor.is_some_and(|u| r.bypass.contains(&Pusher::User(u)))
     {
+        let counts = |v: &&ReviewView| v.state == ReviewState::Approved && (!r.dismiss_stale || v.commit == pr.head);
         if r.code_owners {
-            return Err(RuleViolation::CodeOwnerReview);
+            let Some(f) = &pr.facts else { return Err(RuleViolation::CodeOwnerReview) };
+            let owned = |set: &Vec<AccountId>| {
+                reviews.iter().filter(counts).any(|v| v.reviewer.is_some_and(|a| set.contains(&a)))
+            };
+            if !f.owners.iter().all(owned) {
+                return Err(RuleViolation::CodeOwnerReview);
+            }
         }
         if r.last_push {
-            return Err(RuleViolation::LastPushApproval);
+            // GHES: the most recent reviewable push is approved by someone other than whoever pushed it.
+            let Some(last) = pr.pusher else { return Err(RuleViolation::LastPushApproval) };
+            let other = reviews.iter().any(|v| {
+                v.state == ReviewState::Approved
+                    && v.commit == pr.head
+                    && v.reviewer.is_some()
+                    && v.reviewer != last.pusher
+            });
+            if !other {
+                return Err(RuleViolation::LastPushApproval);
+            }
         }
         if reviews.iter().any(|v| v.state == ReviewState::ChangesRequested) {
             return Err(RuleViolation::ChangesRequested);
         }
-        let approved = reviews
-            .iter()
-            .filter(|v| v.state == ReviewState::Approved && (!r.dismiss_stale || v.commit == pr.head))
-            .count();
+        let approved = reviews.iter().filter(counts).count();
         if approved < usize::from(r.count) {
             return Err(RuleViolation::ReviewsRequired { count: r.count });
         }
@@ -391,11 +450,17 @@ pub(crate) fn open_pull(core: &dyn Read, n: IssueNumber) -> Result<PullHead, Mer
 }
 
 /// What to ask the git cache for: the pull request's base, the base's tip, and the head, read from the fresh core
-/// tier. The edge calls this, then `GitCacheShard::merge`, then commits `Merge`.
-pub fn merge_request(core: &dyn Read, n: IssueNumber, method: MergeMethod) -> Result<MergeRequest, MergeError> {
+/// tier of `repo`. The edge calls this, then `GitCacheShard::merge`, then commits `Merge`.
+pub fn merge_request(
+    core: &dyn Read,
+    repo: graftyard_types::RepoId,
+    n: IssueNumber,
+    method: MergeMethod,
+) -> Result<MergeRequest, MergeError> {
     let ph = open_pull(core, n)?;
     let base_old = get_rec(core, "ref", &[crate::tiers::ref_key(&ph.base)]).ok_or(MergeError::BaseModified)?;
-    Ok(MergeRequest { n, base: ph.base, base_old, head: ph.head_sha, method })
+    let fork = (ph.head.repo != repo).then(|| ph.head.clone());
+    Ok(MergeRequest { n, base: ph.base, base_old, head: ph.head_sha, method, fork })
 }
 
 /// The actor's user and permission, after the credential check every user command runs.
@@ -511,7 +576,10 @@ impl Merge {
         }
         let core = v.core();
         let ph = open_pull(core, self.n)?;
-        let head = ph.head_sha;
+        // A fork head is on the fork's chain, which no dep reads: the planner read it through the fork's `fresh` and
+        // pinned it in the plan, so the merge lands that head, and a push to the fork after the plan is not merged
+        // (`design/SHARED.md`, "Fork merge"). The head the base chain recorded at open is not the fork's tip.
+        let head = if ph.head.repo == v.repo() { ph.head_sha } else { self.plan.head };
         if self.plan.head != head || self.expected_head.is_some_and(|h| h != head) {
             return Err(MergeError::HeadModified);
         }
@@ -530,6 +598,8 @@ impl Merge {
             actor: Some(user),
             admin: perm == Some(RepoPermission::Admin),
             via: Via::Direct,
+            facts: self.plan.rules.clone(),
+            pusher: crate::tiers::pull_pusher(core, self.n, head),
         };
         let rules = rules_over(core, &ph.base);
         protect(core, &rules, &pr, &required_on(core, &head)).map_err(MergeError::Protection)?;
@@ -575,10 +645,7 @@ pub enum MergeCmdOut {
 /// The canonical form of a principal, for `Record::encode`: a stored token's is Milestone 2's four fields, and a web
 /// session's adds its id.
 fn principal_key(p: &Principal) -> PrincipalKey {
-    let actor = match p.actor {
-        Actor::User(u) => Some(u.0.0.0),
-        Actor::App { .. } | Actor::Anonymous => None,
-    };
+    let actor = p.actor.user().map(|u| u.0.0.0);
     let (h, session) = p.credential.wire();
     let app = matches!(p.actor, Actor::App { .. }).then(|| crate::repo::principal_bytes(p));
     PrincipalKey { base: (actor, p.scopes.0, h, p.sso_orgs.iter().map(|o| o.0.0.0).collect()), session, app }
@@ -622,6 +689,10 @@ impl Record for MergeCmd {
         match self {
             MergeCmd::Merge(m) => {
                 write(out, &(0u8, m.n, plan_key(&m.plan), m.expected_head, principal_key(&m.actor)));
+                // Only a `REPO_FORMAT_RULES` plan has facts, so every earlier command keeps its bytes.
+                if let Some(f) = &m.plan.rules {
+                    write(out, f);
+                }
             }
             MergeCmd::Queue(q) => write(out, &(1u8, q.op.key(), q.actor.as_ref().map(principal_key))),
             MergeCmd::Land(l) => {
@@ -684,6 +755,8 @@ impl Command for MergeCmd {
             }
         };
         match self {
+            // A superset of every earlier form: it carries any principal and a task claim as 32.12 does.
+            MergeCmd::Merge(m) if m.plan.rules.is_some() => REPO_FORMAT_RULES,
             MergeCmd::Merge(m) if app(&m.actor) => f(&m.actor),
             MergeCmd::Queue(QueueOp { actor: Some(a), .. }) if app(a) => f(a),
             _ => REPO_FORMAT_V4,

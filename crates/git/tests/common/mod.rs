@@ -349,6 +349,9 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::issue_ops::call::REPO_FORMAT_MILESTONES,
         graftyard_git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
         graftyard_git::repo::REPO_FORMAT_FORK_MODE,
+        graftyard_git::watch::REPO_FORMAT_EMAIL,
+        graftyard_git::repo::REPO_FORMAT_OBJECTS,
+        graftyard_git::merge::REPO_FORMAT_RULES,
     ]
 }
 
@@ -704,6 +707,7 @@ pub fn merge(w: &mut World, who: Principal, n: u32) -> RepoCmd {
         up_to_date: true,
         verified: TreeDiffDigest(Digest([1; 32])),
         engine: EngineVersion("git 2.51".into()),
+        rules: None,
     };
     let m = Merge { n: IssueNumber(n), plan, expected_head: Some(ph.head_sha), actor: who };
     RepoCmd::Merge(Box::new(MergeCall { cmd: MergeCmd::Merge(m), render: serde_json::Value::Null }))

@@ -118,7 +118,7 @@ pub enum TaskActor {
 impl TaskActor {
     pub fn of(p: &Principal) -> Option<TaskActor> {
         match p.actor {
-            Actor::User(u) => Some(TaskActor::User(u)),
+            Actor::User(u) | Actor::SiteAdmin(u) => Some(TaskActor::User(u)),
             Actor::App { app, installation } => Some(TaskActor::App { app, installation }),
             Actor::Anonymous => None,
         }
