@@ -34,14 +34,14 @@ MUTANTS = [
      "    if f.cursor_disk.as_ref() != Some(disk) {\n",
      "    if f.cursor_disk.is_none() {\n", T),
     ("a repository serves after a restart before it is checked", GIT,
-     "        Some(Net { served: Some((at, when)), checked: Some(c), .. }) if c == boot => {\n",
-     "        Some(Net { served: Some((at, when)), .. }) => {\n", T),
+     "        Some(Net { served: Some((root_at, when)), checked: Some(c), forks, .. }) if c == boot => {\n",
+     "        Some(Net { served: Some((root_at, when)), forks, .. }) => {\n", T),
     ("a halted copy is told to retry", GIT,
      "    if f.halted {\n        return Ready::Halted;\n    }\n",
      "    if f.halted {\n        return wait(\"halted\");\n    }\n", T),
     ("a network is not caught up again after a restart", GIT,
-     "                    && (g.checked.as_deref() != Some(boot) || g.served.is_none_or(|(s, _)| s < *at))\n",
-     "                    && g.served.is_none_or(|(s, _)| s < *at)\n", T),
+     "                    && (g.checked.as_deref() != Some(boot)\n",
+     "                    && (false\n", T),
     # Not planted: `roll_markers` at `r.from` instead of `r.to` is equivalent, because `catch_up` orders and loads a
     # roll's produced pack by its record's range, never by its marker's index.
     ("a roll's consumed packs stay owed once its produced pack is held", PASS,

@@ -644,6 +644,7 @@ mod tests {
             base_old: ObjectId([1; 20]),
             head: ObjectId([4; 20]),
             method: MergeMethod::Merge,
+            fork: None,
         };
         let c = ChainAnswer {
             steps: vec![],

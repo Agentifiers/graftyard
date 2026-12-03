@@ -34,8 +34,9 @@ thread_local! {
     /// can come back in the same isolate, where its old run's future never ends, and keyed by the object id every
     /// catch-up after the reset waited on that run (`tests/am1/results/rehydrate-batch.md`, "Resume, hosted").
     static RUNS: std::cell::RefCell<std::collections::HashMap<(String, i64), Run>> = Default::default();
-    /// Per (shard object, network), the log index the latest catch-up reached, for `x-graft-cursor`.
-    static CURSORS: std::cell::RefCell<std::collections::HashMap<(String, i64), u64>> = Default::default();
+    /// Per (shard object, network), the log index the latest catch-up reached on each chain it read, for
+    /// `x-graft-cursor`, which reports the call's own chain's (`cursor_at`).
+    static CURSORS: std::cell::RefCell<std::collections::HashMap<(String, i64), ChainCursors>> = Default::default();
     /// Per (shard object, network), the latest catch-up's report, which `/catchup` answers.
     static REPORTS: std::cell::RefCell<std::collections::HashMap<(String, i64), Value>> = Default::default();
     /// Per network, the k its group's fold held at this isolate's latest catch-up (`ranges`' `fanout`), when this
@@ -55,6 +56,9 @@ thread_local! {
     /// network, which share the container's memory (`graftyard_git::compose::StockLine`).
     static STOCK: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<std::cell::RefCell<graftyard_git::compose::StockLine>>>> = Default::default();
 }
+
+/// A catch-up's log index on each chain it read (`CURSORS`).
+type ChainCursors = Vec<(ChainId, u64)>;
 
 /// An upload-pack's deadline when its caller names no `wait` [guess: the edge's `VALIDATE_WAIT_OTHER_S`]. Every wait of
 /// one upload-pack (the chain, the running catch-up, a later one, a stock slot) draws on one deadline, so none waits
@@ -630,7 +634,7 @@ impl Jobs {
             }
         }
         // The page-overlap trace: this object's cursor before the run, as its last run in this isolate left it.
-        let before = CURSORS.with(|m| m.borrow().get(&self.key()).copied());
+        let before = cursor_at(&self.key(), chain);
         let r = host.catch_up(self.net, &chains, &bs, &log, graftyard_git::catchup::PIECE, run).await;
         // A fork whose chain has no group is gone: this object stops reading it. Its refs stay on the disk, in its
         // namespace, which no other repository's view lists, until the next rehydrate.
@@ -645,7 +649,7 @@ impl Jobs {
             let _ = s.delete(WARMING_KEY).await;
         }
         let c = r.map_err(|e| e.0)?;
-        CURSORS.with(|m| m.borrow_mut().insert(self.key(), c.cursor.at(chain).0));
+        CURSORS.with(|m| m.borrow_mut().insert(self.key(), c.cursor.chains.iter().map(|(c, i)| (*c, i.0)).collect()));
         let v = serde_json::to_value(&c).unwrap_or(Value::Null);
         if c.rehydrated.is_some() {
             console_log!("shard rehydrate {}: {v}", self.net.0.0);
@@ -923,6 +927,12 @@ impl Drop for MissLine {
     }
 }
 
+/// The index the latest catch-up of `key`'s (shard object, network) reached on `chain`: `None` before any catch-up,
+/// 0 for a chain it did not read.
+fn cursor_at(key: &(String, i64), chain: ChainId) -> Option<u64> {
+    CURSORS.with(|m| m.borrow().get(key).map(|cs| cs.iter().find(|(c, _)| *c == chain).map_or(0, |(_, i)| *i)))
+}
+
 fn q(url: &Url, k: &str) -> Option<String> {
     url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned())
 }
@@ -1005,7 +1015,7 @@ impl DurableObject for GitShard {
                 Some(n) => Some(host.rehydrating(n).await),
                 None => None,
             };
-            let cursor = net.and_then(|n| CURSORS.with(|m| m.borrow().get(&(self.run_key.clone(), n.0.0)).copied()));
+            let cursor = net.and_then(|n| cursor_at(&(self.run_key.clone(), n.0.0), ChainId::Repo(n.root())));
             // The git processes running on the container, so a saturated shard says which one holds its CPU and
             // memory (LM-1 round 24c, where only its signature named the repack).
             let procs = match net {
@@ -1577,7 +1587,7 @@ impl DurableObject for GitShard {
                     }
                     line.note(|m| m.ready = Some(now_ms()));
                     if running && let Some(b) = &body {
-                        let at = CURSORS.with(|m| m.borrow().get(&(obj.clone(), net.0.0)).copied().unwrap_or(0));
+                        let at = cursor_at(&(obj.clone(), net.0.0), chain).unwrap_or(0);
                         let r = if tail {
                             host.upload_pack_tail(net, b.clone(), &proto, fill).await
                         } else {
@@ -1623,8 +1633,7 @@ impl DurableObject for GitShard {
                         match again {
                             graftyard_git::compose::AfterCompose::Composed(r) => {
                                 line.note(|m| m.caught_up = Some(now_ms()));
-                                let at =
-                                    CURSORS.with(|m| m.borrow().get(&(obj.clone(), net.0.0)).copied().unwrap_or(0));
+                                let at = cursor_at(&(obj.clone(), net.0.0), chain).unwrap_or(0);
                                 if is_tail(&r) {
                                     return Ok(line.forward(reply(tail_fill(r).await?, at)?));
                                 }
@@ -1640,7 +1649,7 @@ impl DurableObject for GitShard {
                     return Ok(line.forward(r?));
                 }
                 line.note(|m| m.caught_up = Some(now_ms()));
-                let at = CURSORS.with(|m| m.borrow().get(&(obj.clone(), net.0.0)).copied().unwrap_or(0));
+                let at = cursor_at(&(obj.clone(), net.0.0), chain).unwrap_or(0);
                 // A stock fetch past the container's `STOCK_MAX` is answered 429 there and waits here, in arrival
                 // order, within the deadline (`graftyard_git::compose::stock_in_line`).
                 let stock_line = STOCK.with(|m| m.borrow_mut().entry(self.state.id().to_string()).or_default().clone());
@@ -1760,6 +1769,15 @@ impl DurableObject for GitShard {
                     Some("rebase") => graftyard_git::issues::MergeMethod::Rebase,
                     _ => graftyard_git::issues::MergeMethod::Merge,
                 };
+                // A head in a fork of the network (`headfork`, under its owner's `headrecord`): this object learns
+                // the fork's chain first, so the catch-up below reads it even when no call of that fork came here.
+                let headfork = q(&url, "headfork").and_then(|v| v.parse().ok()).map(|r| RepoId(DbId(r)));
+                let headrecord = q(&url, "headrecord").and_then(|r| serde_json::from_str::<PlacementRecord>(&r).ok());
+                if let (Some(f), Some(rec)) = (headfork, headrecord)
+                    && f != net.root()
+                {
+                    self.fork_seen(net, f, &rec).await?;
+                }
                 let t0 = now_ms();
                 let caught = std::cell::Cell::new(0);
                 let waited = std::cell::Cell::new(0);
@@ -1885,6 +1903,7 @@ impl DurableObject for GitShard {
                     .query_pairs()
                     .filter(|(k, _)| !matches!(&**k, "repo" | "wait" | "next"))
                     .map(|(k, v)| format!("{k}={}", js_sys::encode_uri_component(&v)))
+                    .chain(fork.map(|f| format!("refns={}", f.0.0)))
                     .collect::<Vec<_>>()
                     .join("&");
                 if !matches!(&p[4..], "tree" | "blob") {
@@ -1990,5 +2009,23 @@ impl DurableObject for GitShard {
             crate::host::within(ALARM_HOLDS, jobs.idle()).await;
         }
         Response::empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `x-graft-cursor` names the call's own chain: a fork's fetch reports the fork chain's index, not the root's, and a
+    /// chain the catch-up did not read reports 0 while the network has a cursor.
+    #[test]
+    fn a_forks_cursor_header_is_its_own_chains_index() {
+        let key = ("obj".to_string(), 7);
+        let (root, fork) = (ChainId::Repo(RepoId(DbId(7))), ChainId::Repo(RepoId(DbId(8))));
+        assert_eq!(cursor_at(&key, root), None, "no catch-up yet");
+        CURSORS.with(|m| m.borrow_mut().insert(key.clone(), vec![(root, 40), (fork, 12)]));
+        assert_eq!(cursor_at(&key, root), Some(40));
+        assert_eq!(cursor_at(&key, fork), Some(12));
+        assert_eq!(cursor_at(&key, ChainId::Repo(RepoId(DbId(9)))), Some(0));
     }
 }

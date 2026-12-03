@@ -222,8 +222,9 @@ pub fn plan_rest_merge(
         ),
         None => None,
     };
-    let req = graftyard_git::merge::merge_request(r.core, n, method).map_err(|e| refused_merge(&e))?;
-    if sha.is_some_and(|s| s != req.head) {
+    let req = graftyard_git::merge::merge_request(r.core, r.at.id, n, method).map_err(|e| refused_merge(&e))?;
+    // A fork head's tip is read after this, through the fork's `fresh`, and `Merge::decide` checks `sha` against it.
+    if req.fork.is_none() && sha.is_some_and(|s| s != req.head) {
         return Err(refused_merge(&graftyard_git::merge::MergeError::HeadModified));
     }
     Ok((n, req, sha))

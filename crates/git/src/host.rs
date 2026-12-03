@@ -1172,6 +1172,13 @@ impl ShardHost<'_> {
         self.ok(Method::Put, &path, Some(body.into_bytes())).await.map(|_| ())
     }
 
+    /// The names of the container's refs under `prefix`: `GET /refs` with `prefix=`.
+    pub async fn ref_names(&self, network: NetworkId, prefix: &str) -> Result<BTreeSet<String>, StoreError> {
+        let path = format!("/refs?net={}&prefix={}", network.0.0, js_sys::encode_uri_component(prefix));
+        let text = self.ok(Method::Get, &path, None).await?.text().await.map_err(|e| StoreError(e.to_string()))?;
+        Ok(text.lines().filter_map(|l| l.split_once(' ').map(|(_, n)| n.to_owned())).collect())
+    }
+
     /// Applies ref changes (`crate::ingest::ref_changes`) to the container's refs: `POST /refs`, deletes then sets.
     /// An update to an object the shard does not hold is skipped by the container, as a rehydrate's is.
     /// With `head`, HEAD points at it too (the default branch, G26), and with no changes that is all the call does.
@@ -2025,6 +2032,9 @@ impl ShardIo for Io<'_, '_> {
         head: Option<&str>,
     ) -> Result<(), StoreError> {
         self.host.put_refs_page(self.network, refs, start, done, repack, head).await
+    }
+    async fn ref_names(&self, prefix: &str) -> Result<BTreeSet<String>, StoreError> {
+        self.host.ref_names(self.network, prefix).await
     }
     async fn apply_refs(
         &self,

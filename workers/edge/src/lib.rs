@@ -2041,7 +2041,7 @@ async fn ensure_group(c: &Ctx<'_>, repo: &Repo) -> std::result::Result<(), Strin
 /// One page of the repository's refs whose names start with `prefix`, after `after` (`RefsPage::next`), from its
 /// leader through `fresh` (`graftyard_git::group::refs_read`). No read answers every ref at once, so neither the
 /// leader nor the edge holds a whole ref set of a large repository (`repo:65536`, 571,872 refs).
-async fn refs_page(
+pub(crate) async fn refs_page(
     c: &Ctx<'_>,
     repo: &Repo,
     prefix: &[u8],
@@ -3773,7 +3773,7 @@ async fn upload_pack(c: &Ctx<'_>, repo: &Repo, front: UploadFront) -> Result<Res
     // On the lifeboat, `ls-refs` too comes from `graft-git`, so the refs it names are always ones it can send
     // (`lifeboat::git`); the edge's normal path is unchanged.
     if graftyard_lookup::lifeboat() {
-        return lifeboat::git(c, repo.network(), &proto, Some(body), &Service::UploadPack.result_type()).await;
+        return lifeboat::git(c, repo.network(), repo.id, &proto, Some(body), &Service::UploadPack.result_type()).await;
     }
     let is_ls = v2.as_ref().is_some_and(|v| v.command == "ls-refs");
     #[cfg(feature = "test-faults")]
@@ -3878,7 +3878,15 @@ async fn info_refs(c: &Ctx<'_>, req: &Request, repo: &Repo, service: Service, si
                 .with_headers(git_headers(c.rid, &service.advertisement_type())?))
         }
         Service::UploadPack if graftyard_lookup::lifeboat() => {
-            lifeboat::git(c, repo.network(), proto.as_deref().unwrap_or(""), None, &service.advertisement_type()).await
+            lifeboat::git(
+                c,
+                repo.network(),
+                repo.id,
+                proto.as_deref().unwrap_or(""),
+                None,
+                &service.advertisement_type(),
+            )
+            .await
         }
         Service::UploadPack => {
             // v0: the shard's own advertisement, after it caught up to the leader's refs.
