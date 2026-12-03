@@ -617,6 +617,38 @@ pub fn agent_slug(
     slug_of(meta.app).map(Into::into)
 }
 
+/// Every row one job commits, in order, with its open pull request: its own (when it has a plan) and the stored rows
+/// whose cluster moved. `own` is `own_row`'s.
+fn rows_with_pr(
+    repo: RepoId,
+    own: Option<InsightVerdict>,
+    core: &(impl Read + ?Sized),
+    meta: &(impl Read + ?Sized),
+) -> Vec<(InsightVerdict, Option<IssueNumber>)> {
+    let now = clusters(&path_sets(meta));
+    rows_to_post(own, &insights(core), &now)
+        .into_iter()
+        .map(|row| {
+            let pr = pulls_from(core, repo, &row.refname).into_iter().next();
+            (row, pr)
+        })
+        .collect()
+}
+
+/// The agent Apps whose slugs `puts` asks `slug_of` for, from the same pull requests: the consumer reads exactly these
+/// (F207: a ref pushed before its pull request opened has no `PathSet.pr`, so a set read from that missed its App).
+pub fn agent_apps(
+    repo: RepoId,
+    own: Option<InsightVerdict>,
+    core: &(impl Read + ?Sized),
+    meta: &(impl Read + ?Sized),
+) -> BTreeSet<AppId> {
+    rows_with_pr(repo, own, core, meta)
+        .into_iter()
+        .filter_map(|(_, pr)| crate::tiers::agent_meta(core, pr?).map(|m| m.app))
+        .collect()
+}
+
 /// Every row one job commits, in order: its own (when it has a plan) and the stored rows whose cluster moved, each
 /// with its `agent:` slug. `own` is `own_row`'s.
 pub fn puts(
@@ -626,12 +658,8 @@ pub fn puts(
     meta: &(impl Read + ?Sized),
     slug_of: impl Fn(AppId) -> Option<String>,
 ) -> Vec<InsightPut> {
-    let now = clusters(&path_sets(meta));
-    rows_to_post(own, &insights(core), &now)
+    rows_with_pr(repo, own, core, meta)
         .into_iter()
-        .map(|row| {
-            let pr = pulls_from(core, repo, &row.refname).into_iter().next();
-            InsightPut { agent: agent_slug(core, pr, &slug_of), row }
-        })
+        .map(|(row, pr)| InsightPut { agent: agent_slug(core, pr, &slug_of), row })
         .collect()
 }

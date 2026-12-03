@@ -13365,6 +13365,35 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 
 **Flip.** If A5's hosted replay shows the edge round trip and token mint too slow for the 30 s verdict target, the consumer commits on the leader through a command that carries the installation check. If GHES clients read `external_id` on these check runs, the ref moves to `details_url`'s query. If the edge moves to a custom domain on a zone the sites do not serve, or the consumer reaches the edge through a service binding, the flag may no longer be needed: a deploy without it whose consumer still mints a token and posts a row would show that, and the flag would then come off.
 
+### `verdict-feed-paths`: a feed `verdict` carries its ref's `PathSet` paths and matches a filtered poll through them, and the insights consumer looks up the slugs of the pull requests it labels, 2026-12-03
+
+**Status.** The F208 and F207 fixes, branch `am4-f208`, code at $0, on the lead's ruling of 2026-12-03. No repository format: `ActivityEvent` is not a log event and crosses member to edge only as JSON (`event_json`).
+
+**Decision.**
+- **F208.** `ActivityEvent::Verdict` gains `paths: Option<SmallVec<[Box<str>; 8]>>`: the ref's `PathSet` paths in the metadata tier after the `InsightVerdict` entry, the first 8 as `AgentPush` takes them. Both feed builders (`feed::events` and `Ring::feed`) fill it, so `paths()` returns them and `matches` stays a function of the event. A ref with no `PathSet` row gets `None` and matches no filter, as every verdict did before. The rendered JSON is unchanged. A verdict from a member built before has no `paths` in its JSON and reads `None` (`feed::tests::a_verdict_without_paths_still_decodes_and_matches_no_filter`).
+- **F207.** The consumer looked up slugs only for Apps of rows that already had a pull request (`InsightVerdict.pr`) or whose `PathSet.pr` was set. A ref pushed before its pull request opened, as A5's Y, has neither at the open's job, so `slug_of` answered `None` and the label was skipped. `insights::agent_apps` now names the Apps of exactly the pull requests `puts` labels, and the site reads those.
+
+**Why.** `design/AGENT-LAYER.md`, "Activity feed", holds a filtered poll "until an event past `cursor` overlaps `paths`", and `scripts/cost_agents.py` prices half of all pollers (`FEED_ALL_SHARE`) as waking only on events that overlap theirs (`FEED_EARLY`). A5 step 2 has Y poll with its own `paths`.
+
+**What it beat.**
+- **A verdict passes every filter.** Each filtered poller would wake on every verdict in the repository, so the half of pollers the cost line prices at `FEED_EARLY` early returns would wake once per verdict on the group: about one per agent push at A1's rate.
+- **Reading `PathSet` at poll time in `matches`.** It makes `matches` read the fold, and a ring answers from its applied log, where the row may have changed or gone since the entry.
+- **Filling the slug at commit time in `decide`.** Turned down in `insights-consumer` (`decide` reads no `Names`).
+
+**Evidence.**
+- `crates/git/tests/insights.rs`, LF-14 extended: a ring fed every entry answers `paths=pkg/auth/**` with Y's and X's verdicts and not Z's (docs/), `docs/**` with Z's only, a filter no ref touches with none, and no filter with all three. Without the fix the `pkg/auth/**` poll returns none.
+- `a_pull_request_opened_after_its_push_gets_its_agent_label`: Y pushes, then opens its pull request; the open's job, with slugs looked up only for `agent_apps`, labels it `agent:claude`. With the old lookup it gets no `agent:` label.
+- Hosted, before the fix (`tests/am4/results/am4-wp2.md`): an unfiltered poll returned Y's `verdict:conflict` within 11 s, and one with `paths=pkg/auth/**` returned only the push for 111 s; Y's #5 got `overlap:4` and no `agent:`.
+- `wire_tags.golden`: `ActivityEvent::Verdict`'s sample bytes grew by the `None` byte.
+
+**Dependency.** The verdict reads `path_set` on the member that builds the event. Until AM4-WP4 keeps `path_set` rows through a split's slim pass, a split deletes the pre-seed rows on the parent, and a verdict on such a ref reads `None` and reaches only unfiltered polls, as before this fix.
+
+**Activation.** No `decide` changed.
+
+**Flip.**
+- If a verdict should reach a poll whose `paths` overlap the other ref of the pair rather than its own, the event carries the union of both refs' paths.
+- If the feed's verdict rate on one group makes filtered pollers wake more than `FEED_EARLY` prices, the event carries only the conflicting files.
+
 ### `restore-new-install`: a whole-install restore mints a new `InstallId` and a fresh `Release` group, 2026-12-03
 
 **Status.** M7-WP7, decided by the lead (T-01a17bda) on 2026-12-03.

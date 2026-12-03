@@ -188,16 +188,13 @@ async fn job_puts(
         },
         None => None,
     };
-    // The agent Apps' slugs this job's rows name, read from the install's records once per round.
-    let apps: Vec<AppId> = {
+    // The agent Apps' slugs this job's rows name (`insights::agent_apps`, the pull requests `puts` labels), read from
+    // their owners' records once per round.
+    let apps = {
         let core = h.core.borrow();
         let f = &core.as_ref().ok_or("not joined")?.m.group_fold().fold;
-        insights::insights(&*f.core)
-            .iter()
-            .filter_map(|r| r.pr)
-            .chain(planned.as_ref().and_then(|j| j.own.pr))
-            .filter_map(|n| git::tiers::agent_meta(&*f.core, n).map(|m| m.app))
-            .collect()
+        let own = planned.as_ref().map(|j| insights::own_row(j, answers.as_deref(), &*f.core, &*f.meta));
+        insights::agent_apps(job.repo, own, &*f.core, &*f.meta)
     };
     for a in apps {
         if let std::collections::btree_map::Entry::Vacant(v) = slugs.entry(a) {
