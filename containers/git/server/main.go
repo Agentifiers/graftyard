@@ -128,6 +128,9 @@
 //	                                 validate, and ingest or ref write, each in ms or 0 for none (`mark`)
 //	POST /evict?net=N                deletes the repository; 409 while a request holds it, so a clone streaming
 //	                                 from it is never cut
+//	POST /predict?net=N              body {"base","head","against":[oid, <= 8],"wait_ms"?}: GitCacheShard::predict
+//	                                 (predict.go), one verdict per against, clean, conflict with its files, or
+//	                                 stale; at most PREDICT_CPU of the vCPUs in merge-trees at once. Nothing written
 //	GET  /procs[?net=N]              {"procs": [{"pid","cmd","nice","cpu_s","rss_mb"}], "maint"}: every running git
 //	                                 process, most CPU first, for the shard object's /status, and maintenance's hold
 //	                                 (maint.go, `maintStats`); with net, also "packs":
@@ -3897,6 +3900,7 @@ func mux() *http.ServeMux {
 	m.HandleFunc("/spooled", handleSpooled)
 	m.HandleFunc("/fsck", handleFsck)
 	m.HandleFunc("/merge", handleMerge)
+	m.HandleFunc("POST /predict", handlePredict)
 	m.HandleFunc("/archive", handleArchive)
 	m.HandleFunc("/repos", handleRepos)
 	m.HandleFunc("/evict", handleEvict)

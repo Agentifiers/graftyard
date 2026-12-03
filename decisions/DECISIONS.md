@@ -12898,3 +12898,35 @@ restore that finds a config index past 0 on one of its members.
 - **Mail clients.** If BF-81's clients break the layout or lose the brand (OPEN-QUESTIONS F213), the frame changes. A client that drops the band for a light background is the likely case.
 - **The root id.** If Email Sending starts accepting a caller's `Message-ID`, the first message of a thread carries the root id itself.
 - **Bounces.** If a reply's `From` proves unreliable behind forwarding (DMARC fails at a mailing list), replies need a per-account sending token instead.
+
+### `predict-built`: the predictor runs the queue-order merge in the shard container under a slot cap, sheds a pair at 30 s, spreads jobs over the network's pool shards, and answers a planned-only overlap without a run, 2026-12-03
+
+**Status.** AM4-WP1 on branch `am4-predictor`, code and a local bed at $0 (`tests/am4/results/am4-wp1.md`). LM-4's hosted rerun of L0-05 and L0-06 on k = 7 `standard-4` shards waits for the lead's GO.
+
+**Decision.**
+- **The contract.** `POST /predict?net=N` on the shard container takes `{base, head, against: [oid, at most PREDICT_PAIRS], wait_ms?}` and answers one verdict per `against`, in order, with `cpuMs`, `pairs` and `late`. It answers 409 when a commit is missing, so the shard object catches up and asks again, as `/merge` does.
+- **The method.** The head is landed on base as a merge commit (`merge-tree`, then `commit-tree` at a fixed date), and each other ref is merged into that commit with git's own merge base. A side that conflicts with base itself is `stale`. Whether another ref lands on base is remembered per (base, ref). Every object goes to a quarantine directory removed with the request.
+- **The cap.** `PREDICT_CPU` is a semaphore of floor(0.5 × vCPU) `merge-tree` slots per container, at least one. vCPU comes from the cgroup's `cpu.max`. A pair still waiting 30 s after its job arrived answers `stale` and counts in `late`.
+- **The spread.** The site's `GitShard` forwards a job to the pool shard that rendezvous on the head picks, the way a push's validation is spread (`push_validator`). A forwarded job is marked `via` and never forwarded again, and a pool shard that does not answer leaves the job to the first one.
+- **Planned-only overlaps.** A ref whose overlap with the job is only through `planned` globs, its own or the job's, answers `PathOverlap` and takes none of the `PREDICT_PAIRS`.
+- **Where.** `predict::predictor_site` is the second warm site, or `None` on a one-site record. `predict::paused` holds while that site leads the network's group or there is none. Both are the caller's checks, made before it sends a job.
+
+**Why.** M0-WP16 measured that only the queue-order method matched queue truth (77 of 77, 0 false in 5,637 pairs), and that one shard at A1's rate queued without limit until it ran out of file descriptors (`tests/m0/results/m0-wp16.md`, L0-05). A slot cap with a deadline keeps the shard's CPU at `PREDICT_CPU` and turns overload into `Stale`, which the next push reruns, rather than into errors. Spreading over the pool is how the design's k = 7 was measured. A planned glob names work that is not pushed yet, so `merge-tree` has no change there to find, and running it would spend a slot to answer `Clean` about a clash it cannot see.
+
+**What it beat.**
+- **Tip against tip, and two landed trees with `--merge-base=base`.** They gave 32 of 33 and 8 of 9 false conflicts on the sample (M0-WP16).
+- **A per-job slot count.** It lets the number of jobs multiply the CPU, as M0-WP16's one shard did.
+- **Queueing past the deadline.** p95 364 s and file-descriptor exhaustion on one shard (M0-WP16).
+- **Running planned-only overlaps.** That spends a slot for a `Clean` that hides the overlap the lease already shows.
+
+**Evidence.**
+- `crates/git/tests/predict.rs` (5 tests) and `containers/git/server/predict_test.go` (`TestPredict`, real git). plant335 catches 10 of 10.
+- `tests/am4/predictbed` on M0-WP16's linux replay against its own oracle:
+  - 0 false conflicts, and every verdict that ran agreed with queue truth (5,608 of 5,608 at k = 4's rate);
+  - every missed conflict was a late `stale` from the 30 s shed, at rank 0 to 4 of 8, with none past the cap;
+  - at most 2 `merge-tree`s at once on a 4-vCPU shard, and its worst 60 s at 49.7%;
+  - 0 pairs while the site led.
+
+**Flip.**
+- **Latency on real shards.** If LM-4's hosted run on k = 7 misses the 30 s p95 with the cap holding, the 30 s shed becomes a shorter one per pair, or k for the predictor rises above the push path's.
+- **A planned glob that hides a conflict.** A textual conflict needs both sides to change one file, and a pushed `PathSet` lists every changed path or its directory. So a conflict on a ref that overlapped only through `planned` would mean a `PathSet` missed a changed path. If A5's replay or a hosted row shows one, the planned-only rule comes out until that is fixed.

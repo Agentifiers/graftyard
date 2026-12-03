@@ -37,6 +37,7 @@ pub mod network;
 pub mod outbound;
 pub mod pack;
 pub mod pkt;
+pub mod predict;
 pub mod prsync;
 pub mod purge;
 pub mod queue;
