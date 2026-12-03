@@ -453,14 +453,21 @@ impl<'a> Probe<'a> {
         cf.set_workers_dev(&script, true)?;
         let url = format!("https://{script}.{}.workers.dev", cf.subdomain()?);
         let p = Probe { cf, sites: sites.to_vec(), script, url, token };
-        // A new workers.dev route takes a while to answer; wait for the probe's own 401.
-        for _ in 0..60 {
+        // A new workers.dev route takes a while to answer, and after its first answer it still flaps to the platform's
+        // 404 for a few seconds (graft-m7w4's site c, 2026-12-03: 401, then 404, then 401 from then on). Wait for five
+        // of the probe's own 401s in a row.
+        let mut ok = 0;
+        for _ in 0..90 {
             match ureq::get(&p.url).call() {
-                Err(ureq::Error::Status(401, _)) => return Ok(p),
-                _ => std::thread::sleep(std::time::Duration::from_secs(2)),
+                Err(ureq::Error::Status(401, _)) => ok += 1,
+                _ => ok = 0,
             }
+            if ok == 5 {
+                return Ok(p);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(2));
         }
-        Err(format!("{} did not answer on {} within 120 s", p.script, p.url))
+        Err(format!("{} did not answer on {} within 180 s", p.script, p.url))
     }
 
     /// Joins member `{PROBE_CHAIN}#{generation}#f0` on `from` with a `Tri` record of `[from, a, b]`, and returns the
