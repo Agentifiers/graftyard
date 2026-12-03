@@ -50,6 +50,7 @@ use worker::*;
 
 mod actions;
 mod activity;
+mod admin;
 mod agents;
 mod api;
 mod artifacts;
@@ -2463,6 +2464,9 @@ struct Ctx<'a> {
     /// A write (a push, a REST call other than `GET`, a GraphQL mutation): a read its members shed is asked again,
     /// backing off, within SHED_RETRY_FOR, before the write fails 503 (`spread_read`).
     write: std::cell::Cell<bool>,
+    /// M7-WP13: this request's read gate let a site admin in on a live unlock (`admin::unlocked`), so its issue writes
+    /// go as `Actor::SiteAdmin`. False for every other request.
+    site_admin: std::cell::Cell<bool>,
     /// A REST merge (`api::rest_merge`): its owner's `Authz` reads, the name lookup and the fold, go to the `Authz`
     /// group's leader by `call_opt`, as its rows go to the repository's (`merge-p99`). False for every other request.
     leader_reads: std::cell::Cell<bool>,
@@ -2546,6 +2550,7 @@ impl<'a> Ctx<'a> {
             read_class: std::cell::Cell::new(false),
             decided: std::cell::Cell::new(false),
             write: std::cell::Cell::new(false),
+            site_admin: std::cell::Cell::new(false),
             leader_reads: std::cell::Cell::new(false),
             timing: api::Timing::default(),
             bound: std::cell::Cell::new(None),
@@ -4996,6 +5001,7 @@ async fn serve(
         agent_session: req.headers().has("x-graftyard-agent-session")?,
         read_class: std::cell::Cell::new(false),
         write: std::cell::Cell::new(false),
+        site_admin: std::cell::Cell::new(false),
         leader_reads: std::cell::Cell::new(false),
         timing: api::Timing::default(),
         bound: std::cell::Cell::new(None),
@@ -5101,6 +5107,9 @@ async fn serve(
         return Ok(r);
     }
     if let Some(r) = purge::route(&c, &mut req, &path).await? {
+        return agents::respond(&c, r);
+    }
+    if let Some(r) = Box::pin(admin::route(&c, &mut req, &path)).await? {
         return agents::respond(&c, r);
     }
     if path == usertok::TOKENS_PATH {
@@ -5345,6 +5354,16 @@ async fn serve(
         } else {
             gate.await
         }?;
+        // M7-WP13 (F235): a fetch the gate refused, by a site admin who holds a live unlock of this repository, goes
+        // through; the unlock entry is its audit. A push never does. Read only on a refusal, so no other fetch pays it.
+        let gate = match (gate, &who) {
+            (Ok(graftyard_identity::Decision::Hidden | graftyard_identity::Decision::Forbidden), Some(w))
+                if read_class && admin::unlocked(&c, w, repo.id, repo.owner).await =>
+            {
+                Ok(graftyard_identity::Decision::Allow)
+            }
+            (g, _) => g,
+        };
         // AGENT_PUSH_BOUND at the read gate: an authenticated push the edge classes Agent, whose gate read its members
         // shed until the bound, answers B0-32's `ng` once git has sent its commands, not 503. The repository resolved,
         // so the `ng` says no more than the 503 did: an unknown repository is 404 before the gate.

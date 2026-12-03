@@ -549,16 +549,19 @@ pub(crate) async fn read_repo(
         match may_read(c, &repo, &core, authz.as_ref(), viewer) {
             graftyard_identity::Decision::Allow => {}
             _ if authz.is_none() => return Ok(Err(unavailable("the owner's Authz chain did not answer; retry"))),
+            // M7-WP13: a site admin under a live unlock reads it; the unlock is the read's audit.
+            _ if viewer.is_some_and(|v| matches!(v.actor, Actor::User(_)))
+                && crate::admin::unlocked(c, viewer.expect("checked"), repo.id, repo.owner).await =>
+            {
+                c.site_admin.set(true)
+            }
             _ => return Ok(Err(Reply::not_found())),
         }
     }
     let picks = graftyard_api::narrow::Picks::of(rows.picks.clone());
     let mut dir = HostedDir { home: Some(at.clone()), authz, viewer: None, picks, ..HostedDir::default() };
     dir.milestones = c.cfg.enabled.contains(&graftyard_git::issue_ops::call::REPO_FORMAT_MILESTONES);
-    dir.viewer = viewer.and_then(|p| match p.actor {
-        Actor::User(u) => Some(u.0),
-        Actor::App { .. } | Actor::Anonymous => None,
-    });
+    dir.viewer = viewer.and_then(|p| p.actor.user()).map(|u| u.0);
     let meta = TierRows::store(meta);
     let mut rd = Read { repo, at, core, meta, dir, index: rows.index };
     if merge.is_none() {
@@ -1107,6 +1110,15 @@ async fn commit_issue_rid(
     let rest_label = matches!(what, What::LabelUpdated { .. });
     let render =
         Render { host: c.cfg.host.clone(), isolation: false, dir: rd.dir.clone(), what, doc: doc.map(Into::into) };
+    // M7-WP13: a site admin whose read went through on an unlock writes as `Actor::SiteAdmin` (32.46), and the leader
+    // checks the admin and the unlock again and audits the write in its own entry.
+    let mut who = who.clone();
+    if c.site_admin.get()
+        && let Actor::User(u) = who.actor
+    {
+        who.actor = Actor::SiteAdmin(u);
+    }
+    let who = &who;
     let mut call = IssueCall::new(op, who.clone(), rid, serde_json::to_value(&render)?);
     // 32.29 (`bf77-routes`) for a REST issue create, whose reply only a member of that release renders.
     call.rest_issue = rest_issue && !matches!(call.op, IssueOp::OpenPr { .. });
@@ -3176,10 +3188,7 @@ async fn lfs_route(
     };
     let r = rd.view(host);
     let write = can_write(&rd, Some(&who));
-    let me = match who.actor {
-        Actor::User(u) => Some(u.0),
-        Actor::App { .. } | Actor::Anonymous => None,
-    };
+    let me = who.actor.user().map(|u| u.0);
     let auth = req.headers().get("authorization")?.unwrap_or_default();
     let body = serde_json::from_slice::<Value>(&req.bytes().await.unwrap_or_default()).unwrap_or(Value::Null);
     Ok(match (method, rest) {
@@ -3297,12 +3306,12 @@ async fn write_object(
     use graftyard_api::git_objects as g;
     let doc = g::write_doc(kind);
     let login = match who.actor {
-        Actor::User(u) => crate::ident::login(c, u.0).await.unwrap_or_default(),
+        Actor::User(u) | Actor::SiteAdmin(u) => crate::ident::login(c, u.0).await.unwrap_or_default(),
         Actor::App { app, .. } => bot_login(c, app).await.unwrap_or_default(),
         Actor::Anonymous => String::new(),
     };
     let id = match who.actor {
-        Actor::User(u) => u.0.0.0,
+        Actor::User(u) | Actor::SiteAdmin(u) => u.0.0.0,
         Actor::App { app, .. } => app.0.0,
         Actor::Anonymous => 0,
     };
