@@ -1,0 +1,11 @@
+2026-12-03T09:33:59Z
+b0f525a7
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+sha256:c3aef2fd0e2e47fc2087e36fe3e43cc915e092cdab40fcef9ac2cb2663e510b7
+c3fcb501ba59: Pushed
+b0f525a7: digest: sha256:c3aef2fd0e2e47fc2087e36fe3e43cc915e092cdab40fcef9ac2cb2663e510b7 size: 1411
+Pushed image: registry.cloudflare.com/<install-account>/graft-m4p-git:b0f525a7
+image graft-m4p-git@sha256:c3aef2fd0e2e47fc2087e36fe3e43cc915e092cdab40fcef9ac2cb2663e510b7 from b0f525a7

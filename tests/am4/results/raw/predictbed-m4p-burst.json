@@ -1,0 +1,74 @@
+{
+ "cpu": {
+  "gitCpuS": 609.4426499999998,
+  "shareOfSite": 0.2579745942115836,
+  "siteVcpu": 28.0,
+  "wallS": 84.371908773,
+  "worstMinuteShare": 0.2899842023809524
+ },
+ "errors": 0,
+ "falseConflicts": 0,
+ "firstErrors": [],
+ "found": 13,
+ "jobsLate": 0,
+ "jobsSent": 227,
+ "lateStale": 0,
+ "leading": {
+  "pairsSent": 0,
+  "pushes": 720,
+  "truthConflictsStale": 0
+ },
+ "missed": [],
+ "missedLate": 0,
+ "overlapMismatch": 0,
+ "overlapMismatchFirst": [],
+ "pairsRun": 761,
+ "pushToVerdictMs": {
+  "max": 28010.52302,
+  "p50": 3231.039718,
+  "p95": 17787.781918
+ },
+ "pushes": 1000,
+ "rate": 12.0,
+ "samples": 33,
+ "slots": [
+  {
+   "maxAtOnce": 2,
+   "meanShare": 0.18181818181818182,
+   "worst60sShare": 0.18181818181818182
+  },
+  {
+   "maxAtOnce": 2,
+   "meanShare": 0.2803030303030303,
+   "worst60sShare": 0.2803030303030303
+  },
+  {
+   "maxAtOnce": 2,
+   "meanShare": 0.24242424242424243,
+   "worst60sShare": 0.24242424242424243
+  },
+  {
+   "maxAtOnce": 2,
+   "meanShare": 0.3409090909090909,
+   "worst60sShare": 0.3409090909090909
+  },
+  {
+   "maxAtOnce": 2,
+   "meanShare": 0.22727272727272727,
+   "worst60sShare": 0.22727272727272727
+  },
+  {
+   "maxAtOnce": 2,
+   "meanShare": 0.1590909090909091,
+   "worst60sShare": 0.1590909090909091
+  },
+  {
+   "maxAtOnce": 2,
+   "meanShare": 0.24242424242424243,
+   "worst60sShare": 0.24242424242424243
+  }
+ ],
+ "stalePastCap": 29,
+ "truthConflicts": 13,
+ "verdictsNotTruth": 0
+}

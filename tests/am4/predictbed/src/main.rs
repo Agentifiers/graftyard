@@ -118,20 +118,50 @@ fn main() {
     // shard order): the slot cap is what holds PREDICT_CPU, since each merge-tree is one single-threaded process.
     let pids: Vec<u32> =
         std::env::var("PREDICTBED_PIDS").unwrap_or_default().split(',').filter_map(|p| p.parse().ok()).collect();
+    // Hosted shards (`tests/am4/hosted/predict`): each url is `<script>/s/<k>`, every call carries
+    // `PREDICTBED_TOKEN`, and the sampler reads `<url>/procs` once a second instead of `/proc`.
+    let token = std::env::var("PREDICTBED_TOKEN").ok();
+    let auth = token.as_ref().map(|t| format!("Bearer {t}")).unwrap_or_default();
+    // A named user agent: workers.dev answers a default client 403 (Cloudflare error 1010) on the hosted row.
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(300))
+        .max_idle_connections(64)
+        .user_agent("graftyard-predictbed/1 (curl-compatible)")
+        .build();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sampler = {
-        let (pids, stop) = (pids.clone(), stop.clone());
+        let (pids, stop, urls, agent, auth) =
+            (pids.clone(), stop.clone(), shards.to_vec(), agent.clone(), auth.clone());
+        let remote = token.is_some();
         std::thread::spawn(move || {
             let mut samples: Vec<Vec<u32>> = Vec::new();
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) && !pids.is_empty() {
-                samples.push(running(&pids));
-                std::thread::sleep(Duration::from_millis(100));
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) && (remote || !pids.is_empty()) {
+                if remote {
+                    let n = urls
+                        .iter()
+                        .map(|u| {
+                            agent
+                                .get(&format!("{u}/procs"))
+                                .set("authorization", &auth)
+                                .call()
+                                .ok()
+                                .and_then(|r| r.into_json::<Value>().ok())
+                                .and_then(|v| v["n"].as_u64())
+                                .unwrap_or(0) as u32
+                        })
+                        .collect();
+                    samples.push(n);
+                    std::thread::sleep(Duration::from_millis(1000));
+                } else {
+                    samples.push(running(&pids));
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
             samples
         })
     };
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(300)).max_idle_connections(64).build();
     let t0 = Instant::now();
+    let mut next_report = Duration::from_secs(60);
     let mut handles = Vec::new();
     for (i, e) in events.iter().enumerate() {
         let t = e["t"].as_u64().expect("t");
@@ -166,8 +196,25 @@ fn main() {
         if plan.run.is_empty() {
             continue;
         }
-        // Push i goes out at i / rate seconds.
+        // Push i goes out at i / rate seconds. Once a minute, what has come back: the row's first gate reads it.
         let due = Duration::from_secs_f64(i as f64 / rate);
+        if t0.elapsed() >= next_report {
+            next_report += Duration::from_secs(60);
+            let d = done.lock().expect("lock");
+            let mut ms: Vec<f64> = d.iter().map(|x| x.took_ms).collect();
+            ms.sort_by(f64::total_cmp);
+            let p95 = ms.get(ms.len() * 95 / 100).copied().unwrap_or(0.0);
+            let conflicts =
+                d.iter().flat_map(|x| &x.verdicts).filter(|(_, v)| matches!(v, Verdict::Conflict { .. })).count();
+            eprintln!(
+                "progress t={:.0}s push {i}/{n} jobs back {} errors {} late {} conflicts {conflicts} p95 {:.0} ms",
+                t0.elapsed().as_secs_f64(),
+                d.len(),
+                d.iter().filter(|x| x.error.is_some()).count(),
+                d.iter().filter(|x| x.late > 0).count(),
+                p95
+            );
+        }
         if let Some(wait) = due.checked_sub(t0.elapsed()) {
             std::thread::sleep(wait);
         }
@@ -178,10 +225,13 @@ fn main() {
             .map(|(_, u)| u.clone())
             .expect("a shard");
         let body = PredictRequest::new(oid(&e["base"]), job.head, &plan.run);
-        let (agent, done, plan) = (agent.clone(), done.clone(), plan.clone());
+        let (agent, done, plan, auth) = (agent.clone(), done.clone(), plan.clone(), auth.clone());
         handles.push(std::thread::spawn(move || {
             let sent = Instant::now();
-            let r = agent.post(&format!("{pick}/predict?net=1")).send_json(serde_json::to_value(&body).expect("json"));
+            let r = agent
+                .post(&format!("{pick}/predict?net=1"))
+                .set("authorization", &auth)
+                .send_json(serde_json::to_value(&body).expect("json"));
             let took_ms = sent.elapsed().as_secs_f64() * 1e3;
             let (answer, cpu_ms, late, error) = match r {
                 Ok(r) => {
@@ -214,7 +264,7 @@ fn main() {
         let v: Vec<u32> = samples.iter().map(|s| s[i]).collect();
         let max = v.iter().copied().max().unwrap_or(0);
         let mean = v.iter().map(|x| f64::from(*x)).sum::<f64>() / v.len().max(1) as f64;
-        let w = 600.min(v.len().max(1));
+        let w = (if token.is_some() { 60 } else { 600 }).min(v.len().max(1));
         let worst = v.windows(w).map(|x| x.iter().map(|y| f64::from(*y)).sum::<f64>() / w as f64).fold(0.0, f64::max);
         (max, mean, worst)
     };
@@ -323,7 +373,7 @@ fn main() {
         "stalePastCap": stale_past_cap,
         "pushToVerdictMs": { "p50": pct(0.5), "p95": pct(0.95), "max": lat.last() },
         "leading": { "pushes": lead_to - lead_from, "pairsSent": lead_pairs_sent, "truthConflictsStale": lead_truth_conflicts },
-        "slots": (0..pids.len()).map(|i| { let (max, mean, worst) = busy(i);
+        "slots": (0..samples.first().map_or(0, Vec::len)).map(|i| { let (max, mean, worst) = busy(i);
             json!({ "maxAtOnce": max, "meanShare": mean / shard_vcpu, "worst60sShare": worst / shard_vcpu }) }).collect::<Vec<_>>(),
         "samples": samples.len(),
         "cpu": { "gitCpuS": cpu_total, "wallS": wall, "siteVcpu": site_vcpu, "shareOfSite": cpu_total / wall / site_vcpu, "worstMinuteShare": worst_min },
