@@ -2201,7 +2201,7 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 - GCM 3.0.2 detected the host as GitHub and cloned (F226 answered).
 - Not yet: S/MIME, which has no certificate storage (F227); the lead set it aside for its own package.
 
-**F264 (2026-12-03), at $0:** REST `POST /repos/{o}/{r}/pulls`, GraphQL `createPullRequest`'s command (`graphql::open_pr`, shared), with Renovate's `owner:branch` head, GHES's `pull-request` 201 and `Location`, and the 422 "A pull request already exists" Renovate reads. Repository format 32.52 (`REPO_FORMAT_PULL_CREATE`), served only once enabled (404 before). GraphQL `defaultBranchRef` falls back to REST's default branch for a repository with no settings row. Not yet: the Renovate-only hosted row.
+**F264 (2026-12-03), at $0:** REST `POST /repos/{o}/{r}/pulls`, GraphQL `createPullRequest`'s command (`graphql::open_pr`, shared), with Renovate's `owner:branch` head, GHES's `pull-request` 201 and `Location`, and the 422 "A pull request already exists" Renovate reads. Repository format 32.52 (`REPO_FORMAT_PULL_CREATE`), served only once enabled (404 before). GraphQL `defaultBranchRef` falls back to REST's default branch for a repository with no settings row. **Hosted row on a fresh graft-m7r from `eb15f907`: pass** (`tests/m7/results/m7-wp11-f264.md`), $0.01 at peak, torn down. With 32.52 in the edge's `FORMATS_ENABLED`, Renovate 45.13.1 opened its update as pull request #1 ("PR created", `GET /pulls/1` open). A second run found #1 and opened no other, and a repeated create answered the 422. No `PATCH /repos` was needed, because `defaultBranchRef` named `main` without a settings row.
 
 ### M7-WP12. Operations: GC, crons, metrics, paging, and the readiness probe
 
