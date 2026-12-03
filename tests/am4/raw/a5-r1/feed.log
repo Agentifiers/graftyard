@@ -1,0 +1,12 @@
+2026-12-03T17:49:44Z
+5196577b
+graft-m4a today $4.47 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0.02; the row $0.67 (stop $4)
+2026-12-03T17:49:57.565Z {"feed_start":200}
+2026-12-03T17:50:04.353Z {"y_push2":true,"head":"e3a43926e4e5fc7f9875bc6eefddc8518b4783a3"}
+2026-12-03T17:52:18.655Z {"ms":null,"overlaps_verdict":"conflict","last_push":"bdd62484145914b9534d0ab7fd89342c40534576"}
+2026-12-03T17:52:18.656Z {"check":"the feed carries Y's verdict, conflict, the same as /overlaps'","ok":false}
+2026-12-03T17:52:18.656Z {"check":"the feed's verdict names the conflicting file under contents: read","ok":false}
+VERDICT feed FAIL the feed carries Y's verdict, conflict, the same as /overlaps'; the feed's verdict names the conflicting file under contents: read
+feed exit 1
+agents-account secrets named MCP or INSIGHTS: []
+graft-m4a today $4.49 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0.02; the row $0.69 (stop $4)

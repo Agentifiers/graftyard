@@ -13361,7 +13361,9 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 
 **Activation.** `PutInsight` is a new op at a new format, so no committed entry carries one. `decide` refuses nothing it allowed before.
 
-**Flip.** If A5's hosted replay shows the edge round trip and token mint too slow for the 30 s verdict target, the consumer commits on the leader through a command that carries the installation check. If GHES clients read `external_id` on these check runs, the ref moves to `details_url`'s query.
+**The site's compatibility flag (lead, 2026-12-03).** `workers/site/deploy.mjs --insights` adds the compatibility flag `global_fetch_strictly_public` to every site script, test and product installs alike. The consumer reaches the edge with a global `fetch` to `GRAFTYARD_EDGE_ORIGIN`. On a test install that origin is the edge's `workers.dev` name in the sites' own account, and a same-account `workers.dev` fetch without the flag answers Cloudflare's error 1042 [doc, Workers "Errors and exceptions"], as graft-mcp's CIMD fetch did on m3fa2 (`tests/am2/results/am2-wp1.md`, "Fixes the day found"). With the flag, every global `fetch` the site makes goes to the public internet as any client's would, instead of reaching a Worker or origin on the same account or zone directly. The site's other global fetches are `hookseq.rs`'s webhook deliveries and `search.rs`'s `cdn-cgi/trace` probe. A webhook URL on the install's own zone now enters through that zone's front door, with its WAF and rules, like any public caller. Others reach public hosts and do not change. Service bindings (`SITE`, `OPS`, `EDGE`) and Durable Object stubs are not global `fetch` and do not change. A site day without `--insights` sets no flag.
+
+**Flip.** If A5's hosted replay shows the edge round trip and token mint too slow for the 30 s verdict target, the consumer commits on the leader through a command that carries the installation check. If GHES clients read `external_id` on these check runs, the ref moves to `details_url`'s query. If the edge moves to a custom domain on a zone the sites do not serve, or the consumer reaches the edge through a service binding, the flag may no longer be needed: a deploy without it whose consumer still mints a token and posts a row would show that, and the flag would then come off.
 
 ### `restore-new-install`: a whole-install restore mints a new `InstallId` and a fresh `Release` group, 2026-12-03
 
@@ -13434,6 +13436,30 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - **The ids.** If a client's retry of a whole signup must commit nothing new, the ids become derived from the request's id and the step.
 - **The keep-led cost.** If `leader_due` keeps idle repositories led for long (a cursor stuck behind a send that always holds, such as a sending domain removed for good), the consumer moves its cursor past a hold older than a bound and logs the loss.
 
+### `email-invitations`: an org invites an address through github.com's `POST /orgs/{org}/invitations`, the invitation stays a digest on `Authz`, and the account that verified the address accepts it, 2026-12-03
+
+**Status.** M7-WP9, at $0, after BF-80, for BF-81's "the invitation is accepted by the user who verifies that address". It builds on "`email-edge`". No format version, R number, or row id was taken: it rides Authz format 0x12.2 (`Invitee::Email`, already enabled) and Identity 0x14.5.
+
+**Decision.**
+- **The route.** `POST /orgs/{org}/invitations` with `email` or `invitee_id`, `role` (`direct_member`, `admin`) and `team_ids`, and its `GET` list and `DELETE /orgs/{org}/invitations/{id}`, as github.com serves them and the web's People page already calls them (`web/src/areas/orgs/api.ts`, `ExtPaths`). Only an org admin; anyone else gets 404, as for an org they cannot see. The `POST` commits `AuthzOp::Invite` under its own request id and, for an address, mails the `invitation` template through `send_account` after the commit (`workers/edge/src/mail.rs`, `org_invitations`). Like every mail route, it answers 404 until email is set up.
+- **What is kept.** `Invitee::Email` holds the address's `Names` digest, not the address, so the plaintext stays on Identity chains in the residency domain. The `POST`'s reply names the address it was given; a list answers `email: null` for an address invitation.
+- **Who accepts.** `GET` and `PATCH /user/memberships/orgs/{org}` (GHES's own routes) also find an address invitation whose digest is one of the caller's verified addresses, read from the caller's `Identity` fold only when the org holds an address invitation (`workers/edge/src/collab.rs`, `verified_digests`). `Accept` already reads the digest's `Names` claim (`ClaimEmail`, which `login/verify` commits) and refuses anyone but its holder. The mail links to the web's `/orgs/{org}/invitation`, which reads the pending membership and accepts it; an address not yet verified finds no invitation there and is sent to `/settings/emails`.
+
+**Why.** GHES 3.22 has no route that invites an address: `PUT /orgs/{org}/memberships/{username}` names an account [doc, https://docs.github.com/en/enterprise-server@3.22/rest/orgs/members]. github.com's route is the one GitHub clients and the People page already speak, and it is a new path, so no GHES response changes. The Authz side was built in M3-WP3 and tested in `crates/identity/tests/wp3.rs`; only the edge's route and the accept lookup were missing.
+
+**What it beat.**
+- **An `Authz` format that keeps the plaintext address,** so a list could show it. It would put addresses on an org's chain, outside the owner's residency domain, for a column GitHub itself fills only for the inviter.
+- **A token in the mail's link that names the invitation.** The account's verified address already proves the person, and `Accept` checks it again on the leader; a link token would be a second secret proving the same thing.
+- **Matching on any address the account has added.** An unverified address proves nothing, and `Accept` would refuse it anyway.
+
+**Evidence.** `tests/invitebed` (the edge's own wasm in local workerd): a non-admin's invite 404; the invitation 201 with the address, the same address 422 `already_invited`; the mail handed to the `EMAIL` binding with its subject, the inviter and the link filled in; the list with `email: null`; before verification, membership and accept both 404; after `login/verify`, pending, and another account still 404; the accept makes the account an active member and empties the list; a cancel answers 204 and then 404. Screenshots of the web page's pending, accepted and missing states, light and dark, from the mock app.
+
+**Activation.** No `decide` changed.
+
+**Flip.**
+- **The list's address.** If org admins need to see which address an invitation went to, the edge keeps the address beside the digest on the inviter's own `Identity` chain, not on `Authz`.
+- **Two accounts, one address.** `ClaimEmail` lets one account hold an address; if an address moves between accounts before an invitation is answered, the new holder accepts it, as GitHub's does.
+
 ### `am3-wp6-items`: how AM3-WP6 builds the agent-layer items left without a package, 2026-12-03
 
 **Decision.**
@@ -13484,4 +13510,3 @@ state across tasks, so it is the only new failure domain.
 - **Caps.** If `OrgSlots`' fail-closed start blocks capped orgs in an outage the operator will not accept, a box may
   start without a slot after a bound.
 - **gh.** If F190's `gh` half must run with stock `gh issue edit`, the bot must appear in `assignableUsers`.
-

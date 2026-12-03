@@ -125,7 +125,7 @@ async fn round(
     let chain = ChainId::Repo(info.repo);
     let through = Index(applied.0.min(cursor.0 + BATCH));
     let es = entries(h, cursor, through)?;
-    if es.iter().all(own) {
+    if es.iter().all(crate::activity::own) {
         return Ok(false);
     }
     let jobs: Vec<insights::InsightJob> = {
@@ -392,17 +392,6 @@ fn entries(
         out.push(e);
     }
     Ok(out)
-}
-
-/// An entry holding only this consumer's own cursor events: passing it alone commits nothing, or each cursor commit
-/// would owe the next one.
-fn own(e: &graftyard_raft::LogEntry<git::repo::RepoEvent>) -> bool {
-    match &e.body {
-        EntryBody::Events(evs) => {
-            evs.iter().all(|ev| matches!(ev, git::repo::RepoEvent::ConsumerCursor { consumer: Consumer::Insights, .. }))
-        }
-        _ => false,
-    }
 }
 
 /// A request id from the chain and the batch's end, so a round run twice commits its cursor once: the tag `0x494e`

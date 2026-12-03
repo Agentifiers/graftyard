@@ -1,0 +1,19 @@
+2026-12-03T16:34:32Z
+2d1aa76a
+graft-m4a today $3.82 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0; the row $0.0 (stop $4)
+32.48 graft-m4a-site-a build 2d1aa76a7: reader 1be349a6e ok
+32.48 graft-m4a-site-b build 2d1aa76a7: reader 1be349a6e ok
+32.48 graft-m4a-site-c build 2d1aa76a7: reader 1be349a6e ok
+readers ok
+kept as live: GRAFTYARD_ARTIFACTS GRAFTYARD_CACHE_LIMIT HOST RUN_SERVICE_PUBLIC 
+edge from EDGE_TREE 2d1aa76a
+before {"script":"graft-m4a-edge","created_on":"2026-12-03T14:58:33.862594Z","versions":["d739c27e 100"]}
+deploy exit 0
+Current Version ID: 1ba57e5e-8c2f-4098-8043-4c3e26aa7382
+plain-text diff (only FORMATS_ENABLED may change, by 32.48):
+…38,18.11,32.17,18.16,16.4,33.1,32.34,32.39,18.17,20.4,17.4",
+…11,32.17,18.16,16.4,33.1,32.34,32.39,18.17,20.4,17.4,32.48",
+after {"script":"graft-m4a-edge","created_on":"2026-12-03T16:39:03.961285Z","versions":["1ba57e5e 100"]}
+edge: graft-m4a-edge serves 1ba57e5e at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/.graft-m4a/a5-r1/edge-deploy.raw deployed
+edgever exit 0
+graft-m4a today $3.83 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0; the row $0.01 (stop $4)

@@ -86,6 +86,24 @@ export function sortRepos(list: Repository[], sort: string | null, direction: st
   return dir === "desc" ? sorted.reverse() : sorted;
 }
 
+// The viewer's pending invitations from orgs outside the seed, and the ones accepted.
+const invitedBy = new Map([["tidepool", "member" as const]]);
+const accepted = new Set<string>();
+
+function myMembership(org: string): Schemas["org-membership"] | undefined {
+  if (findOrg(org)) return membership(viewer);
+  const role = invitedBy.get(org);
+  if (!role) return undefined;
+  return {
+    url: `${API}/user/memberships/orgs/${org}`,
+    state: accepted.has(org) ? "active" : "pending",
+    role,
+    organization_url: `${API}/orgs/${org}`,
+    organization: { ...orgSimple(), login: org, url: `${API}/orgs/${org}` },
+    user: me,
+  };
+}
+
 // A person removed from the org leaves every team too.
 function dropFromTeams(login: string) {
   for (const t of orgDb.teams) t.members.delete(login);
@@ -550,6 +568,25 @@ export const handlers = [
     orgDb.invitationTeams.delete(gone.id);
     log("org.cancel_invitation", viewer, { user: gone.login ?? gone.email ?? undefined });
     return response(204).empty();
+  }),
+
+  // The viewer's own memberships, which an invitation mail's link reads and accepts. The
+  // seed org is one the viewer already belongs to; `tidepool` invited mira@okafor.dev, a
+  // verified address of the viewer's, so its invitation is pending until accepted.
+  http.get("/user/memberships/orgs/{org}", async ({ params, response }) => {
+    const fault = await gate("orgs-my-membership");
+    if (fault) return response.untyped(fault);
+    const m = myMembership(params.org.toLowerCase());
+    return m ? response(200).json(m) : response.untyped(notFound());
+  }),
+
+  http.patch("/user/memberships/orgs/{org}", async ({ params, response }) => {
+    const fault = await gate("orgs-accept");
+    if (fault) return response.untyped(fault);
+    const org = params.org.toLowerCase();
+    if (myMembership(org)?.state !== "pending") return response.untyped(notFound());
+    accepted.add(org);
+    return response(200).json(myMembership(org)!);
   }),
 
   // ---- Outside collaborators ----

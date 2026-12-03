@@ -158,6 +158,9 @@ function config(site, targets, own = true, phase1 = false) {
     // With SSH on, `entry.mjs` re-exports the Rust build and adds the SSH front's JS classes.
     main: sshStore ? "../entry.mjs" : "../build/index.js",
     compatibility_date: COMPAT_DATE,
+    // The consumer fetches the edge, which on a test install is a Worker on the same account's workers.dev: without
+    // this flag that fetch answers Cloudflare's error 1042, as graft-mcp's CIMD fetch did (DECISIONS, m3fa2's finding).
+    ...(insightsStore ? { compatibility_flags: ["global_fetch_strictly_public"] } : {}),
     workers_dev: false,
     preview_urls: false,
     vars: {

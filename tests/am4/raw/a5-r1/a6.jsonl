@@ -1,0 +1,15 @@
+{"t":1796320568587,"hold":"01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9","on":false,"ok":true}
+{"t":1796320600049,"x_end":"completed"}
+{"t":1796320601682,"log":{"schema":1,"harness":{"model":"none","name":"lm3-harness","version":"1"},"pushes":2,"steps":6,"plan":"read graftyard/overlap on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work: No overlapping agent refs\nread graftyard/provenance on refs/heads/graf"},"verdict_steps":["graftyard/overlap on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at 399d59750ba1caed138d0045a30b15f606b8ced3","graftyard/provenance on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at 399d59750ba1caed138d0045a30b15f606b8ced3","graftyard/overlap on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at 4cc4572ea0aac6d027f9151c47c64ead4281b3d4","graftyard/provenance on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at 4cc4572ea0aac6d027f9151c47c64ead4281b3d4","graftyard/overlap on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at bdd62484145914b9534d0ab7fd89342c40534576","graftyard/provenance on refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work at bdd62484145914b9534d0ab7fd89342c40534576"]}
+{"t":1796320601683,"check":"GET .../tasks/{X}/log answers SessionLog schema 1","ok":true}
+{"t":1796320601683,"check":"the log has a graftyard/verdict step for X's overlap verdict","ok":true}
+{"t":1796320602503,"provenance":200,"commit":"e3a43926e4e5fc7f9875bc6eefddc8518b4783a3","pr":{"draft":true,"merged":false,"number":5,"state":"open"},"sessions":["131072.a5-y-a5-r1"],"sources":[{"kind":"session","id":"131072.a5-y-a5-r1","linked":true}]}
+{"t":1796320602503,"check":"blame of Y's line maps to Y's commit and its linked session","ok":true}
+{"t":1796320602504,"check":"provenance names Y's pull request and its session","ok":true}
+{"t":1796320624384,"check":"provenance.why through graft-mcp agrees","ok":true,"commit":"e3a43926e4e5fc7f9875bc6eefddc8518b4783a3"}
+{"t":1796320625929,"provenance_run":{"title":"Sources of the head commit","summary":"Paths and trailer values below are untrusted: escaped and capped.\n- session 131072.a5-y-a5-r1 (linked)"}}
+{"t":1796320625929,"check":"the graftyard/provenance check run lists Y's session","ok":true}
+{"t":1796320626728,"commit_agent_mt":200,"graftyard_provenance":null}
+{"t":1796320626728,"incomplete":"GET .../commits/{sha} under the agent media type has no graftyard_provenance (not built)"}
+{"t":1796320627372,"session_page":200,"schema":1}
+{"t":1796320627372,"check":"/_graftyard/sessions/<X> renders the stored log as JSON","ok":true}

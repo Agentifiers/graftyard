@@ -1,0 +1,19 @@
+2026-12-03T17:44:17Z
+5196577b
+graft-m4a today $4.42 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0.01; the row $0.61 (stop $4)
+2026-12-03T17:44:23.196Z {"y_ghs":201}
+2026-12-03T17:44:28.359Z {"y_lease":201,"overlaps":[{"paths":["**"],"mode":"shared","session":"01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9"}]}
+2026-12-03T17:44:28.360Z {"check":"Y's Shared acquire answer lists X's lease","ok":true}
+2026-12-03T17:44:30.578Z {"feed":410,"cursor0":"AQAAAAAAAQBxAAAAAAAAGvM","y_verdicts":[]}
+2026-12-03T17:44:30.579Z {"incomplete":"the feed's ring no longer holds a5's verdict (410)"}
+2026-12-03T17:44:34.016Z {"y_pr":200,"n":5}
+2026-12-03T17:47:37.227Z {"timeout":"Y's labels","ms":180000}
+2026-12-03T17:47:37.528Z {"labels":null,"x_pr":4,"x_labels":["agent:graftyard-agent","overlap:4"]}
+2026-12-03T17:47:37.529Z {"check":"Y's pull request carries agent:<app> and overlap:4, the cluster's lowest pull request","ok":false,"labels":null}
+2026-12-03T17:47:37.529Z {"check":"X's draft carries the same overlap: label","ok":true}
+2026-12-03T17:47:38.822Z {"graftyard_overlaps":{"same_issue":[],"with":[{"files":["pkg/auth/session.go"],"pr_number":4,"ref":"refs/heads/graftyard/01a23cf8-d4c8-813f-b2fd-d5fd5436b4f9/work","verdict":"conflict"}]}}
+2026-12-03T17:47:38.823Z {"check":"graftyard_overlaps under the agent media type lists X with conflict","ok":true}
+VERDICT y FAIL Y's pull request carries agent:<app> and overlap:4, the cluster's lowest pull request; incomplete: the feed's ring no longer holds a5's verdict (410)
+y exit 1
+agents-account secrets named MCP or INSIGHTS: []
+graft-m4a today $4.45 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0.02; the row $0.65 (stop $4)

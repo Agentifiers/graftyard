@@ -3,12 +3,13 @@
 it under `graft-controller`'s `TaskBox`. It clones the task's base through the outbound router, checks out
 `GRAFTYARD_START` (the last acked push, empty for the base), and every `INTERVAL` seconds commits one file
 `work/<n>.txt` and pushes it to `refs/heads/graftyard/<task>/work`, until the branch holds `PUSHES` commits; then it
-reports `Finished` to the box. Each commit's message names the Sandbox and its wall time, so the row reads from the
+reports `Finished` to the box. A held task (below) reads `/verdicts` while held and reports its session log
+(`/log`) before `Finished`. Each commit's message names the Sandbox and its wall time, so the row reads from the
 branch which Sandbox made each push and when.
 
 Environment, from the box (`GRAFTYARD_SANDBOX`, `GRAFTYARD_START`, and `GRAFTYARD_TEST` when the base's
 `.github/agents/graftyard.yml` names a test command) and the image's entrypoint arguments:
-    python3 /harness.py <host> <owner>/<repo> [pushes] [interval s]
+    python3 /harness.py <host> <owner>/<repo> [pushes] [interval s] [path every push rewrites]
 With `GRAFTYARD_TEST` set, each commit is tested before its push: the command runs in the checkout with `sh -c`, and
 the result goes to the box as `{"tested": {"commit", "ok", "exit"}}`, which the box's push gate reads (AM3-WP6). A
 failing commit is still pushed once, so the log shows the gate's refusal, and then the harness reports `Failed`.
@@ -26,6 +27,9 @@ import urllib.request
 host, repo = sys.argv[1], sys.argv[2]
 pushes = int(sys.argv[3]) if len(sys.argv) > 3 else 8
 interval = float(sys.argv[4]) if len(sys.argv) > 4 else 15
+# AM4's A5 row: a path every push also rewrites (its first line names the Sandbox and push), so X's work overlaps and
+# conflicts with another agent's edit of the same file.
+touch = sys.argv[5] if len(sys.argv) > 5 else None
 sandbox = os.environ["GRAFTYARD_SANDBOX"]
 start = os.environ.get("GRAFTYARD_START", "")
 test = os.environ.get("GRAFTYARD_TEST", "")
@@ -45,12 +49,22 @@ def git(*a, check=True):
     return r.stdout.strip()
 
 
-def report(event):
+def controller(path, body=None):
+    """One request to the box at `controller.graftyard.internal`: (status, parsed JSON or None)."""
     ctx = __import__("ssl").create_default_context(cafile=CA)
-    req = urllib.request.Request("https://controller.graftyard.internal/report", data=json.dumps(event).encode(),
-                                 method="POST", headers={"content-type": "application/json"})
-    with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
-        print(f"report {event}: {r.status}", flush=True)
+    req = urllib.request.Request(f"https://controller.graftyard.internal{path}", method="GET" if body is None else "POST",
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, None
+
+
+def report(event):
+    status, _ = controller("/report", event)
+    print(f"report {event}: {status}", flush=True)
 
 
 def tested():
@@ -97,6 +111,10 @@ while done < pushes:
     # 256 KiB of noise per push, so a push lasts long enough for the row to kill a Sandbox during one.
     open(f"/work/r/work/{done}.txt", "w").write(f"{done}\n{os.urandom(131072).hex()}\n")
     git("add", "work")
+    if touch:
+        os.makedirs(os.path.dirname(f"/work/r/{touch}") or "/work/r", exist_ok=True)
+        open(f"/work/r/{touch}", "w").write(f"package auth // {sandbox} push {done}\n")
+        git("add", touch)
     git("commit", "-q", "-m", f"push {done} by {sandbox} at {time.time():.3f}")
     if not tested():
         # The push is sent once so the row reads the gate's refusal; then the task ends failed.
@@ -118,12 +136,24 @@ while done < pushes:
         raise SystemExit(f"push {done} failed")
 # LM-3's in-repo row holds a task live while `refs/heads/hold/<task>` exists on the base (the row pushes and deletes
 # it), at most 50 minutes. Each read goes through the router, so it counts as the Sandbox's activity (SILENT_MAX).
+# While held it reads its verdicts between steps, as a harness wrapper would between turns (F146, OPEN-QUESTIONS A65):
+# `GET /verdicts` every 20 s, each verdict printed and kept for the session log's plan.
 hold, t0 = f"refs/heads/hold/{task}", time.time()
+seen = []
 while time.time() - t0 < 50 * 60:
     r = subprocess.run(["git", "ls-remote", url, hold], env=env, capture_output=True, text=True)
     if r.returncode == 0 and not r.stdout.strip():
         break
-    print(f"held by {hold} ({r.returncode})", flush=True)
+    status, got = controller("/verdicts")
+    for v in (got or {}).get("verdicts", []):
+        seen.append(v)
+        print(f"verdict {v.get('name')} on {v.get('refname')} at {v.get('head_sha')}: {v.get('title')}", flush=True)
+    print(f"held by {hold} ({r.returncode}); verdicts {status}, {len(seen)} read", flush=True)
     time.sleep(20)
+# The session log, once: the host adds the acked pushes and one `graftyard/verdict` step per verdict read.
+plan = "".join(f"read {v.get('name')} on {v.get('refname')}: {v.get('title')}\n" for v in seen)
+status, _ = controller("/log", {"harness": {"name": "lm3-harness", "version": "1", "model": "none"}, "plan": plan,
+                                "steps": []})
+print(f"log: {status}", flush=True)
 report("Finished")
 time.sleep(3600)

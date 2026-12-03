@@ -576,3 +576,184 @@ fn request_of(message_id: Option<&str>, t: &ReplyToken) -> RequestId {
     let low = u128::from_be_bytes(h[..16].try_into().expect("16 bytes")) & ((1u128 << 112) - 1);
     RequestId(Ulid((0x4d4cu128 << 112) | low))
 }
+
+// ---- org invitations by email ----
+
+/// `/orgs/{org}/invitations[/{id}]`: github.com's organization invitations, which the web's People page calls
+/// (`web/src/areas/orgs/api.ts`, `ExtPaths`). GHES 3.22 has only `PUT /orgs/{org}/memberships/{username}`, which takes
+/// no address, so these are Graftyard's own and no GHES path changes. `POST` takes `{email}` or `{invitee_id}`, with
+/// `role` (`direct_member`, `admin`) and `team_ids`, commits `AuthzOp::Invite` on the org's `Authz` chain (format
+/// 0x12.2, already enabled: `Invitee::Email` holds only the address's digest), and for an address mails the
+/// `invitation` template after the commit. The invitation goes to whoever verifies that address: `PATCH
+/// /user/memberships/orgs/{org}` accepts it (`Accept` reads the digest's `Names` claim, `ClaimEmail`). `GET` lists the
+/// pending ones to an org admin; `DELETE` cancels one. Answers 404 before email is set up, as every route here does.
+pub async fn org_invitations(c: &Ctx<'_>, req: &mut Request, org: &str, id: Option<&str>) -> Result<Reply> {
+    const DOC: &str = "rest/orgs/members";
+    if !enabled(c) {
+        return Ok(Reply::not_found());
+    }
+    let (who, me) = match me(c, req).await? {
+        Ok(x) => x,
+        Err(r) => return Ok(r),
+    };
+    let Some((o, AccountKind::Org)) = crate::ident::account_of(c, org).await.map_err(Error::RustError)? else {
+        return Ok(Reply::not_found());
+    };
+    let Some(a) = crate::ident::authz_of(c, o).await.map_err(Error::RustError)? else {
+        return Ok(Reply::not_found());
+    };
+    use graftyard_identity::AuthzRead as _;
+    // GitHub answers a non-admin's list or invite as for an org it cannot see.
+    if !a.is_admin(UserId(me)) {
+        return Ok(Reply::not_found());
+    }
+    let commit = |op: Value| {
+        commit_owner_as(c, ChainId::Authz(o), o, rid(), json!({ "cred": who.credential_shard(), "op": op }))
+    };
+    let method = req.method();
+    match (method, id) {
+        (Method::Get, None) => {
+            let now = crate::now();
+            let mut out = Vec::new();
+            for (id, row) in a.org().invitations.iter().filter(|(_, r)| r.expires > now) {
+                out.push(invitation_json(c, o, *id, row, None).await);
+            }
+            Ok(Reply::json(200, Value::Array(out)))
+        }
+        (Method::Delete, Some(id)) => {
+            let Ok(id) = id.parse::<i64>() else { return Ok(Reply::not_found()) };
+            let done = match commit(json!({ "Cancel": { "id": id } })).await {
+                Ok(d) => d,
+                Err(x) => return Ok(x),
+            };
+            Ok(match refused(&done).as_deref() {
+                None => Reply::empty(204),
+                Some("NoInvitation") => Reply::not_found(),
+                Some(e) => unavailable(&format!("the cancel did not commit: {e}")),
+            })
+        }
+        (Method::Post, None) => {
+            let b: Value = req.json().await.unwrap_or(Value::Null);
+            let invalid = |field: &'static str, code: &'static str| {
+                let e = graftyard_wire::FieldError { resource: "OrganizationInvitation", field, code };
+                Ok(Reply::json(422, graftyard_wire::validation_error("Validation Failed", DOC, &[e])))
+            };
+            let role = match b["role"].as_str().unwrap_or("direct_member") {
+                "direct_member" => graftyard_identity::OrgRole::Member,
+                "admin" => graftyard_identity::OrgRole::Admin,
+                _ => return invalid("role", "invalid"),
+            };
+            let Some(teams) = b["team_ids"].as_array().map_or(Some(vec![]), |t| t.iter().map(Value::as_i64).collect())
+            else {
+                return invalid("team_ids", "invalid");
+            };
+            let now = crate::now();
+            let (invitee, address) = if let Some(u) = b["invitee_id"].as_i64() {
+                (graftyard_identity::Invitee::User(UserId(AccountId(graftyard_types::DbId(u)))), None)
+            } else {
+                let Some(addr) = Address::parse(b["email"].as_str().unwrap_or_default()) else {
+                    return invalid("email", if b["email"].is_null() { "missing_field" } else { "invalid" });
+                };
+                let digest = graftyard_identity::email::email_digest(&addr);
+                let pending = a
+                    .org()
+                    .invitations
+                    .values()
+                    .any(|r| r.expires > now && r.invitee == graftyard_identity::Invitee::Email(digest));
+                if pending {
+                    return invalid("email", "already_invited");
+                }
+                (graftyard_identity::Invitee::Email(digest), Some(addr))
+            };
+            let op = json!({ "Invite": { "invitee": invitee, "role": role, "teams": teams } });
+            let done = match commit(op).await {
+                Ok(d) => d,
+                Err(x) => return Ok(x),
+            };
+            match refused(&done).as_deref() {
+                None => {}
+                Some("AlreadyMember") => return invalid("invitee_id", "already_member"),
+                Some("NoTeam") => return invalid("team_ids", "invalid"),
+                Some("Forbidden") => return Ok(Reply::not_found()),
+                Some(e) => return Ok(unavailable(&format!("the invitation did not commit: {e}"))),
+            }
+            let Some(id) = done.pointer("/ok/out/Invitation").and_then(Value::as_i64) else {
+                return Ok(unavailable(&format!("no invitation id: {done}")));
+            };
+            let row = graftyard_identity::InvitationRow {
+                invitee,
+                grant: graftyard_identity::InvitationGrant::Org {
+                    role,
+                    teams: teams.iter().map(|t| graftyard_identity::TeamId(graftyard_types::DbId(*t))).collect(),
+                },
+                inviter: Some(me),
+                expires: Timestamp(now.0 + graftyard_identity::INVITATION_TTL.as_millis() as u64),
+            };
+            let id = graftyard_identity::InvitationId(graftyard_types::DbId(id));
+            if let Some(addr) = &address {
+                let inviter = crate::ident::login(c, me).await.unwrap_or_default();
+                let link = format!("https://{}/orgs/{org}/invitation", c.cfg.host);
+                let role = if role == graftyard_identity::OrgRole::Admin { "an owner" } else { "a member" };
+                let days = format!("{} days", graftyard_identity::INVITATION_TTL.as_secs() / 86_400);
+                let vars = [
+                    ("org", org),
+                    ("inviter", inviter.as_str()),
+                    ("role", role),
+                    ("email", addr.as_str()),
+                    ("link", link.as_str()),
+                    ("expires", days.as_str()),
+                    ("host", c.cfg.host.as_str()),
+                ];
+                send_account(
+                    c,
+                    addr.as_str(),
+                    mail::INVITATION,
+                    &format!("{inviter} invited you to join {org}"),
+                    &vars,
+                );
+            }
+            Ok(Reply::json(201, invitation_json(c, o, id, &row, address.as_ref()).await))
+        }
+        _ => Ok(Reply::not_found()),
+    }
+}
+
+/// github.com's `organization-invitation`. An address invitation names its address only in the reply to the `POST`
+/// that made it: the fold keeps the digest, so a list shows `email: null` [inference: the People page then shows the
+/// invitation by its id].
+async fn invitation_json(
+    c: &Ctx<'_>,
+    o: AccountId,
+    id: graftyard_identity::InvitationId,
+    row: &graftyard_identity::InvitationRow,
+    address: Option<&Address>,
+) -> Value {
+    let api = format!("https://{}/api/v3", c.cfg.host);
+    let login = match row.invitee {
+        graftyard_identity::Invitee::User(u) => Value::from(crate::ident::login(c, u.0).await),
+        graftyard_identity::Invitee::Email(_) => Value::Null,
+    };
+    let (role, teams) = match &row.grant {
+        graftyard_identity::InvitationGrant::Org { role: graftyard_identity::OrgRole::Admin, teams } => {
+            ("admin", teams.len())
+        }
+        graftyard_identity::InvitationGrant::Org { teams, .. } => ("direct_member", teams.len()),
+        graftyard_identity::InvitationGrant::Repo(_) => ("direct_member", 0),
+    };
+    let inviter = match row.inviter {
+        Some(a) => {
+            let l = crate::ident::login(c, a).await.unwrap_or_default();
+            crate::ident::user_json(c, a, &l, false)
+        }
+        None => Value::Null,
+    };
+    let sent = row.expires.0.saturating_sub(graftyard_identity::INVITATION_TTL.as_millis() as u64);
+    json!({
+        "id": id.0.0, "node_id": graftyard_wire::ids::legacy("OrganizationInvitation", id.0.0),
+        "login": login, "email": address.map(Address::as_str), "role": role,
+        "created_at": graftyard_wire::time::iso(Timestamp(sent)), "failed_at": null, "failed_reason": null,
+        "inviter": inviter, "team_count": teams,
+        "invitation_teams_url": format!("{api}/organizations/{}/invitations/{}/teams", o.0.0, id.0.0),
+        "invitation_source": "member",
+    })
+}

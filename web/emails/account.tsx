@@ -1,9 +1,10 @@
-// Account email: signup verification, password reset, the new-sign-in and new-key notices, and an org invitation by
-// email. Each link carries a single-use code the `Identity` chain issued; the message states how long it lasts.
+// Account email: signup verification, password reset, the new-sign-in, new-key and second-factor notices, and an org
+// invitation by email. Each link carries a single-use code the `Identity` chain issued; the message states how long it
+// lasts.
 //
 // Placeholders: `{{login}}`, `{{email}}`, `{{link}}` (the full verify, reset, or accept address), `{{expires}}` (in
 // words, such as "1 hour"), `{{when}}`, `{{where}}` (the sign-in's place and client), `{{key_title}}`,
-// `{{fingerprint}}`, `{{org}}`, `{{inviter}}`, `{{role}}`, and `{{host}}`.
+// `{{fingerprint}}`, `{{factor}}`, `{{action}}`, `{{org}}`, `{{inviter}}`, `{{role}}`, and `{{host}}`.
 
 import type { ReactNode } from "react";
 import { Column, Row, Section } from "react-email";
@@ -154,6 +155,41 @@ export function Invitation() {
         expires in {"{{expires}}"}.
       </P>
       <Fallback href="{{link}}" />
+    </Layout>
+  );
+}
+
+// `{{action}}` is "added", "removed", or "generated"; `{{factor}}` names the factor, such as "an authenticator app",
+// "a security key 'YubiKey 5C'", or "new recovery codes", and reads before the action with no verb to agree.
+export function Factor() {
+  return (
+    <Layout
+      preview="Two-factor authentication on {{login}} changed: {{factor}} {{action}}"
+      eyebrow="Security · {{login}}"
+      heading="Your two-factor settings changed"
+      why={
+        <>
+          You are receiving this because the second factors on {"{{login}}"} changed. Graftyard
+          sends this for every change.
+        </>
+      }
+      links={security}
+    >
+      <P>
+        Your account <B>{"{{login}}"}</B> has a two-factor change: <B>{"{{factor}}"}</B>{" "}
+        {"{{action}}"}.
+      </P>
+      <Detail
+        rows={[
+          ["Change", "{{factor}} {{action}}"],
+          ["When", "{{when}}"],
+        ]}
+      />
+      <P>
+        If this was you, there is nothing to do. If not, sign in now, review your second factors,
+        and reset your password.
+      </P>
+      <Action href={url("/settings/security")}>Review security settings</Action>
     </Layout>
   );
 }
