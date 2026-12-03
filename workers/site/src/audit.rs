@@ -554,9 +554,9 @@ async fn repo_step(
             cmd.request = request_id(chain, &json!({ "fork": parent }));
             repo_commit(&b, chain, &record, graftyard_git::repo::RepoCmd::Lifecycle(cmd)).await
         }
-        RepoStep::Delete { .. } => {
+        RepoStep::Delete { .. } | RepoStep::Undelete { .. } => {
             let mut cmd = graftyard_git::lifecycle::of_step(step, RequestId(Ulid(0)))
-                .expect("a delete step maps to a lifecycle command")?;
+                .expect("a delete or undelete step maps to a lifecycle command")?;
             let request = request_id(chain, &serde_json::to_value(&cmd.op).map_err(|e| e.to_string())?);
             cmd.request = request;
             repo_commit(&b, chain, &record, graftyard_git::repo::RepoCmd::Lifecycle(cmd)).await

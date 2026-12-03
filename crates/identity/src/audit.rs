@@ -165,6 +165,21 @@ pub enum Owed {
         network: NetworkId,
         at: Timestamp,
     },
+    /// M7-WP13: `Undeleted { repo: Some(repo) }` on `owner`'s `Authz` chain, by site admin `admin`: the chain's own
+    /// undelete.
+    Undelete {
+        owner: AccountId,
+        repo: RepoId,
+        admin: AccountId,
+        reason: Box<str>,
+    },
+    /// M7-WP13: an account's own `Deleted` (`suspended: true`) or `Undeleted` (`suspended` the row's value before the
+    /// delete): its `Account` row's `suspended`.
+    Account {
+        account: AccountId,
+        suspended: bool,
+        deleted: bool,
+    },
 }
 
 /// A fold the planner reads, as the site's `dep` read answers it.
@@ -251,6 +266,13 @@ pub fn authz_owed(owner: AccountId, e: &LogEntry<AuthzEvent>) -> Vec<Owed> {
             AuthzEvent::RepoName { entry: Some(RepoEntry::Deleted { repo, retain_until }), .. } => {
                 Some(Owed::Delete { owner, repo: *repo, retain_until: *retain_until })
             }
+            AuthzEvent::Undeleted { actor, repo: Some(repo), reason, .. } => {
+                Some(Owed::Undelete { owner, repo: *repo, admin: *actor, reason: reason.clone() })
+            }
+            AuthzEvent::Deleted { .. } => Some(Owed::Account { account: owner, suspended: true, deleted: true }),
+            AuthzEvent::Undeleted { repo: None, suspended, .. } => {
+                Some(Owed::Account { account: owner, suspended: *suspended, deleted: false })
+            }
             _ => None,
         })
         .collect()
@@ -309,6 +331,10 @@ impl Owed {
             Owed::Delete { owner, repo, .. } => {
                 vec![ChainId::Authz(*owner), ChainId::Names(name_shard(&NameKey::Repo(*repo)))]
             }
+            Owed::Undelete { owner, repo, .. } => {
+                vec![ChainId::Authz(*owner), ChainId::Names(name_shard(&NameKey::Repo(*repo)))]
+            }
+            Owed::Account { account, .. } => vec![ChainId::Authz(*account), ChainId::Names(account_shard(*account))],
             // As for `Create`, the repository chain is asked for later through the plan's `Err`.
             Owed::Fork { owner, repo, network, .. } => vec![
                 ChainId::Authz(*owner),
@@ -466,6 +492,23 @@ pub fn plan<'a>(
                 _ => (None, false),
             };
             finish::delete(*owner, *repo, *retain_until, authz, repo_owner, life, held, now).map_err(|()| rc)?
+        }
+        Owed::Undelete { owner, repo, admin, reason } => {
+            let a = ChainId::Authz(*owner);
+            let Some(AuditRead::Authz(authz)) = read(a) else { return Err(a) };
+            let repo_owner = names(ChainId::Names(name_shard(&NameKey::Repo(*repo))))?.repo_owner(*repo);
+            let rc = ChainId::Repo(*repo);
+            let life = match read(rc) {
+                Some(AuditRead::Repo(r)) => Some(r.life),
+                _ => None,
+            };
+            finish::undelete(*owner, *repo, *admin, reason, authz, repo_owner, life).map_err(|()| rc)?
+        }
+        Owed::Account { account, suspended, deleted } => {
+            let a = ChainId::Authz(*account);
+            let Some(AuditRead::Authz(authz)) = read(a) else { return Err(a) };
+            let home = names(ChainId::Names(account_shard(*account)))?;
+            finish::account_suspend(*account, *suspended, *deleted, authz, home)
         }
     })
 }

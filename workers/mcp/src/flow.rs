@@ -12,6 +12,8 @@
 //! GET  /settings, POST /settings/revoke          the user's grants, signed in through the host's OAuth
 //! POST /             MCP: the sealed McpToken, audience https://mcp.<host>/, or 401 naming the RFC 9728 metadata;
 //!                    then `rpc` (both protocol lanes) and `tools`. GET and DELETE / answer 405
+//! *    /codemode     the same door, then the org's code_mode (403 while off, and for a user's repositories), then
+//!                    `rpc` with Code Mode's `search` and `execute` (`codemode`)
 //! ```
 //!
 //! - **No state of its own.** "Once" is the host's: the callback spends the host's code, so a replayed callback gets no
@@ -148,6 +150,11 @@ pub trait Env {
         headers: &[(&str, String)],
         body: Option<Vec<u8>>,
     ) -> Result<crate::tools::Answer, String>;
+    /// An org's `code_mode` read, while it is younger than `codemode::POLICY_TTL_MS`.
+    fn policy_cached(&self, org: &str, now: u64) -> Option<crate::codemode::Policy>;
+    fn policy_keep(&self, org: &str, p: crate::codemode::Policy, until: u64);
+    /// Runs Code Mode's model code in a new Dynamic Worker: `{ok: true, result}` or `{ok: false, error}`.
+    async fn run_code(&self, run: &crate::codemode::Run) -> Result<Value, String>;
 
     /// `edge_answer`'s status and body.
     async fn edge(
@@ -280,6 +287,7 @@ pub async fn serve<E: Env>(e: &E, req: &Req) -> Resp {
         ("GET", "/settings") => settings(e, req).await,
         ("POST", "/settings/revoke") => revoke(e, req).await,
         (_, "/") => mcp(e, req).await,
+        (_, "/codemode") => code_mode(e, req).await,
         _ => Resp::text(404, "Not Found"),
     }
 }
@@ -682,9 +690,9 @@ async fn token<E: Env>(e: &E, req: &Req) -> Resp {
     }
 }
 
-/// The MCP endpoint's door: a sealed `McpToken` whose audience is this server and which has not lapsed. Behind it,
-/// `rpc` answers the JSON-RPC and `tools` runs each call through the edge with the token's `upstream`.
-async fn mcp<E: Env>(e: &E, req: &Req) -> Resp {
+/// The door to `/` and `/codemode`: a sealed `McpToken` whose audience is this server and which has not lapsed, or
+/// the 401 that names the RFC 9728 metadata.
+fn door<E: Env>(e: &E, req: &Req) -> Result<McpToken, Resp> {
     let prm = format!("{}/.well-known/oauth-protected-resource", e.origin());
     let unauth = |desc: &str| {
         Resp::json(401, &json!({ "error": "invalid_token", "error_description": desc })).with(
@@ -695,24 +703,59 @@ async fn mcp<E: Env>(e: &E, req: &Req) -> Resp {
     let bearer =
         req.header("authorization").and_then(|a| a.strip_prefix("Bearer ").or_else(|| a.strip_prefix("bearer ")));
     let Some(bearer) = bearer else {
-        return Resp { status: 401, ..Resp::default() }
-            .with("www-authenticate", format!("Bearer resource_metadata=\"{prm}\""));
+        return Err(Resp { status: 401, ..Resp::default() }
+            .with("www-authenticate", format!("Bearer resource_metadata=\"{prm}\"")));
     };
     let Some(t) = e.sealer().open::<McpToken>(Sealed::Access, bearer) else {
-        return unauth("not a token this server issued");
+        return Err(unauth("not a token this server issued"));
     };
     if t.aud.0.as_ref() != format!("{}/", e.origin()) {
-        return unauth("the token's audience is not this server");
+        return Err(unauth("the token's audience is not this server"));
     }
     if t.exp <= e.now() {
-        return unauth("the token expired");
+        return Err(unauth("the token expired"));
+    }
+    Ok(t)
+}
+
+/// `/codemode` (`crate::codemode`): the same door, then the org gate, then `rpc` on both lanes with `search` and
+/// `execute` in place of the static toolsets.
+async fn code_mode<E: Env>(e: &E, req: &Req) -> Resp {
+    let t = match door(e, req) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    if let Err((status, error, desc)) = crate::codemode::gate(e, &t).await {
+        return Resp::json(status, &json!({ "error": error, "error_description": desc }));
     }
     let o = if req.method == "POST" {
+        let bearer = req.header("authorization").and_then(|a| a.get(7..)).unwrap_or_default();
         let header = |k: &str| req.header(k).map(str::to_owned);
-        crate::rpc::post(&t, req.header("content-type"), header, &req.body, &Through(e)).await
+        crate::rpc::post(&CodeTools { e, bearer }, req.header("content-type"), header, &req.body).await
     } else {
         crate::rpc::not_post()
     };
+    rpc_resp(o)
+}
+
+struct CodeTools<'a, E> {
+    e: &'a E,
+    bearer: &'a str,
+}
+
+impl<E: Env> crate::rpc::Tools for CodeTools<'_, E> {
+    fn list(&self) -> Vec<Value> {
+        crate::codemode::list()
+    }
+    async fn call(&self, name: &str, args: &Value) -> Option<Result<Value, crate::tools::ToolError>> {
+        if !matches!(name, "search" | "execute") {
+            return None;
+        }
+        Some(crate::codemode::call(self.e, name, args, self.bearer).await)
+    }
+}
+
+fn rpc_resp(o: crate::rpc::Out) -> Resp {
     let mut r = match &o.body {
         Some(v) => Resp::json(o.status, v),
         None => Resp { status: o.status, ..Resp::default() },
@@ -721,6 +764,23 @@ async fn mcp<E: Env>(e: &E, req: &Req) -> Resp {
         r = r.with(k, v);
     }
     r
+}
+
+/// The MCP endpoint, behind `door`: `rpc` answers the JSON-RPC and `tools` runs each call through the edge with the
+/// token's `upstream`.
+async fn mcp<E: Env>(e: &E, req: &Req) -> Resp {
+    let t = match door(e, req) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let o = if req.method == "POST" {
+        let header = |k: &str| req.header(k).map(str::to_owned);
+        let tools = crate::rpc::Static { tok: &t, edge: &Through(e) };
+        crate::rpc::post(&tools, req.header("content-type"), header, &req.body).await
+    } else {
+        crate::rpc::not_post()
+    };
+    rpc_resp(o)
 }
 
 /// The signed-in user's `ghu_`, or the redirect that signs them in through the host's OAuth.

@@ -43,12 +43,13 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use base64::Engine as _;
+use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
 use graftyard_git::controller::{
     Delivery, RepoRef, Resume, SandboxId, TASK_WALL, Task, TaskBudget, TaskEvent, Workspace,
 };
 use graftyard_git::issues::IssueNumber;
-use graftyard_git::outbound::{Allowed, Arm, Cred, OutReq, Route, Scheme, outbound};
+use graftyard_git::outbound::{ANSWER_WHOLE, Allowed, Answer, Arm, Cred, OutReq, Route, Scheme, outbound, read_answer};
 use graftyard_git::refs::ObjectId;
 use graftyard_git::session_log::{self as sl, LogReport, Pushed};
 use graftyard_git::task::TaskApiState;
@@ -85,9 +86,10 @@ const BUDGET: TaskBudget = TaskBudget { task_tokens: 2_000_000, org_month_tokens
 /// for the start held every later one (F156). The start, with `graftyard-workspace`'s installation, runs in the box's
 /// alarm (`first_start`), which Cloudflare retries, and the stop in its next alarm. Bindings: `GRAFTYARD_HOST`, the install's
 /// host; `HARNESS`, the harness's command as a JSON array; `ROUTE_OTHERS`, the route's model and registry arms as JSON
-/// (`graftyard_git::outbound::Allowed`), `[]` for a harness that calls no model. The box is stored in-repo; its first
-/// start learns the org's mode from the workspace endpoint and moves a fork-mode task to its fork (`workspace_target`,
-/// `decisions/DECISIONS.md`, "`fork-mode`"), since the delivery does not carry the org's settings.
+/// (`graftyard_git::outbound::Allowed`), `[]` for a harness that calls no model. The box is stored in-repo with the org's
+/// mode the delivery names (`workspace`); its first start asks no fork in-repo, and in fork mode, or for a delivery
+/// that names no mode, asks the workspace endpoint and moves the task to its fork (`workspace_target`,
+/// `decisions/DECISIONS.md`, "`fork-mode`").
 pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
     let Some((action, task)) = Task::of_delivery(payload, WorkspaceMode::InRepo, BUDGET) else {
         return reply(422, json!({ "message": "not a Graftyard-run task delivery" }));
@@ -105,7 +107,8 @@ pub async fn deliver(env: &Env, payload: &Value) -> Result<Response> {
     let route = Route::of(&task, &host, others).ok_or_else(|| err("no route for the task"))?;
     let repo = task.base.name.as_str().to_owned();
     let agent = payload["installation"]["id"].as_i64().ok_or_else(|| err("the delivery names no installation"))?;
-    let start = Start { task, route, command, agent: Inst { installation: agent, repo }, workspace: None };
+    let mode = graftyard_git::controller::delivery_mode(payload);
+    let start = Start { task, route, command, agent: Inst { installation: agent, repo }, workspace: None, mode };
     let mut init = RequestInit::new();
     init.with_method(Method::Post).with_body(Some(serde_json::to_string(&start)?.into()));
     stub.fetch_with_request(Request::new_with_init("https://taskbox/start", &init)?).await
@@ -298,6 +301,10 @@ pub struct Start {
     /// `graftyard-workspace`'s installation, read by the box's first start; `None` until then (F156).
     #[serde(default)]
     pub workspace: Option<Inst>,
+    /// The org's `agents_workspace` the delivery named; `None` from a site that names none, whose first start then
+    /// learns it from the workspace endpoint.
+    #[serde(default)]
+    pub mode: Option<WorkspaceMode>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -523,6 +530,10 @@ impl TaskBox {
         let host = host(&s.start.route).ok_or_else(|| err("the route names no host"))?.to_owned();
         let read = match &s.start.workspace {
             Some(w) => Ok((w.installation, None)),
+            // In-repo by the delivery: `graftyard-workspace` is installed on the base, and no fork is asked for.
+            None if s.start.mode == Some(WorkspaceMode::InRepo) => {
+                workspace_installation(&self.env, &host, &s.b.task).await.map(|i| (i, None))
+            }
             None => workspace_target(&self.env, &host, &s.b.task).await,
         };
         let Some(mut s) = self.load().await? else { return Ok(false) };
@@ -626,7 +637,18 @@ impl TaskBox {
             return Ok(Response::from_bytes(bytes)?.with_status(status).with_headers(out_headers));
         }
         if !push {
-            return Ok(resp);
+            // F182: a Graftyard-host answer (smart HTTP or REST) crosses the intercept into the Sandbox as one body
+            // when it is at most `ANSWER_WHOLE`, so no chunk of it can arrive out of order; a longer one sends that
+            // head as one piece and streams the rest (`graftyard_git::outbound::read_answer`).
+            let (status, out_headers) = (resp.status_code(), resp.headers().clone());
+            let Ok(body) = resp.stream() else { return Ok(resp) };
+            return match read_answer(body, ANSWER_WHOLE).await? {
+                Answer::Whole(b) => Ok(Response::from_bytes(b)?.with_status(status).with_headers(out_headers)),
+                Answer::Head(head, rest) => {
+                    let all = futures_util::stream::once(async move { Ok::<_, Error>(head) }).chain(rest);
+                    Ok(Response::from_stream(all)?.with_status(status).with_headers(out_headers))
+                }
+            };
         }
         // A push: the host's report moves `last_push` on its `ok`, and the Sandbox gets the same bytes.
         let (status, out_headers) = (resp.status_code(), resp.headers().clone());
@@ -818,8 +840,9 @@ impl TaskBox {
 
     /// A3 step 6, at task start and at each alarm until done (`tb::TaskBox::open_due`): the task's Shared lease on
     /// `**` for an hour, the task's 60-minute cap, since no planner names its paths yet (DECISIONS \"`a3-open`\"), and
-    /// its draft pull request, opened at once from an empty commit on the base's default branch. The lease and the
-    /// push go under `graftyard-workspace`'s token, which can push; the draft goes over GraphQL `createPullRequest`
+    /// its draft pull request, opened at once from an empty commit on the base's default branch. The lease goes under
+    /// `graftyard-workspace`'s token in-repo and `graftyard-agent`'s in fork mode, and the push under
+    /// `graftyard-workspace`'s, which can push; the draft goes over GraphQL `createPullRequest`
     /// under `graftyard-agent`'s token, the task's App, with the `graftyard_task` claim and `X-Graftyard-Agent-Session`,
     /// so `PrOpened` records `AgentMeta` naming the task. The task's final state releases the lease. A failed step is
     /// logged and tried at the next alarm, up to `OPEN_TRIES`; it never fails the task.
@@ -837,16 +860,23 @@ impl TaskBox {
             Ok(Some(a)) => a,
             _ => return self.opened_fail(&id, "no workspace token").await,
         };
-        // In fork mode no token of the controller may write the base's leases: `graftyard-agent` reads contents, and
-        // `graftyard-workspace`'s installation is on the workspace org (OPEN-QUESTIONS A60). The task takes none.
-        let fork = matches!(s.b.task.workspace, Workspace::Fork(_));
-        let mut leased = s.b.leased || fork;
+        // The task's Shared lease on the base: under `graftyard-workspace`'s token in-repo, and in fork mode under
+        // `graftyard-agent`'s, the task's own App, which may hold it without push (`LeaseView::task_app`), since
+        // `graftyard-workspace` is installed on the workspace org and reaches only the fork.
+        let mut leased = s.b.leased;
         if !leased {
+            let holder = match s.b.task.workspace {
+                Workspace::Fork(_) => match self.credential(Cred::Agent(Scheme::Bearer), &s).await? {
+                    Ok(Some(a)) => a,
+                    _ => return self.opened_fail(&id, "no agent token for the lease").await,
+                },
+                Workspace::InRepo => ws.clone(),
+            };
             let url = format!("https://{host}/api/graftyard/v1/repos/{o}/{n}/leases");
             let body = json!({ "paths": ["**"], "mode": "shared", "ttl_seconds": TASK_WALL.as_secs(),
                                "intent": format!("graftyard task {session}") });
             let (code, v) =
-                self.call(Method::Post, &url, &ws, Some(&body), &[("x-graftyard-agent-session", &session)]).await?;
+                self.call(Method::Post, &url, &holder, Some(&body), &[("x-graftyard-agent-session", &session)]).await?;
             console_log!("graft-controller: task {session} lease: {code} {}", v["id"]);
             leased = (200..300).contains(&code);
         }

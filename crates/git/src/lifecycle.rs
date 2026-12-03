@@ -58,6 +58,11 @@ pub enum LifecycleOp {
         cut: Index,
         refs: Vec<(RefName, ObjectId)>,
     },
+    /// M7-WP13, repository format 32.46 (`crate::repo::REPO_FORMAT_SITE_ADMIN`): a site admin's undelete. It clears the
+    /// chain's tombstone with `RepoEvent::SiteAdmin { Undelete }` naming the admin and why, only while the owner's chain
+    /// names the repository `Live` again (`AuthzOp::UndeleteRepo`, the commit point, which checked the admin and the
+    /// name's `retain_until`). A chain not deleted commits nothing.
+    Undelete { admin: AccountId, reason: Box<str> },
 }
 
 /// One finisher step on the repository chain, under the finisher's request id.
@@ -71,7 +76,7 @@ pub struct Lifecycle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LifecycleErr {
     /// `Init` or `Fork`: the owner's chain does not name the repository `Live`; the create never committed or was
-    /// aborted.
+    /// aborted. `Undelete`: the undelete's commit point has not committed.
     NotLive,
     /// `Delete`: the owner's chain does not hold the repository's name `Deleted` until this `retain_until`.
     NotDeleted,
@@ -97,6 +102,7 @@ impl Lifecycle {
         match self.op {
             LifecycleOp::Init(_) | LifecycleOp::Delete { .. } => REPO_FORMAT_LIFECYCLE,
             LifecycleOp::Fork { .. } => REPO_FORMAT_FORKS,
+            LifecycleOp::Undelete { .. } => crate::repo::REPO_FORMAT_SITE_ADMIN,
         }
     }
 
@@ -105,7 +111,7 @@ impl Lifecycle {
     pub fn tiers(&self) -> TierSet {
         match self.op {
             LifecycleOp::Init(_) | LifecycleOp::Fork { .. } => TierSet::CORE.union(TierSet::METADATA),
-            LifecycleOp::Delete { .. } => TierSet::CORE,
+            LifecycleOp::Delete { .. } | LifecycleOp::Undelete { .. } => TierSet::CORE,
         }
     }
 
@@ -113,7 +119,7 @@ impl Lifecycle {
     fn owner(&self, fold: &RepoFold) -> Option<AccountId> {
         match &self.op {
             LifecycleOp::Init(s) | LifecycleOp::Fork { settings: s, .. } => Some(s.owner),
-            LifecycleOp::Delete { .. } => fold.authz_owner(),
+            LifecycleOp::Delete { .. } | LifecycleOp::Undelete { .. } => fold.authz_owner(),
         }
     }
 
@@ -212,6 +218,21 @@ impl Lifecycle {
                 }
                 Ok((smallvec![RepoEvent::Deleted { retain_until: *retain_until, actor: None }], done))
             }
+            LifecycleOp::Undelete { admin, reason } => {
+                if deleted(s.core()).is_none() {
+                    return none;
+                }
+                if !live(authz, repo) {
+                    return Err(LifecycleErr::NotLive);
+                }
+                let ev = RepoEvent::SiteAdmin {
+                    admin: *admin,
+                    action: crate::issues::SiteAdminAction::Undelete,
+                    reason: reason.clone(),
+                    until: None,
+                };
+                Ok((smallvec![ev], done))
+            }
         }
     }
 
@@ -250,6 +271,9 @@ pub fn of_step(step: &graftyard_identity::finish::RepoStep, request: RequestId) 
         ),
         RepoStep::Delete { retain_until } => {
             Some(Ok(Lifecycle { op: LifecycleOp::Delete { retain_until: *retain_until }, request }))
+        }
+        RepoStep::Undelete { admin, reason } => {
+            Some(Ok(Lifecycle { op: LifecycleOp::Undelete { admin: *admin, reason: reason.clone() }, request }))
         }
         RepoStep::Move { .. } | RepoStep::Settings { .. } | RepoStep::DropActions | RepoStep::Fork { .. } => None,
     }

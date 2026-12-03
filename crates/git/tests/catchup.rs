@@ -335,6 +335,9 @@ impl ShardIo for Disk {
     }
     /// As the container's `POST /refs`: a call with changes starts the repack unless `repack` is false (`repack=0`);
     /// one that only names HEAD starts none.
+    async fn ref_names(&self, prefix: &str) -> Result<BTreeSet<String>, StoreError> {
+        Ok(self.refs.borrow().keys().filter(|n| n.starts_with(prefix)).cloned().collect())
+    }
     async fn apply_refs(
         &self,
         changes: &[(String, Option<String>)],
@@ -1869,6 +1872,63 @@ fn a_fork_that_does_not_answer_holds_nothing_back_and_a_new_fork_joins_without_a
     b.disk.reset("disk-2");
     assert!(run(&[CHAIN, FORK]).unwrap().rehydrated.is_some());
     assert_eq!(*b.disk.refs.borrow(), network_refs(&b.log, &fork), "a rehydrate holds the fork's refs exactly");
+}
+
+/// OPEN-QUESTIONS F159: a fork branch deleted while the disk lagged, then archived past the disk's cursor for the
+/// fork, so the next catch-up re-joins the fork (`join`) instead of reading the delete's entry. The re-join must not
+/// leave the deleted branch in the fork's namespace.
+#[test]
+fn a_fork_branch_deleted_while_the_disk_lagged_past_an_archive_is_gone_after_the_re_join() {
+    const B: &str = "refs/namespaces/77/refs/heads/b";
+    let b = bed(30, 10, 0);
+    let fork = fork_log(5);
+    // Entry i of the fork: a push of object 500 + i onto 500 + i - 1, with these ref changes.
+    let push = |i: u64, refs: Vec<(String, Option<String>)>| {
+        let p = Pack { brings: vec![500 + i], needs: vec![500 + i - 1], pad: 0 };
+        fork.entries.borrow_mut().push(LogPacks {
+            index: Index(i),
+            packs: vec![PackRef::Inline(bytes_of(&p))],
+            promoted: None,
+            compacted: None,
+            consumed: vec![],
+            refs: Some(refs),
+        });
+    };
+    push(6, vec![("refs/heads/b".into(), Some(oid(506)))]);
+    let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
+    let run = |chains: &[ChainId]| {
+        block_on(catch_up(&b.disk, &b.store, &net, NET, chains, WHOLE, &mut Run::default(), &|| 0)).unwrap()
+    };
+    assert!(run(&[CHAIN, FORK]).rehydrated.is_some());
+    assert_eq!(b.disk.refs.borrow().get(B), Some(&oid(506)), "the fork's branch b is on the disk");
+    assert_eq!(b.store.cursor.borrow().clone().unwrap().1.at(FORK), Index(6));
+    let inits = b.disk.inits.get();
+
+    // While the disk lags: entry 7 deletes b, 8 to 10 push on, and the archive promotes 1..=8 into one stored pack,
+    // complete (it carries the root's object 3 the fork's first push built on), and drops entries below 9. The
+    // disk's fork cursor, 6, is below the log's first index less one, so the catch-up cannot read entry 7.
+    push(7, vec![("refs/heads/b".into(), None), ("refs/heads/b0".into(), Some(oid(507)))]);
+    for i in 8..=10 {
+        push(i, vec![(format!("refs/heads/b{}", i % 7), Some(oid(500 + i)))]);
+    }
+    let p = Pack { brings: std::iter::once(3).chain(501..=508).collect(), needs: vec![], pad: 0 };
+    let pb = bytes_of(&p);
+    let id = PackId(Ulid(3_000_008));
+    b.disk.bucket.borrow_mut().insert(id, pb.clone());
+    let marker = Marker { chain: FORK, index: Index(9), checksum: sum(&pb), bytes: pb.len() as u64 };
+    b.disk.markers.borrow_mut().push((id, marker));
+    let pack = PackRef::Stored { id, checksum: sum(&pb), bytes: pb.len() as u64, sites: SiteSet(3) };
+    *fork.promoted.borrow_mut() = Some(Promoted { from: Index(1), to: Index(8), pack });
+    fork.first.set(9);
+    assert!(!fork.refs().contains_key("refs/heads/b"), "the fork's fold no longer holds b");
+
+    // A read of entry 7 would fail as archived, so a run that ends with no rehydrate went through `join`.
+    let r = run(&[CHAIN, FORK]);
+    assert!(r.rehydrated.is_none(), "the fork re-joins alone");
+    assert_eq!(b.disk.inits.get(), inits, "the network's disk is not rebuilt");
+    assert_eq!(r.cursor.at(FORK), Index(10));
+    assert_eq!(b.disk.refs.borrow().get(B), None, "the fork's deleted branch b after the re-join");
+    assert_eq!(*b.disk.refs.borrow(), network_refs(&b.log, &fork));
 }
 
 /// A network no fork's call named keeps the cursor it saved before forks: no `fork_heads`, and the root's refs only.

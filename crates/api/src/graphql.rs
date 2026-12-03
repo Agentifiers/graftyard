@@ -223,6 +223,34 @@ fn not_found(field: &str, message: impl Into<String>) -> Value {
     json!({ "data": { field: null }, "errors": [{ "type": "NOT_FOUND", "path": [field], "message": message.into() }] })
 }
 
+/// Where a `createPullRequest`'s head lives when it is not the addressed repository: the repository GHES resolves
+/// from `headRepositoryId`, or from gh's `owner:branch` `headRefName` (a fork's head, as `gh pr create` qualifies it),
+/// with the bare branch. The edge reads that repository and the branch's tip on its own group and hands them to
+/// `plan` (`HostedDir::heads`), so `decide` gets a head it can check against the base's network. `None` for a
+/// same-repository head, for any other mutation, and for a bare `headRefName` with no `headRepositoryId`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForkHead {
+    Id { repo: graftyard_types::RepoId, branch: String },
+    Owner { owner: String, branch: String },
+}
+
+pub fn fork_head(req: &Request<'_>, home: graftyard_types::RepoId) -> Option<ForkHead> {
+    let roots = req.roots().ok()?;
+    let [(field, args)] = roots.as_slice() else { return None };
+    if field != "createPullRequest" {
+        return None;
+    }
+    let input = args.get("input")?;
+    let head = input.get("headRefName").and_then(Value::as_str).unwrap_or("");
+    if let Some(id) = input.get("headRepositoryId").and_then(Value::as_str) {
+        let n = NodeId::parse(id).filter(|n| n.ty == NodeType::Repository)?;
+        let repo = graftyard_types::RepoId(DbId(n.id()));
+        return (repo != home).then(|| ForkHead::Id { repo, branch: head.to_owned() });
+    }
+    let (owner, branch) = head.split_once(':')?;
+    (!owner.is_empty() && !branch.is_empty()).then(|| ForkHead::Owner { owner: owner.into(), branch: branch.into() })
+}
+
 /// Turns a mutation into the command the edge commits, reading the fresh view `r` for the ids and refs it names. The
 /// error is the whole GraphQL reply.
 pub fn plan(req: &Request<'_>, r: &Repo<'_>) -> Result<Planned, Value> {
@@ -294,18 +322,20 @@ pub fn plan(req: &Request<'_>, r: &Repo<'_>) -> Result<Planned, Value> {
             if !repo_ok("repositoryId") {
                 return Err(not_found(field, "Could not resolve to a Repository with that id."));
             }
-            let head_repo = match s("headRepositoryId") {
-                None => r.at.clone(),
-                Some(id) => match NodeId::parse(id).filter(|n| n.ty == NodeType::Repository) {
-                    Some(n) => r
-                        .dir
-                        .repo(graftyard_types::RepoId(DbId(n.id())))
-                        .ok_or_else(|| not_found(field, "Could not resolve to a Repository with that id."))?,
-                    _ => return Err(not_found(field, "Could not resolve to a Repository with that id.")),
+            let unresolved = || not_found(field, "Could not resolve to a Repository with that id.");
+            let (head_repo, head_name) = match (s("headRepositoryId"), s("headRefName").unwrap_or("")) {
+                // gh's `owner:branch`: the branch of `owner`'s repository the edge found (`fork_head`). Where it found
+                // none, the text stays one branch name, refused as on main.
+                (None, h) => match h.split_once(':').and_then(|(o, b)| Some((r.dir.heads_by_owner(o)?, b))) {
+                    Some((at, b)) => (at, b),
+                    None => (r.at.clone(), h),
+                },
+                (Some(id), h) => match NodeId::parse(id).filter(|n| n.ty == NodeType::Repository) {
+                    Some(n) => (r.dir.repo(graftyard_types::RepoId(DbId(n.id()))).ok_or_else(unresolved)?, h),
+                    _ => return Err(unresolved()),
                 },
             };
             let base_name = s("baseRefName").unwrap_or("");
-            let head_name = s("headRefName").unwrap_or("");
             let branch = |b: &str| RefName::parse(format!("refs/heads/{b}").as_bytes()).ok();
             let (Some(base), Some(head)) = (branch(base_name), branch(head_name)) else {
                 return Err(unprocessable(field, "Head ref must be a branch"));
@@ -691,7 +721,7 @@ impl Obj for Edge<'_> {
 /// base's tip and the pull request's head. A pull request that is closed, merged, or a draft is refused here, with
 /// the reply `refused_merge_field` renders for the mutation's root `field`.
 pub fn merge_request(field: &str, m: &PlannedMerge, r: &Repo<'_>) -> Result<MergeRequest, Value> {
-    graftyard_git::merge::merge_request(r.core, m.n, m.method).map_err(|e| refused_merge_field(field, &e))
+    graftyard_git::merge::merge_request(r.core, r.at.id, m.n, m.method).map_err(|e| refused_merge_field(field, &e))
 }
 
 /// The `Merge` command for a planned `mergePullRequest`, from the git cache's plan. Its `decide` re-checks the head,

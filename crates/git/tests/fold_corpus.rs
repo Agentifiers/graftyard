@@ -15,8 +15,11 @@ use graftyard_raft::{EntryBody, Fold, Format, LogEntry, PREV_ZERO, Term, digest}
 use graftyard_types::{AccountId, DbId, Index, RepoId, Tier, Timestamp};
 use serde_json::Value;
 
-/// The newest repository format: version 40, AM3-WP6's audit mark (`REPO_FORMAT_AUDIT`), which adds `Audit`.
-const NEWEST: u16 = 40;
+/// The newest repository format: AM3-WP6's audit mark (`graftyard_git::repo::REPO_FORMAT_AUDIT`), tag 54, after
+/// M7-WP13's site admin (`graftyard_git::repo::REPO_FORMAT_SITE_ADMIN`, tag 53) and M7-WP12's object GC
+/// (`graftyard_git::gc::REPO_FORMAT_GC`, tag 52). Each takes main's newest plus one when it merges, so this,
+/// `first_version` and the golden rows move with it. 32.42 was retired unused.
+const NEWEST: u16 = 47;
 
 /// The first format version a kind can be committed at, by wire tag: the version that introduced it
 /// (`crate::repo::RepoEvent`'s comments). Tags 0 to 26, Milestones 1 and 2, from version 1.
@@ -38,7 +41,9 @@ fn first_version(tag: usize) -> u16 {
         49 => 33,
         50 => 34,
         51 => 37,
-        52 => 40,
+        52 => 45,
+        53 => 46,
+        54 => 47,
         _ => panic!("RepoEvent tag {tag}: name the format version that introduced it in first_version"),
     }
 }

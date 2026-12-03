@@ -61,7 +61,7 @@ thread_local! {
 }
 
 /// `member::owner_record`, cached for RECORD_FOR_MS.
-async fn record_of(env: &Env, a: AccountId) -> std::result::Result<PlacementRecord, String> {
+pub(crate) async fn record_of(env: &Env, a: AccountId) -> std::result::Result<PlacementRecord, String> {
     let now = crate::now_ms();
     if let Some(r) =
         RECORDS.with(|m| m.borrow().get(&a).filter(|(at, _)| now < at + RECORD_FOR_MS).map(|(_, r)| r.clone()))
@@ -235,22 +235,28 @@ async fn round(h: &Rc<Host<Repo>>, info: RepoInfo, notify: Index, search_at: Ind
     Ok(more)
 }
 
-/// An entry holding only `Notify`'s, `Search`'s and the repository `Audit`'s cursor events (`crate::repo_audit`):
-/// passing it alone commits nothing, or each cursor commit would owe the next one [inference: the in-memory gates
-/// commit cursors once per pass, so they never met it].
-fn own(e: &LogEntry<git::repo::RepoEvent>) -> bool {
-    use Consumer::{Audit, Notify, Search};
+/// An entry holding only `Notify`'s, `Search`'s, `Email`'s (`crate::email`) and the repository `Audit`'s
+/// (`crate::repo_audit`) own cursor events: passing it alone commits nothing, or each cursor commit would owe the next
+/// one, each consumer's the other's [inference: the in-memory gates commit cursors once per pass, so they never met
+/// it].
+pub(crate) fn own(e: &LogEntry<git::repo::RepoEvent>) -> bool {
     match &e.body {
-        EntryBody::Events(evs) => evs
-            .iter()
-            .all(|ev| matches!(ev, git::repo::RepoEvent::ConsumerCursor { consumer: Notify | Search | Audit, .. })),
+        EntryBody::Events(evs) => evs.iter().all(|ev| {
+            matches!(
+                ev,
+                git::repo::RepoEvent::ConsumerCursor {
+                    consumer: Consumer::Notify | Consumer::Search | Consumer::Email | Consumer::Audit,
+                    ..
+                }
+            )
+        }),
         _ => false,
     }
 }
 
 /// Each account's notices from `es`, by entry, read against the leader's metadata tier now. A mention resolves through
 /// the login's `Names` shard.
-async fn notices_of(
+pub(crate) async fn notices_of(
     h: &Rc<Host<Repo>>,
     repo: RepoId,
     es: &[LogEntry<git::repo::RepoEvent>],

@@ -345,6 +345,10 @@ fn current() -> (Vec<String>, Vec<String>) {
         // M4-WP2: inside `IdentityEvent::Record` and `RepoEvent::Watchers`, an `Inbox`'s stored rows and snapshots,
         // and a `SearchShard`'s name.
         id::UserRecord, git::watch::WatcherUpdate, git::inbox::Reason, git::search::Domain,
+        // M7-WP9: inside `IdentityEvent::Email` and `IdentityOp::Email` (format 0x14.5).
+        id::email::EmailEvent, id::email::EmailOp, id::email::CodeFor, id::email::Delivery,
+        // M7-WP11: inside `IdentityEvent::Gpg` and `IdentityOp::Gpg` (format 0x14.6).
+        id::gpg::GpgEvent, id::gpg::GpgOp,
         // B0-30's metadata split: inside `RepoEvent::Split`.
         git::split::SplitEntry,
         // M4-WP3: the Actions family's stored events and commands (format 0x15.1), and the repository's
@@ -360,7 +364,11 @@ fn current() -> (Vec<String>, Vec<String>) {
         git::workflow_job::JobAction,
         // Milestones (32.37): inside `RepoEvent::Milestones`.
         git::issues::MilestoneEvent,
-        // AM3-WP6 (32.40): inside `RepoEvent::Audit`.
+        // M7-WP12 (`REPO_FORMAT_GC`): inside `RepoEvent::Gc`.
+        git::gc::GcEvent,
+        // M7-WP13 (32.46): inside `RepoEvent::SiteAdmin`, and the site admin's unlock command's refusal.
+        git::issues::SiteAdminAction, git::site_admin::SiteAdminErr,
+        // AM3-WP6 (32.47): inside `RepoEvent::Audit`.
         git::audit::AccessType,
     }
 }

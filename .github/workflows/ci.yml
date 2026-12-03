@@ -40,6 +40,7 @@ jobs:
           files=$(git diff --name-only "$BEFORE" HEAD) || all
           printf '%s\n' "$files"
           grep -qE '^(\.github/workflows/ci\.yml|Cargo\.(toml|lock)|rustfmt\.toml)$' <<<"$files" && all
+          grep -qxF scripts/ci_affected.py <<<"$files" && all
           hit() { grep -qE "$2" <<<"$files" && echo "$1=true" || echo "$1=false"; } >>"$GITHUB_OUTPUT"
           # Rust: the workspace's members and the files its tests read from outside them (include_str!, fixtures,
           # tests/am1/rest/apps.mjs, the edge's copy of web's persisted queries).
@@ -58,6 +59,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # tests/fanout/raw is 662 MB of measurement logs no job reads: the checkout took about a minute. Its few
+          # citations name files that exist, and it holds no old project name.
+          sparse-checkout: |
+            /*
+            !/tests/fanout/raw/
+          sparse-checkout-cone-mode: false
       - run: python3 scripts/check_design.py
       - run: python3 scripts/check_names.py
       - run: python3 scripts/check_links.py
@@ -73,7 +80,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # tests/fanout/raw is 465 MB of measurement logs that only the design checks read.
+          # tests/fanout/raw is 662 MB of measurement logs no job reads.
           sparse-checkout: |
             /*
             !/tests/fanout/raw/
@@ -98,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # tests/fanout/raw is 465 MB of measurement logs that only the design checks read.
+          # tests/fanout/raw is 662 MB of measurement logs no job reads.
           sparse-checkout: |
             /*
             !/tests/fanout/raw/
@@ -119,7 +126,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # tests/fanout/raw is 465 MB of measurement logs that only the design checks read.
+          # tests/fanout/raw is 662 MB of measurement logs no job reads.
           sparse-checkout: |
             /*
             !/tests/fanout/raw/
@@ -128,9 +135,9 @@ jobs:
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      # A restore normally takes under a minute; one hung for 16. Past 3 minutes, build cold instead.
+      # A restore normally takes 7 to 14 s; some hang (one for 16 min). Past a minute, build cold instead.
       - uses: Swatinem/rust-cache@v2
-        timeout-minutes: 3
+        timeout-minutes: 1
         continue-on-error: true
         with:
           key: lint
@@ -171,7 +178,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # tests/fanout/raw is 465 MB of measurement logs that only the design checks read.
+          # tests/fanout/raw is 662 MB of measurement logs no job reads.
           sparse-checkout: |
             /*
             !/tests/fanout/raw/
@@ -180,7 +187,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-        timeout-minutes: 3
+        timeout-minutes: 1
         continue-on-error: true
         with:
           key: edgeboot
@@ -213,14 +220,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # tests/fanout/raw is 465 MB of measurement logs that only the design checks read.
+          # tests/fanout/raw is 662 MB of measurement logs no job reads.
           sparse-checkout: |
             /*
             !/tests/fanout/raw/
           sparse-checkout-cone-mode: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        timeout-minutes: 3
+        timeout-minutes: 1
         continue-on-error: true
         with:
           key: test
@@ -229,11 +236,24 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # Each shard builds every test binary from the shared cache and runs a quarter of the tests; nextest skips
-      # doc tests, so shard 1 runs them.
-      - run: cargo nextest run --workspace --no-fail-fast --partition hash:${{ matrix.shard }}/4
-      - if: matrix.shard == 1
-        run: cargo test --workspace --doc
+      # The packages a change can reach (scripts/ci_affected.py): those it touched and every package depending on
+      # them. A change to Cargo.toml, Cargo.lock, rustfmt.toml or this workflow, or a base commit the fetch cannot
+      # reach, tests the whole workspace.
+      - id: affected
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git fetch --quiet --depth=1 origin "$BEFORE" 2>/dev/null || true
+          echo "packages=$(python3 scripts/ci_affected.py "$BEFORE")" >>"$GITHUB_OUTPUT"
+          echo "doc=$(python3 scripts/ci_affected.py "$BEFORE" --doc)" >>"$GITHUB_OUTPUT"
+      # Each shard builds the affected test binaries from the shared cache and runs a quarter of their tests; nextest
+      # skips doc tests, so shard 1 runs them.
+      - if: steps.affected.outputs.packages != ''
+        run: >-
+          cargo nextest run ${{ steps.affected.outputs.packages }} --no-fail-fast --no-tests=pass
+          --partition hash:${{ matrix.shard }}/4
+      - if: matrix.shard == 1 && steps.affected.outputs.doc != ''
+        run: cargo test ${{ steps.affected.outputs.doc }} --doc
 
   go:
     name: Go tests
@@ -248,7 +268,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # tests/fanout/raw is 465 MB of measurement logs that only the design checks read.
+          # tests/fanout/raw is 662 MB of measurement logs no job reads.
           sparse-checkout: |
             /*
             !/tests/fanout/raw/

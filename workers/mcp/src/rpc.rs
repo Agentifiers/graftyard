@@ -19,7 +19,7 @@
 use serde_json::{Value, json};
 
 use crate::McpToken;
-use crate::tools::{self, Edge};
+use crate::tools::{self, Edge, ToolError};
 
 pub const V2026: &str = "2026-07-28";
 pub const V2025: &str = "2025-11-25";
@@ -60,13 +60,38 @@ pub fn not_post() -> Out {
     o
 }
 
+/// The tools an endpoint serves: `/`'s static toolsets (`Static`) or `/codemode`'s `search` and `execute`.
+#[allow(async_fn_in_trait)]
+pub trait Tools {
+    fn list(&self) -> Vec<Value>;
+    /// The tool's JSON or its `ToolError`, or `None` when the token has no such tool.
+    async fn call(&self, name: &str, args: &Value) -> Option<Result<Value, ToolError>>;
+}
+
+/// The static toolsets for `tok`, through `edge`.
+pub struct Static<'a, E> {
+    pub tok: &'a McpToken,
+    pub edge: &'a E,
+}
+
+impl<E: Edge> Tools for Static<'_, E> {
+    fn list(&self) -> Vec<Value> {
+        tools::list(self.tok)
+    }
+    async fn call(&self, name: &str, args: &Value) -> Option<Result<Value, ToolError>> {
+        if !tools::TOOLS.iter().any(|t| t.name == name && tools::visible_to(t, self.tok)) {
+            return None;
+        }
+        Some(tools::call(name, args, self.tok, self.edge).await)
+    }
+}
+
 /// One POST to the endpoint, already past the token door. `header` reads the request's lower-case headers.
-pub async fn post<E: Edge>(
-    tok: &McpToken,
+pub async fn post<T: Tools>(
+    tools: &T,
     content_type: Option<&str>,
     header: impl Fn(&str) -> Option<String>,
     body: &[u8],
-    edge: &E,
 ) -> Out {
     if !content_type
         .is_some_and(|c| c.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json")))
@@ -93,17 +118,17 @@ pub async fn post<E: Edge>(
         return Out { status: 202, headers: Vec::new(), body: None };
     };
     if let Some(claim) = claim {
-        modern(tok, &id, method, &params, claim, meta, hv.as_deref(), &header, edge).await
+        modern(tools, &id, method, &params, claim, meta, hv.as_deref(), &header).await
     } else if hv.as_deref().is_some_and(|v| v >= V2026) {
         error(400, &id, -32602, "A 2026-07-28 request carries its protocol version in _meta", None)
     } else {
-        legacy(tok, &id, method, &params, hv.as_deref(), edge).await
+        legacy(tools, &id, method, &params, hv.as_deref()).await
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn modern<E: Edge>(
-    tok: &McpToken,
+async fn modern<T: Tools>(
+    tools: &T,
     id: &Value,
     method: &str,
     params: &Value,
@@ -111,7 +136,6 @@ async fn modern<E: Edge>(
     meta: Option<&Value>,
     hv: Option<&str>,
     header: &impl Fn(&str) -> Option<String>,
-    edge: &E,
 ) -> Out {
     let Some(v) = claim.as_str() else {
         return error(400, id, -32602, "Invalid _meta envelope", Some(json!({ "envelope": META_VERSION })));
@@ -147,8 +171,8 @@ async fn modern<E: Edge>(
                 "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
             })),
         ),
-        "tools/list" => result(id, cached(json!({ "tools": tools::list(tok) }))),
-        "tools/call" => match call(tok, params, edge).await {
+        "tools/list" => result(id, cached(json!({ "tools": tools.list() }))),
+        "tools/call" => match call(tools, params).await {
             Ok(mut r) => {
                 r["resultType"] = json!("complete");
                 result(id, r)
@@ -159,7 +183,7 @@ async fn modern<E: Edge>(
     }
 }
 
-async fn legacy<E: Edge>(tok: &McpToken, id: &Value, method: &str, params: &Value, hv: Option<&str>, edge: &E) -> Out {
+async fn legacy<T: Tools>(tools: &T, id: &Value, method: &str, params: &Value, hv: Option<&str>) -> Out {
     if let Some(v) = hv
         && method != "initialize"
         && !LEGACY.contains(&v)
@@ -176,8 +200,8 @@ async fn legacy<E: Edge>(tok: &McpToken, id: &Value, method: &str, params: &Valu
             )
         }
         "ping" => result(id, json!({})),
-        "tools/list" => result(id, json!({ "tools": tools::list(tok) })),
-        "tools/call" => match call(tok, params, edge).await {
+        "tools/list" => result(id, json!({ "tools": tools.list() })),
+        "tools/call" => match call(tools, params).await {
             Ok(r) => result(id, r),
             Err(o) => o(id),
         },
@@ -187,16 +211,14 @@ async fn legacy<E: Edge>(tok: &McpToken, id: &Value, method: &str, params: &Valu
 
 /// A `tools/call`'s result: the tool's JSON as one text block, or its `ToolError` with `isError`. An unknown tool is
 /// the JSON-RPC error -32602, as the TypeScript SDK's server answers it.
-async fn call<E: Edge>(tok: &McpToken, params: &Value, edge: &E) -> Result<Value, Box<dyn FnOnce(&Value) -> Out>> {
+async fn call<T: Tools>(tools: &T, params: &Value) -> Result<Value, Box<dyn FnOnce(&Value) -> Out>> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-    if !tools::TOOLS.iter().any(|t| t.name == name && tools::visible_to(t, tok)) {
-        return Err(Box::new(move |id| error(200, id, -32602, &format!("Tool {name} not found"), None)));
-    }
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    Ok(match tools::call(&name, &args, tok, edge).await {
-        Ok(v) => json!({ "content": [{ "type": "text", "text": v.to_string() }] }),
-        Err(e) => json!({ "content": [{ "type": "text", "text": json!(e).to_string() }], "isError": true }),
-    })
+    match tools.call(&name, &args).await {
+        None => Err(Box::new(move |id| error(200, id, -32602, &format!("Tool {name} not found"), None))),
+        Some(Ok(v)) => Ok(json!({ "content": [{ "type": "text", "text": v.to_string() }] })),
+        Some(Err(e)) => Ok(json!({ "content": [{ "type": "text", "text": json!(e).to_string() }], "isError": true })),
+    }
 }
 
 fn server_info() -> Value {

@@ -22,6 +22,7 @@ mod b030;
 mod broker;
 mod callers;
 mod clock;
+mod email;
 mod export_feed;
 mod family;
 mod fanout;
@@ -191,6 +192,13 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     if site_down(&env) {
         return;
     }
+    // The bucket readiness probe's object keeps its own alarm; a read starts it again if it ever stopped.
+    if let Ok(site) = SiteEnv::read(&env)
+        && let Ok(stub) = site.registry(&env, site.id, BUCKET_PROBE)
+        && let Err(e) = stub.fetch_with_str("https://registry/bucket_probe").await
+    {
+        console_error!("bucket probe: start failed: {e}");
+    }
     match sweep::run(&env).await {
         Ok(r) => console_log!("sweep {r}"),
         Err(e) => console_error!("sweep failed: {e}"),
@@ -215,6 +223,10 @@ async fn queue(batch: MessageBatch<serde_json::Value>, env: Env, _ctx: Context) 
     }
     prsync::consume(batch, env).await
 }
+
+/// The `Registry` object on each site that probes that site's bucket (`registry.rs`, `/bucket_probe`), which the edge
+/// reads by the same name (`workers/edge/src/probe.rs`).
+pub(crate) const BUCKET_PROBE: &str = "bucket_probe";
 
 /// `GRAFTYARD_SITE_DOWN=1`: the operator's whole-site stop. Every class of this script answers 503 to every call and
 /// does no alarm work, and the script's own fetch, queue, and cron handlers do nothing, as if the site were lost; the
