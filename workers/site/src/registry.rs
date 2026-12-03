@@ -588,6 +588,39 @@ impl DurableObject for Registry {
                     &serde_json::json!({ "next": rows.first().and_then(|r| r.next), "last": last, "homes": homes }),
                 )
             }
+            // Blob GC's first-unreferenced times (`graftyard_git::gc::blob_sweep`), kept beside the sweep cursor: `GET`
+            // answers `[repo, oid hex, at]` rows, `PUT` stores `first` rows and deletes `drop` rows.
+            (Method::Get, "/blob_gc") | (Method::Put, "/blob_gc") => {
+                sql.exec(
+                    "CREATE TABLE IF NOT EXISTS blob_gc (repo INTEGER NOT NULL, oid TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, oid))",
+                    None,
+                )?;
+                if req.method() == Method::Put {
+                    let v: serde_json::Value = req.json().await?;
+                    for r in v["first"].as_array().into_iter().flatten() {
+                        sql.exec(
+                            "INSERT OR IGNORE INTO blob_gc (repo, oid, at) VALUES (?, ?, ?)",
+                            vec![r[0].as_i64().into(), r[1].as_str().unwrap_or("").into(), r[2].as_i64().into()],
+                        )?;
+                    }
+                    for r in v["drop"].as_array().into_iter().flatten() {
+                        sql.exec(
+                            "DELETE FROM blob_gc WHERE repo = ? AND oid = ?",
+                            vec![r[0].as_i64().into(), r[1].as_str().unwrap_or("").into()],
+                        )?;
+                    }
+                }
+                #[derive(Deserialize)]
+                struct B {
+                    repo: i64,
+                    oid: String,
+                    at: i64,
+                }
+                let rows: Vec<B> = sql.exec("SELECT repo, oid, at FROM blob_gc", None)?.to_array()?;
+                let rows: Vec<serde_json::Value> =
+                    rows.into_iter().map(|b| serde_json::json!([b.repo, b.oid, b.at])).collect();
+                Response::from_json(&rows)
+            }
             // The sweeper's cached network homes (`crate::sweep::homes`): `[network, site, at]` rows to store, and
             // networks no bucket holds any more to drop.
             (Method::Put, "/sweep_homes") => {

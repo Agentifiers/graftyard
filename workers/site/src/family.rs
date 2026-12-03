@@ -766,6 +766,28 @@ fn repo_read(fold: &git::repo::RepoFold, q: &Value) -> Value {
         crate::split::fill_answer(fold, &mut rows);
         return serde_json::to_value(rows).unwrap_or(Value::Null);
     }
+    // M7-WP12's blob GC (`graftyard_git::gc::blobs_named`): which of the sweeper's listed blob oids the metadata tier
+    // still names. Only a loaded tier answers, so an unloaded one never reads as naming nothing.
+    if let Some(oids) = q.get("blobsNamed") {
+        if !fold.meta.loaded() {
+            return json!({ "error": "the metadata tier is not loaded" });
+        }
+        let oids: Vec<graftyard_types::Digest> = oids
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.as_str())
+            .filter_map(graftyard_types::Digest::parse_hex)
+            .collect();
+        let named = git::gc::blobs_named(&*fold.meta, &oids);
+        // Blob GC runs only on a chain whose GC started (`GcEvent::Start`, which only a site with `GRAFTYARD_GC`
+        // records), with the chain's `RESTORE_WINDOW`, shortened only by the test-faults window hook.
+        return json!({
+            "named": named.iter().map(|d| d.hex()).collect::<Vec<_>>(),
+            "started": git::gc::start(&*fold.core).is_some(),
+            "keepMs": git::gc::windows(&*fold.core).ref_log_keep_ms,
+        });
+    }
     if q.get("ranges").is_some() {
         // `fanout`: the committed k, which the network's first shard reads on every catch-up (`crate::fanout`).
         // `compactions`: every committed roll, which the shard's `ChainLog::compactions` reads the produced packs of
@@ -780,6 +802,9 @@ fn repo_read(fold: &git::repo::RepoFold, q: &Value) -> Value {
             "first": fold.first_index().0,
             "fanout": fold.fanout_k(),
             "default_branch": default_branch,
+            // Object GC's kept runs (`graftyard_git::gc::read`): a shard behind one rehydrates, and its rehydrate
+            // loads none of the packs they replaced (`graftyard_git::catchup`).
+            "gc": git::gc::read(&*fold.core),
         });
     }
     if q.get("tiers").is_some() {

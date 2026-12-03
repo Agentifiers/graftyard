@@ -358,6 +358,9 @@ pub struct GcRead {
     pub runs: Vec<GcRun>,
     pub keep: Vec<PackRef>,
     pub windows: Windows,
+    /// The newest `Collect` that expired a generation (`expired_at`).
+    #[serde(default)]
+    pub expired: Option<Index>,
 }
 
 /// `None` before the first `Collect`.
@@ -366,21 +369,40 @@ pub fn read(core: &(impl Read + ?Sized)) -> Option<GcRead> {
     rs.last()?;
     let (live, _, _) = last(core)?;
     let keep = std::iter::once(live).chain(cruft(core).into_iter().map(|(_, r)| r.pack)).collect();
-    Some(GcRead { runs: rs, keep, windows: windows(core) })
+    Some(GcRead { runs: rs, keep, windows: windows(core), expired: expired_at(core) })
 }
 
 impl GcRead {
-    /// Whether the sweeper may delete pack `id`, whose `Committed` marker names entry `marked`, at `now` given each
-    /// shard's cursor for the chain: some kept run at least `consumed_keep_ms` old, which every shard is past
-    /// (`crate::sweep::consumed_deletable`), consumed it, or covered a pack a push named (a pushed pack at or below the
-    /// run's `covered`) that neither that run nor the set now keeps.
-    pub fn deletable(&self, id: PackId, marked: Index, now: Timestamp, shard_cursors: &[Option<Index>]) -> bool {
+    /// The kept runs that replaced pack `id` of this chain, whose `Committed` marker names entry `marked`: one that
+    /// consumed it, or covered it (marked at or below the run's `covered`) without keeping it, while the set does not
+    /// keep it now. Its objects are in that run's packs or in the packs a later run kept, less those a run expired.
+    fn replacing(&self, id: PackId, marked: Index) -> impl Iterator<Item = &GcRun> {
+        let kept = self.keep.iter().any(|p| p.stored_id() == Some(id));
+        self.runs
+            .iter()
+            .filter(move |r| !kept && (r.consumed.contains(&id) || (marked <= r.covered && !r.keep.contains(&id))))
+    }
+
+    /// Whether a rehydrate that loads every `keep` pack leaves pack `id` out (`crate::catchup`).
+    pub fn replaced(&self, id: PackId, marked: Index) -> bool {
+        self.replacing(id, marked).next().is_some()
+    }
+
+    /// Whether the sweeper may delete pack `id` at `now`: a run that replaced it is `consumed_keep_ms` old. No shard
+    /// reads it by then: a disk behind that run rehydrates from `keep` from half the window on (`rehydrates`).
+    pub fn deletable(&self, id: PackId, marked: Index, now: Timestamp) -> bool {
         let keep_ms = self.windows.consumed_keep_ms;
-        let kept: Vec<PackId> = self.keep.iter().filter_map(PackRef::stored_id).collect();
-        self.runs.iter().any(|r| {
-            (r.consumed.contains(&id) || (marked <= r.covered && !r.keep.contains(&id) && !kept.contains(&id)))
-                && crate::sweep::consumed_deletable(r.at, now, keep_ms, shard_cursors, r.index)
-        })
+        self.replacing(id, marked).any(|r| now.0 >= r.at.0.saturating_add(keep_ms))
+    }
+
+    /// Whether a disk whose cursor on the chain is `cursor` rehydrates rather than catch up to `applied` at `now`
+    /// (`crate::catchup`): an expiring `Collect` lies past the cursor, so the disk would keep the objects it expired
+    /// and validate a push against them, or a run past the cursor is half `consumed_keep_ms` old, so the entries after
+    /// the cursor may name packs the sweeper deletes before the catch-up reads them.
+    pub fn rehydrates(&self, cursor: Index, applied: Index, now: Timestamp) -> bool {
+        let half = self.windows.consumed_keep_ms / 2;
+        self.expired.is_some_and(|e| cursor < e && e <= applied)
+            || self.runs.iter().any(|r| cursor < r.index && now.0 >= r.at.0.saturating_add(half))
     }
 }
 
@@ -515,6 +537,73 @@ pub fn plan(core: &(impl Read + ?Sized), now: Timestamp, enabled: bool, members:
 /// `keep_ms` is the repository's `windows(..).ref_log_keep_ms`.
 pub fn blob_deletable(first_unreferenced: Timestamp, now: Timestamp, referenced: bool, keep_ms: u64) -> bool {
     !referenced && now.0 >= first_unreferenced.0.saturating_add(keep_ms)
+}
+
+/// The blob oids among `oids` that the repository's metadata tier still names: an `lfs_object` row or a release
+/// asset's `BlobRef` (`blob_sweep`'s `referenced`).
+pub fn blobs_named(meta: &(impl Read + ?Sized), oids: &[graftyard_types::Digest]) -> Vec<graftyard_types::Digest> {
+    let assets: std::collections::BTreeSet<graftyard_types::Digest> = meta
+        .scan("asset", &[], usize::MAX)
+        .into_iter()
+        .filter_map(|(_, row)| match row.first() {
+            Some(Val::Blob(b)) => postcard::from_bytes::<crate::tiers::AssetRow>(b).ok().map(|a| a.rec.blob.oid),
+            _ => None,
+        })
+        .collect();
+    oids.iter()
+        .filter(|o| assets.contains(o) || meta.get("lfs_object", &[crate::tiers::lfs_key(o)]).is_some())
+        .copied()
+        .collect()
+}
+
+/// One repository's blob sweep (`blob_deletable`): each marked blob no row names gets a first-unreferenced time, a
+/// named one loses it, and one unreferenced for `keep_ms` is deleted with its markers from every bucket. An unmarked
+/// blob (an upload whose command never committed) is left alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlobSweep {
+    /// Keys to delete, per site: each blob's object and its marker.
+    pub deletes: Vec<(graftyard_types::SiteId, String)>,
+    /// First-unreferenced times to store, and rows to drop (named again, or deleted).
+    pub first: Vec<(graftyard_types::Digest, Timestamp)>,
+    pub drop: Vec<graftyard_types::Digest>,
+}
+
+/// One repository's blobs in the buckets, by oid: each site's blob key and marker key that its listing holds.
+pub type BlobsHeld =
+    std::collections::BTreeMap<graftyard_types::Digest, Vec<(graftyard_types::SiteId, Option<String>, Option<String>)>>;
+
+/// `held`: every bucket's listing of the repository's blobs and blob markers. `referenced`: the oids `blobs_named`
+/// answered. `first`: the stored first-unreferenced times.
+pub fn blob_sweep(
+    held: &BlobsHeld,
+    referenced: &std::collections::BTreeSet<graftyard_types::Digest>,
+    first: &std::collections::BTreeMap<graftyard_types::Digest, Timestamp>,
+    now: Timestamp,
+    keep_ms: u64,
+) -> BlobSweep {
+    let mut out = BlobSweep::default();
+    for (oid, at) in held {
+        let marked = at.iter().any(|(_, _, m)| m.is_some());
+        if referenced.contains(oid) || !marked {
+            if first.contains_key(oid) {
+                out.drop.push(*oid);
+            }
+            continue;
+        }
+        let Some(since) = first.get(oid) else {
+            out.first.push((*oid, now));
+            continue;
+        };
+        if blob_deletable(*since, now, false, keep_ms) {
+            for (site, blob, marker) in at {
+                out.deletes.extend(blob.iter().chain(marker).map(|k| (*site, k.clone())));
+            }
+            out.drop.push(*oid);
+        }
+    }
+    // A stored time whose blob no bucket lists any more is dropped.
+    out.drop.extend(first.keys().filter(|o| !held.contains_key(o)).copied());
+    out
 }
 
 /// One GC run's request to the shard and its `Collect`, read from the fold at `read_at` (`plan`'s `Run`).

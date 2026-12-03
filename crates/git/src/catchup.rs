@@ -37,7 +37,7 @@ use std::task::Poll;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use graftyard_types::{ChainId, Digest, Index, NetworkId, SiteId};
+use graftyard_types::{ChainId, Digest, Index, NetworkId, SiteId, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -729,6 +729,33 @@ impl From<StoreError> for Stop {
     }
 }
 
+/// The chains' GC reads whose kept packs all have a marker. A `Collect` commits before the leader marks its packs, so
+/// in between its replaced packs still load and its own do not.
+fn marked_gc(
+    gc: BTreeMap<ChainId, crate::gc::GcRead>,
+    markers: &[(PackId, Marker)],
+) -> BTreeMap<ChainId, crate::gc::GcRead> {
+    let marked: BTreeSet<PackId> = markers.iter().map(|(id, _)| *id).collect();
+    gc.into_iter()
+        .filter(|(_, g)| g.keep.iter().filter_map(crate::pack::PackRef::stored_id).all(|id| marked.contains(&id)))
+        .collect()
+}
+
+/// `markers` less the packs a GC run of their chain replaced.
+fn unreplaced(markers: Vec<(PackId, Marker)>, gc: &BTreeMap<ChainId, crate::gc::GcRead>) -> Vec<(PackId, Marker)> {
+    markers.into_iter().filter(|(id, m)| !gc.get(&m.chain).is_some_and(|g| g.replaced(*id, m.index))).collect()
+}
+
+/// The stored packs each chain's GC keeps now.
+fn gc_kept(gc: &BTreeMap<ChainId, crate::gc::GcRead>) -> impl Iterator<Item = PackId> + '_ {
+    gc.values().flat_map(|g| g.keep.iter().filter_map(crate::pack::PackRef::stored_id))
+}
+
+/// Every pack a kept GC run consumed: a tail's `Promoted` entry names one, which loads nowhere.
+fn gc_consumed(gc: &BTreeMap<ChainId, crate::gc::GcRead>) -> impl Iterator<Item = PackId> + '_ {
+    gc.values().flat_map(|g| g.runs.iter().flat_map(|r| r.consumed.iter().copied()))
+}
+
 /// Applies `chain`'s entries `from..=to` a page at a time, reading the next page while it applies one, until `cap`:
 /// `Ok(true)` when it stopped there, at an entry boundary with the cursor saved, before `to`. `carry` holds entries
 /// read and not applied: on the way in, a previous piece's, used as the first page only when they start at `from`;
@@ -958,7 +985,13 @@ pub async fn catch_up<I: ShardIo, S: Saved, L: ChainLog>(
                 if *chain != root && cursor.is_some() && !held {
                     // A fork new to this disk joins alone (`join`), with no rehydrate of the network.
                     joining.push(*chain);
-                } else if cursor.as_ref().is_some_and(|c| c.at(*chain).0 + 1 < head.first.0) {
+                } else if cursor.as_ref().is_some_and(|c| {
+                    let at = c.at(*chain);
+                    at.0 + 1 < head.first.0
+                        || head.gc.as_ref().is_some_and(|g| g.rehydrates(at, head.applied, Timestamp(now())))
+                }) {
+                    // Behind the log's first index, or behind a GC run whose replaced packs the sweeper may delete or
+                    // whose expired objects the disk still holds (`crate::gc::GcRead::rehydrates`).
                     if *chain == root {
                         cursor = None;
                     } else {
@@ -1100,11 +1133,24 @@ async fn join<I: ShardIo, S: Saved, L: ChainLog>(
     let network = cursor.network;
     let head = log.head(chain).await?;
     let last = vec![(chain, log.last_promoted(chain).await?.map(|(_, p)| p))];
-    let marks: Vec<(PackId, Marker)> = io.markers().await?.into_iter().filter(|(_, m)| m.chain == chain).collect();
-    let consumed: BTreeSet<PackId> = log.compactions(chain).await?.into_iter().flat_map(|c| c.consumed).collect();
+    let all = io.markers().await?;
+    let gc = marked_gc(head.gc.clone().into_iter().map(|g| (chain, g)).collect(), &all);
+    let marks: Vec<(PackId, Marker)> = unreplaced(all, &gc).into_iter().filter(|(_, m)| m.chain == chain).collect();
+    let mut consumed: BTreeSet<PackId> = log.compactions(chain).await?.into_iter().flat_map(|c| c.consumed).collect();
+    consumed.extend(gc_consumed(&gc));
     let mut calls = 0;
-    if let Err(n) = ingest_all(io, &rehydrate_plan(&marks, &consumed, &last, &[]), &BTreeSet::new(), &mut calls).await?
-    {
+    let kept: BTreeSet<PackId> = gc_kept(&gc).collect();
+    let mut plan: Vec<Load> = marks
+        .iter()
+        .filter(|(id, _)| kept.contains(id))
+        .map(|(id, m)| Load::Stored { id: *id, bytes: m.bytes, checksum: m.checksum })
+        .collect();
+    plan.extend(
+        rehydrate_plan(&marks, &consumed, &last, &[])
+            .into_iter()
+            .filter(|l| l.stored_id().is_none_or(|id| !kept.contains(&id))),
+    );
+    if let Err(n) = ingest_all(io, &plan, &BTreeSet::new(), &mut calls).await? {
         return Err(StoreError(format!("{chain}: {n} marked packs have bases no pack provides")));
     }
     let from = tail_start(last[0].1.as_ref());
@@ -1193,8 +1239,18 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
             s
         }
     };
+    // Each chain's GC: the packs its runs replaced load nowhere, since the kept packs (the last run's live pack and
+    // its cruft) hold their objects, and the sweeper deletes them (`crate::gc::GcRead::replaced`).
+    let mut gc: BTreeMap<ChainId, crate::gc::GcRead> = BTreeMap::new();
+    for chain in chains {
+        if let Some(g) = log.head(*chain).await?.gc {
+            gc.insert(*chain, g);
+        }
+    }
+    let all = io.markers().await?;
+    let gc = marked_gc(gc, &all);
     let mut marks: BTreeMap<PackId, Marker> = BTreeMap::new();
-    for (id, m) in io.markers().await? {
+    for (id, m) in unreplaced(all, &gc) {
         marks.entry(id).or_insert(m);
     }
     r.markers = marks.len();
@@ -1202,9 +1258,16 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
     // stored and marked: a markerless produced pack loads nowhere, so the roll's consumed packs load as before, while
     // they exist (`decisions/DECISIONS.md`, `roll-up`, "Rehydrate prefers a rolled pack").
     let mut rolls: Vec<(ChainId, PackId, Promoted, Vec<PackId>)> = Vec::new();
+    // A roll whose produced pack a GC run consumed loads nothing: neither that pack nor the promotions it rolled,
+    // whose objects the run's packs hold.
+    let mut gc_rolled: BTreeSet<PackId> = BTreeSet::new();
     for chain in chains {
         for c in log.compactions(*chain).await? {
             let Some(id) = c.produced.stored_id() else { continue };
+            if gc.get(chain).is_some_and(|g| g.runs.iter().any(|r| r.consumed.contains(&id))) {
+                gc_rolled.extend(c.consumed);
+                continue;
+            }
             rolls.push((*chain, id, Promoted { from: c.from, to: c.to, pack: c.produced.clone() }, c.consumed));
         }
     }
@@ -1260,8 +1323,13 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
     }
     // Every kept roll's consumed packs are dropped wherever they appear, and its produced pack joins the promotions
     // below; a dropped roll's produced pack is left out the same way.
-    let consumed: BTreeSet<PackId> =
-        rolls.iter().flat_map(|(_, _, _, c)| c.iter().copied()).chain(dropped.iter().copied()).collect();
+    let consumed: BTreeSet<PackId> = rolls
+        .iter()
+        .flat_map(|(_, _, _, c)| c.iter().copied())
+        .chain(dropped.iter().copied())
+        .chain(gc_consumed(&gc))
+        .chain(gc_rolled)
+        .collect();
     let marked = rehydrate_plan(&marks, &consumed, &last, &[]);
     let mut seen: BTreeSet<PackId> = marked.iter().filter_map(Load::stored_id).chain(rolled.iter().copied()).collect();
     lap(&mut ms, "markers");
@@ -1273,6 +1341,11 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
         // a pushed one there may be thin against the tail: each such marker is told apart by its own entry, one read
         // of one entry, which the tail start keeps in the log.
         let mut promoted: BTreeSet<PackId> = last.iter().filter_map(|(_, p)| p.as_ref()?.pack.stored_id()).collect();
+        // The packs each chain's GC keeps (its last run's live pack and kept cruft) are complete and marked at their
+        // `Collect`, above the promotions they replaced: they load with the promoted group, never left to the tail,
+        // which names no GC pack.
+        let kept: BTreeSet<PackId> = gc_kept(&gc).collect();
+        promoted.extend(kept.iter().copied());
         let starts: BTreeMap<ChainId, Index> = last.iter().map(|(c, p)| (*c, tail_start(p.as_ref()))).collect();
         // A pack whose stored `.idx` names a promoted range is read the same way wherever its entry lies, so its
         // `Promoted` record, not the metadata, says what it covers (`skippable`). An entry already archived cannot be
@@ -1333,9 +1406,13 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
             // The promoted and produced group first, oldest by the range its record covers: a roll's produced pack is
             // marked at an entry far above the promotions it replaced, far above later promotions' markers, and by
             // marker index it would load after packs whose objects name its. Pushed packs follow, by marker index.
+            // A GC kept pack is complete and holds the objects of every range it replaced: it goes first.
             (
                 !id.is_some_and(|id| promoted.contains(&id)),
-                id.and_then(|id| records.get(&id).map(|(_, p)| p.from).or_else(|| at.get(&id).copied())),
+                id.and_then(|id| {
+                    let gc = kept.contains(&id).then_some(Index(0));
+                    gc.or_else(|| records.get(&id).map(|(_, p)| p.from)).or_else(|| at.get(&id).copied())
+                }),
             )
         });
         let with_idx: BTreeSet<PackId> = promoted.iter().filter(|id| idx.contains_key(id)).copied().collect();
