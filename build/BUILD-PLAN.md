@@ -2083,6 +2083,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional
 
 **Depends on.** M4-WP2 (the `Notify` cursors and the watcher index); M3-WP3 (the `Identity` chain).
 
+**Built so far (2026-12-03), code only, not deployed** (branch `m7-email`; `decisions/DECISIONS.md`, "`email-templates`"). The fourteen templates in `web/emails/` (comment, opened, three review verdicts, review requested, merged, closed, reopened, verify, reset, sign-in, new key, invitation), rendered by `npm run emails` to `web/emails/out/` and checked current by `npm run check`; Chromium screenshots of each in light and dark (`web/emails/shots.sh`). The pure half in `crates/git/src/email.rs`: `mails` from `inbox::notices`, `fill` with HTML escaping, threading and `List-Unsubscribe` headers, the signed reply address (`ReplyToken`), and `Inbound::parse` (Cloudflare's first `Authentication-Results` with `dmarc=pass`, no auto-replies, the text above the quote). The account rows in `crates/identity/src/email.rs` on Identity format 0x14.5: addresses and their verification, the delivery setting, and single-use codes checked against the entry's time on the leader and every follower; the `Email` cursor on repository format 32.41. plant343 catches 7 of 7. **Left:** the site's `Email` consumer and its Email Sending binding, the `email()` handler that posts a routed reply as a comment, the edge's signup, verify, reset, delivery and one-click unsubscribe routes, and both gate rows. Each hosted row and the zone's Email Routing and Email Sending setup wait for the lead's GO on a costed plan. BF-81's three clients are OPEN-QUESTIONS F213.
+
 **Acceptance.**
 
 | Row | Measurement | Pass | Fail |
