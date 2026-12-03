@@ -1,0 +1,4 @@
+{"t":1796299379405,"fork":202,"full_name":"m3-fork/fork-fh1-stopped"}
+{"t":1796299379411,"check":"the stopped create commits its name (202)","ok":true}
+{"t":1796299644312,"genesis_after_s":265}
+{"t":1796299644312,"check":"the stopped create reaches Genesis through the finisher","ok":true}

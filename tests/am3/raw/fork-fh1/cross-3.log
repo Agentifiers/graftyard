@@ -1,0 +1,8 @@
+2026-12-03T12:17:03Z
+dc80cd0c3
+row since 2026-12-03T11:17:00Z: graft-m4a $1.05, graft-agents-m4a- $0, graft-runners $0.0, total $1.05 (stop $3.50)
+2026-12-03T12:17:31.929Z {"graphql_by_id":{"401":5}}
+2026-12-03T12:17:31.939Z {"check":"a GraphQL pull request whose head is another network's repository is refused for its network (5 of 5): 401","ok":false}
+2026-12-03T12:17:31.939Z {"refusals":["401","401","401","401","401"]}
+VERDICT cross FAIL a GraphQL pull request whose head is another network's repository is refused for its network (5 of 5): 401
+cross exit 1

@@ -1,0 +1,6 @@
+{"t":1796299802697,"graphql_by_id":{"401":5}}
+{"t":1796299802704,"check":"a GraphQL pull request whose head is another network's repository is refused (5 of 5)","ok":true}
+{"t":1796299802705,"refusals":["401","401","401","401","401"]}
+{"t":1796300251929,"graphql_by_id":{"401":5}}
+{"t":1796300251938,"check":"a GraphQL pull request whose head is another network's repository is refused for its network (5 of 5): 401","ok":false}
+{"t":1796300251939,"refusals":["401","401","401","401","401"]}
