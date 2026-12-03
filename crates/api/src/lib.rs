@@ -13,6 +13,7 @@
 pub mod activity;
 pub mod agents;
 pub mod exec;
+pub mod git_objects;
 pub mod gql;
 pub mod graphql;
 pub mod hosted;
@@ -22,6 +23,7 @@ pub mod mcp;
 pub mod narrow;
 pub mod overlaps;
 pub mod protection;
+pub mod raw;
 pub mod release;
 pub mod repos;
 pub mod rest;

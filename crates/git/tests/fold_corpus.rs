@@ -15,8 +15,9 @@ use graftyard_raft::{EntryBody, Fold, Format, LogEntry, PREV_ZERO, Term, digest}
 use graftyard_types::{AccountId, DbId, Index, RepoId, Tier, Timestamp};
 use serde_json::Value;
 
-/// The newest repository format: version 39, AM3-WP3's fork mode (`REPO_FORMAT_FORK_MODE`), which adds no kind.
-const NEWEST: u16 = 39;
+/// The newest repository format: version 41, M7-WP9's `Email` cursor (`REPO_FORMAT_EMAIL`), which adds no kind. 32.40 is
+/// AM4-WP2's, assigned before it.
+const NEWEST: u16 = 41;
 
 /// The first format version a kind can be committed at, by wire tag: the version that introduced it
 /// (`crate::repo::RepoEvent`'s comments). Tags 0 to 26, Milestones 1 and 2, from version 1.

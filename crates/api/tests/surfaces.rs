@@ -3402,3 +3402,179 @@ fn the_web_apps_chrome_reads_render_ghes_shapes() {
     assert_eq!(list_reactions(&r, &["issues", "9"], "").status, 404);
     assert_eq!(list_reactions(&r, &["issues", "comments", "424242"], "").status, 404);
 }
+
+/// `raw-content`'s plan: the longest ref that names a commit wins (a branch `a/b` over a branch `a` holding `b/x`),
+/// `HEAD` is the default branch, a full commit id and a tag resolve, and a ref with no path or no ref at all is no
+/// file. Every answer, the 404 too, carries the sandbox CSP and `nosniff`, and text is never served as HTML.
+#[test]
+fn raw_resolves_the_longest_ref_and_every_answer_is_sandboxed_text() {
+    use graftyard_api::raw::{self, RawAsk};
+    let mut c = Chain::new(1);
+    c.commit(OWNER, IssueOp::Settings(settings())).unwrap();
+    c.push("refs/heads/main", oid(1));
+    c.push("refs/heads/a", oid(2));
+    c.push("refs/heads/a/b", oid(3));
+    c.push("refs/tags/v1", oid(4));
+    let (h, dir) = (host(), Dir::new(OWNER));
+    let r = c.repo(0, &h, &dir);
+    let ask = |commit, path: &str| Some(RawAsk { commit, path: path.into() });
+    assert_eq!(raw::plan(&r, "a/b/x"), ask(oid(3), "x"));
+    assert_eq!(raw::plan(&r, "a/c/x"), ask(oid(2), "c/x"));
+    assert_eq!(raw::plan(&r, "HEAD/README.md"), ask(oid(1), "README.md"));
+    assert_eq!(raw::plan(&r, "refs/heads/main/docs/a.md"), ask(oid(1), "docs/a.md"));
+    assert_eq!(raw::plan(&r, "v1/x"), ask(oid(4), "x"));
+    assert_eq!(raw::plan(&r, &format!("{}/x", oid(9).hex())), ask(oid(9), "x"));
+    for none in ["main", "main/", "nope/x", ""] {
+        assert_eq!(raw::plan(&r, none), None, "{none:?}");
+    }
+    for (reply, status, ty) in [
+        (raw::file(b"<script>alert(1)</script>".to_vec(), "ab", false), 200, "text/plain; charset=utf-8"),
+        (raw::file(vec![0x89, b'P', 0], "cd", true), 200, "application/octet-stream"),
+        (raw::not_found(), 404, "text/plain; charset=utf-8"),
+    ] {
+        assert_eq!(reply.status, status);
+        assert_eq!(reply.header("content-type"), Some(ty));
+        assert_eq!(
+            reply.header("content-security-policy"),
+            Some("default-src 'none'; style-src 'unsafe-inline'; sandbox")
+        );
+        assert_eq!(reply.header("x-content-type-options"), Some("nosniff"));
+    }
+    assert_eq!(raw::file(Vec::new(), "ab", false).header("etag"), Some("\"ab\""));
+}
+
+/// `rest:git` reads rendered from the raw objects git stores, against what api.github.com answered for
+/// `octocat/Hello-World` on 2026-12-03 (the commit `7fd1a60`, its tree, and the README blob), less the host and the
+/// repository's id: the same values field for field. Then the refusals the oracle gave, and the ref routes on the
+/// fold.
+#[test]
+fn rest_git_objects_render_githubs_values_from_raw_objects() {
+    use graftyard_api::git_objects::{self as g, Object};
+    let (h, dir) = (host(), Dir::new(OWNER));
+    let mut c = Chain::new(1);
+    c.push("refs/heads/main", oid(1));
+    c.push("refs/heads/main2", oid(2));
+    c.push("refs/heads/feature/a", oid(3));
+    c.push("refs/tags/v1", oid(4));
+    let r = c.repo(0, &h, &dir);
+    let hex = |s: &str| graftyard_git::refs::ObjectId::parse_hex(s.as_bytes()).unwrap();
+    let api = "https://ghes.example.com/api/v3/repos/o/r";
+    let web = "https://ghes.example.com/o/r";
+    let raw = b"tree b4eecafa9be2f2006ce1b709d6857b07069b4608\nparent 553c2077f0edc3d5dc5d17262f6aa498e69d6f8e\n\
+parent 762941318ee16e59dabbacb1b4049eec22f0d303\nauthor The Octocat <octocat@nowhere.com> 1331075210 -0800\n\
+committer The Octocat <octocat@nowhere.com> 1331075210 -0800\n\nMerge pull request #6 from Spaceghost/patch-1\n\n\
+New line at end of file.";
+    let sha = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d";
+    let commit = g::commit(&r, &hex(sha), &Object { kind: "commit".into(), bytes: raw.to_vec() });
+    let got = &commit;
+    let who = json!({ "name": "The Octocat", "email": "octocat@nowhere.com", "date": "2012-03-06T23:06:50Z" });
+    let parent =
+        |p: &str| json!({ "sha": p, "url": format!("{api}/git/commits/{p}"), "html_url": format!("{web}/commit/{p}") });
+    let node =
+        |kind: &str, id: &str| graftyard_git::pack::b64::encode(format!("{:02}:{kind}7:{id}", kind.len()).as_bytes());
+    assert_eq!(got.status, 200);
+    assert_eq!(
+        got.value(),
+        &json!({
+            "sha": sha, "node_id": node("Commit", sha), "url": format!("{api}/git/commits/{sha}"),
+            "html_url": format!("{web}/commit/{sha}"), "author": who, "committer": who,
+            "tree": { "sha": "b4eecafa9be2f2006ce1b709d6857b07069b4608",
+                      "url": format!("{api}/git/trees/b4eecafa9be2f2006ce1b709d6857b07069b4608") },
+            "message": "Merge pull request #6 from Spaceghost/patch-1\n\nNew line at end of file.",
+            "parents": [parent("553c2077f0edc3d5dc5d17262f6aa498e69d6f8e"), parent("762941318ee16e59dabbacb1b4049eec22f0d303")],
+            "verification": { "verified": false, "reason": "unsigned", "signature": null, "payload": null, "verified_at": null },
+        })
+    );
+    // `node` is the oracle's form: with the oracle's repository id it gives the oracle's node id.
+    let oracle = |kind: &str, id: &str| {
+        graftyard_git::pack::b64::encode(format!("{:02}:{kind}1296269:{id}", kind.len()).as_bytes())
+    };
+    assert_eq!(oracle("Commit", sha), "MDY6Q29tbWl0MTI5NjI2OTo3ZmQxYTYwYjAxZjkxYjMxNGY1OTk1NWE0ZTRkNGU4MGQ4ZWRmMTFk");
+    assert_eq!(
+        oracle("Blob", "980a0d5f19a64b4b30a87d4206aade58726b60e3"),
+        "MDQ6QmxvYjEyOTYyNjk6OTgwYTBkNWYxOWE2NGI0YjMwYTg3ZDQyMDZhYWRlNTg3MjZiNjBlMw=="
+    );
+    let tree = "b4eecafa9be2f2006ce1b709d6857b07069b4608";
+    let blob = "980a0d5f19a64b4b30a87d4206aade58726b60e3";
+    let listing = format!("100644 blob {blob}      13\tREADME\0").into_bytes();
+    let tree_reply = g::tree(&r, &hex(tree), &Object { kind: "tree".into(), bytes: listing });
+    let got = &tree_reply;
+    assert_eq!(
+        got.value(),
+        &json!({ "sha": tree, "url": format!("{api}/git/trees/{tree}"), "truncated": false, "tree": [{
+            "path": "README", "mode": "100644", "type": "blob", "sha": blob, "size": 13,
+            "url": format!("{api}/git/blobs/{blob}") }] })
+    );
+    // A subtree's mode is six digits, and a submodule has no size and no url.
+    let listing = format!("040000 tree {tree}       -\tsrc\x00160000 commit {sha}       -\tvendor\0").into_bytes();
+    let got = g::tree(&r, &hex(tree), &Object { kind: "tree".into(), bytes: listing });
+    assert_eq!(
+        got.value()["tree"][0],
+        json!({ "path": "src", "mode": "040000", "type": "tree", "sha": tree,
+        "url": format!("{api}/git/trees/{tree}") })
+    );
+    assert_eq!(got.value()["tree"][1], json!({ "path": "vendor", "mode": "160000", "type": "commit", "sha": sha }));
+    let blob_reply = g::blob(&r, &hex(blob), &Object { kind: "blob".into(), bytes: b"Hello World!\n".to_vec() });
+    let got = &blob_reply;
+    assert_eq!(
+        got.value(),
+        &json!({ "sha": blob, "node_id": node("Blob", blob), "size": 13, "url": format!("{api}/git/blobs/{blob}"),
+                 "content": "SGVsbG8gV29ybGQhCg==\n", "encoding": "base64" })
+    );
+    // Base64 breaks at 60 characters, as GitHub's does (`git/git` COPYING: "CiBOb3Rl...R1BM\nIGFz...").
+    let long = g::blob(&r, &hex(blob), &Object { kind: "blob".into(), bytes: vec![b'a'; 100] });
+    let lines: Vec<&str> = long.value()["content"].as_str().unwrap().split_terminator('\n').collect();
+    assert_eq!(lines.iter().map(|l| l.len()).collect::<Vec<_>>(), [60, 60, 16]);
+    // The oracle's `git/git` v2.0.0 tag, whose message keeps its last newline.
+    let tag = b"object e156455ea49124c140a67623f22a393db62d5d98\ntype commit\ntag v2.0.0\n\
+tagger Junio C Hamano <gitster@pobox.com> 1401300269 -0700\n\nGit 2.0\n";
+    let t = "18a07354e33f86c8349ffdc300d9087876658264";
+    let tag_reply = g::tag(&r, &hex(t), &Object { kind: "tag".into(), bytes: tag.to_vec() });
+    let got = &tag_reply;
+    assert_eq!(got.value()["message"], "Git 2.0\n");
+    assert_eq!(got.value()["tag"], "v2.0.0");
+    assert_eq!(
+        got.value()["tagger"],
+        json!({ "name": "Junio C Hamano", "email": "gitster@pobox.com", "date": "2014-05-28T18:04:29Z" })
+    );
+    assert_eq!(
+        got.value()["object"],
+        json!({ "sha": "e156455ea49124c140a67623f22a393db62d5d98", "type": "commit",
+        "url": format!("{api}/git/commits/e156455ea49124c140a67623f22a393db62d5d98") })
+    );
+    // An object of another kind than the route's is the route's 404, with the route's page.
+    let wrong = g::commit(&r, &hex(blob), &Object { kind: "blob".into(), bytes: b"x".to_vec() });
+    assert_eq!(
+        (wrong.status, wrong.value()["documentation_url"].as_str().unwrap()),
+        (404, "https://docs.github.com/enterprise-server@3.22/rest/git/commits#get-a-commit-object")
+    );
+    assert_eq!(g::bad_sha().status, 422);
+    // Refs on the fold: one by name, and every ref under a prefix in name order, `[]` when none.
+    let one = g::get_ref(&r, "heads/main");
+    assert_eq!((one.status, one.value()["object"]["sha"].as_str().unwrap()), (200, oid(1).hex().as_str()));
+    assert_eq!(one.value()["node_id"], graftyard_git::pack::b64::encode(b"03:Ref7:refs/heads/main"));
+    assert_eq!(g::get_ref(&r, "heads/nope").status, 404);
+    let names = |p: &str| -> Vec<String> {
+        g::matching_refs(&r, p)
+            .value()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["ref"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names("heads/main"), ["refs/heads/main", "refs/heads/main2"]);
+    assert_eq!(names("heads/feature"), ["refs/heads/feature/a"]);
+    assert_eq!(names("heads/nope"), Vec::<String>::new());
+    for (case, path, reply) in [
+        ("git-commit", "/repos/{owner}/{repo}/git/commits/{commit_sha}", &commit),
+        ("git-tree", "/repos/{owner}/{repo}/git/trees/{tree_sha}", &tree_reply),
+        ("git-blob", "/repos/{owner}/{repo}/git/blobs/{file_sha}", &blob_reply),
+        ("git-tag", "/repos/{owner}/{repo}/git/tags/{tag_sha}", &tag_reply),
+        ("git-ref", "/repos/{owner}/{repo}/git/ref/{ref}", &one),
+        ("git-matching-refs", "/repos/{owner}/{repo}/git/matching-refs/{ref}", &g::matching_refs(&r, "heads/")),
+        ("git-not-found", "/repos/{owner}/{repo}/git/commits/{commit_sha}", &wrong),
+    ] {
+        keep_rest(case, path, reply);
+    }
+}

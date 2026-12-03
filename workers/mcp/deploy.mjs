@@ -17,6 +17,8 @@
 //   `mcp_origin`, else `https://mcp.<host>`; `HOST_ORIGIN` is `--host-origin`, else `https://<host>`; `DENY_ZONES` is the
 //   host, the MCP origin's host, and `--deny`, so a CIMD URL may not name the install's own zones.
 // - `VERSION` is the version metadata binding, the version report `graft-front` checks against `Pointers.mcp`.
+// - `LOADER` is the Worker Loader binding Code Mode runs model code with, and `entry.mjs` is the script's main module,
+//   which adds `CodeModeCap` and the loader call to the Rust build (`enable_ctx_exports` gives it `ctx.exports`).
 // `--upload-only` uploads a version without deploying it (`wrangler versions upload`), for an `McpRoll`, which the ops
 // path deploys by percentage. A product build (no test-faults: `graft-mcp` has none). Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; no
 // secret value passes through this script.
@@ -61,12 +63,13 @@ mkdirSync(gen, { recursive: true });
 const secret = (binding, n) => ({ binding, store_id: store, secret_name: n });
 const cfg = {
   name,
-  main: join(out, "index.js"),
+  main: join(here, "entry.mjs"),
   compatibility_date: "2026-10-01",
   // CIMD fetches go to clients' public URLs: route them as the Internet does. Without it a client_id on this
   // account's own workers.dev (the test installs' CIMD host) answers error 1042 (m3fa2, 2026-11-23), as M0-WP15's
   // graft-wp15-mcp set it.
-  compatibility_flags: ["global_fetch_strictly_public"],
+  compatibility_flags: ["global_fetch_strictly_public", "enable_ctx_exports"],
+  worker_loaders: [{ binding: "LOADER" }],
   workers_dev: true,
   preview_urls: false,
   services: [{ binding: "EDGE", service: edge }],

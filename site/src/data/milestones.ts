@@ -187,7 +187,7 @@ export const milestones: Milestone[] = [
     ] }],
   },
   {
-    id: 'm7', code: 'M7', name: 'Breadth and modes', state: 'next', when: 'Planned, one package started early',
+    id: 'm7', code: 'M7', name: 'Breadth and modes', state: 'now', when: 'Under way since 3 December',
     lead: 'Self-hosted installs and installs in the customer\'s own Cloudflare account, managed cell accounts, metadata child groups for very large repositories, a single-site evaluation mode, import from GHES, whole-install restore, and email.',
     groups: [
       { title: 'Started early', items: ['Metadata child groups, built early for AM1\'s storage run' + row('M7-WP4')] },

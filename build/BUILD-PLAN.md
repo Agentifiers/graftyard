@@ -1949,7 +1949,14 @@ It also carries LM-4's "A5 and A6 pass on a seeded repository".
 
 LM-4 enables it only if it serves 2026-07-28.
 
-**Flip condition.** Code Mode stays off unless it serves MCP spec 2026-07-28 (LM-4). Whether `openApiMcpServer()` does is open (`decisions/OPEN-QUESTIONS.md`, A7).
+**Flip condition.** Code Mode stays off unless it serves MCP spec 2026-07-28 (LM-4). `openApiMcpServer()` does not: `@cloudflare/codemode` 0.5.6 returns an SDK v1 server, whose newest protocol is 2025-11-25 [doc, read 2026-12-03] (`decisions/OPEN-QUESTIONS.md`, A7). The lead ruled that `graft-mcp`'s own 2026-07-28 lane meets the condition (A69; `decisions/DECISIONS.md`, "`codemode-own-lane`"), so Code Mode is built there and adopts `openApiMcpServer()` only if Cloudflare ships it on SDK v2.
+
+**Built (branch `am4-codemode`, code and local beds, $0).**
+- `/codemode` on both of `graft-mcp`'s lanes with `search` and `execute`, each a new Dynamic Worker with `globalOutbound: null`; `execute`'s only binding is `codemode.request()`, through `call`'s deny-list and the trust view (`workers/mcp/src/codemode.rs`, `entry.mjs`). `search` reads GHES 3.22's repository operations, pinned by `workers/mcp/spec.py`.
+- The org gate with its 60 s cache, read with the `Graftyard MCP` client credentials from a new `GET /orgs/{org}/agents` path on the edge that reads fresh (`workers/edge/src/agents.rs`, `org_for_mcp`).
+- `org_agents.code_mode`: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode` in Authz format 0x12.17, org admin only, and the `PATCH` that commits it.
+- Checks: LF-18's rows natively (`workers/mcp/tests/wp2a.rs`), the switch on real members (`crates/identity/tests/agents.rs`), and `bash tests/codemodebed/run.sh` (graft-mcp's own build in local workerd, 14 checks, about 4 minutes). Plant 340 (`tests/m0carried/plant340.py`).
+- Left: LF-18 hosted, after the lead's GO on its plan and once the branch is on main (no `FormatsEnable` of 0x12.17 on a test install before).
 
 ### AM4-WP4. AM4 gate
 
@@ -2082,6 +2089,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional
 - **Cost.** The design's "Email Sending" line ($2, $10, $64 a month at the three sizes; 3,000 a month included, then $0.35 per 1,000). It is a product already in "Stack", so not a new paid product.
 
 **Depends on.** M4-WP2 (the `Notify` cursors and the watcher index); M3-WP3 (the `Identity` chain).
+
+**Built so far (2026-12-03), code only, not deployed** (branch `m7-email`; `decisions/DECISIONS.md`, "`email-templates`"). The fourteen templates in `web/emails/` (comment, opened, three review verdicts, review requested, merged, closed, reopened, verify, reset, sign-in, new key, invitation), rendered by `npm run emails` to `web/emails/out/` and checked current by `npm run check`; Chromium screenshots of each in light and dark (`web/emails/shots.sh`). The pure half in `crates/git/src/email.rs`: `mails` from `inbox::notices`, `fill` with HTML escaping, threading and `List-Unsubscribe` headers, the signed reply address (`ReplyToken`), and `Inbound::parse` (Cloudflare's first `Authentication-Results` with `dmarc=pass`, no auto-replies, the text above the quote). The account rows in `crates/identity/src/email.rs` on Identity format 0x14.5: addresses and their verification, the delivery setting, and single-use codes checked against the entry's time on the leader and every follower; the `Email` cursor on repository format 32.41. plant343 catches 7 of 7. **Left:** the site's `Email` consumer and its Email Sending binding, the `email()` handler that posts a routed reply as a comment, the edge's signup, verify, reset, delivery and one-click unsubscribe routes, and both gate rows. Each hosted row and the zone's Email Routing and Email Sending setup wait for the lead's GO on a costed plan. BF-81's three clients are OPEN-QUESTIONS F213.
 
 **Acceptance.**
 
