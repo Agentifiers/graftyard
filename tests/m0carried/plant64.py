@@ -33,8 +33,8 @@ MUTANTS = [
      '            started: if started { now } else { last.map_or(0, |f| f.started) },\n',
      '            started: now,\n', ARCHIVE),
     ('an idle step forgets the failure', LA,
-     '        Ok(Step::Idle) => *run = Run { failed: run.failed, ..Run::default() },\n',
-     '        Ok(Step::Idle) => *run = Run::default(),\n', ARCHIVE),
+     '        Ok(Step::Idle) => *run = Run { failed: run.failed, gc_chased: run.gc_chased, ..Run::default() },\n',
+     '        Ok(Step::Idle) => *run = Run { gc_chased: run.gc_chased, ..Run::default() },\n', ARCHIVE),
     # The sweep fills and marks a gone chain's packs, as main did for 1048577 and 3473415.
     ('a gone chain is filled', SW,
      '    if !gone.is_empty() {\n        plan.actions.retain', '    if false {\n        plan.actions.retain', SWEEP),

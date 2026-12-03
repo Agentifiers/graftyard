@@ -101,6 +101,10 @@ pub struct Run {
     draining: bool,
     /// The last promotion that failed, kept across the steps that find nothing to do (`retry`).
     failed: Option<Failed>,
+    /// The `to` of the promotion a GC run made of the tail (`gc`): a run whose last promotion is this one collects even
+    /// if pushes landed after it, so a busy chain is not chased.
+    #[serde(skip)]
+    gc_chased: Option<Index>,
 }
 
 /// A promotion that failed: the first entry of its range, how many tries of that range failed in a row, when the last
@@ -145,7 +149,7 @@ impl Run {
     /// skips the band). An idle leader's isolate is often gone by its next alarm, and a failure kept in memory only
     /// would start every shard again on each new isolate's first try.
     pub fn kept(&self) -> Run {
-        Run { draining: false, failed: self.failed }
+        Run { failed: self.failed, ..Run::default() }
     }
 
     fn retry(&self, from: Index, now: u64) -> Retry {
@@ -321,6 +325,17 @@ pub fn roll_request(chain: ChainId, from: Index, to: Index) -> RequestId {
 
 /// The request id of the entry that records these archive objects, from their digests in order: one object's is the
 /// same as before `ARCHIVE_PIECES`.
+/// The request id of a chain's `GcEvent::Start`: one per chain, so a re-sent `Start` records nothing twice.
+pub fn gc_start_request(chain: ChainId) -> RequestId {
+    request(&[b"graftyard-gc-start", chain.to_string().as_bytes()])
+}
+
+/// The request id of the `Collect` of a run that read its roots at `read_at` over `moves` ref moves: the same for every
+/// attempt of one read, so a run whose answer was lost is answered from its `request` row.
+pub fn gc_request(chain: ChainId, read_at: Index, moves: u64) -> RequestId {
+    request(&[b"graftyard-gc-collect", chain.to_string().as_bytes(), &read_at.0.to_be_bytes(), &moves.to_be_bytes()])
+}
+
 pub fn archive_request(digests: &[Digest]) -> RequestId {
     let mut parts: Vec<&[u8]> = vec![b"graftyard-log-archive"];
     parts.extend(digests.iter().map(|d| &d.0[..]));
@@ -446,7 +461,12 @@ impl View {
         let mut rollable = Vec::new();
         let mut at = fold.rolled_to().0 + 1;
         let mut bytes = 0u64;
-        while let Some(p) = fold.promoted_from(Index(at)) {
+        // A promotion a GC run consumed is out of the pack set (`crate::gc::gone`), and so is every one after it for a
+        // roll, which takes consecutive promotions only.
+        while let Some(p) = fold
+            .promoted_from(Index(at))
+            .filter(|p| p.pack.stored_id().is_none_or(|id| !crate::gc::gone(&*fold.core, id)))
+        {
             at = p.to.0 + 1;
             bytes = bytes.saturating_add(stored_bytes(&p.pack));
             rollable.push(p);
@@ -522,6 +542,15 @@ pub enum Step {
         keys: Vec<String>,
         reached: bool,
     },
+    /// Object GC turned on for the chain (`GcEvent::Start`), recorded at `index`.
+    GcStarted {
+        index: Index,
+    },
+    /// One GC run (`GcEvent::Collect`) that read its roots at `read_at`, recorded at `index`.
+    Collected {
+        read_at: Index,
+        index: Index,
+    },
 }
 
 /// The leader's I/O, which the site implements over its storage, its shard, and its buckets.
@@ -568,6 +597,25 @@ pub trait ArchiveHost {
     /// Lets the member's other work run: a promotion decodes and hashes its range on the leader, about 4 ms a MiB
     /// in wasm, and pauses every `PAUSE_EVERY` bytes of rows so its loop never falls behind by a whole range.
     async fn pause(&self) {}
+    /// Object GC's plan for this chain at wall time `now` (`crate::gc::plan`): `Wait` unless the site's `GRAFTYARD_GC`
+    /// is on.
+    fn gc_plan(&self, _now: Timestamp) -> crate::gc::Plan {
+        crate::gc::Plan::Wait
+    }
+    /// A GC run's inputs, read from the leader's fold at its applied index (`crate::gc::RunInputs::read`).
+    fn gc_inputs(&self, _expire: Vec<Index>) -> Option<crate::gc::RunInputs> {
+        None
+    }
+    /// The run's two packs from the network's home shard, caught up past `inputs.read_at`, each validated and placed
+    /// as a promotion is: `live`, and `cruft` unless no object was left. `None` when every shard it would ask is
+    /// stopped.
+    async fn gc_run(
+        &self,
+        _inputs: &crate::gc::RunInputs,
+        _request: RequestId,
+    ) -> Result<Option<(PackRef, Option<PackRef>)>, String> {
+        Ok(None)
+    }
 }
 
 /// A promotion pauses after this many bytes of rows (`ArchiveHost::pause`), and reads its rows again after each.
@@ -655,7 +703,7 @@ pub async fn step<H: ArchiveHost>(
     let s = step_in(h, run, max_bytes, range_max, promote_max).await;
     match &s {
         // A step with nothing to do ends the run's band, but a failed range keeps its retry pacing.
-        Ok(Step::Idle) => *run = Run { failed: run.failed, ..Run::default() },
+        Ok(Step::Idle) => *run = Run { failed: run.failed, gc_chased: run.gc_chased, ..Run::default() },
         Ok(Step::Archived { reached: true, .. }) => run.draining = false,
         _ => {}
     }
@@ -663,12 +711,17 @@ pub async fn step<H: ArchiveHost>(
 }
 
 /// A roll only fills an otherwise idle step: archive ranges and promotions, including warm promote-ahead, always go
-/// first (`decisions/DECISIONS.md`, `roll-up`, "Who writes it").
-async fn roll<H: ArchiveHost>(h: &H, v: &View) -> Result<Step, String> {
-    if !h.rollup() {
-        return Ok(Step::Idle);
-    }
-    let Some(ps) = roll_plan(&v.rollable, v.now) else { return Ok(Step::Idle) };
+/// first (`decisions/DECISIONS.md`, `roll-up`, "Who writes it"). A step with no roll either runs object GC (`gc`).
+async fn roll<H: ArchiveHost>(
+    h: &H,
+    run: &mut Run,
+    v: &View,
+    range_max: u64,
+    promote_max: u64,
+) -> Result<Step, String> {
+    let Some(ps) = roll_plan(&v.rollable, v.now).filter(|_| h.rollup()) else {
+        return gc(h, run, v, range_max, promote_max).await;
+    };
     let from = ps[0].from;
     let to = ps[ps.len() - 1].to;
     let mut sums = Vec::with_capacity(ps.len());
@@ -689,6 +742,48 @@ async fn roll<H: ArchiveHost>(h: &H, v: &View) -> Result<Step, String> {
     let index = h.record(request, REPO_FORMAT_ROLLUP, vec![RepoEvent::Compacted(c)]).await?;
     h.mark(&pack, index).await;
     Ok(Step::Rolled { from, to, index })
+}
+
+/// Object GC, after every archive, promotion and roll (`decisions/DECISIONS.md`, "`object-gc`"): `Start` once, then
+/// a run whenever `crate::gc::plan` says so. A run first promotes the tail above the last promotion, through
+/// `promote`, so the `Collect` consumes every pack the log names up to it; the run itself waits for the next step,
+/// after that `Promoted` commits. A `Collect` that a ref move overtook is refused by `verify` and planned again.
+async fn gc<H: ArchiveHost>(h: &H, run: &mut Run, v: &View, range_max: u64, promote_max: u64) -> Result<Step, String> {
+    use crate::gc::{GcEvent, Plan, REPO_FORMAT_GC, REPO_FORMAT_GC_GUARD};
+    // A `Collect` consumes the promotions roll-up logs (`promoted_log`, 32.25 only), so GC runs only with roll-up on.
+    if !h.rollup() {
+        return Ok(Step::Idle);
+    }
+    let expire = match h.gc_plan(Timestamp(h.wall_ms())) {
+        Plan::Wait => return Ok(Step::Idle),
+        Plan::Start => {
+            let index =
+                h.record(gc_start_request(v.chain), REPO_FORMAT_GC, vec![RepoEvent::Gc(GcEvent::Start)]).await?;
+            return Ok(Step::GcStarted { index });
+        }
+        Plan::Run { expire } => expire,
+    };
+    let done = Index(v.promoted.as_ref().map_or(0, |p| p.to.0));
+    if run.gc_chased != Some(done) && names_a_pack(h, done, v.commit)? {
+        let budget = range_max.saturating_mul(PROMOTE_RANGES);
+        let s = promote(h, run, v, done, budget, promote_max, false).await?.unwrap_or(Step::Idle);
+        if let Step::Promoted { to, .. } = s {
+            run.gc_chased = Some(to);
+        }
+        return Ok(s);
+    }
+    let Some(inputs) = h.gc_inputs(expire) else { return Ok(Step::Idle) };
+    let request = gc_request(v.chain, inputs.read_at, inputs.moves);
+    let Some((live, cruft)) = h.gc_run(&inputs, request).await? else { return Ok(Step::Idle) };
+    if !matches!(live, PackRef::Stored { .. }) || cruft.as_ref().is_some_and(|c| !matches!(c, PackRef::Stored { .. })) {
+        return Err("GC's packs are always stored".into());
+    }
+    let ev = inputs.collect(live.clone(), cruft.clone());
+    let index = h.record(request, REPO_FORMAT_GC_GUARD, vec![RepoEvent::Gc(ev)]).await?;
+    for p in std::iter::once(&live).chain(cruft.as_ref()) {
+        h.mark(p, index).await;
+    }
+    Ok(Step::Collected { read_at: inputs.read_at, index })
 }
 
 async fn step_in<H: ArchiveHost>(
@@ -720,13 +815,43 @@ async fn step_in<H: ArchiveHost>(
         Some(d) if !ahead_first && matches!(next(v.promoted.as_ref(), d.from, d.to), Next::Archive { .. }) => {
             return archive(h, &v, d, target, range_max).await;
         }
-        None if !ahead => return roll(h, &v).await,
+        None if !ahead => return roll(h, run, &v, range_max, promote_max).await,
         _ => {}
     }
     let budget = range_max.saturating_mul(PROMOTE_RANGES);
-    let Some(plan) = plan(h, done, v.commit, budget, promote_max).await? else {
-        return if warm { roll(h, &v).await } else { Ok(Step::Idle) };
-    };
+    match promote(h, run, &v, done, budget, promote_max, warm).await? {
+        None if warm => roll(h, run, &v, range_max, promote_max).await,
+        s => Ok(s.unwrap_or(Step::Idle)),
+    }
+}
+
+/// Whether a committed entry above `after` names a pack.
+fn names_a_pack<H: ArchiveHost>(h: &H, after: Index, committed: Index) -> Result<bool, String> {
+    for (i, row) in h.rows(after)? {
+        if i > committed {
+            break;
+        }
+        let e: LogEntry<RepoEvent> = codec::from_bytes(&row).map_err(|e| format!("row {}: {e}", i.0))?;
+        if matches!(&e.body, graftyard_raft::EntryBody::Events(evs) if !packs_of(evs).is_empty()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The next promotion above `done`: `None` when nothing is committed above it, `Some(Idle)` when the range waits its
+/// retry or every shard was stopped. `warm`: a warm call that starts no stopped shard.
+#[allow(clippy::too_many_arguments)]
+async fn promote<H: ArchiveHost>(
+    h: &H,
+    run: &mut Run,
+    v: &View,
+    done: Index,
+    budget: u64,
+    promote_max: u64,
+    warm: bool,
+) -> Result<Option<Step>, String> {
+    let Some(plan) = plan(h, done, v.commit, budget, promote_max).await? else { return Ok(None) };
     let (from, to) = (Index(done.0 + 1), plan.to);
     let request = promote_request(v.chain, from, to);
     // Promote-ahead is no client's work, so it runs only on a shard already running; a due range starts one, since
@@ -734,7 +859,7 @@ async fn step_in<H: ArchiveHost>(
     // until `RESTART_EVERY_MS` has passed since a try that could start a shard.
     let now = h.wall_ms();
     let warm = match run.retry(from, now) {
-        Retry::Wait => return Ok(Step::Idle),
+        Retry::Wait => return Ok(Some(Step::Idle)),
         Retry::Warm => true,
         Retry::Start => warm,
     };
@@ -748,7 +873,7 @@ async fn step_in<H: ArchiveHost>(
             if let Some(f) = run.failed.as_mut().filter(|f| f.from == from) {
                 f.at = now;
             }
-            return Ok(Step::Idle);
+            return Ok(Some(Step::Idle));
         }
         Ok(Some(pack)) => pack,
     };
@@ -766,7 +891,7 @@ async fn step_in<H: ArchiveHost>(
     let format = if h.rollup() { REPO_FORMAT_ROLLUP } else { REPO_FORMAT_V1 };
     let index = h.record(request, format, vec![RepoEvent::Promoted(p)]).await?;
     h.mark(&pack, index).await;
-    Ok(Step::Promoted { from, to, index })
+    Ok(Some(Step::Promoted { from, to, index }))
 }
 
 /// Archives `first`, a due range the last promotion covers at least in part, and the due ranges after it while the

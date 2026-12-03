@@ -974,6 +974,7 @@ git::issues::MilestoneEvent 1 Deleted 0101
 git::issues::MilestoneEvent 2 Set 02010000
 git::gc::GcEvent 0 Start 00
 git::gc::GcEvent 1 Collect 01010100000c726566732f68656164732f610000
+git::gc::GcEvent 2 Windows 0201010101
 # M7-WP13 (32.46): inside `RepoEvent::SiteAdmin`, and the unlock command's refusal.
 git::issues::SiteAdminAction 0 Unlock 00
 git::issues::SiteAdminAction 1 Bypass 01

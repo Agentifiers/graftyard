@@ -68,6 +68,11 @@ struct Bed {
     /// starts the shard, as a shard whose catch-up fails does.
     wall: std::cell::Cell<u64>,
     fail: RefCell<Option<String>>,
+    /// The site's `GRAFTYARD_GC`, and every `/gc` call: the run's inputs and whether a cruft pack came back.
+    gc: Option<&'static str>,
+    gc_calls: RefCell<Vec<graftyard_git::gc::RunInputs>>,
+    /// A ref moves between the run's read and its `Collect`, once.
+    gc_race: std::cell::Cell<bool>,
 }
 
 fn row(e: &LogEntry<RepoEvent>) -> Vec<u8> {
@@ -98,6 +103,9 @@ impl Bed {
             sizes: Default::default(),
             wall: Default::default(),
             fail: Default::default(),
+            gc: None,
+            gc_calls: Default::default(),
+            gc_race: Default::default(),
         }
     }
 
@@ -288,6 +296,39 @@ impl ArchiveHost for Bed {
         Ok(held)
     }
 
+    fn gc_plan(&self, now: graftyard_types::Timestamp) -> graftyard_git::gc::Plan {
+        let w = self.w.borrow();
+        let fold = &w.repo.members[self.leader()].group_fold().fold;
+        graftyard_git::gc::plan(&*fold.core, now, graftyard_git::gc::enabled(self.gc), 1, true)
+    }
+
+    fn gc_inputs(&self, expire: Vec<Index>) -> Option<graftyard_git::gc::RunInputs> {
+        let w = self.w.borrow();
+        let m = &w.repo.members[self.leader()];
+        let fold = &m.group_fold().fold;
+        let refs = fold.refs().into_iter().map(|(_, o)| o);
+        Some(graftyard_git::gc::RunInputs::read(&*fold.core, m.state().applied, refs, expire))
+    }
+
+    async fn gc_run(
+        &self,
+        inputs: &graftyard_git::gc::RunInputs,
+        _request: RequestId,
+    ) -> Result<Option<(PackRef, Option<PackRef>)>, String> {
+        self.gc_calls.borrow_mut().push(inputs.clone());
+        if self.gc_race.replace(false) {
+            push_pack(self, 7_000, None);
+        }
+        let n = self.gc_calls.borrow().len() as u128;
+        let pack = |k: u128| PackRef::Stored {
+            id: PackId(Ulid((500 + k) << 80)),
+            checksum: Digest([k as u8; 32]),
+            bytes: 100,
+            sites: SiteSet(0b11),
+        };
+        Ok(Some((pack(2 * n), Some(pack(2 * n + 1)))))
+    }
+
     async fn record(&self, request: RequestId, format: Format, events: Vec<RepoEvent>) -> Result<Index, String> {
         self.records.borrow_mut().push((format, events.clone()));
         if let Some(k) = self.scale {
@@ -425,6 +466,7 @@ fn the_archive_alarm_promotes_then_archives_to_two_buckets_and_holds_every_membe
                 Step::Promoted { from, to, .. } => promotions.push((from.0, to.0)),
                 Step::Archived { from, to, keys, .. } => archives.push((from.0, to.0, keys)),
                 Step::Rolled { .. } => panic!("this bed's promoted packs are young"),
+                Step::GcStarted { .. } | Step::Collected { .. } => panic!("GC is off on this bed"),
             }
         }
         for m in 0..3 {
@@ -837,6 +879,7 @@ fn promotion_runs_ahead_of_archiving_and_bounds_the_tail_a_rehydrate_reads() {
                 Step::Promoted { from, to, .. } => promotions.push((from.0, to.0)),
                 Step::Archived { .. } => panic!("nothing is due under a cap of {cap}"),
                 Step::Rolled { .. } => panic!("this bed's promoted packs are young"),
+                Step::GcStarted { .. } | Step::Collected { .. } => panic!("GC is off on this bed"),
             }
         }
         worst = worst.max(unpromoted(&b));
@@ -1187,6 +1230,7 @@ fn stored_pushes_alone_promote_ahead_once_their_pack_bytes_pass_the_bound() {
                 Step::Promoted { from, to, .. } => promotions.push((from.0, to.0)),
                 Step::Archived { .. } => panic!("nothing is due under a cap of {cap}"),
                 Step::Rolled { .. } => panic!("this bed's promoted packs are young"),
+                Step::GcStarted { .. } | Step::Collected { .. } => panic!("GC is off on this bed"),
             }
         }
         let unpromoted = b.view().unwrap().unpromoted;
@@ -1348,6 +1392,7 @@ fn promotion_keeps_up_below_its_rate_and_stays_bounded_above_it() {
                 Step::Promoted { .. } => worst_step_ms = worst_step_ms.max(b.clock.get() - t0),
                 Step::Archived { .. } => panic!("nothing is due under a cap of {cap}"),
                 Step::Rolled { .. } => panic!("this bed's promoted packs are young"),
+                Step::GcStarted { .. } | Step::Collected { .. } => panic!("GC is off on this bed"),
             }
             tail_end = b.view().unwrap().unpromoted;
         }
@@ -1427,4 +1472,58 @@ fn the_archive_view_reads_only_the_rows_since_its_last_view_and_equals_a_recount
     assert_eq!(view(&mut t, &rows, 0, 0, 2_000, 5_000), scratch(&rows, 0, 0, 5_000));
     let rows = log(2_003);
     assert_eq!(view(&mut t, &rows, 0, 0, 2_003, 5_000), scratch(&rows, 0, 0, 5_000));
+}
+
+/// Object GC on the archive alarm's step (`decisions/DECISIONS.md`, "`object-gc`"): nothing while `GRAFTYARD_GC` is
+/// off; `Start` once; a run promotes the tail above the last promotion first and collects only once that `Promoted`
+/// committed, consuming every stored pack the set holds; a run a ref move overtook is refused by the real followers'
+/// `verify` and the next step reads again; and a quiet chain is not repacked again.
+#[test]
+fn the_leader_promotes_the_tail_then_collects_and_a_raced_run_is_read_again() {
+    let mut b = Bed::new();
+    snapshot(&b);
+    // Under promote-ahead's bound (`cap / PROMOTE_AHEAD`), so only GC promotes them.
+    push_stored(&b, 1, 500);
+    push_inline(&b, 2, 300);
+    let cap = 1_000 * CAP;
+    let step = |b: &Bed| block_on(log_archive::step(b, &mut b.run.borrow_mut(), cap, CAP, log_archive::PROMOTE_MAX));
+    assert_eq!(step(&b).unwrap(), Step::Idle, "GC is off until the site turns it on");
+    b.gc = Some("1");
+    assert!(matches!(step(&b).unwrap(), Step::GcStarted { .. }));
+    // The tail is promoted first, by GC: no `/gc` call before that `Promoted` commits.
+    let s = step(&b).unwrap();
+    assert!(matches!(s, Step::Promoted { .. }), "{s:?}");
+    assert!(b.gc_calls.borrow().is_empty());
+    // A push lands during the run's read: `verify` refuses the `Collect` for its stale move count.
+    b.gc_race.set(true);
+    let raced = step(&b);
+    assert!(raced.is_err(), "{raced:?}");
+    let fold = |b: &Bed| b.w.borrow().repo.members[b.leader()].group_fold().fold.clone();
+    assert!(graftyard_git::gc::last(&*fold(&b).core).is_none(), "the raced run committed nothing");
+    // The pushed ref names no pack, so the run reads again at once without promoting, and commits.
+    let s = step(&b).unwrap();
+    let Step::Collected { read_at, .. } = s else { panic!("{s:?}") };
+    let calls = b.gc_calls.borrow().clone();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[1].read_at > calls[0].read_at && calls[1].moves == calls[0].moves + 1, "{calls:?}");
+    assert_eq!(calls[1].read_at, read_at);
+    let promoted = fold(&b).promoted().unwrap().pack.stored_id().unwrap();
+    assert_eq!(calls[1].consumed, vec![promoted], "the run consumes the set: the tail's promotion");
+    assert!(calls[1].roots.contains(&oid(7_000)), "the raced push's tip is a root");
+    let (live, ..) = graftyard_git::gc::last(&*fold(&b).core).unwrap();
+    assert!(b.marked.borrow().iter().any(|(p, _)| *p == live), "the live pack is marked Committed");
+    // Every GC entry the followers applied: `Start` in 32.45 and the `Collect` in the GC guard.
+    let formats: Vec<Format> = b
+        .records
+        .borrow()
+        .iter()
+        .filter(|(_, evs)| matches!(evs.first(), Some(RepoEvent::Gc(_))))
+        .map(|(f, _)| *f)
+        .collect();
+    let (gc, guard) = (graftyard_git::gc::REPO_FORMAT_GC, graftyard_git::gc::REPO_FORMAT_GC_GUARD);
+    assert_eq!(formats, vec![gc, guard, guard]);
+    // A day after the run (its entry's time), nothing moved: no run.
+    let (_, _, at) = graftyard_git::gc::last(&*fold(&b).core).unwrap();
+    b.wall.set(at.0 + graftyard_git::gc::GC_EVERY_MS);
+    assert_eq!(step(&b).unwrap(), Step::Idle, "a quiet chain is not repacked again");
 }

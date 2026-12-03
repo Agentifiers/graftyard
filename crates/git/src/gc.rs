@@ -37,6 +37,12 @@ use crate::tiers::{get_rec, int, put_rec, ref_key};
 /// whose `GRAFTYARD_GC` a site day set after that.
 pub const REPO_FORMAT_GC: Format = Format { family: 0x20, version: 45 };
 
+/// GC's second format (the lead's ruling of 2026-12-03): `GcEvent::Windows`, the test-faults window hook, the
+/// `gc_runs` rows of a `Collect`, and the push form that carries `walked`. `verify` refuses a `Windows` in an entry
+/// below it, so a release that reads only 32.45 never meets variant 2 inside an entry it reads. Its version is main's
+/// newest repository format plus one when it merges (`format-order`): 32.53 over main a51b09d4, renumbered on rebase.
+pub const REPO_FORMAT_GC_GUARD: Format = Format { family: 0x20, version: 53 };
+
 /// An unreachable object leaves the pack set this long after the GC run that first found it unreachable
 /// (`design/SHARED.md`, "GC is the only deleter of objects": "14 days after the object leaves that set").
 pub const CRUFT_KEEP_MS: u64 = 14 * 86_400_000;
@@ -49,6 +55,52 @@ pub enum GcEvent {
     /// GC starts on this chain: `ref_log` records from the next entry.
     Start,
     Collect(Box<Collect>),
+    /// The test-faults GC window hook (BF-84, BF-87): this chain's windows, each shorter than its constant, so a
+    /// hosted row waits them out in minutes rather than weeks. Only a test-faults site records one
+    /// (`/bench_seed {"gcWindows": ..}`); `verify` refuses it below `REPO_FORMAT_GC_GUARD`, and any window of 0 or
+    /// over its constant, so no entry can lengthen a window or turn one off.
+    Windows(Windows),
+}
+
+/// A chain's GC windows in ms: `CRUFT_KEEP_MS`, `REF_LOG_KEEP_MS` (`RESTORE_WINDOW`), `crate::sweep::CONSUMED_KEEP`
+/// and `GC_EVERY_MS` unless a `GcEvent::Windows` set the core `gc_windows` row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Windows {
+    pub cruft_keep_ms: u64,
+    pub ref_log_keep_ms: u64,
+    pub consumed_keep_ms: u64,
+    pub every_ms: u64,
+}
+
+impl Windows {
+    pub const DEFAULT: Windows = Windows {
+        cruft_keep_ms: CRUFT_KEEP_MS,
+        ref_log_keep_ms: REF_LOG_KEEP_MS,
+        consumed_keep_ms: crate::sweep::CONSUMED_KEEP,
+        every_ms: GC_EVERY_MS,
+    };
+
+    /// Each window is above 0 and at most its constant.
+    pub fn check(&self) -> Result<(), Box<str>> {
+        let d = Windows::DEFAULT;
+        let each = [
+            ("cruft_keep_ms", self.cruft_keep_ms, d.cruft_keep_ms),
+            ("ref_log_keep_ms", self.ref_log_keep_ms, d.ref_log_keep_ms),
+            ("consumed_keep_ms", self.consumed_keep_ms, d.consumed_keep_ms),
+            ("every_ms", self.every_ms, d.every_ms),
+        ];
+        match each.into_iter().find(|(_, v, max)| *v == 0 || v > max) {
+            Some((name, v, max)) => {
+                Err(format!("GC window {name} is {v}: it must be above 0 and at most {max}").into())
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+/// The chain's windows: the `gc_windows` row, or the constants. A product install never holds the row (`Windows`).
+pub fn windows(core: &(impl Read + ?Sized)) -> Windows {
+    get_rec(core, "gc_windows", &[]).unwrap_or(Windows::DEFAULT)
 }
 
 /// One GC run's result. `consumed` are the chain's live packs the run read, which `live` and `cruft` replace; `cruft`
@@ -162,7 +214,8 @@ pub fn prune(w: &mut dyn Rows, at: Timestamp) {
     if start(w).is_none() {
         return;
     }
-    let cutoff = at.0.saturating_sub(REF_LOG_KEEP_MS);
+    let keep = windows(w).ref_log_keep_ms;
+    let cutoff = at.0.saturating_sub(keep);
     loop {
         let batch = w.scan("ref_log_at", &[], 256);
         let mut any = false;
@@ -171,7 +224,7 @@ pub fn prune(w: &mut dyn Rows, at: Timestamp) {
             else {
                 panic!("ref_log_at row");
             };
-            if *t as u64 > cutoff || at.0 < REF_LOG_KEEP_MS {
+            if *t as u64 > cutoff || at.0 < keep {
                 return;
             }
             any = true;
@@ -189,8 +242,21 @@ pub fn prune(w: &mut dyn Rows, at: Timestamp) {
     }
 }
 
-/// What one `GcEvent` writes to the core tier at time `at`.
-pub fn write(w: &mut dyn Rows, ev: &GcEvent, at: Timestamp) {
+/// The newest index `ref_log` pruned on any ref, 0 when none.
+pub fn pruned(core: &(impl Read + ?Sized)) -> Index {
+    core.scan("ref_log_pruned", &[], usize::MAX)
+        .into_iter()
+        .filter_map(|(_, row)| match row.first() {
+            Some(Val::Blob(b)) => postcard::from_bytes::<Index>(b).ok(),
+            _ => None,
+        })
+        .max()
+        .unwrap_or_default()
+}
+
+/// What one `GcEvent` in an entry of `format` writes to the core tier at time `at`. A `Collect` writes its `gc_runs`
+/// row only from `REPO_FORMAT_GC_GUARD`, so a 32.45 `Collect` folds as 32.45 wrote it.
+pub fn write(w: &mut dyn Rows, ev: &GcEvent, at: Timestamp, format: Format) {
     let index = entry_index(w);
     match ev {
         GcEvent::Start => {
@@ -213,7 +279,33 @@ pub fn write(w: &mut dyn Rows, ev: &GcEvent, at: Timestamp) {
             }
             put_rec(w, "gc_live", Vec::new(), &c.live);
             put_rec(w, "gc_last", Vec::new(), &(index, at));
+            if format < REPO_FORMAT_GC_GUARD {
+                return;
+            }
+            let keep: Vec<PackId> = std::iter::once(&c.live)
+                .chain(cruft(w).iter().map(|(_, r)| &r.pack))
+                .filter_map(PackRef::stored_id)
+                .collect();
+            let covered = get_rec::<crate::pack::Promoted>(w, "promoted", &[]).map_or(Index(0), |p| p.to);
+            let run = GcRun {
+                index,
+                at,
+                read_at: c.read_at,
+                moves: c.moves,
+                pruned: pruned(w),
+                covered,
+                keep,
+                consumed: c.consumed.clone(),
+            };
+            put_rec(w, "gc_runs", vec![int(index.0 as i64)], &run);
+            // A run's deletions are due `consumed_keep_ms` after it; one `RUNS_KEPT` times that old is dropped, so a
+            // sweeper or shard that lags longer leaves its packs in the buckets, never deletes early.
+            let horizon = windows(w).consumed_keep_ms.saturating_mul(RUNS_KEPT);
+            for r in runs(w).into_iter().filter(|r| r.index != index && at.0 >= r.at.0.saturating_add(horizon)) {
+                w.delete("gc_runs", &[int(r.index.0 as i64)]);
+            }
         }
+        GcEvent::Windows(x) => put_rec(w, "gc_windows", Vec::new(), x),
     }
 }
 
@@ -222,6 +314,74 @@ pub fn last(core: &(impl Read + ?Sized)) -> Option<(PackRef, Index, Timestamp)> 
     let live: PackRef = get_rec(core, "gc_live", &[])?;
     let (i, t): (Index, Timestamp) = get_rec(core, "gc_last", &[])?;
     Some((live, i, t))
+}
+
+/// One committed `Collect` as the sweeper and a rehydrate read it (`gc_runs`): its index and time, the index its roots
+/// were read at, and the stored packs the set held after it (its live pack and every kept cruft generation). Every
+/// pack of the chain whose `Committed` marker is at or below `read_at` and not in `keep` is in none of the run's
+/// packs' stead: the run read it, or the promotion the run consumed covered it, since a GC run promotes until no pack
+/// is left above the last promotion (`crate::log_archive`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcRun {
+    pub index: Index,
+    pub at: Timestamp,
+    pub read_at: Index,
+    /// The run's `Collect::moves`, and the newest `ref_log` index pruned on any ref when it applied: the plan skips a
+    /// run that would read the same roots over the same packs (`plan`).
+    pub moves: u64,
+    pub pruned: Index,
+    /// The last promotion's `to` when the run committed: every stored pack a push named at or below it is in a
+    /// promotion, and so in the run's packs or in a promotion it left in the set.
+    pub covered: Index,
+    pub keep: Vec<PackId>,
+    pub consumed: Vec<PackId>,
+}
+
+/// A `gc_runs` row is kept this many `consumed_keep_ms` after its run [guess].
+pub const RUNS_KEPT: u64 = 4;
+
+/// The kept runs, oldest first.
+pub fn runs(core: &(impl Read + ?Sized)) -> Vec<GcRun> {
+    core.scan("gc_runs", &[], usize::MAX)
+        .into_iter()
+        .filter_map(|(_, row)| match row.first() {
+            Some(Val::Blob(b)) => postcard::from_bytes(b).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a shard and the sweeper read of a chain's GC (`ChainLog::gc`, the fold's `ranges` read): the kept runs, the
+/// packs the set holds now (the last run's live pack and kept cruft, which a rehydrate loads first), and the windows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcRead {
+    pub runs: Vec<GcRun>,
+    pub keep: Vec<PackRef>,
+    pub windows: Windows,
+}
+
+/// `None` before the first `Collect`.
+pub fn read(core: &(impl Read + ?Sized)) -> Option<GcRead> {
+    let rs = runs(core);
+    rs.last()?;
+    let (live, _, _) = last(core)?;
+    let keep = std::iter::once(live).chain(cruft(core).into_iter().map(|(_, r)| r.pack)).collect();
+    Some(GcRead { runs: rs, keep, windows: windows(core) })
+}
+
+impl GcRead {
+    /// Whether the sweeper may delete pack `id`, whose `Committed` marker names entry `marked`, at `now` given each
+    /// shard's cursor for the chain: some kept run at least `consumed_keep_ms` old, which every shard is past
+    /// (`crate::sweep::consumed_deletable`), consumed it, or covered a pack a push named (a pushed pack at or below the
+    /// run's `covered`) that neither that run nor the set now keeps.
+    pub fn deletable(&self, id: PackId, marked: Index, now: Timestamp, shard_cursors: &[Option<Index>]) -> bool {
+        let keep_ms = self.windows.consumed_keep_ms;
+        let kept: Vec<PackId> = self.keep.iter().filter_map(PackRef::stored_id).collect();
+        self.runs.iter().any(|r| {
+            (r.consumed.contains(&id) || (marked <= r.covered && !r.keep.contains(&id) && !kept.contains(&id)))
+                && crate::sweep::consumed_deletable(r.at, now, keep_ms, shard_cursors, r.index)
+        })
+    }
 }
 
 /// Whether an earlier `Collect` consumed `id`: it is no longer in the pack set.
@@ -238,9 +398,27 @@ pub fn expired_at(core: &(impl Read + ?Sized)) -> Option<Index> {
 /// `verify`'s rule for a `GcEvent` at time `at`. `packs` is the chain's stored pack set the run may consume: its
 /// promotions no roll consumed, its rolls' produced packs and the last `Collect`'s live pack, minus every pack an
 /// earlier `Collect` consumed (`RepoFold::gc_packs`).
-pub fn check(core: &(impl Read + ?Sized), ev: &GcEvent, at: Timestamp, packs: &[PackId]) -> Result<(), Box<str>> {
-    let GcEvent::Collect(c) = ev else { return Ok(()) };
+/// `format` is the entry's (`Scratch::set_format`), `None` where no entry is known yet: a `Windows` needs
+/// `REPO_FORMAT_GC_GUARD`, since a release that reads only 32.45 cannot decode it.
+pub fn check(
+    core: &(impl Read + ?Sized),
+    ev: &GcEvent,
+    at: Timestamp,
+    format: Option<Format>,
+    packs: &[PackId],
+) -> Result<(), Box<str>> {
+    let c = match ev {
+        GcEvent::Start => return Ok(()),
+        GcEvent::Windows(x) => {
+            if format.is_none_or(|f| f < REPO_FORMAT_GC_GUARD) {
+                return Err(format!("GC windows need format {REPO_FORMAT_GC_GUARD:?}, the entry is {format:?}").into());
+            }
+            return x.check();
+        }
+        GcEvent::Collect(c) => c,
+    };
     let Some(s) = start(core) else { return Err("GC has not started on this chain".into()) };
+    let win = windows(core);
     if c.read_at < s.index {
         return Err(format!("the run read its roots at {:?}, before GC started at {:?}", c.read_at, s.index).into());
     }
@@ -273,10 +451,10 @@ pub fn check(core: &(impl Read + ?Sized), ev: &GcEvent, at: Timestamp, packs: &[
         let Some((_, row)) = gens.iter().find(|(g, _)| g == i) else {
             return Err(format!("no cruft generation at {i:?}").into());
         };
-        if at.0 < row.at.0.saturating_add(CRUFT_KEEP_MS) {
-            return Err(format!("cruft generation {i:?} is not {CRUFT_KEEP_MS} ms old").into());
+        if at.0 < row.at.0.saturating_add(win.cruft_keep_ms) {
+            return Err(format!("cruft generation {i:?} is not {} ms old", win.cruft_keep_ms).into());
         }
-        if at.0 < s.at.0.saturating_add(REF_LOG_KEEP_MS) {
+        if at.0 < s.at.0.saturating_add(win.ref_log_keep_ms) {
             return Err("no cruft expires before GC has kept ref_log for RESTORE_WINDOW".into());
         }
     }
@@ -307,15 +485,26 @@ pub fn plan(core: &(impl Read + ?Sized), now: Timestamp, enabled: bool, members:
         return Plan::Wait;
     }
     let Some(s) = start(core) else { return Plan::Start };
-    if last(core).is_some_and(|(_, _, at)| now.0 < at.0.saturating_add(GC_EVERY_MS)) {
+    let win = windows(core);
+    if last(core).is_some_and(|(_, _, at)| now.0 < at.0.saturating_add(win.every_ms)) {
         return Plan::Wait;
     }
-    let may_expire = expiry && members == 1 && now.0 >= s.at.0.saturating_add(REF_LOG_KEEP_MS);
-    let expire = if may_expire {
-        cruft(core).into_iter().filter(|(_, r)| now.0 >= r.at.0.saturating_add(CRUFT_KEEP_MS)).map(|(i, _)| i).collect()
+    let may_expire = expiry && members == 1 && now.0 >= s.at.0.saturating_add(win.ref_log_keep_ms);
+    let expire: Vec<Index> = if may_expire {
+        let keep = win.cruft_keep_ms;
+        cruft(core).into_iter().filter(|(_, r)| now.0 >= r.at.0.saturating_add(keep)).map(|(i, _)| i).collect()
     } else {
         Vec::new()
     };
+    // The same roots over the same packs would write the same live pack again: a quiet chain is not repacked daily.
+    let same = runs(core).last().is_some_and(|r| {
+        r.moves == moves(core)
+            && r.pruned == pruned(core)
+            && crate::repo::gc_packs(core).iter().all(|p| r.keep.contains(p))
+    });
+    if same && expire.is_empty() {
+        return Plan::Wait;
+    }
     Plan::Run { expire }
 }
 
@@ -323,6 +512,81 @@ pub fn plan(core: &(impl Read + ?Sized), now: Timestamp, enabled: bool, members:
 /// buckets only `RESTORE_WINDOW` after the sweeper first found it unreferenced (`first_unreferenced`), and never while
 /// a reference returns: the sweeper drops its row when it is named again (`design/DESIGN.md`, Failure modes, pack
 /// buckets; M2-WP4's "not yet").
-pub fn blob_deletable(first_unreferenced: Timestamp, now: Timestamp, referenced: bool) -> bool {
-    !referenced && now.0 >= first_unreferenced.0.saturating_add(REF_LOG_KEEP_MS)
+/// `keep_ms` is the repository's `windows(..).ref_log_keep_ms`.
+pub fn blob_deletable(first_unreferenced: Timestamp, now: Timestamp, referenced: bool, keep_ms: u64) -> bool {
+    !referenced && now.0 >= first_unreferenced.0.saturating_add(keep_ms)
+}
+
+/// One GC run's request to the shard and its `Collect`, read from the fold at `read_at` (`plan`'s `Run`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunInputs {
+    pub read_at: Index,
+    pub moves: u64,
+    /// The `ref` values and every `ref_log` value: what the live pack holds.
+    pub roots: Vec<ObjectId>,
+    /// The kept cruft generations' checksums, whose objects keep their age, and the expiring ones', whose objects go.
+    pub gens: Vec<graftyard_types::Digest>,
+    pub drops: Vec<graftyard_types::Digest>,
+    /// The chain's stored pack set (`crate::repo::gc_packs`) less the kept generations.
+    pub consumed: Vec<PackId>,
+    pub expire: Vec<Index>,
+}
+
+impl RunInputs {
+    /// `read_at` is the fold's applied index and `refs` its ref values.
+    pub fn read(
+        core: &(impl Read + ?Sized),
+        read_at: Index,
+        refs: impl IntoIterator<Item = ObjectId>,
+        expire: Vec<Index>,
+    ) -> RunInputs {
+        let mut roots: Vec<ObjectId> = refs.into_iter().chain(ref_log_roots(core)).collect();
+        roots.sort();
+        roots.dedup();
+        let (mut gens, mut drops, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, row) in cruft(core) {
+            let PackRef::Stored { id, checksum, .. } = row.pack else { continue };
+            if expire.contains(&i) {
+                drops.push(checksum);
+            } else {
+                gens.push(checksum);
+                kept.push(id);
+            }
+        }
+        let consumed = crate::repo::gc_packs(core).into_iter().filter(|p| !kept.contains(p)).collect();
+        RunInputs { read_at, moves: moves(core), roots, gens, drops, consumed, expire }
+    }
+
+    /// The container's `/gc` body (`containers/git/server/gc.go`): `root`, `gen` and `drop` lines.
+    pub fn shard_body(&self) -> String {
+        let mut out = String::new();
+        for r in &self.roots {
+            out.push_str(&format!("root {}\n", r.hex()));
+        }
+        for g in &self.gens {
+            out.push_str(&format!("gen {}\n", g.hex()));
+        }
+        for d in &self.drops {
+            out.push_str(&format!("drop {}\n", d.hex()));
+        }
+        out
+    }
+
+    /// The `Collect` of the shard's two packs.
+    pub fn collect(&self, live: PackRef, cruft: Option<PackRef>) -> GcEvent {
+        GcEvent::Collect(Box::new(Collect {
+            read_at: self.read_at,
+            moves: self.moves,
+            consumed: self.consumed.clone(),
+            live,
+            cruft,
+            expire: self.expire.clone(),
+        }))
+    }
+}
+
+/// Whether a site day turned GC on: the site variable `GRAFTYARD_GC` is exactly `1`, set only after `FormatsEnable`
+/// enabled `REPO_FORMAT_GC_GUARD` (`decisions/DECISIONS.md`, "`object-gc`").
+pub fn enabled(var: Option<&str>) -> bool {
+    var == Some("1")
 }

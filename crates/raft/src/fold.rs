@@ -90,6 +90,10 @@ pub trait Scratch {
     /// reads it, such as a Graftyard-run create refusing a demoted actor, reads the value set for it; `verify` sets
     /// none, since followers check events and do not decide. Folds that read no count ignore it.
     fn set_actor_writes(&mut self, _n: u32) {}
+    /// The format of the entry `check` judges: `verify` sets the entry's own, and a host that checks events before
+    /// recording them sets the format it records in. A rule that holds only from some format on, such as an event
+    /// variant an older reader cannot decode, reads it; folds with no such rule ignore it.
+    fn set_format(&mut self, _format: crate::types::Format) {}
 }
 
 /// The events of a command's fold.

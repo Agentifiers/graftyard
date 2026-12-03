@@ -24,7 +24,7 @@ use crate::{CALL_DEADLINE, COMMAND_MAX, DEEP_QUEUE, DRIFT, ENTRY_MAX, ENTRY_SOFT
 use super::election::CAMPAIGN_DEADLINE;
 use super::{
     AdmissionView, Alarm, AppendReq, AppendRes, ByRequest, CutEnd, CutNote, DepsUsed, DepsWanted, IdBlockError, Member,
-    Message, ReadId, ReadStart, Ready, ReconfigError, Refusal, Resolution, Role, TransferWhy,
+    Message, ReadId, ReadStart, Ready, ReconfigError, RecordError, Refusal, Resolution, Role, TransferWhy,
 };
 
 /// Entries per AppendEntries when a follower is behind.
@@ -557,7 +557,7 @@ impl<C: Command> Member<C> {
             self.out.resolutions.push(Resolution::IdBlock { block, result: Err(nl.clone()) });
         }
         for id in lead.record_pending.map(|(_, id)| id).into_iter().chain(lead.records.into_iter().map(|r| r.0)) {
-            self.out.resolutions.push(Resolution::Recorded { id, result: Err(nl.clone()) });
+            self.out.resolutions.push(Resolution::Recorded { id, result: Err(RecordError::NotLeader(nl.clone())) });
         }
     }
 
@@ -1040,6 +1040,12 @@ impl<C: Command> Member<C> {
                 if let Some(row) = self.fold.request(id) {
                     let index = row.index;
                     self.out.resolutions.push(Resolution::Recorded { id, result: Ok(index) });
+                    continue;
+                }
+                // Checked on the fold at the log's end, as each follower's `verify` will check the entry: one that
+                // would be refused is answered here, never appended, so no follower refuses it (`Alarm::OwnDefect`).
+                if let Err(why) = self.check_record(format, &events) {
+                    self.out.resolutions.push(Resolution::Recorded { id, result: Err(RecordError::Refused(why)) });
                     continue;
                 }
                 self.append_record(id, format, events);
@@ -1563,6 +1569,17 @@ impl<C: Command> Member<C> {
         self.advance_commit();
     }
 
+    fn check_record(&self, format: Format, events: &[crate::Ev<C>]) -> Result<(), Box<str>> {
+        let tiers = events.iter().fold(TierSet::NONE, |t, ev| t.union(C::Fold::tiers(ev)));
+        let mut s = self.fold.fold.scratch_at(self.now, tiers);
+        s.set_format(format);
+        for ev in events {
+            s.check(ev)?;
+            s.apply(ev);
+        }
+        Ok(())
+    }
+
     fn append_record(&mut self, id: RequestId, format: Format, events: Vec<crate::Ev<C>>) {
         let last = self.last();
         let n = u32::try_from(events.len()).expect("events fit an entry");
@@ -2030,7 +2047,7 @@ impl<C: Command> Member<C> {
             self.out.resolutions.push(Resolution::IdBlock { block, result: Err(nl.clone()) });
         }
         if let Some((_, id)) = lead.record_pending.take() {
-            self.out.resolutions.push(Resolution::Recorded { id, result: Err(nl.clone()) });
+            self.out.resolutions.push(Resolution::Recorded { id, result: Err(RecordError::NotLeader(nl.clone())) });
         }
         lead.min_round = lead.round + 1;
         // A new leader instance for followers: a round sent before the truncation carries the refused entry, and one

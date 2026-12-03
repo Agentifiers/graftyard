@@ -338,6 +338,15 @@ pub(crate) fn slow_alarm_line(do_name: &str, do_id: &str, steps: &str) -> String
 /// `sync()` (`Trace::Sync`) had rotated before the windows were read.
 pub const SLOW_WRITE_MS: u64 = 1_000;
 
+/// A `Resolution::Recorded` failure as the JSON a caller of `/record` reads: the not-leader answer a lookup follows, or
+/// `{"refused": why}` for events the fold refused at append (`graftyard_raft::RecordError`).
+pub fn record_error_json(e: &raft::RecordError) -> serde_json::Value {
+    match e {
+        raft::RecordError::NotLeader(nl) => nl_json(nl),
+        raft::RecordError::Refused(why) => serde_json::json!({ "refused": why.to_string() }),
+    }
+}
+
 /// F174's line for a storage write of SLOW_WRITE_MS or more, or `None` under it: `what` is `sync` (the flush's
 /// confirm, with its statements and bytes and whether this member led) or `set_alarm` (`arm_in`'s unconfirmed arm).
 pub(crate) fn slow_write_line(do_name: &str, do_id: &str, what: &str, ms: u64, detail: &str) -> Option<String> {
@@ -1431,7 +1440,7 @@ pub struct Core<F: Family> {
     /// Waiters for `Resolution::IdBlock`.
     blocks: Vec<(raft::IdBlock, oneshot::Sender<Result<Index, NotLeader>>)>,
     /// Waiters for `Resolution::Recorded`, by request id.
-    recorded: Vec<(RequestId, oneshot::Sender<Result<Index, NotLeader>>)>,
+    recorded: Vec<(RequestId, oneshot::Sender<Result<Index, raft::RecordError>>)>,
     /// Test fault for BF-19: the request ids whose `Committed` marker puts the leader skips, as when it dies after
     /// `Acked` and before them.
     #[cfg(feature = "test-faults")]
@@ -3896,7 +3905,7 @@ impl<F: Family> Host<F> {
     }
 
     /// Registers a waiter for the entry `Member::record` takes under `rid`.
-    pub fn wait_recorded(&self, rid: RequestId) -> oneshot::Receiver<Result<Index, NotLeader>> {
+    pub fn wait_recorded(&self, rid: RequestId) -> oneshot::Receiver<Result<Index, raft::RecordError>> {
         let (tx, rx) = oneshot::channel();
         if let Some(core) = self.core.borrow_mut().as_mut() {
             core.recorded.push((rid, tx));

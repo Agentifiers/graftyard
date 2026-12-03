@@ -22,7 +22,7 @@ MUTANTS = [
      '    let warm = true;\n', ARCHIVE),
     # `promote` answers None when every shard is stopped and the call was warm: the step is idle, not failed.
     ('a skipped promotion is an error, not idle', LA,
-     '                f.at = now;\n            }\n            return Ok(Step::Idle);',
+     '                f.at = now;\n            }\n            return Ok(Some(Step::Idle));',
      '                f.at = now;\n            }\n            return Err("skipped".into());', ARCHIVE),
     ('warm counts only on /catchup, as on main', SH, '        Some(_) => Caller::Warm,',
      '        Some(_) if path == "/catchup" => Caller::Warm,\n        Some(_) => Caller::Client,', SHARD),
