@@ -64,6 +64,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { refuseSshOff } from "./sshguard.mjs";
 import { refuseSealed } from "./installguard.mjs";
+import { migrations } from "./migrations.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [sitesPath, ...flags] = process.argv.slice(2);
@@ -219,21 +220,8 @@ function config(site, targets, own = true, phase1 = false) {
     limits: { cpu_ms: 300000 },
     // The pack sweeper (workers/site/src/sweep.rs). Each site sweeps the networks it is home for.
     triggers: { crons: [SWEEP_CRON] },
-    // v2 adds the git cache shard class to scripts that v1 created with members and registries only; v3 the owners'
-    // webhook delivery stores (M4-WP1); v4 the search shards and the accounts' `Inbox` objects (M4-WP2); v5 the
-    // Actions jobs' live-log relays and the runners' brokers (M4-WP3).
-    migrations: [
-      { tag: "v1", new_sqlite_classes: ["Member", "Registry"] },
-      { tag: "v2", new_sqlite_classes: ["GitShard"] },
-      { tag: "v3", new_sqlite_classes: ["HookSequencer"] },
-      { tag: "v4", new_sqlite_classes: ["SearchShard", "Inbox"] },
-      { tag: "v5", new_sqlite_classes: ["LogRelay", "RunnerBroker"] },
-      // v6: the SSH front (M6-WP2), only on scripts that turn it on; v7: the rate counters (M7-WP3). Wrangler applies
-      // the steps after a script's tag, so a script without SSH goes from v5 to v7. A script at v7 that turns SSH on
-      // later needs `SshFront` in a step after v7.
-      ...(sshStore ? [{ tag: "v6", new_sqlite_classes: ["SshFront"] }] : []),
-      { tag: "v7", new_sqlite_classes: ["RateCounter"] },
-    ],
+    // Per script: its applied tag and whether it already defines `SshFront` pick the list (`migrations.mjs`).
+    migrations: migrations(tags[site.script], !!sshStore, sshClass.has(site.script)),
     observability: { enabled: true },
   };
 }
@@ -257,9 +245,12 @@ if (exportBucket && !buckets.includes(exportBucket)) {
   wrangler(["r2", "bucket", "lifecycle", "add", exportBucket, "expire7", "export/", "--expire-days", "7", "--force"]);
 }
 
-const listed = JSON.parse(
-  cfApi("workers/scripts"),
-).result.map((s) => s.id);
+const scripts = JSON.parse(cfApi("workers/scripts")).result;
+const listed = scripts.map((s) => s.id);
+// Each script's applied migration tag, and the scripts that define `SshFront`, for `migrations`.
+const tags = Object.fromEntries(scripts.map((s) => [s.id, s.migration_tag ?? undefined]));
+const sshClass = new Set(JSON.parse(cfApi("workers/durable_objects/namespaces?per_page=1000")).result
+  .filter((n) => n.class === "SshFront").map((n) => n.script));
 
 // Each site's queue, created if missing (`graft-m1-site-a` has `graft-m1-prsync-a`).
 const queueOf = (s) => s.script.replace(/-site-/, "-prsync-");

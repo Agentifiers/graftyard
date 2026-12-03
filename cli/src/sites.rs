@@ -16,7 +16,7 @@
 //! 5. Phase two for the existing sites, then the pairs no new site is in.
 //!
 //! Each version carries what `workers/site/deploy.mjs` deploys: the `GitShard` container class with `--image` (bound
-//! as `SHARD_<own id>` only, migration `v2`), the CPU limit, and the sweeper's Cron Trigger; after the upload the
+//! as `SHARD_<own id>` only, migrations to `v7`), the CPU limit, and the sweeper's Cron Trigger; after the upload the
 //! class's container application is created if it is missing.
 //!
 //! A script whose bindings, variables, bundle, and image already match is not uploaded again, so a rerun creates no
@@ -34,8 +34,18 @@ use crate::cf::{Cf, Module};
 use crate::config::{InstallToml, Res, RttRow, hex, now, random};
 
 const COMPAT_DATE: &str = "2026-10-01";
-/// `v1` created the member and registry classes, `v2` the git cache shard class (as `workers/site/deploy.mjs`).
-const MIGRATION_TAG: &str = "v2";
+/// The site script's migrations, as `workers/site/migrations.mjs` lists them for a script without the SSH front: each
+/// tag and the classes it adds. `sites add` brings a script to the last one, so every class the build exports exists.
+/// `v6` (`SshFront`, before `v7`) and `v8` (`SshFront`, after it) are `deploy.mjs --ssh`'s alone.
+const MIGRATIONS: [(&str, &[&str]); 6] = [
+    ("v1", &["Member", "Registry"]),
+    ("v2", &["GitShard"]),
+    ("v3", &["HookSequencer"]),
+    ("v4", &["SearchShard", "Inbox"]),
+    ("v5", &["LogRelay", "RunnerBroker"]),
+    ("v7", &["RateCounter"]),
+];
+const MIGRATION_TAG: &str = MIGRATIONS[MIGRATIONS.len() - 1].0;
 /// The site script's sweeper Cron Trigger, the same as `workers/site/deploy.mjs`'s.
 const SWEEP_CRON: &str = "*/15 * * * *";
 /// The CPU limit of a site script invocation, as `workers/site/deploy.mjs` sets it.
@@ -153,21 +163,26 @@ fn binding_key(b: &Value) -> String {
     }
 }
 
-/// The migration from the script's applied tag to `MIGRATION_TAG`, or `None` when it is there.
+/// The migration from the script's applied tag to `MIGRATION_TAG`, or `None` when it is there. A script `deploy.mjs
+/// --ssh` took to `v6` gains `v7`'s classes; one at `v8` has every class already.
 fn migration(script: &str, tag: Option<&str>) -> Res<Option<Value>> {
-    match tag {
-        Some(MIGRATION_TAG) => Ok(None),
-        None => Ok(Some(json!({
-            "new_tag": MIGRATION_TAG,
-            "steps": [{ "new_sqlite_classes": ["Member", "Registry"] }, { "new_sqlite_classes": ["GitShard"] }],
-        }))),
-        Some("v1") => Ok(Some(json!({
-            "old_tag": "v1",
-            "new_tag": MIGRATION_TAG,
-            "steps": [{ "new_sqlite_classes": ["GitShard"] }],
-        }))),
-        Some(other) => Err(format!("{script} has migration tag {other:?}, not v1 or {MIGRATION_TAG:?}")),
-    }
+    let steps = |from: usize| -> Vec<Value> {
+        MIGRATIONS[from..].iter().map(|(_, c)| json!({ "new_sqlite_classes": c })).collect()
+    };
+    let from = match tag {
+        None => return Ok(Some(json!({ "new_tag": MIGRATION_TAG, "steps": steps(0) }))),
+        Some(MIGRATION_TAG) | Some("v8") => return Ok(None),
+        Some("v6") => MIGRATIONS.len() - 1,
+        Some(t) => match MIGRATIONS.iter().position(|(m, _)| *m == t) {
+            Some(i) => i + 1,
+            None => {
+                return Err(format!(
+                    "{script} has migration tag {t:?}, which no site script release wrote (v1 to {MIGRATION_TAG}, v8)"
+                ));
+            }
+        },
+    };
+    Ok(Some(json!({ "old_tag": tag, "new_tag": MIGRATION_TAG, "steps": steps(from) })))
 }
 
 /// The upload metadata of one site script version: the bindings, the migration, the `GitShard` container with its
@@ -867,15 +882,35 @@ mod tests {
             json!({ "name": "s1-gitshard", "class_name": "GitShard", "images": { "git": image } })
         );
         assert_eq!(meta["limits"]["cpu_ms"], json!(CPU_MS));
-        assert_eq!(meta["migrations"]["new_tag"], json!("v2"));
+        assert_eq!(meta["migrations"]["new_tag"], json!("v7"));
         assert_eq!(meta["migrations"]["steps"][1]["new_sqlite_classes"], json!(["GitShard"]));
+        assert_eq!(meta["migrations"]["steps"][5]["new_sqlite_classes"], json!(["RateCounter"]));
     }
 
     #[test]
-    fn a_v1_script_migrates_to_v2_by_adding_only_the_git_shard() {
+    fn a_script_migrates_from_its_tag_to_v7_adding_each_class_once() {
+        let classes = |tag: Option<&str>| -> Vec<String> {
+            migration("s0", tag).unwrap().map_or(Vec::new(), |m| {
+                m["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|s| s["new_sqlite_classes"].as_array().unwrap().clone())
+                    .map(|c| c.as_str().unwrap().to_string())
+                    .collect()
+            })
+        };
         let m = migration("s0", Some("v1")).unwrap().unwrap();
-        assert_eq!(m, json!({ "old_tag": "v1", "new_tag": "v2", "steps": [{ "new_sqlite_classes": ["GitShard"] }] }));
-        assert_eq!(migration("s0", Some("v2")).unwrap(), None);
+        assert_eq!((m["old_tag"].clone(), m["new_tag"].clone()), (json!("v1"), json!("v7")));
+        assert_eq!(
+            classes(Some("v1")),
+            ["GitShard", "HookSequencer", "SearchShard", "Inbox", "LogRelay", "RunnerBroker", "RateCounter"]
+        );
+        assert_eq!(classes(Some("v5")), ["RateCounter"]);
+        // deploy.mjs --ssh's tags: v6 lacks only v7's class, v8 has them all.
+        assert_eq!(classes(Some("v6")), ["RateCounter"]);
+        assert_eq!(migration("s0", Some("v7")).unwrap(), None);
+        assert_eq!(migration("s0", Some("v8")).unwrap(), None);
         assert!(migration("s0", Some("v9")).is_err());
         assert!(Bundle::read(Path::new("/nonexistent"), "git:latest").is_err_and(|e| e.contains("by digest")));
     }
