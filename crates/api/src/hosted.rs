@@ -444,7 +444,8 @@ pub struct HostedDir {
     pub logins: BTreeMap<i64, String>,
     pub viewer: Option<AccountId>,
     /// The install's `Authz(Genesis.account)` fold, for `AgentApp` rows. The edge reads it only for a reply under the
-    /// agent media type, and it never crosses the binding, so a `Render` is the same bytes with or without it.
+    /// agent media type and for a GraphQL document that names `suggestedActors` or `agentAssignment`, and it never
+    /// crosses the binding, so a `Render` is the same bytes with or without it.
     #[serde(skip)]
     pub install: Option<AuthzFold>,
     /// The selections of a narrow read's member (`crate::narrow::Picks`); none on a whole-tier read. Never crosses the
@@ -548,6 +549,12 @@ impl Directory for HostedDir {
     }
     fn agent_app(&self, app: graftyard_identity::AppId) -> bool {
         self.install.as_ref().is_some_and(|a| a.agent_app(app).is_some())
+    }
+    fn owner_authz(&self) -> Option<&AuthzFold> {
+        self.authz.as_ref()
+    }
+    fn install_authz(&self) -> Option<&AuthzFold> {
+        self.install.as_ref()
     }
     fn milestones(&self) -> bool {
         self.milestones

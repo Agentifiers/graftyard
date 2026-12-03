@@ -13,7 +13,7 @@ use graftyard_git::issues::{
 };
 use graftyard_git::refs::{ObjectId, RefName};
 use graftyard_git::tiers::{CommentRow, LabelRow, MilestoneRow, ReleaseRow, ReviewRow, Timed};
-use graftyard_identity::RepoPermission;
+use graftyard_identity::{Actor, AppId, AuthzRead, Credential, Principal, RepoPermission, ScopeSet, UserId};
 use graftyard_types::{AccountId, DbId, RepoId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,6 +126,185 @@ fn account<'r>(r: &'r Repo<'r>, id: Option<AccountId>) -> Out<'r> {
     match id {
         Some(id) => obj(Account { r, id }),
         None => Out::Null,
+    }
+}
+
+/// An App's bot account (`AppId::bot`) as GraphQL's `Bot`. `login` is the App's slug without `[bot]`, as GitHub's
+/// GraphQL names a bot where REST adds the suffix ("the first node returned from the query will have the login value
+/// `copilot-swe-agent`", whose REST login is `copilot-swe-agent[bot]`) [doc: GitHub, "Using Copilot cloud agent via
+/// the API"]. `id` is its `BOT_` node id and `databaseId` the App's id, as REST's `bot_user` renders them. `createdAt`
+/// and `updatedAt` are not served: the App's record holds no time.
+struct Bot<'r> {
+    r: &'r Repo<'r>,
+    app: AppId,
+}
+
+impl Bot<'_> {
+    /// The login the directory holds (`{slug}[bot]`, which the edge reads), else the App's slug in the install's
+    /// records, else `ghost`, as REST's `bot_user` falls back.
+    fn slug(&self) -> String {
+        let read = self.r.dir.login(self.app.bot()).map(|l| l.strip_suffix("[bot]").map(str::to_owned).unwrap_or(l));
+        read.or_else(|| Some(self.r.dir.install_authz()?.app(self.app)?.slug.as_str().to_owned()))
+            .unwrap_or_else(|| "ghost".into())
+    }
+}
+
+impl Obj for Bot<'_> {
+    fn type_name(&self) -> &'static str {
+        "Bot"
+    }
+    fn field<'s>(&'s self, f: &str, _: &Args) -> Option<Out<'s>> {
+        let (slug, web) = (self.slug(), self.r.host.web());
+        Some(match f {
+            "login" => leaf(slug),
+            "id" => leaf(NodeId::top(NodeType::Bot, self.app.0.0).encode()),
+            "databaseId" => leaf(graftyard_wire::database_id(self.app.0.0)),
+            "url" => leaf(format!("{web}/apps/{slug}")),
+            "resourcePath" => leaf(format!("/apps/{slug}")),
+            "avatarUrl" => leaf(format!("{web}/identicons/app/{slug}.png")),
+            _ => return None,
+        })
+    }
+}
+
+/// An account as an `Actor` or an `Assignee`: a `Bot` for an App's bot account, else a `User` or `Organization`.
+fn actor<'r>(r: &'r Repo<'r>, id: AccountId) -> Box<dyn Obj + 'r> {
+    match AppId::of_bot(id) {
+        Some(app) => Box::new(Bot { r, app }),
+        None => Box::new(Account { r, id }),
+    }
+}
+
+/// The users `Assign`'s `decide` keeps as assignees on this repository, by the rule REST's `GET /assignees` lists
+/// (`crate::rest::list_assignees`): the collaborator rows, the owner, the owner's org members, and the users its
+/// `Authz` grants this repository, each kept at write access or more by identity's `permission`, in id order.
+pub fn assignable_users(r: &Repo<'_>) -> Vec<AccountId> {
+    let owner = r.dir.owner_authz();
+    let mut ids: Vec<AccountId> = r
+        .core
+        .prefix("collaborator", &[])
+        .into_iter()
+        .filter_map(|(k, _)| match k.first()? {
+            graftyard_fold::Val::Int(id) => Some(AccountId(DbId(*id))),
+            _ => None,
+        })
+        .collect();
+    ids.push(r.at.owner_id);
+    if let Some(a) = owner {
+        ids.extend(a.members.keys().map(|u| u.0));
+        ids.extend(a.grants.keys().filter(|(repo, _)| *repo == r.at.id).map(|(_, u)| u.0));
+    }
+    ids.sort();
+    ids.dedup();
+    let folds: Vec<&dyn AuthzRead> = owner.into_iter().map(|a| a as &dyn AuthzRead).collect();
+    let access = graftyard_git::issue_ops::Access { repo: r.at.id, owner: r.at.owner_id, core: r.core };
+    ids.retain(|a| {
+        let p = Principal {
+            actor: Actor::User(UserId(*a)),
+            scopes: ScopeSet(1),
+            credential: Credential::Stored([0; 32]),
+            sso_orgs: Default::default(),
+        };
+        graftyard_identity::permission(&p, &folds, &access) >= Some(RepoPermission::Write)
+    });
+    ids
+}
+
+/// `graftyard-agent`, whose bot account `Assign`'s `decide` keeps on this repository
+/// (`graftyard_git::task::assignable_bot`), from the install's and the owner's `Authz` folds the directory read; `None`
+/// when either was not read.
+pub fn assignable_bot(r: &Repo<'_>) -> Option<AppId> {
+    let (install, owner) = (r.dir.install_authz()?, r.dir.owner_authz()?);
+    graftyard_git::task::assignable_bot(install, owner, r.at.id)
+}
+
+/// `Repository.suggestedActors` (`design/AGENT-LAYER.md`, journey A3 step 1). With `CAN_BE_ASSIGNED`, who `Assign`'s
+/// `decide` keeps: `graftyard-agent`'s bot where `assignable_bot` finds it, first, as GitHub lists its agent first,
+/// then the writers `assignable_users` finds, by login. No other bot is ever listed, so no `copilot-*` actor is
+/// (`research/agents.md` R5). `CAN_BE_AUTHOR` alone answers an empty connection: who may author here is not a set
+/// Graftyard can list without guessing. `query` keeps the logins that start with it, and `loginNames`, comma-separated
+/// as GitHub documents it, those it names (a bot by its login with or without `[bot]`), both case-insensitive.
+/// `first`, `last` and `after` page; `before` is refused rather than answered from the front.
+fn suggested_actors<'r>(r: &'r Repo<'r>, a: &Args) -> Out<'r> {
+    if a.get("before").is_some_and(|v| !v.is_null()) {
+        return Out::Err("INVALID_QUERY", "suggestedActors(before:) is not served".into());
+    }
+    let caps = a.get("capabilities").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut all: Vec<(String, AccountId)> = Vec::new();
+    if caps.iter().any(|c| c == "CAN_BE_ASSIGNED") {
+        all.extend(assignable_bot(r).map(|app| (Bot { r, app }.slug(), app.bot())));
+        let mut users: Vec<(String, AccountId)> =
+            assignable_users(r).into_iter().map(|id| (r.dir.login(id).unwrap_or_default(), id)).collect();
+        users.sort_by_key(|(l, id)| (l.to_lowercase(), *id));
+        all.extend(users);
+    }
+    let query = a.get("query").and_then(Value::as_str).unwrap_or("").to_lowercase();
+    let names: Option<Vec<String>> = a
+        .get("loginNames")
+        .and_then(Value::as_str)
+        .map(|s| s.split(',').map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect())
+        .filter(|n: &Vec<String>| !n.is_empty());
+    all.retain(|(login, id)| {
+        let l = login.to_lowercase();
+        let named =
+            |n: &Vec<String>| n.contains(&l) || (AppId::of_bot(*id).is_some() && n.contains(&format!("{l}[bot]")));
+        l.starts_with(&query) && names.as_ref().is_none_or(named)
+    });
+    let total = all.len();
+    let after = a.get("after").and_then(Value::as_str).and_then(parse_cursor).map_or(0, |c| c.max(0) as usize);
+    let rest: Vec<AccountId> = all.into_iter().skip(after).map(|(_, id)| id).collect();
+    let given = |k: &str| a.get(k).and_then(Value::as_u64);
+    let last = given("first").is_none() && given("last").is_some();
+    let n = given("first").or(given("last")).map_or(100, |n| n.min(100) as usize);
+    let skip = if last { rest.len().saturating_sub(n) } else { 0 };
+    let more = !last && rest.len() > n;
+    let nodes: Vec<Box<dyn Obj + 'r>> = rest.into_iter().skip(skip).take(n).map(|id| actor(r, id)).collect();
+    let start = after + skip;
+    let end = (!nodes.is_empty()).then(|| cursor((start + nodes.len()) as i64));
+    let conn = Conn { ty: "ActorConnection", nodes, total, more, end, extra: Vec::new() };
+    obj(Edged { conn, edge: "ActorEdge", start })
+}
+
+/// A connection page that also serves `edges { cursor node }`, as `ActorConnection` and `AssigneeConnection` do: the
+/// page's node `i` has the cursor `start + i + 1`, the position `after:` continues from.
+struct Edged<'r> {
+    conn: Conn<'r>,
+    edge: &'static str,
+    start: usize,
+}
+
+impl Obj for Edged<'_> {
+    fn type_name(&self) -> &'static str {
+        self.conn.ty
+    }
+    fn field<'s>(&'s self, f: &str, a: &Args) -> Option<Out<'s>> {
+        if f != "edges" {
+            return self.conn.field(f, a);
+        }
+        let edges = self.conn.nodes.iter().enumerate().map(|(i, n)| {
+            let cursor = cursor((self.start + i + 1) as i64);
+            Box::new(ConnEdge { ty: self.edge, cursor, node: &**n }) as Box<dyn Obj + 's>
+        });
+        Some(Out::List(edges.collect()))
+    }
+}
+
+struct ConnEdge<'s> {
+    ty: &'static str,
+    cursor: String,
+    node: &'s dyn Obj,
+}
+
+impl Obj for ConnEdge<'_> {
+    fn type_name(&self) -> &'static str {
+        self.ty
+    }
+    fn field<'s>(&'s self, f: &str, _: &Args) -> Option<Out<'s>> {
+        Some(match f {
+            "cursor" => leaf(self.cursor.clone()),
+            "node" => obj(self.node),
+            _ => return None,
+        })
     }
 }
 
@@ -299,6 +478,7 @@ impl Obj for Repository<'_> {
                     ),
                 }
             }
+            "suggestedActors" => suggested_actors(r, a),
             "issues" => obj(list(r, IssueKind::Issue, a)),
             "pullRequests" => obj(list(r, IssueKind::PullRequest, a)),
             "labels" => obj(Conn::window("LabelConnection", labels(r, r.labels()), a)),
@@ -496,6 +676,13 @@ impl Obj for Node<'_> {
                 let users = r.assignees_of(n).into_iter().filter(|a| graftyard_identity::AppId::of_bot(*a).is_none());
                 let nodes = users.map(|id| Box::new(Account { r, id }) as Box<dyn Obj>);
                 Some(obj(Conn::window("UserConnection", nodes.collect(), a)))
+            }
+            // An `AssigneeConnection`: every assignee, `graftyard-agent`'s bot as a `Bot`, as GitHub lists its agent
+            // among an issue's `assignedActors`.
+            "assignedActors" => {
+                let nodes: Vec<Box<dyn Obj>> = r.assignees_of(n).into_iter().map(|id| actor(r, id)).collect();
+                let page = Conn::window("AssigneeConnection", nodes, a);
+                Some(obj(Edged { conn: page, edge: "AssigneeEdge", start: 0 }))
             }
             "labels" => Some(obj(Conn::window("LabelConnection", labels(r, r.labels_of(n)), a))),
             "reactionGroups" => Some(Out::List(Vec::new())),

@@ -51,6 +51,16 @@ pub trait Directory {
     fn agent_app(&self, _app: AppId) -> bool {
         false
     }
+    /// The owner's `Authz` fold, for who may be assigned (`crate::gql::assignable_users`). A directory that read none
+    /// answers `None`, and only the collaborator rows then grant anything.
+    fn owner_authz(&self) -> Option<&graftyard_identity::AuthzFold> {
+        None
+    }
+    /// The install's `Authz(Genesis.account)` fold, for `graftyard-agent`'s bot (`crate::gql::assignable_bot`). A
+    /// directory that read none answers `None`, and no bot is then assignable.
+    fn install_authz(&self) -> Option<&graftyard_identity::AuthzFold> {
+        None
+    }
     /// Whether `FormatsEnable` enabled 32.37, so GraphQL serves `Repository.milestones` and `milestone`; until then
     /// they are `undefinedField`, as REST's milestone reads are 404. A member recording a narrow read records their
     /// rows either way, and the edge's directory decides.

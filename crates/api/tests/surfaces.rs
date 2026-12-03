@@ -1443,6 +1443,227 @@ fn rest_assignees_add_remove_and_replace_render_the_issue() {
     assert_eq!(reply.value()["assignee"]["login"], "bob");
 }
 
+/// The directory the edge builds for AM3-WP6's documents (`agent_reads`): the owner's and the install's `Authz` folds,
+/// and the logins it read, with `graftyard-agent[bot]`'s when `bot`.
+fn agent_dir(c: &Chain, bot: bool) -> graftyard_api::hosted::HostedDir {
+    let (owner, install) = c.folds();
+    let mut logins: std::collections::BTreeMap<i64, String> =
+        [(OWNER, "o".to_owned()), (WRITER, "alice".to_owned()), (READER, "bob".to_owned())].into();
+    if bot {
+        logins.insert(-AGENT, "graftyard-agent[bot]".into());
+    }
+    let home = Some(Dir::new(WRITER).home());
+    graftyard_api::hosted::HostedDir { home, authz: Some(owner), install: Some(install), logins, ..Default::default() }
+}
+
+fn over<'a>(c: &'a Chain, h: &'a Host, d: &'a graftyard_api::hosted::HostedDir) -> Repo<'a> {
+    Repo { host: h, at: d.home.clone().unwrap(), core: &c.members[0].core, meta: &c.members[0].meta, dir: d }
+}
+
+const SUGGESTED: &str = "query($caps: [RepositorySuggestedActorFilter!]!, $q: String, $names: String, $first: Int,
+    $after: String) { repository(owner: \"o\", name: \"r\") { suggestedActors(capabilities: $caps, query: $q,
+    loginNames: $names, first: $first, after: $after) { totalCount pageInfo { hasNextPage endCursor }
+    nodes { login __typename ... on Bot { id databaseId url resourcePath } ... on User { id } }
+    edges { cursor node { login } } } } }";
+
+/// `suggestedActors` over `c` as the edge reads it, and the logins it lists, in order.
+fn suggested(c: &Chain, vars: Value) -> (Value, Vec<String>) {
+    let (h, d) = (host(), agent_dir(c, false));
+    let r = over(c, &h, &d);
+    let req = Request::parse(SUGGESTED, vars.as_object().cloned(), None).unwrap();
+    let v = query(&req, Some(&r));
+    assert!(v.get("errors").is_none(), "{v}");
+    let logins = v["data"]["repository"]["suggestedActors"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["login"].as_str().unwrap().to_owned())
+        .collect();
+    (v, logins)
+}
+
+/// AM3-WP6 (journey A3 step 1): `suggestedActors(capabilities: [CAN_BE_ASSIGNED])` lists the writers and
+/// `graftyard-agent`'s bot exactly where `Assign`'s `decide` keeps it: in-repo only with `graftyard-workspace`
+/// installed too, under `Fork` with `graftyard-agent` alone. A reader is never listed; `query` and `loginNames`
+/// filter by login, and the connection pages with `first` and `after` and serves `edges`.
+#[test]
+fn suggested_actors_lists_writers_and_the_agent_only_where_decide_keeps_it() {
+    use graftyard_identity::WorkspaceMode::{Fork, InRepo};
+    let caps = json!({ "caps": ["CAN_BE_ASSIGNED"], "first": 100 });
+    let bot = AccountId(DbId(-AGENT));
+    // No agent App: the owner and the writer; bob reads only.
+    let mut c = seeded();
+    assert_eq!(suggested(&c, caps.clone()).1, ["alice", "o"]);
+    // Both Apps installed in-repo: the bot first, as a `Bot`.
+    c.agents(true, InRepo);
+    let (v, logins) = suggested(&c, caps.clone());
+    keep(
+        "am3-wp6-suggested-actors",
+        &Doc { name: "SuggestedActors".into(), query: SUGGESTED.into(), variables: None },
+        &caps.as_object().cloned(),
+        &v,
+    );
+    assert_eq!(logins, ["graftyard-agent", "alice", "o"]);
+    let s = &v["data"]["repository"]["suggestedActors"];
+    let b = &s["nodes"][0];
+    assert_eq!((b["__typename"].clone(), b["databaseId"].clone()), (json!("Bot"), json!(AGENT)));
+    assert_eq!(b["id"], NodeId::top(NodeType::Bot, AGENT).encode());
+    assert_eq!(
+        (b["url"].as_str(), b["resourcePath"].as_str()),
+        (Some("https://ghes.example.com/apps/graftyard-agent"), Some("/apps/graftyard-agent"))
+    );
+    assert_eq!((s["totalCount"].clone(), s["edges"][2]["node"]["login"].clone()), (json!(3), json!("o")));
+    // A reader made a writer is listed.
+    c.collaborator(READER, graftyard_identity::RepoPermission::Write);
+    assert_eq!(suggested(&c, caps.clone()).1, ["graftyard-agent", "alice", "bob", "o"]);
+    // `query` is a login prefix, case-insensitive; `loginNames` names logins, a bot's with or without `[bot]`.
+    assert_eq!(suggested(&c, json!({ "caps": ["CAN_BE_ASSIGNED"], "q": "AL" })).1, ["alice"]);
+    assert_eq!(suggested(&c, json!({ "caps": ["CAN_BE_ASSIGNED"], "q": "graf" })).1, ["graftyard-agent"]);
+    let names = json!({ "caps": ["CAN_BE_ASSIGNED"], "names": "o, graftyard-agent[bot]" });
+    assert_eq!(suggested(&c, names).1, ["graftyard-agent", "o"]);
+    // `CAN_BE_AUTHOR` alone lists no one rather than guess.
+    let (v, none) = suggested(&c, json!({ "caps": ["CAN_BE_AUTHOR"] }));
+    assert_eq!((none.len(), v["data"]["repository"]["suggestedActors"]["totalCount"].clone()), (0, json!(0)));
+    // `first` and `after` page; the edge cursor and `endCursor` continue from the same place.
+    let (v, one) = suggested(&c, json!({ "caps": ["CAN_BE_ASSIGNED"], "first": 1 }));
+    let page = &v["data"]["repository"]["suggestedActors"];
+    assert_eq!((one, page["pageInfo"]["hasNextPage"].clone()), (vec!["graftyard-agent".to_owned()], json!(true)));
+    assert_eq!(page["edges"][0]["cursor"], page["pageInfo"]["endCursor"]);
+    let after = json!({ "caps": ["CAN_BE_ASSIGNED"], "first": 2, "after": page["pageInfo"]["endCursor"] });
+    assert_eq!(suggested(&c, after).1, ["alice", "bob"]);
+    let q = SUGGESTED
+        .replace("$first: Int,", "$first: Int, $last: Int,")
+        .replace("first: $first,", "first: $first, last: $last,");
+    let r = (host(), agent_dir(&c, false));
+    let vars = json!({ "caps": ["CAN_BE_ASSIGNED"], "last": 2 }).as_object().cloned();
+    let v = query(&Request::parse(&q, vars, None).unwrap(), Some(&over(&c, &r.0, &r.1)));
+    let tail: Vec<&str> = v["data"]["repository"]["suggestedActors"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["node"]["login"].as_str().unwrap())
+        .collect();
+    assert_eq!(tail, ["bob", "o"], "{v}");
+
+    // `graftyard-workspace` not installed in-repo: no bot listed, and `decide` drops the bot's add.
+    let mut c = seeded();
+    c.agents(false, InRepo);
+    assert_eq!(suggested(&c, caps.clone()).1, ["alice", "o"]);
+    let assign = IssueOp::Assign { n: IssueNumber(1), add: smallvec![bot], remove: SmallVec::new() };
+    c.commit(WRITER, assign.clone()).unwrap();
+    assert_eq!(c.repo(0, &host(), &Dir::new(WRITER)).assignees_of(IssueNumber(1)), [AccountId(DbId(WRITER))]);
+    // Under `Fork`, `graftyard-agent` alone: listed, and `decide` keeps the add.
+    let mut c = seeded();
+    c.agents(false, Fork);
+    assert_eq!(suggested(&c, caps).1, ["graftyard-agent", "alice", "o"]);
+    c.commit(WRITER, assign).unwrap();
+    assert!(c.repo(0, &host(), &Dir::new(WRITER)).assignees_of(IssueNumber(1)).contains(&bot));
+}
+
+/// AM3-WP6: `replaceActorsForAssignable` makes the issue's assignees exactly the actors it names, by login or id, as
+/// one `Assign`; its payload renders from `&Acked`, `assignees` without the bot (a `UserConnection`) and
+/// `assignedActors` with it, as a `Bot`. `agentAssignment` is served on it and on `addAssigneesToAssignable` only for
+/// what Graftyard honours, and every other value is refused UNPROCESSABLE before anything commits.
+#[test]
+fn replace_actors_for_assignable_assigns_the_agent_and_agent_assignment_serves_only_what_graftyard_honours() {
+    let mut c = seeded();
+    c.agents(true, graftyard_identity::WorkspaceMode::InRepo);
+    let (h, alice, bot) = (host(), AccountId(DbId(WRITER)), AccountId(DbId(-AGENT)));
+    let dir = Dir::new(WRITER);
+    let (issue_id, repo_id) = {
+        let r = c.repo(0, &h, &dir);
+        let id = NodeId::scoped(NodeType::Issue, REPO, r.item(IssueNumber(1)).unwrap().row.id.0).encode();
+        (id, NodeId::top(NodeType::Repository, REPO.0.0).encode())
+    };
+    let q = |field: &str, select: &str| {
+        let mut ty = field.to_owned();
+        ty[..1].make_ascii_uppercase();
+        format!("mutation($input: {ty}Input!) {{ {field}(input: $input) {{ clientMutationId {select} }} }}")
+    };
+    let sel = "assignable { ... on Issue { assignees(first: 10) { nodes { login } } assignedActors(first: 10) {
+        totalCount nodes { __typename ... on Bot { login id } ... on User { login } } } } }";
+    let replace = q("replaceActorsForAssignable", sel);
+    let planned = |c: &Chain, doc: &str, input: Value| {
+        let d = agent_dir(c, false);
+        let r = over(c, &h, &d);
+        plan(&Request::parse(doc, json!({ "input": input }).as_object().cloned(), None).unwrap(), &r)
+    };
+    // The edge resolved `graftyard-agent[bot]` into the directory (`agent_reads`); the assignment the client may send.
+    let input = json!({ "assignableId": issue_id, "actorLogins": ["graftyard-agent[bot]"], "agentAssignment":
+        { "targetRepositoryId": repo_id, "baseRef": "main", "customInstructions": "", "customAgent": null } });
+    let mut d = agent_dir(&c, false);
+    d.logins.insert(-AGENT, "graftyard-agent[bot]".into());
+    let p = {
+        let r = over(&c, &h, &d);
+        plan(&Request::parse(&replace, json!({ "input": input }).as_object().cloned(), None).unwrap(), &r).unwrap()
+    };
+    let Plan::Issue(op) = p.plan.clone() else { panic!() };
+    assert_eq!(*op, IssueOp::Assign { n: IssueNumber(1), add: smallvec![bot], remove: smallvec![alice] });
+    let acked = ack(c.commit(WRITER, *op).unwrap());
+    // The leader renders with the edge's directory as it crosses the binding: no install fold, the bot's login.
+    let mut leader = agent_dir(&c, true);
+    leader.install = None;
+    let vars = json!({ "input": input }).as_object().cloned();
+    let reply = render(&Request::parse(&replace, vars.clone(), None).unwrap(), &p, &acked, &over(&c, &h, &leader));
+    assert!(reply.get("errors").is_none(), "{reply}");
+    keep(
+        "am3-wp6-replace-actors",
+        &Doc { name: "ReplaceActors".into(), query: replace.clone(), variables: None },
+        &vars,
+        &reply,
+    );
+    let a = &reply["data"]["replaceActorsForAssignable"]["assignable"];
+    assert_eq!(a["assignees"]["nodes"], json!([]), "a bot is no `User`");
+    assert_eq!(a["assignedActors"]["totalCount"], 1);
+    let b = &a["assignedActors"]["nodes"][0];
+    assert_eq!((b["__typename"].as_str(), b["login"].as_str()), (Some("Bot"), Some("graftyard-agent")));
+    assert_eq!(b["id"], NodeId::top(NodeType::Bot, AGENT).encode());
+    // Back to alice by her `User` id: the bot is removed, as GHES replaces the set.
+    let back = json!({ "assignableId": issue_id, "actorIds": [NodeId::top(NodeType::User, WRITER).encode()] });
+    let Plan::Issue(op) = planned(&c, &replace, back).unwrap().plan else { panic!() };
+    assert_eq!(*op, IssueOp::Assign { n: IssueNumber(1), add: smallvec![alice], remove: smallvec![bot] });
+    c.commit(WRITER, *op).unwrap();
+    assert_eq!(c.repo(0, &h, &dir).assignees_of(IssueNumber(1)), [alice]);
+    // A login no account claims is NOT_FOUND, before any commit.
+    let ghost = json!({ "assignableId": issue_id, "actorLogins": ["nobody"] });
+    assert_eq!(planned(&c, &replace, ghost).unwrap_err()["errors"][0]["type"], "NOT_FOUND");
+
+    // `agentAssignment`: each value Graftyard cannot honour is refused by name, on both mutations.
+    let bot_id = NodeId::top(NodeType::Bot, AGENT).encode();
+    let other = NodeId::top(NodeType::Repository, 99).encode();
+    let add = q("addAssigneesToAssignable", "assignable { ... on Issue { number } }");
+    for (assignment, why) in [
+        (json!({ "targetRepositoryId": other }), "agentAssignment.targetRepositoryId is not served"),
+        (json!({ "baseRef": "dev" }), "agentAssignment.baseRef is not served"),
+        (json!({ "customAgent": "reviewer" }), "agentAssignment.customAgent is not served"),
+        (json!({ "customInstructions": "be brief" }), "agentAssignment.customInstructions is not served"),
+        (json!({ "model": "x" }), "agentAssignment.model is not served"),
+    ] {
+        for (doc, ids) in [(&replace, "actorIds"), (&add, "assigneeIds")] {
+            let input = json!({ "assignableId": issue_id, ids: [bot_id], "agentAssignment": assignment });
+            let e = planned(&c, doc, input).unwrap_err();
+            assert_eq!(
+                (e["errors"][0]["type"].as_str(), e["errors"][0]["message"].as_str()),
+                (Some("UNPROCESSABLE"), Some(why)),
+                "{doc}"
+            );
+        }
+    }
+    // An assignment that assigns no agent is refused; with the bot's id it plans the add.
+    let input = json!({ "assignableId": issue_id, "assigneeIds": [NodeId::top(NodeType::User, WRITER).encode()],
+        "agentAssignment": {} });
+    let e = planned(&c, &add, input).unwrap_err();
+    assert_eq!(e["errors"][0]["message"], "agentAssignment needs graftyard-agent[bot] among the assignees");
+    let input = json!({ "assignableId": issue_id, "assigneeIds": [bot_id], "agentAssignment": { "baseRef": "main" } });
+    let Plan::Issue(op) = planned(&c, &add, input).unwrap().plan else { panic!() };
+    assert_eq!(*op, IssueOp::Assign { n: IssueNumber(1), add: smallvec![bot], remove: SmallVec::new() });
+    // Where `decide` would drop the bot (`graftyard-workspace` not installed in-repo), the assignment is refused.
+    let mut bare = seeded();
+    bare.agents(false, graftyard_identity::WorkspaceMode::InRepo);
+    let input = json!({ "assignableId": issue_id, "assigneeIds": [bot_id], "agentAssignment": {} });
+    assert_eq!(planned(&bare, &add, input).unwrap_err()["errors"][0]["type"], "UNPROCESSABLE");
+}
+
 /// F141: an issue `PATCH` whose body names exactly one of `title` and `body` is one title or body `Change`, and its 200
 /// is the issue after the entry. Two fields, `state`, or an assignees-only body are not this route (M4-WP4's atomic
 /// update and F20's assignment own them), so a two-field `PATCH` never splits into commands that are not atomic.

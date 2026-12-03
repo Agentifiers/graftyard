@@ -2077,6 +2077,7 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
         }
         Err(r) => return Ok(r),
     };
+    agent_reads(c, &mut rd, &gq, &q, host).await;
     // A `createPullRequest` whose head is another repository: that repository and its head's tip, read for the plan
     // (`graphql::fork_head`). Only once forks are enabled; before then every head is the addressed repository's.
     if crate::forks::on(c)
@@ -2100,10 +2101,11 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
         // The render asked for a selection the member did not make (a member of another release): both whole tiers.
         drop(r);
         let Some((repo, a)) = found else { return Ok(unavailable("the repository could not be read; retry")) };
-        let rd = match read_repo(c, repo, &owner, &name, Some(&who), a, Rows::All, Gate::Readers).await? {
+        let mut rd = match read_repo(c, repo, &owner, &name, Some(&who), a, Rows::All, Gate::Readers).await? {
             Ok(rd) => rd,
             Err(r) => return Ok(r),
         };
+        agent_reads(c, &mut rd, &gq, &q, host).await;
         let r = rd.view(host);
         let (mut v, mut asks) = graphql::query_asks(&gq, Some(&r));
         if crate::ui::read_compares(c, &rd).await {
@@ -2125,6 +2127,19 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
     let queue = |op| MergeCmd::Queue(QueueOp { op, actor: Some(who.clone()) });
     match p.plan.clone() {
         graphql::Plan::Issue(op) => {
+            // An assignment of `graftyard-agent`'s bot names it in a row the payload renders (`assignedActors`): its
+            // login goes into the render, as `bot_login` does for a command that `names_bot` (F155).
+            let added: &[graftyard_types::AccountId] = match &*op {
+                IssueOp::Assign { add, .. } => add,
+                _ => &[],
+            };
+            for app in added.iter().filter_map(|a| graftyard_identity::AppId::of_bot(*a)) {
+                if !rd.dir.logins.contains_key(&app.bot().0.0)
+                    && let Some(l) = bot_login(c, app).await
+                {
+                    rd.dir.logins.insert(app.bot().0.0, l);
+                }
+            }
             let op = op.map_blob(|b| Ok::<_, ()>(b.blob())).expect("no blob");
             // A bare name is scoped to the calling App, as in the task API's paths.
             let app = match who.actor {
@@ -2164,6 +2179,46 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
         }
         graphql::Plan::Enqueue { n, head } => commit_merge(c, &rd, queue(QueueAction::Enqueue { n, head }), what).await,
         graphql::Plan::Dequeue { n } => commit_merge(c, &rd, queue(QueueAction::Dequeue { n }), what).await,
+    }
+}
+
+/// AM3-WP6's reads for a GraphQL document that lists or assigns actors, and only for one (so every other document reads
+/// and renders as before): one that selects `suggestedActors`, sends `replaceActorsForAssignable`, or sends an
+/// `agentAssignment`. It reads the install's `Authz` fold (`crate::install_authz`, cached per request), which with the
+/// owner's fold `read_repo` already holds is what `assignable_bot` needs, as `Assign`'s `decide` reads both; the logins
+/// of the writers `suggestedActors` lists that the tiers do not name; and each `actorLogins` login the tiers do not
+/// name, `graftyard-agent[bot]` only as that App's bot account (`run_agent`), as REST's assignment reads them.
+async fn agent_reads(c: &Ctx<'_>, rd: &mut Read, gq: &Gql<'_>, q: &str, host: &Host) {
+    let roots = gq.roots().unwrap_or_default();
+    let input = |f: &str| roots.iter().find(|(n, _)| n == f).and_then(|(_, a)| a.get("input")).cloned();
+    let assigns = roots.iter().any(|(_, a)| a.get("input").is_some_and(|i| !i["agentAssignment"].is_null()));
+    let replace = input("replaceActorsForAssignable");
+    let lists = q.contains("suggestedActors");
+    if !(lists || assigns || replace.is_some()) {
+        return;
+    }
+    rd.dir.install = crate::install_authz(c).await;
+    let mut want: Vec<String> = Vec::new();
+    if lists {
+        let r = rd.view(host);
+        let users = graftyard_api::gql::assignable_users(&r);
+        let missing = users.into_iter().filter(|a| !rd.dir.logins.contains_key(&a.0.0)).collect();
+        rd.dir.logins.extend(account_logins(c, &missing, LOGIN_SHARDS_MAX).await);
+    }
+    for v in replace.iter().flat_map(|i| i["actorLogins"].as_array().cloned().unwrap_or_default()) {
+        want.extend(v.as_str().map(str::to_owned));
+    }
+    for login in want {
+        if graftyard_api::view::Directory::by_login(&rd.dir, &login).is_some() {
+            continue;
+        }
+        if login.strip_suffix("[bot]") == Some(graftyard_git::task::AGENT_SLUG) {
+            if let Some(app) = crate::run_agent(c).await {
+                rd.dir.logins.insert(app.bot().0.0, login);
+            }
+        } else if let Ok(Some(a)) = crate::account_of(c, &login).await {
+            rd.dir.logins.insert(a.0.0, login);
+        }
     }
 }
 

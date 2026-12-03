@@ -1275,8 +1275,8 @@ impl IssueCmd {
                 // Under `Fork` the workspace App is installed on the workspace org, not here (`fork-mode`).
                 let bot = authz_fold(deps, graftyard_identity::install_account())
                     .zip(authz_fold(deps, owner))
-                    .and_then(|(i, o)| crate::task::run_apps(i, o, v.tiers.repo, fork_policy(o)))
-                    .map(|(app, _)| app.bot());
+                    .and_then(|(i, o)| crate::task::assignable_bot(i, o, v.tiers.repo))
+                    .map(graftyard_identity::AppId::bot);
                 let assignable = |a: &AccountId| match graftyard_identity::AppId::of_bot(*a) {
                     Some(_) => Some(*a) == bot,
                     None => permission(&user_principal(*a), v, &folds) >= Some(RepoPermission::Write),
