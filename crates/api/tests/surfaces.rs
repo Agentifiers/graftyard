@@ -733,6 +733,120 @@ fn a_fork_heads_rest_merge_checks_sha_against_the_forks_fresh_tip() {
     assert_eq!(e.status, 409, "a same-repository head's `sha` is checked on the base chain");
 }
 
+/// F273: a fork pull request's head names the fork, as graft-m4a's fh2 draft did not (REST `head.repo` the base,
+/// GraphQL `headRepository` null). The first render over the edge's directory asks for the fork
+/// (`HostedDir::repos_asked`); once the edge has read it into `repos`, REST's single and list reads name the fork, its
+/// org owner and `owner:branch` as the label, and GraphQL `headRepository` and `headRepositoryOwner` name them too.
+/// The directory crosses to the leader with the fork, so a write's reply rendered there names it as well. A fork the
+/// edge could not read renders as GitHub renders a deleted fork's head.
+#[test]
+fn a_fork_pull_requests_head_names_the_fork_on_rest_and_graphql() {
+    use graftyard_api::hosted::HostedDir;
+    use graftyard_api::rest::list_pulls;
+    use graftyard_api::view::RepoRef;
+    use graftyard_git::issues::{HeadSpec, IssueCapture, PrCapture, PrState};
+    use graftyard_git::repo::RepoEvent;
+    use graftyard_types::RepoId;
+    let mut c = seeded();
+    let fork = RepoId(DbId(8));
+    let org = AccountId(DbId(77));
+    let capture = PrCapture {
+        head_sha: oid(5),
+        base_sha: oid(1),
+        state: PrState::Open { draft: true },
+        labels: Vec::new(),
+        issue: IssueCapture {
+            id: DbId(1 << 41),
+            author: Some(AccountId(DbId(WRITER))),
+            title: "from the fork".into(),
+            body: "".into(),
+            labels: SmallVec::new(),
+            assignees: SmallVec::new(),
+        },
+        changes_from: None,
+    };
+    // The fork's branch has the same name as the base's own `f`, which pull request #2 heads from.
+    let ev = RepoEvent::PrOpened {
+        n: IssueNumber(4),
+        head: HeadSpec { repo: fork, branch: name("refs/heads/f") },
+        base: name("refs/heads/main"),
+        capture,
+    };
+    c.entry(EntryBody::Events(vec![ev]), TierSet::CORE.union(TierSet::METADATA));
+    let (h, dir) = (host(), Dir::new(WRITER));
+    let hosted = HostedDir {
+        home: Some(dir.home()),
+        logins: [(OWNER, "o".to_owned()), (WRITER, "alice".to_owned())].into(),
+        ..Default::default()
+    };
+    let m = &c.members[0];
+    let gq = r#"query { repository(owner: "o", name: "r") { pullRequest(number: 4) {
+        isCrossRepository headRepository { nameWithOwner } headRepositoryOwner { login } } } }"#;
+    let renders = |d: &HostedDir| {
+        let r = Repo { host: &h, at: dir.home(), core: &m.core, meta: &m.meta, dir: d };
+        let one = get_pull(&r, "4").value().clone();
+        let listed = list_pulls(&r, "state=all").value().clone();
+        let listed = listed.as_array().unwrap().iter().find(|p| p["number"] == 4).cloned().unwrap();
+        let g = graftyard_api::graphql::query(&Request::parse(gq, None, None).unwrap(), Some(&r));
+        (one, listed, g["data"]["repository"]["pullRequest"].clone())
+    };
+
+    // The edge's first render: the fork is unread, so it is asked for, and renders as a deleted fork's head.
+    let (one, listed, g) = renders(&hosted);
+    assert_eq!(*hosted.repos_asked.borrow(), vec![fork], "the render asks the edge for the fork, once");
+    for v in [&one, &listed] {
+        assert_eq!(
+            (&v["head"]["repo"], &v["head"]["user"], &v["head"]["label"], &v["head"]["ref"]),
+            (&Value::Null, &Value::Null, &json!("f"), &json!("f"))
+        );
+        assert_eq!(v["base"]["repo"]["full_name"], "o/r");
+    }
+    assert_eq!(g, json!({ "isCrossRepository": true, "headRepository": null, "headRepositoryOwner": null }));
+
+    // The edge read the fork (`read_compares`) and renders again.
+    let at = RepoRef { id: fork, owner: "o-agents".into(), owner_id: org, name: "r".into() };
+    hosted.repos.borrow_mut().push((at, true));
+    let (one, listed, g) = renders(&hosted);
+    for v in [&one, &listed] {
+        let head = &v["head"];
+        assert_eq!(
+            (&head["label"], &head["ref"], &head["sha"], &head["user"]["login"], &head["user"]["type"]),
+            (&json!("o-agents:f"), &json!("f"), &json!(oid(5).hex()), &json!("o-agents"), &json!("Organization"))
+        );
+        let repo = &head["repo"];
+        assert_eq!(
+            (&repo["id"], &repo["full_name"], &repo["fork"], &repo["owner"]["login"]),
+            (&json!(8), &json!("o-agents/r"), &json!(true), &json!("o-agents"))
+        );
+        assert_eq!(repo["node_id"], NodeId::top(NodeType::Repository, 8).encode());
+        assert!(repo.get("permissions").is_none(), "the viewer's permissions are the base's only");
+        assert_eq!(
+            (&v["base"]["label"], &v["base"]["repo"]["full_name"], &v["base"]["user"]["login"]),
+            (&json!("o:main"), &json!("o/r"), &json!("o"))
+        );
+    }
+    assert_eq!(
+        g,
+        json!({ "isCrossRepository": true, "headRepository": { "nameWithOwner": "o-agents/r" },
+            "headRepositoryOwner": { "login": "o-agents" } })
+    );
+    // A same-repository head is unchanged: #2's head is the base, with no ask.
+    let r = Repo { host: &h, at: dir.home(), core: &m.core, meta: &m.meta, dir: &hosted };
+    let two = get_pull(&r, "2").value().clone();
+    assert_eq!((&two["head"]["label"], &two["head"]["repo"]["full_name"]), (&json!("o:f"), &json!("o/r")));
+    assert_eq!(two["head"]["repo"], two["base"]["repo"]);
+    keep_rest("pull-fork-head", "/repos/{owner}/{repo}/pulls/{pull_number}", &get_pull(&r, "4"));
+    keep_rest("pulls-fork-head", "/repos/{owner}/{repo}/pulls", &list_pulls(&r, "state=all"));
+
+    // The directory crosses to the leader as JSON with the fork, which renders the same head there.
+    let crossed: HostedDir = serde_json::from_value(serde_json::to_value(&hosted).unwrap()).unwrap();
+    let on_leader = Repo { host: &h, at: dir.home(), core: &m.core, meta: &m.meta, dir: &crossed };
+    assert_eq!(get_pull(&on_leader, "4").value()["head"], one["head"]);
+    // With no fork read, nothing extra crosses: a render's bytes stay what they were.
+    let plain = HostedDir { home: Some(dir.home()), ..Default::default() };
+    assert!(serde_json::to_value(&plain).unwrap().get("repos").is_none());
+}
+
 /// A fork's network reaches the edge with the access rows it already reads; a root adds no row and no bytes.
 #[test]
 fn access_rows_include_a_forks_network_row_but_no_root_row() {

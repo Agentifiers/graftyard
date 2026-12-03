@@ -1672,7 +1672,7 @@ async fn fork_head_tip(
     head: graphql::ForkHead,
     base: graftyard_types::RepoId,
     base_name: &str,
-) -> Result<Option<(RepoRef, graftyard_git::refs::RefName, graftyard_git::refs::ObjectId)>> {
+) -> Result<Option<((RepoRef, graftyard_git::refs::RefName, graftyard_git::refs::ObjectId), bool)>> {
     let (repo, branch) = match head {
         graphql::ForkHead::Id { repo, branch } => match crate::repo_by_id(c, repo).await {
             Ok(r) => (r, branch),
@@ -1696,14 +1696,15 @@ async fn fork_head_tip(
     let Ok(name) = graftyard_git::refs::RefName::parse(format!("refs/heads/{branch}").as_bytes()) else {
         return Ok(None);
     };
-    let Some((login, repo_name, repo, _)) = repo_named(c, repo).await else { return Ok(None) };
+    let Some((login, repo_name, repo, a)) = repo_named(c, repo).await else { return Ok(None) };
     let tip = match crate::refs_page(c, &repo, name.as_bytes(), None).await? {
         Ok((_, page)) => page.refs.into_iter().find(|(n, _)| n.as_bytes() == name.as_bytes()).map(|(_, o)| o),
         Err(_) => None,
     };
     let Some(tip) = tip.and_then(|o| graftyard_git::refs::ObjectId::parse_hex(o.as_bytes())) else { return Ok(None) };
     let at = RepoRef { id: repo.id, owner: login, owner_id: repo.owner, name: repo_name };
-    Ok(Some((at, name, tip)))
+    let org = graftyard_identity::AuthzRead::opened(&a) == Some(graftyard_identity::AccountKind::Org);
+    Ok(Some(((at, name, tip), org)))
 }
 
 /// A merge's conflict, as `mergePullRequest` reports it [unverified: GitHub's text for a conflicting merge].
@@ -2123,8 +2124,9 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
     // (`graphql::fork_head`). Only once forks are enabled; before then every head is the addressed repository's.
     if crate::forks::on(c)
         && let Some(h) = graphql::fork_head(&gq, rd.repo.id)
-        && let Some(found) = fork_head_tip(c, &who, h, rd.repo.id, &rd.at.name).await?
+        && let Some((found, org)) = fork_head_tip(c, &who, h, rd.repo.id, &rd.at.name).await?
     {
+        rd.dir.repos.borrow_mut().push((found.0.clone(), org));
         rd.dir.heads.push(found);
     }
     let r = rd.view(host);
@@ -2627,7 +2629,9 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
             && let Some((_, branch)) = b["head"].as_str().and_then(|h| h.split_once(':'))
         {
             let h = graphql::ForkHead::Owner { owner: owner.to_owned(), branch: branch.to_owned() };
-            if let Some(found) = fork_head_tip(c, w, h, rd.repo.id, &rd.at.name).await? {
+            if let Some((found, org)) = fork_head_tip(c, w, h, rd.repo.id, &rd.at.name).await? {
+                // The head's repository crosses with the render, so the leader's 201 names it (F273).
+                rd.dir.repos.borrow_mut().push((found.0.clone(), org));
                 rd.dir.heads.push(found);
             }
         }
