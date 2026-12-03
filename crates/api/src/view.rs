@@ -30,6 +30,16 @@ pub trait Directory {
     fn repo(&self, id: RepoId) -> Option<RepoRef>;
     /// A ref of another repository of the network, read fresh on its group, for a fork pull request's head.
     fn ref_of(&self, repo: RepoId, name: &RefName) -> Option<ObjectId>;
+    /// The owner's `agents_workspace`, from the owner's `Authz` this directory read; none where it read none. Only the
+    /// first-party `graftyard_task` delivery renders it.
+    fn workspace(&self) -> Option<graftyard_identity::WorkspaceMode> {
+        None
+    }
+    /// The repository of the network owned by `login` that a `createPullRequest` named as `owner:branch`, as the edge
+    /// found it (`graphql::fork_head`); none where nothing was read.
+    fn heads_by_owner(&self, _login: &str) -> Option<RepoRef> {
+        None
+    }
     /// A team's org login, name, and slug, for a requested team reviewer.
     fn team(&self, id: DbId) -> Option<(String, String, String)>;
     /// The signed-in account, if any.

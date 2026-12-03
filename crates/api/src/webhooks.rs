@@ -239,7 +239,13 @@ pub fn payload(r: &Repo<'_>, w: &Webhook, hook: Option<(HookId, &HookRow)>, at: 
             let meta = graftyard_git::task::task_meta(r.meta, session);
             let reader = crate::tasks::Reader { metadata: true, contents: true };
             let task = crate::tasks::task_json_in(r, core.state, session, &core, meta.as_ref(), reader);
-            envelope(r, *actor, with_action(obj(json!({ "task": task }))))
+            let mut m = obj(json!({ "task": task }));
+            // The org's `agents_workspace` as the render's owner `Authz` read it, so the controller starts the task in
+            // that mode instead of probing for it (`graftyard_git::controller::delivery_mode`).
+            if let Some(w) = r.dir.workspace() {
+                m.insert("workspace".into(), json!(crate::agents::workspace_str(w)));
+            }
+            envelope(r, *actor, with_action(m))
         }
     })
 }
