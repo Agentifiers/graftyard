@@ -16,6 +16,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Which jobs this push needs, from the files it changed since the commit main pointed at before it. The design checks
+  # always run (they read the whole tree). Any doubt runs everything: a new branch, a before commit the fetch cannot
+  # reach (a force push), or a change to this workflow, the Cargo workspace, or its lock file.
+  changes:
+    name: Changed paths
+    runs-on: [self-hosted, srv]
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      edgeboot: ${{ steps.paths.outputs.edgeboot }}
+      web: ${{ steps.paths.outputs.web }}
+      node: ${{ steps.paths.outputs.node }}
+      go: ${{ steps.paths.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: paths
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          all() { for k in rust edgeboot web node go; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; exit 0; }
+          case "$BEFORE" in ''|0000000000000000000000000000000000000000) all;; esac
+          git fetch --quiet --depth=1 origin "$BEFORE" || all
+          files=$(git diff --name-only "$BEFORE" HEAD) || all
+          printf '%s\n' "$files"
+          grep -qE '^(\.github/workflows/ci\.yml|Cargo\.(toml|lock)|rustfmt\.toml)$' <<<"$files" && all
+          hit() { grep -qE "$2" <<<"$files" && echo "$1=true" || echo "$1=false"; } >>"$GITHUB_OUTPUT"
+          # Rust: the workspace's members and the files its tests read from outside them (include_str!, fixtures,
+          # tests/am1/rest/apps.mjs, the edge's copy of web's persisted queries).
+          hit rust '^(crates|workers|cli|lifeboat)/|^tests/(m1/wp4|m1/wp5|m1/wp6/bed|m4/wp3/workflows|am1/rest)/|^web/src/api/persisted\.json$'
+          # The edge and controller wasm and every crate they link, and the files the two boot scripts read.
+          hit edgeboot '^(crates|lifeboat|workers/edge|workers/controller|tests/edgeboot|tests/ctlboot|tests/m4/wp3/bf76)/|^tests/m0/package(-lock)?\.json$|^tests/m3/finish/sites4\.json$|^tests/m1/wp7/genesis\.json$|^web/src/api/persisted\.json$'
+          hit web '^web/'
+          hit node '^workers/(runners|site|workflows)/'
+          hit go '^(containers|tests/m0/porcupine)/'
+
   design:
     name: Design checks
     runs-on: [self-hosted, srv]
@@ -31,6 +69,8 @@ jobs:
 
   runners-js:
     name: graft-runners' Sandbox start (node --test)
+    needs: changes
+    if: needs.changes.outputs.node == 'true'
     runs-on: [self-hosted, srv]
     timeout-minutes: 5
     steps:
@@ -51,6 +91,8 @@ jobs:
 
   web:
     name: Web format, typecheck, build
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: [self-hosted, srv]
     timeout-minutes: 15
     defaults:
@@ -73,6 +115,8 @@ jobs:
 
   rust-lint:
     name: Rust fmt, clippy
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, srv]
     timeout-minutes: 30
     steps:
@@ -111,6 +155,8 @@ jobs:
     # (tests/edgeboot/run.sh). Native tests and clippy never run the wasm: mt16's edge (c3952949) overflowed wasm's 1 MiB
     # stack on every request and passed every other check.
     name: Edge wasm boot (workerd)
+    needs: changes
+    if: needs.changes.outputs.edgeboot == 'true'
     runs-on: [self-hosted, srv]
     timeout-minutes: 20
     steps:
@@ -146,6 +192,8 @@ jobs:
 
   rust-test:
     name: Rust tests (${{ matrix.shard }}/4)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, srv]
     timeout-minutes: 30
     strategy:
@@ -183,6 +231,8 @@ jobs:
 
   go:
     name: Go tests
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: [self-hosted, srv]
     timeout-minutes: 15
     strategy:
