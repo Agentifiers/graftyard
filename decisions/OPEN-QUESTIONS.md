@@ -513,8 +513,8 @@ One occurrence is not a claim and has no row: `design/SHARED.md`, "Read this fir
 | --- | --- |
 | Foundation and protocol | 207 |
 | Cloudflare platform facts | 26 |
-| Git and storage | 52 |
+| Git and storage | 54 |
 | Release and operations | 68 |
 | Agents | 54 |
 | Costs | 13 |
-| Total | 420 |
+| Total | 422 |
