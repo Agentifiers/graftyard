@@ -8,10 +8,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: false
-
 env:
   CARGO_TERM_COLOR: always
 
@@ -154,11 +150,23 @@ jobs:
     # The edge's own wasm, served in local workerd with no bindings, answers without a trap on the cold-guess path
     # (tests/edgeboot/run.sh). Native tests and clippy never run the wasm: mt16's edge (c3952949) overflowed wasm's 1 MiB
     # stack on every request and passed every other check.
-    name: Edge wasm boot (workerd)
+    # Each leg builds its own wasm with full LTO, most of its time, so the three run side by side.
+    name: Wasm boot (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.edgeboot == 'true'
     runs-on: [self-hosted, srv]
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: edge, test-faults
+            run: bash tests/edgeboot/run.sh
+          - name: edge, product
+            run: PRODUCT=1 bash tests/edgeboot/run.sh
+          # graft-controller's wasm answers a graftyard_task delivery from graft-agents-front without a 500 (F144).
+          - name: controller
+            run: bash tests/ctlboot/run.sh && PRODUCT=1 bash tests/ctlboot/run.sh
     steps:
       - uses: actions/checkout@v4
         with:
@@ -176,6 +184,8 @@ jobs:
         continue-on-error: true
         with:
           key: edgeboot
+          # The legs share their dependencies, so one upload is enough.
+          save-if: ${{ matrix.name == 'edge, test-faults' }}
       # Pinned to the version the orbs build with (.agents/setup). No release ships a binary, so install-action built it
       # from source on every run (1.8 min); rust-cache restores ~/.cargo/bin, so build only on a miss.
       - name: worker-build 0.8.7
@@ -184,11 +194,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --prefix tests/m0
-      - run: bash tests/edgeboot/run.sh
-      - run: PRODUCT=1 bash tests/edgeboot/run.sh
-      # graft-controller's wasm answers a graftyard_task delivery from graft-agents-front without a 500 (F144).
-      - run: bash tests/ctlboot/run.sh
-      - run: PRODUCT=1 bash tests/ctlboot/run.sh
+      - run: ${{ matrix.run }}
 
   rust-test:
     name: Rust tests (${{ matrix.shard }}/4)
