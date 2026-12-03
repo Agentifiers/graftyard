@@ -35,6 +35,7 @@ use graftyard_types::{ChainId, Digest, Index, NetworkId, RepoId, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+pub mod restore;
 #[cfg(target_arch = "wasm32")]
 mod worker;
 
@@ -63,7 +64,7 @@ pub const LAG_ALARM_MS: u64 = 5 * 60_000;
 pub const PART_BYTES: usize = 8 << 20;
 
 /// The repository family of `LogEntry.format`: only its entries name packs and snapshots.
-const REPO_FAMILY: u16 = REPO_FORMAT_V1.family;
+pub(crate) const REPO_FAMILY: u16 = REPO_FORMAT_V1.family;
 
 fn restore_window_ms() -> u64 {
     graftyard_fold::RESTORE_WINDOW.as_millis() as u64

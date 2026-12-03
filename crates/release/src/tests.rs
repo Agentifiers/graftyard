@@ -225,9 +225,15 @@ fn genesis_body_rules() {
     refused(check(&|g| g.sites[1].region = Region::Enam)); // two voters in enam
     refused(check(&|g| g.sites[3].id = SiteId(0)));
     refused(check(&|g| g.placements[0].1.moving_from = Some(Box::new(tri()))));
-    refused(check(&|g| {
-        g.restore = Some(RestoreFrom { source: RestoreSource::Lifeboat { host: "x".into() }, cutoff: Timestamp(1) })
-    }));
+    // A restore genesis (`restore-new-install`) is accepted under the new install's own anchor when it names its
+    // source and a cutoff; one naming neither is refused.
+    let from = |source: RestoreSource, cutoff| {
+        move |g: &mut Genesis| g.restore = Some(RestoreFrom { source: source.clone(), cutoff: Timestamp(cutoff) })
+    };
+    assert_eq!(check(&from(RestoreSource::Vault { account: "vault".into() }, 1_800_000_000_000)), Ok(()));
+    assert_eq!(check(&from(RestoreSource::Lifeboat { host: "boat.acme.example".into() }, 1)), Ok(()));
+    refused(check(&from(RestoreSource::Vault { account: String::new() }, 1)));
+    refused(check(&from(RestoreSource::Lifeboat { host: "x".into() }, 0)));
     let solo = |g: &mut Genesis| {
         for (_, r) in g.placements.iter_mut() {
             *r = PlacementRecord { name: PlacementName::Solo, sites: [SiteId(0)].into_iter().collect(), ..tri() };

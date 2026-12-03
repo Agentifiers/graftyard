@@ -2108,6 +2108,8 @@ Its oracle is also the `rest:migrations` export and import round trip in `design
 
 **Acceptance.** No gate row of its own. It carries BM-7's two restores.
 
+**Status (2026-12-03, branch `m7-restore`).** Built at $0: the restore genesis (`check_body` accepts a `RestoreFrom` with a source and a cutoff; `decisions/DECISIONS.md`, "`restore-new-install`") and the restore planner (`workers/vault/src/restore.rs`, `plan`: each chain except `Release` to its last row at or before the cutoff, from the newest snapshot at or below it, with the packs those rows name, and a chain with a gap marked stuck). Left: the `graftyard restore` command, member creation through the importer, pack copy, revocation re-apply and key rotation, the write gate, `tests/restorebed`, and the hosted stand-in.
+
 ### M7-WP9. Email: notifications, reply-by-email, and account email
 
 Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional email in Milestone 7"). `design/DESIGN.md`, "Stack", has listed Email Sending and Email Routing from the start, but no milestone built them, and M4 closed with notifications in the `Inbox` only.

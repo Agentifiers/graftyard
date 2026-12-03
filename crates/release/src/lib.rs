@@ -381,8 +381,16 @@ pub(crate) fn check_keys(k: &Keys) -> Result<(), String> {
 /// `evaluation` flag.
 fn check_body(g: &Genesis) -> Result<(), Refusal> {
     check_keys(&g.keys).map_err(bad_genesis)?;
-    if g.restore.is_some() {
-        return Err(bad_genesis("a restore genesis is not built (Milestone 7)"));
+    // A restore genesis is a new install's (`decisions/DECISIONS.md`, "`restore-new-install`"): its `install` is the
+    // anchor's, never the source's, and it names where the restored chains' rows came from and their cutoff.
+    if let Some(r) = &g.restore {
+        let named = match &r.source {
+            RestoreSource::Vault { account } => account,
+            RestoreSource::Lifeboat { host } => host,
+        };
+        if named.is_empty() || r.cutoff.0 == 0 {
+            return Err(bad_genesis("a restore names its source and a cutoff"));
+        }
     }
     for (i, s) in g.sites.iter().enumerate() {
         if s.id.0 >= 64 {

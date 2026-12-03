@@ -13328,3 +13328,17 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 **Activation.** `PutInsight` is a new op at a new format, so no committed entry carries one. `decide` refuses nothing it allowed before.
 
 **Flip.** If A5's hosted replay shows the edge round trip and token mint too slow for the 30 s verdict target, the consumer commits on the leader through a command that carries the installation check. If GHES clients read `external_id` on these check runs, the ref moves to `details_url`'s query.
+
+### `restore-new-install`: a whole-install restore mints a new `InstallId` and a fresh `Release` group, 2026-12-03
+
+**Status.** M7-WP7, decided by the lead (T-01a17bda) on 2026-12-03.
+
+**Decision.** A whole-install restore creates a new install with its own `InstallId` and a `Release` group that starts from a customer-signed restore genesis (`RestoreFrom { source, cutoff }`). Every other chain's committed rows, from the vault or a lifeboat export, are imported under the new install. The source's `Release` chain is never imported, and the source's id is never reused.
+
+**Why.** The genesis binds the anchor's install (`crates/release/src/lib.rs`, `check_genesis`), so a restored `Release` chain would name the source and fail on the new anchor. The source may still be live: BM-7's drill restores alongside it, and two installs with one id would mint colliding tokens and export cursors. Chain log entries carry no install id (`LogEntry` binds term, index, `prev`, format, tiers, time, requests and body), so every chain except `Release` imports unchanged; only `Release` entries (`Bound.install`) and export tokens bind an `InstallId`.
+
+**What it beat.** Reusing the source's id: the restore would need the source's anchor key, and running beside a live source would need a rule to keep the two apart that nothing in the fold could check.
+
+**Evidence.** `check_body` accepts a restore genesis that names its source and a non-zero cutoff and refuses one that does not (`crates/release/src/tests.rs`, `genesis_body_rules`). Before this change it refused every restore genesis, and no committed history holds one, so nothing committed replays differently. `workers/vault/src/restore.rs`, `plan`, skips the source's `Release` chain (`a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds`, `workers/vault/tests/vault.rs`).
+
+**Flip.** If a restore never runs beside a live source, and keeping the source's id would remove real code (token re-minting, export cursor resets), then the restore takes the source's id and anchor instead.
