@@ -1791,8 +1791,8 @@ impl Family for Names {
             _ => refusal(e, 422),
         }
     }
-    /// `{"placement": owner}`, `{"login": key}`, `{"account": id}`, `{"accountLogins": [id, ..]}`, `{"repoOwner": id}`,
-    /// `{"ids": true}`, `{"slug": s}`, `{"app": id}`, `{"client": id}`, `{"installation": id}`.
+    /// `{"placement": owner}`, `{"login": key}`, `{"account": id}`, `{"email": digest hex}`, `{"accountLogins": [id, ..]}`,
+    /// `{"repoOwner": id}`, `{"ids": true}`, `{"slug": s}`, `{"app": id}`, `{"client": id}`, `{"installation": id}`.
     fn read_json(f: &id::NamesFold, q: &Value) -> Value {
         use id::NamesRead;
         let mut out = serde_json::Map::new();
@@ -1806,6 +1806,10 @@ impl Family for Names {
         }
         if let Some(a) = q_id(q, "account") {
             out.insert("account".into(), json!(f.account(a)));
+        }
+        // The account a verified address's digest names (`NameKey::Email`): the signature rule's committer (M7-WP11).
+        if let Some(d) = q.get("email").and_then(Value::as_str).and_then(graftyard_types::Digest::parse_hex) {
+            out.insert("email".into(), json!(f.email(&d)));
         }
         // The logins of the accounts this shard holds, by id: the edge renders other accounts from them (F50).
         if let Some(ids) = q.get("accountLogins").and_then(Value::as_array) {

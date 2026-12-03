@@ -47,6 +47,9 @@ type rulesOut struct {
 	Signed bool        `json:"signed"`
 	// The first commit that is not signed by a key of its committer, for the reply's diagnostics.
 	Unsigned string `json:"unsigned,omitempty"`
+	// The committer addresses of base..head, lowercased, once each, in commit order: whose keys the caller passes on
+	// a second call when the first passed none.
+	Committers []string `json:"committers"`
 }
 
 // codeownersFiles is GHES's search order: the first that exists on the base is the one in force.
@@ -71,7 +74,8 @@ func handleRules(w http.ResponseWriter, r *http.Request) {
 	defer l.RUnlock()
 	for _, c := range []string{req.Base, req.Head} {
 		if _, err := git(rp, nil, nil, "cat-file", "-e", c+"^{commit}"); err != nil {
-			fail(w, 409, "commit %s is not here", c)
+			// The shard's catch-up cue (`graftyard_git::ui_missing`), as /ui/object answers it.
+			fail(w, 404, "no commit %s", c)
 			return
 		}
 	}
@@ -80,12 +84,12 @@ func handleRules(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "%v", err)
 		return
 	}
-	unsigned, err := firstUnsigned(rp, req.Base, req.Head, req.Keys)
+	unsigned, committers, err := firstUnsigned(rp, req.Base, req.Head, req.Keys)
 	if err != nil {
 		fail(w, 500, "%v", err)
 		return
 	}
-	jsonOut(w, rulesOut{Owners: owners, Signed: unsigned == "", Unsigned: unsigned})
+	jsonOut(w, rulesOut{Owners: owners, Signed: unsigned == "", Unsigned: unsigned, Committers: committers})
 }
 
 // codeOwners is the lines of the base's CODEOWNERS that own a path base...head changes, in file order, once each.
@@ -189,18 +193,20 @@ func gitAllowExit(dir string, opts []string, stdin string, args ...string) ([]by
 }
 
 // firstUnsigned is the first commit base..head that is not signed by a key passed for its committer's address, or
-// "" when every one is.
-func firstUnsigned(rp, base, head string, keys map[string]signerKeys) (string, error) {
+// "" when every one is, and every committer address of base..head.
+func firstUnsigned(rp, base, head string, keys map[string]signerKeys) (string, []string, error) {
 	list, err := git(rp, nil, nil, "rev-list", "--format=%H %ce", "--no-commit-header", head, "--not", base)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	tmp, err := os.MkdirTemp("", "signers-")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer os.RemoveAll(tmp)
 	envs := map[string][]string{}
+	committers := []string{}
+	unsigned := ""
 	for _, l := range strings.Split(strings.TrimSpace(string(list)), "\n") {
 		if l == "" {
 			continue
@@ -209,20 +215,23 @@ func firstUnsigned(rp, base, head string, keys map[string]signerKeys) (string, e
 		email = strings.ToLower(email)
 		env, ok := envs[email]
 		if !ok {
+			committers = append(committers, email)
 			env, err = signerEnv(filepath.Join(tmp, fmt.Sprintf("s%d", len(envs))), email, keys[email])
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			envs[email] = env
 		}
-		if env == nil {
-			return c, nil
+		if unsigned != "" {
+			continue
 		}
-		if _, err := git(rp, env[1:], nil, "-c", env[0], "verify-commit", c); err != nil {
-			return c, nil
+		if env == nil {
+			unsigned = c
+		} else if _, err := git(rp, env[1:], nil, "-c", env[0], "verify-commit", c); err != nil {
+			unsigned = c
 		}
 	}
-	return "", nil
+	return unsigned, committers, nil
 }
 
 // signerEnv builds a GPG home and an SSH allowed-signers file holding only `email`'s keys, and answers the git

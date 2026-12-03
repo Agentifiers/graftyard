@@ -142,6 +142,20 @@ func TestRules(t *testing.T) {
 	if !o.Signed {
 		t.Fatalf("GPG, SSH and S/MIME commits by their own keys: unsigned at %s", o.Unsigned)
 	}
+	// The committers, newest first, which the edge reads keys for when it passed none.
+	if got := strings.Join(o.Committers, " "); got != "sam@example.com devon@example.com mona@example.com" {
+		t.Fatalf("committers %q", got)
+	}
+	if o := rules(t, s.URL, rulesReq{Base: base, Head: smC}); o.Signed || o.Unsigned != smC || len(o.Committers) != 3 {
+		t.Fatalf("no keys passed: %+v", o)
+	}
+	// A commit the disk lacks is the shard's catch-up cue.
+	b, _ := json.Marshal(rulesReq{Base: base, Head: strings.Repeat("e", 40)})
+	if r, err := http.Post(s.URL+"/rules?net=7", "application/json", bytes.NewReader(b)); err != nil {
+		t.Fatal(err)
+	} else if raw, _ := io.ReadAll(r.Body); r.StatusCode != 404 || !strings.HasPrefix(string(raw), "no commit ") {
+		t.Fatalf("absent head: %d %s", r.StatusCode, raw)
+	}
 	// Each signer's key missing, in turn, leaves its commit unsigned.
 	for c, who := range map[string]string{gpgC: "mona@example.com", sshC: "devon@example.com", smC: "sam@example.com"} {
 		k := map[string]signerKeys{}
@@ -167,6 +181,21 @@ func TestRules(t *testing.T) {
 	}
 	if o := rules(t, s.URL, rulesReq{Base: forged, Head: unsigned, Keys: all}); o.Signed || o.Unsigned != unsigned {
 		t.Fatalf("an unsigned commit: %+v", o)
+	}
+	// Mallory's signature on a commit as mona, then her own signed commit, with both accounts' keys passed: her key
+	// verifies her commit only, never mona's, even once it was read for the newer commit.
+	forged2 := commitAs("mona@example.com", "openpgp", malFpr, map[string]string{"m2": "m\n"})
+	own := commitAs("mallory@example.com", "openpgp", malFpr, map[string]string{"m": "m\n"})
+	push()
+	both := map[string]signerKeys{
+		"mona@example.com":    {Gpg: []string{monaPub}},
+		"mallory@example.com": {Gpg: []string{malPub}},
+	}
+	if o := rules(t, s.URL, rulesReq{Base: forged2, Head: own, Keys: both}); !o.Signed {
+		t.Fatalf("mallory's own commit: %+v", o)
+	}
+	if o := rules(t, s.URL, rulesReq{Base: unsigned, Head: own, Keys: both}); o.Signed || o.Unsigned != forged2 {
+		t.Fatalf("mallory's key on mona's commit, both keys passed: %+v", o)
 	}
 	// A path only `*` matches is owned by its line.
 	if o := rules(t, s.URL, rulesReq{Base: forged, Head: unsigned, Keys: all}); len(o.Owners) != 1 ||

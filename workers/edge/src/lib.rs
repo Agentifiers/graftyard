@@ -76,6 +76,7 @@ mod purge;
 mod rcache;
 mod release;
 mod repos;
+mod rules;
 mod secrets;
 mod ssh;
 mod traffic;
