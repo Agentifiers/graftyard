@@ -10,7 +10,9 @@
 //   5. `ijo` verifies it through the real `/_t/ui/login/verify` (a code seeded as the edge's `Issue` would), and then
 //      sees a pending membership; `iother`, who never verified it, still sees 404 and cannot accept;
 //   6. `ijo` accepts (`PATCH {state: "active"}`): active, a member to the owner, the invitation gone from the list;
-//   7. a second invitation is cancelled by the owner (`DELETE`, 204) and is gone; a cancelled id again is 404.
+//   7. a second invitation is cancelled by the owner (`DELETE`, 204) and is gone; a cancelled id again is 404;
+//   8. a signup through `/_t/ui/signup` answers 201, its `Identity` and `Authz` created at once (F215), and the new
+//      account is refused sign-in until its address is verified.
 // No token or code is printed.
 //   node tests/invitebed/drive.mjs <front url> <bed dir>
 import { createHash, randomBytes } from "node:crypto";
@@ -171,6 +173,14 @@ const l3 = await list();
 const again = await http("DELETE", `/api/v3/orgs/iorg/invitations/${second.json?.id}`, { pat: pats[OWNER] });
 check(cancel.status === 204 && !l3.json?.some?.((r) => r.id === second.json?.id) && again.status === 404,
   `cancelled: ${cancel.status}, then listed ${l3.json?.length}, again ${again.status}`);
+
+// ---- 8. a signup (F215: `Identity` and `Authz` created at once) ----
+const t0 = Date.now();
+const su = await http("POST", "/_t/ui/signup", { body: { login: "inew", email: "new@invite.test", password: "a long passphrase" } });
+const suMs = Date.now() - t0;
+const early2 = await http("POST", "/_t/ui/login/session", { body: { login: "inew", password: "a long passphrase" } });
+check(su.status === 201 && su.json?.login === "inew" && early2.status === 403,
+  `signup: ${su.status} in ${suMs} ms; sign-in before verify ${early2.status} (the account's Identity holds its address)`);
 
 console.log(`${bad} unexpected answers`);
 process.exit(bad ? 1 : 0);

@@ -348,8 +348,9 @@ async fn submit(
 /// Creates the groups the accepted genesis places, and opens `Authz(Genesis.account)`. Returns what each step did.
 /// `Names` and `Tokens` are sharded (1,024 and 3,072 shards); this creates the shard the install account's rows live
 /// on and token shard 0. `graftyard install` then creates every other `Tokens` shard in ranges through
-/// `precreate::TOKENS_PATH` (R20), and every other `Names` shard is created on first use from the same genesis
-/// record, as the lookup finds no group (`graftyard_lookup::create`).
+/// `precreate::TOKENS_PATH` (R20), and every other `Names` shard through `precreate::NAMES_PATH`
+/// (`decisions/DECISIONS.md`, "`signup-groups`"). A shard the install has not created yet (an install from before
+/// that rerun) is still created on first use from the same genesis record (`graftyard_lookup::create`).
 async fn after_genesis(c: &Ctx<'_>, g: &graftyard_release::Genesis) -> Value {
     // A restore genesis's `Names`, `Ids`, `Tokens` and `Authz(account)` come from the source's rows
     // (`crate::restore`), whose members sit at the very object names a create here would bootstrap.

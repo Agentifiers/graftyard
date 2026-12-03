@@ -3042,9 +3042,11 @@ impl<F: Family> Routes<F> {
         };
         let measured = mine.len();
         if !(fresh && measured == peers.len()) {
-            for peer in &peers {
-                let median = self.measure(&site, peer).await?;
-                self.store_rtt(peer.site, median, now)?;
+            // Every peer at once (F215): each still takes its own RTT_SAMPLES sequential pings and its own median, so
+            // a join costs the far peer's measurement, not the sum of both.
+            let medians = futures_util::future::join_all(peers.iter().map(|p| self.measure(&site, p))).await;
+            for (peer, median) in peers.iter().zip(medians) {
+                self.store_rtt(peer.site, median?, now)?;
             }
         }
         joined(Response::from_json(&rtt_rows(&self.host.state, env)?), fresh)
@@ -3102,8 +3104,9 @@ impl<F: Family> Routes<F> {
         }
         sql.exec("INSERT OR REPLACE INTO me (k, v) VALUES ('near_check', ?)", vec![now.to_string().into()])?;
         let site = SiteEnv::read(&self.host.env)?;
-        for v in p.voters().iter().filter(|v| v.site != me) {
-            let ms = self.measure(&site, v).await;
+        let others: Vec<&MemberRef> = p.voters().iter().filter(|v| v.site != me).collect();
+        let measured = futures_util::future::join_all(others.iter().map(|v| self.measure(&site, v))).await;
+        for (v, ms) in others.iter().zip(measured) {
             if ms.is_err() {
                 sql.exec("DELETE FROM me WHERE k = 'near_check'", None)?;
             }
