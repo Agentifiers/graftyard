@@ -1038,7 +1038,7 @@ For messages, rule 2 means a caller sends a new command, message kind, or field 
 | Deleted repositories and orgs | 90 days by default | `Deleted { retain_until }` |
 | Objects outside every member chain's refs and `ref_log` | 14 days, then GC deletes them at a capped rate | "Refs and pushes" |
 | Pack objects that no entry names | 24 hours, then the orphan sweeper deletes them | "Refs and pushes" |
-| Chain entries in the live log | 30 days, then archive objects, so every fold rebuilds from genesis | "Folds"; `design/DESIGN.md` adds `LOG_MAX_BYTES` |
+| Chain entries in the live log | 30 days, 14 on a chain with GC on, then archive objects, so every fold rebuilds from genesis (`decisions/DECISIONS.md`, "`object-gc`", Retention for inline objects) | "Folds"; `design/DESIGN.md` adds `LOG_MAX_BYTES` |
 | Check runs and statuses | 90 days, settable from 1 to 400, as GHES 3.22 does | "Issues and pull requests", `RepoSettings.check_retention_days` |
 | Webhook deliveries | Manual redelivery for 3 days | `research/wire-census.md#37` |
 | Actions caches | LRU per repository at 10 GB, and 7 days after last use, as GHES 3.22 does ("GitHub will remove any cache entries that have not been accessed in over 7 days"); dropped with their repository's delete ("Tombstones") | "Actions" |
