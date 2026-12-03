@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """F195 (`decisions/DECISIONS.md`, "`fork-merge-checks`"): a fork merge appends, in its own entry, the conclusions on the
 fork's planned tip of each required check the base chain never recorded, read from the metadata tier's check runs and
-statuses (`crates/git/src/merge.rs`, `fork_checks` and `Merge::decide`). Run from the repository root:
+statuses (`crates/git/src/merge.rs`, `fork_checks` and `Merge::decide`). F202: a member's `IssueCall` reads a
+cross-repository head's `Names` shard (`crates/git/src/issue_ops/call.rs`, `deps`). F201's route has no native test;
+its regression is `tests/f201bed/run.sh`. Run from the repository root:
 
     python3 tests/m0carried/plant325.py          # every mutant
     python3 tests/m0carried/plant325.py 0 2      # by number
@@ -14,6 +16,7 @@ from plant121 import run  # noqa: E402
 
 MERGE = 'crates/git/src/merge.rs'
 ISSUES = 'crates/git/src/issues.rs'
+CALL = 'crates/git/src/issue_ops/call.rs'
 FORKCHECKS = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'fork_checks']
 MUTANTS = [
     ("a fork merge appends nothing, so a check on the fork's tip is never counted", MERGE,
@@ -39,6 +42,9 @@ MUTANTS = [
      '    if false {\n        return Err(MergeError::Store', FORKCHECKS),
     ("statuses are never read", MERGE,
      '        if wants(&st.context, None) {\n', '        if wants(&st.context, None) && false {\n', FORKCHECKS),
+    # F202.
+    ("a member's issue command never reads a fork head's Names shard", CALL,
+     '        super::with_head_names(&mut d, &self.op, fold.tiers().repo);\n', '', FORKCHECKS),
 ]
 
 if __name__ == '__main__':
