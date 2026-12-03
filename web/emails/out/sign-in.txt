@@ -1,0 +1,23 @@
+Security · {{login}}
+
+New sign-in to your account
+
+Your account {{login}} was signed in to from a device we have not seen before.
+
+When
+{{when}}
+
+Where
+{{where}}
+
+If this was you, there is nothing to do. If not, reset your password and review your sessions now.
+
+Review sessions https://{{host}}/settings/security
+
+----------------------------------------
+
+You are receiving this because a new device or browser signed in to {{login}}.
+
+Security settings https://{{host}}/settings/security
+
+Graftyard · Git hosting compatible with GHES 3.22 · {{host}}
