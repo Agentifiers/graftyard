@@ -309,12 +309,12 @@ impl GitCacheShard {
     /// `git merge-tree --write-tree --name-only` against up to PREDICT_PAIRS refs whose PathSet rows overlap, on the
     /// network's second warm site, under PREDICT_CPU of its shards' vCPU, paused while that site leads. `head` is first
     /// landed on `base` as a merge commit, and each other ref is merged into that commit with git's own merge base, as
-    /// the queue would merge them; a side that conflicts with `base` itself is `Stale`. Merging the two tips directly
-    /// called 32 of 33 sampled conflicts that the queue merges cleanly, and this method matched truth on every pair:
-    /// 77 of 77 conflicts and 0 false ones in 5,637 pairs on torvalds/linux [measured, `tests/m0/results/m0-wp16.md`,
-    /// L0-05]. PRs that are approved, queued, or requested by a human run first, and within a class the refs sharing
-    /// the most paths with `head` run first, which ranked every conflict in the top 5. A job still waiting on
-    /// PREDICT_CPU past the 30 s target reports `Stale` for its remaining pairs instead of queueing without limit.
+    /// the queue would merge them; a side that conflicts with `base` itself is `Stale`. Tip against tip called 32 of 33
+    /// sampled conflicts that the queue merges cleanly; this method matched truth on every pair, 77 of 77 conflicts and
+    /// 0 false in 5,637 pairs on torvalds/linux [measured, `tests/m0/results/m0-wp16.md`, L0-05]. Approved, queued, or
+    /// human-requested PRs run first, then the refs sharing the most paths (every conflict in the top 5). A pair waiting
+    /// on PREDICT_CPU past the 30 s target is `Stale`, and a ref overlapping only through `planned` is `PathOverlap`
+    /// with no run, since `merge-tree` has no pushed change there to see (DECISIONS, "`predict-built`").
     pub async fn predict(&self, head: Oid, base: Oid, against: &[(RefName, Oid)]) -> Result<Vec<Verdict>, GitError>;
 }
 pub const PREDICT_PAIRS: usize = 8;

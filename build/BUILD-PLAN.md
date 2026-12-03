@@ -1909,6 +1909,19 @@ Built (`design/AGENT-LAYER.md`, "Milestones"): the insights consumer fed only by
 
 **Acceptance.** No gate row of its own. It carries LM-4's rerun of L0-05 and L0-06.
 
+**Built (branch `am4-predictor`, code and a local bed, $0)** (`tests/am4/results/am4-wp1.md`; `decisions/DECISIONS.md`, "`predict-built`").
+- The container's `POST /predict` (`containers/git/server/predict.go`) runs M0-WP16's queue-order method. It lands the head on base as a merge commit, merges each of up to `PREDICT_PAIRS` refs into it, answers `Stale` for a side that conflicts with base, and writes nothing to the repository. At most floor(`PREDICT_CPU` × vCPU) `merge-tree`s run at once, and a pair waiting past 30 s answers `Stale`.
+- `crates/git/src/predict.rs` holds the rest:
+  - the overlap rule and the order (class, then shared paths, then recency);
+  - `PathOverlap` without a run for a ref that overlaps only through `planned`;
+  - the second warm site, which is none on `Solo`, and the pause while that site leads.
+- `ShardHost::predict` is the call, and the site's `/predict` spreads jobs over the network's pool shards.
+- Checks: `crates/git/tests/predict.rs`, `TestPredict`, and plant335 (10 of 10).
+- `tests/am4/predictbed` reruns L0-05 and L0-06 locally on M0-WP16's linux replay with the product code, against an oracle of its own.
+  - It found 0 false conflicts, and every verdict that ran agreed with queue truth.
+  - It never ran more than 2 `merge-tree`s at once on a 4-vCPU shard, and sent 0 pairs while the site led.
+  - The orb's cores miss the 30 s p95, so the hosted rerun on k = 7 `standard-4` shards remains. Its plan (under $1 a run, $3 stop) waits for the lead's GO.
+
 ### AM4-WP2. The insights consumer and the agents page
 
 **Build.** `Consumer::Insights`, the only producer of `InsightJob`. Its cursor sends one job per entry that writes or deletes a `PathSet` row or opens a PR on its ref, and `apply` enqueues nothing. `InsightVerdict`, one core row per ref, which `graftyard-insights` commits through `POST .../insights` (`design/AGENT-LAYER.md`, "API reference"). `decide` refuses a `head` that is no longer the ref's tip and writes nothing for an unchanged result. Otherwise one entry holds the row plus, as metadata, the changed `InsightCheck` runs (`neutral`, on the head SHA) and the label changes. The feed's `Verdict` event, the PR and agents pages, and `graftyard_overlaps` read only that row. Clusters are connected components of overlapping `PathSet` rows, named by the lowest PR number, and a label is removed when its cluster dissolves. `graftyard-insights` uses the key that `graftyard apps init` stored in the install account (AM2-WP1), so a self-hoster without a controller gets insights. The labels `agent:<app>` and `overlap:<cluster>`. The agents page (`design/AGENT-LAYER.md`, Shape, "Overlaps and prediction" and "First-party Apps"; journeys A5 and A6).
