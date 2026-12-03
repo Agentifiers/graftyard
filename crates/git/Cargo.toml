@@ -21,6 +21,8 @@ graftyard-fold = { path = "../fold" }
 graftyard-identity = { path = "../identity" }
 graftyard-raft = { path = "../raft" }
 graftyard-types.workspace = true
+# M7-WP6: a `ghe-migrator` archive's ISO times (`crate::migration`).
+graftyard-wire = { path = "../wire" }
 postcard.workspace = true
 # `tests/export.rs` signs and checks export tokens (`InstallId`, `KeyId`, `Scope`).
 graftyard-release = { path = "../release" }

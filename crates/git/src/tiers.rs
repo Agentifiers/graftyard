@@ -99,6 +99,7 @@ pub fn tier_of(e: &RepoEvent) -> TierSet {
         RepoEvent::Gc(_) => TierSet::CORE,
         RepoEvent::SiteAdmin { .. } => TierSet::CORE,
         RepoEvent::InsightVerdict(_) => TierSet::CORE,
+        RepoEvent::Imported(_) => both,
     }
 }
 
@@ -203,6 +204,8 @@ pub const CORE: Schema = Schema {
         t("pull_pusher", &["n"]),
         // AM4-WP2: each agent ref's `InsightVerdict` (`crate::insights`), deleted with its `PathSet`.
         t("insight", &["ref"]),
+        // M7-WP6 (`crate::import`): the import running on the repository, the design's `importing` flag.
+        t("importing", &[]),
     ],
 };
 
@@ -259,6 +262,8 @@ pub const METADATA: Schema = Schema {
         t("milestone_last", &[]),
         t("issue_milestone", &["n"]),
         t("milestone_issue", &["milestone", "open", "n"]),
+        // M7-WP6 (`crate::import`): each imported record's archive id to its new id, by kind (`LegacyKind`).
+        t("legacy_id", &["kind", "legacy"]),
     ],
 };
 
@@ -1137,6 +1142,37 @@ impl RepoTiers {
             RepoEvent::InsightVerdict(v) => put_rec(w, "insight", vec![ref_key(&v.refname)], v),
             // Log-only: the audit stream reads it from the log (`crate::audit`).
             RepoEvent::Audit(_) => {}
+            RepoEvent::Imported(b) => {
+                use crate::import::ImportStep;
+                match b.step {
+                    ImportStep::Begin => put_rec(w, "importing", Vec::new(), &b.import),
+                    ImportStep::Finish => w.delete("importing", &[]),
+                    ImportStep::Items => {}
+                }
+                // Each item's event writes at the archive's time. An opened issue sets the counter to its own number,
+                // and archive order is not number order, so the counter ends past the largest number it ever held.
+                let mut top: Option<u32> = None;
+                for it in &b.items {
+                    if has(tier_of(&it.event), Tier::Core) {
+                        self.write_core(&it.event, it.created, format, w);
+                    }
+                    if let Some(n) = crate::import::number(&it.event) {
+                        top = Some(top.unwrap_or_else(|| get_rec(w, "counter", &[]).unwrap_or(0)).max(n.0));
+                    }
+                    if let (Some(m), RepoEvent::PrOpened { n, capture, .. }) = (it.merged, &it.event) {
+                        let state = PrState::Merged {
+                            at: m.at,
+                            by: graftyard_identity::UserId(m.by.unwrap_or(crate::import::GHOST)),
+                            merge_commit: m.commit,
+                            final_head: capture.head_sha,
+                        };
+                        close_core(w, *n, state);
+                    }
+                }
+                if let Some(top) = top {
+                    put_rec(w, "counter", Vec::new(), &top);
+                }
+            }
         }
     }
 
@@ -1523,6 +1559,22 @@ impl RepoTiers {
                     touch(w, *n, &|_| {});
                 }
             },
+            // M7-WP6: each item's event at the archive's time, a merged pull request closed at its merge, and every
+            // record's archive id.
+            RepoEvent::Imported(b) => {
+                for it in &b.items {
+                    if has(tier_of(&it.event), Tier::Metadata) {
+                        self.write_meta(&it.event, it.created, format, w);
+                    }
+                    if let (Some(m), RepoEvent::PrOpened { n, capture, .. }) = (it.merged, &it.event) {
+                        let closed = RepoEvent::PrClosed { n: *n, final_head: capture.head_sha };
+                        self.write_meta(&closed, m.at, format, w);
+                    }
+                    if let Some((kind, id)) = crate::import::own(&it.event) {
+                        put_rec(w, "legacy_id", vec![int(kind as i64), int(it.legacy)], &id);
+                    }
+                }
+            }
             _ => {}
         }
     }

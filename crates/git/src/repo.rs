@@ -526,14 +526,20 @@ pub enum RepoEvent {
     /// Core, log-only: the fold writes no row. Who a marked push's `Refs` was, as GHES 3.22's audit log names it
     /// (`crate::audit`), right after that `Refs` in the same entry.
     Audit(crate::audit::AuditActor),
+    // M7-WP6, format `crate::import::REPO_FORMAT_IMPORT`: tag `crate::import::IMPORT_TAG`.
+    /// Both tiers. The design's `EntryBody::Imported(ImportBatch)`, as a repository event like `Split` and `Promoted`:
+    /// one step of an import (`crate::import`). Its items' events apply at their `created`, and no consumer that fires
+    /// a hook, run or notice acts on it.
+    Imported(crate::import::ImportBatch),
 }
 
 impl RepoEvent {
     /// The ref updates the event applies, in order: a `Refs`'s, a `Release`'s tag, a `Merged`'s base and then `also`,
-    /// a `Queue` event's queue refs, and none for a `Refused`.
+    /// a `Queue` event's queue refs, an import's items' refs, and none for a `Refused`.
     pub fn updates(&self) -> Vec<&RefUpdate> {
         match self {
             RepoEvent::Refs { updates, .. } => updates.iter().collect(),
+            RepoEvent::Imported(b) => b.items.iter().flat_map(|i| i.event.updates()).collect(),
             RepoEvent::Release { tag: Some(t), .. } => vec![t],
             RepoEvent::Merged { base, also, .. } => std::iter::once(base).chain(also).collect(),
             RepoEvent::Queue(q) => q.refs().iter().collect(),
@@ -1009,7 +1015,9 @@ impl Scratch for RepoScratch<'_> {
         }
         let promoted: Option<Promoted> = get_rec(&self.core, "promoted", &[]);
         let updates = match ev {
-            RepoEvent::Refs { .. } | RepoEvent::Merged { .. } | RepoEvent::Queue(_) => ev.updates(),
+            RepoEvent::Refs { .. } | RepoEvent::Merged { .. } | RepoEvent::Queue(_) | RepoEvent::Imported(_) => {
+                ev.updates()
+            }
             RepoEvent::Promoted(p) => return check_promoted(promoted.as_ref(), p),
             RepoEvent::Compacted(c) => return check_compacted(&self.core, c),
             RepoEvent::Gc(g) => return crate::gc::check(&self.core, g, self.at, self.format, &gc_packs(&self.core)),
@@ -1084,6 +1092,14 @@ impl Fold for RepoFold {
         match ev {
             RepoEvent::Refs { push, actor, updates, pack: Some(PackRef::Inline(_)) } => {
                 RepoEvent::Refs { push: *push, actor: *actor, updates: updates.clone(), pack: None }
+            }
+            // An import's git step carries an inline pack too, which no `ImportCmd::replay` reads.
+            RepoEvent::Imported(b) => {
+                let mut b = b.clone();
+                for it in &mut b.items {
+                    it.event = Self::row_event(&it.event);
+                }
+                RepoEvent::Imported(b)
             }
             other => other.clone(),
         }
@@ -2350,6 +2366,8 @@ impl Record for RepoEvent {
             RepoEvent::InsightVerdict(v) => return tagged(out, crate::insights::INSIGHT_TAG, v),
             // AM3-WP6, 32.55: tag 56.
             RepoEvent::Audit(a) => return tagged(out, 56, a),
+            // M7-WP6.
+            RepoEvent::Imported(b) => return tagged(out, crate::import::IMPORT_TAG, b),
         };
         e.u8(0);
         e.u128(push.0.0);
@@ -2513,16 +2531,20 @@ fn reason_tag(r: &RejectReason) -> u8 {
     }
 }
 
-/// Every pack the events name, for the shard's `IngestCursor` catch-up.
+/// Every pack the events name, for the shard's `IngestCursor` catch-up: an import's items' too.
 pub fn packs_of(events: &[Ev<Push>]) -> Vec<PackRef> {
     events
         .iter()
-        .filter_map(|ev| match ev {
+        .flat_map(|ev| match ev {
             RepoEvent::Refs { pack, .. } | RepoEvent::TestMerged { pack, .. } | RepoEvent::Merged { pack, .. } => {
-                pack.clone()
+                pack.clone().into_iter().collect()
             }
-            RepoEvent::Queue(QueueEvent::GroupBuilt { pack, .. }) => pack.clone(),
-            _ => None,
+            RepoEvent::Queue(QueueEvent::GroupBuilt { pack, .. }) => pack.clone().into_iter().collect(),
+            RepoEvent::Imported(b) => {
+                let items: Vec<RepoEvent> = b.items.iter().map(|i| i.event.clone()).collect();
+                packs_of(&items)
+            }
+            _ => Vec::new(),
         })
         .collect()
 }
@@ -2577,6 +2599,8 @@ pub enum RepoCmd {
     RunChecks(crate::run_checks::RunChecksCmd),
     /// A site admin's unlock (`crate::site_admin`), `{"siteAdmin": ..}`, format 32.46.
     SiteAdmin(crate::site_admin::SiteAdminCmd),
+    /// One step of an import (`crate::import`), `{"import": ..}`, format `crate::import::REPO_FORMAT_IMPORT`.
+    Import(crate::import::ImportCmd),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2592,6 +2616,7 @@ pub enum RepoOut {
     RunChecks(crate::run_checks::RunChecksOut),
     /// A site admin's unlock committed.
     SiteAdmin,
+    Import(crate::import::ImportOut),
 }
 
 /// An issue command's refusal carries its render request too, so the member renders the client's error reply.
@@ -2603,6 +2628,7 @@ pub enum RepoErr {
     Transfer(crate::transfer::TransferErr),
     Lifecycle(crate::lifecycle::LifecycleErr),
     SiteAdmin(crate::site_admin::SiteAdminErr),
+    Import(crate::import::ImportErr),
 }
 
 impl crate::smart::PushOutOf for RepoOut {
@@ -2617,7 +2643,8 @@ impl crate::smart::PushOutOf for RepoOut {
             | RepoOut::Lifecycle(_)
             | RepoOut::Counts(_)
             | RepoOut::RunChecks(_)
-            | RepoOut::SiteAdmin => None,
+            | RepoOut::SiteAdmin
+            | RepoOut::Import(_) => None,
         }
     }
 }
@@ -2637,6 +2664,7 @@ impl Serialize for RepoCmd {
             ConsumerCursor(&'a crate::watch::ConsumerCursorCmd),
             RunChecks(&'a crate::run_checks::RunChecksCmd),
             SiteAdmin(&'a crate::site_admin::SiteAdminCmd),
+            Import(&'a crate::import::ImportCmd),
         }
         match self {
             RepoCmd::Push(p) => p.serialize(s),
@@ -2650,6 +2678,7 @@ impl Serialize for RepoCmd {
             RepoCmd::ConsumerCursor(c) => Tagged::ConsumerCursor(c).serialize(s),
             RepoCmd::RunChecks(c) => Tagged::RunChecks(c).serialize(s),
             RepoCmd::SiteAdmin(c) => Tagged::SiteAdmin(c).serialize(s),
+            RepoCmd::Import(c) => Tagged::Import(c).serialize(s),
         }
     }
 }
@@ -2682,6 +2711,8 @@ impl<'de> Deserialize<'de> for RepoCmd {
             serde_json::from_value(c).map(RepoCmd::RunChecks).map_err(D::Error::custom)
         } else if let Some(c) = one("siteAdmin") {
             serde_json::from_value(c).map(RepoCmd::SiteAdmin).map_err(D::Error::custom)
+        } else if let Some(c) = one("import") {
+            serde_json::from_value(c).map(RepoCmd::Import).map_err(D::Error::custom)
         } else {
             Err(D::Error::custom("not a repository command"))
         }
@@ -2702,6 +2733,7 @@ impl Record for RepoCmd {
             RepoCmd::ConsumerCursor(c) => c.encode(out),
             RepoCmd::RunChecks(c) => c.encode(out),
             RepoCmd::SiteAdmin(c) => c.encode(out),
+            RepoCmd::Import(c) => c.encode(out),
         }
     }
 }
@@ -2746,6 +2778,7 @@ impl Command for RepoCmd {
             RepoCmd::ConsumerCursor(c) => c.format(),
             RepoCmd::RunChecks(c) => c.format(),
             RepoCmd::SiteAdmin(c) => c.format(),
+            RepoCmd::Import(c) => c.format(),
         }
     }
     fn tiers(&self) -> TierSet {
@@ -2761,6 +2794,7 @@ impl Command for RepoCmd {
             RepoCmd::ConsumerCursor(_) => TierSet::CORE,
             RepoCmd::RunChecks(c) => c.tiers(),
             RepoCmd::SiteAdmin(c) => c.tiers(),
+            RepoCmd::Import(c) => c.tiers(),
         }
     }
     /// A Graftyard-run create reads its user's committed writes: a demoted actor may not create one.
@@ -2781,6 +2815,7 @@ impl Command for RepoCmd {
             RepoCmd::Lifecycle(c) => c.deps(fold),
             RepoCmd::Counts(_) | RepoCmd::ConsumerCursor(_) | RepoCmd::RunChecks(_) => SmallVec::new(),
             RepoCmd::SiteAdmin(c) => c.deps(),
+            RepoCmd::Import(c) => c.deps(fold),
         }
     }
     fn decide(
@@ -2828,6 +2863,7 @@ impl Command for RepoCmd {
             RepoCmd::SiteAdmin(c) => {
                 c.decide(s, deps).map(|(e, ())| (e, RepoOut::SiteAdmin)).map_err(RepoErr::SiteAdmin)
             }
+            RepoCmd::Import(c) => c.decide(s, deps).map(|(e, o)| (e, RepoOut::Import(o))).map_err(RepoErr::Import),
         }
     }
     fn replay(&self, events: &[RepoEvent]) -> RepoOut {
@@ -2845,6 +2881,7 @@ impl Command for RepoCmd {
             RepoCmd::ConsumerCursor(c) => RepoOut::Counts(c.replay(events)),
             RepoCmd::RunChecks(c) => RepoOut::RunChecks(c.replay(events)),
             RepoCmd::SiteAdmin(_) => RepoOut::SiteAdmin,
+            RepoCmd::Import(c) => RepoOut::Import(c.replay(events)),
         }
     }
     /// An issue command without its `render`, the reply the leader renders from its `&Acked`, which no event stores:

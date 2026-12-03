@@ -62,6 +62,7 @@ git::repo::RepoEvent 54 LastPush 3601010101010101010101010101010101010101010100
 git::repo::RepoEvent 55 InsightVerdict 370001010101010101010101010101010101010101010000000000000000
 # AM3-WP6 (32.55): tag 56, the next after main's last when it merges.
 git::repo::RepoEvent 56 Audit 381a30303030303030303030303030303030303030303030303030310000000000
+git::repo::RepoEvent 57 Imported 391a30303030303030303030303030303030303030303030303030310000
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -1019,3 +1020,24 @@ git::audit::AccessType 1 ServerToServer 01
 git::audit::AccessType 2 PersonalAccessTokenClassic 02
 git::audit::AccessType 3 FineGrained 03
 git::audit::AccessType 4 OAuth 04
+git::import::ImportStep 0 Begin 00
+git::import::ImportStep 1 Items 01
+git::import::ImportStep 2 Finish 02
+git::import::LegacyKind 0 Issue 00
+git::import::LegacyKind 1 Comment 01
+git::import::LegacyKind 2 ReviewComment 02
+git::import::LegacyKind 3 Review 03
+git::import::LegacyKind 4 Release 04
+git::import::LegacyKind 5 Label 05
+git::import::LegacyKind 6 Milestone 06
+git::import::LegacyKind 7 Hook 07
+git::import::LegacyKind 8 Rule 08
+git::import::ImportErr 0 NotRead 00
+git::import::ImportErr 1 NotLive 01
+git::import::ImportErr 2 Gone 02
+git::import::ImportErr 3 Importing 03
+git::import::ImportErr 4 NotImporting 04
+git::import::ImportErr 5 NumberUsed 0501
+git::import::ImportErr 6 Invalid 060161
+git::import::ImportErr 7 NeedIdBlock 07
+git::import::ImportErr 8 Unavailable 08
