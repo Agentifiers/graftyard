@@ -67,6 +67,9 @@ pub enum Consumer {
     Audit,
     Counts,
     Insights,
+    /// M7-WP9, format 32.41 (`crate::watch::REPO_FORMAT_EMAIL`): the notification email consumer, on the same
+    /// committed entries as `Notify` but with its own cursor, so a mail outage holds only this one.
+    Email,
 }
 
 impl Consumer {
@@ -268,6 +271,18 @@ pub enum MilestoneEvent {
     Deleted { n: u32 },
     /// Issue `issue`'s milestone, or none.
     Set { issue: IssueNumber, milestone: Option<u32>, actor: ActorId },
+}
+
+/// What a site admin did (`crate::repo::RepoEvent::SiteAdmin`, format 32.46, M7-WP13).
+/// Wire tags: postcard by position, JSON by name (`crates/git/tests/wire_tags.golden`). Add a variant only at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SiteAdminAction {
+    /// `IssueOp::UnlockRepo`: admin access for a while, without being a member.
+    Unlock,
+    /// A write under an unlock, in the same entry as the write.
+    Bypass,
+    /// The repository came back before its `retain_until` (`crate::lifecycle::LifecycleOp::Undelete`).
+    Undelete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

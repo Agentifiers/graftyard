@@ -41,7 +41,8 @@ use graftyard_identity::{
 use graftyard_raft::{COMMAND_MAX, Format, Record};
 use graftyard_release::Anchor;
 use graftyard_types::{
-    AccountId, ChainId, DbId, Digest, NetworkId, PlacementRecord, RepoId, RequestId, SiteId, SiteTable, Timestamp, Ulid,
+    AccountId, ChainId, DbId, Digest, NetworkId, PlacementRecord, RepoId, RequestId, SiteId, SiteSet, SiteTable,
+    Timestamp, Ulid,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -49,6 +50,7 @@ use worker::*;
 
 mod actions;
 mod activity;
+mod admin;
 mod agents;
 mod api;
 mod artifacts;
@@ -59,21 +61,25 @@ mod collab;
 mod colo;
 mod export;
 mod forks;
+mod gpg;
 mod hooks;
 mod hosted;
 mod ident;
 mod keys;
 mod lifeboat;
+mod mail;
 mod manifest;
 mod mcp;
 mod oidc;
 mod precreate;
+mod probe;
 mod purge;
 mod rcache;
 mod release;
 mod repos;
 mod secrets;
 mod ssh;
+mod traffic;
 mod transfer;
 mod twirp;
 mod ui;
@@ -89,7 +95,7 @@ pub(crate) fn now() -> Timestamp {
     Timestamp(Date::now().as_millis())
 }
 
-fn rand10() -> [u8; 10] {
+pub(crate) fn rand10() -> [u8; 10] {
     let mut b = [0u8; 10];
     let crypto: web_sys::Crypto = js_sys::Reflect::get(&js_sys::global(), &"crypto".into()).unwrap().into();
     crypto.get_random_values_with_u8_array(&mut b).unwrap();
@@ -281,7 +287,11 @@ pub(crate) async fn resolve_on(
     let guess = held_guess(owner).or_else(|| linked.map(|r| (r.owner, r.record.clone())));
     // Boxed: `chained` holds each read twice (its guessed and its fresh run), and inline in every caller's future it
     // took the edge past wasm's 1 MiB stack on every request (mt16's first edge, `beside`).
-    Ok(Box::pin(chained(guess, account_of(c, owner), |a| placement(c, a), |a, r| named(c, a, r, &name))).await)
+    let r = Box::pin(chained(guess, account_of(c, owner), |a| placement(c, a), |a, r| named(c, a, r, &name))).await;
+    if let (Ok(Some(repo)), None) = (&r, c.chain.get()) {
+        c.chain.set(Some(ChainId::Repo(repo.id)));
+    }
+    Ok(r)
 }
 
 /// This isolate's last login and `Placement` answers for `owner`, at any age: `resolve`'s guess.
@@ -1330,16 +1340,38 @@ fn client_push_id(h: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether this request sees placement failing. Only test installs can (`Ctx::place_fail`); a production edge has
-/// no bucket probe yet, so it learns of an outage only from a failed `place_teed`.
-fn placement_failing(c: &Ctx<'_>) -> bool {
+/// The buckets the bucket readiness probe holds red as this isolate last read them (`probe`), starting a background
+/// refresh after the reply when the read is `PROBE_EVERY_MS` old. A test install's `x-graft-place-fail` with the bed
+/// token reads every bucket red, as B0-31's placement-failing half did before the probe.
+fn red_buckets(c: &Ctx<'_>) -> SiteSet {
     #[cfg(feature = "test-faults")]
-    return c.place_fail;
-    #[cfg(not(feature = "test-faults"))]
-    {
-        let _ = c;
-        false
+    if c.place_fail {
+        return SiteSet::of(c.sites.0.iter().map(|s| s.id));
     }
+    let (red, due) = probe::red(now().0);
+    if due {
+        c.ctx.wait_until(probe::refresh(c.env.clone(), c.sites.clone()));
+    }
+    red
+}
+
+/// Whether placement fails for this request's writes, install-wide: the ready buckets of the active sites do not span
+/// two regions (`design/DESIGN.md`, Failure modes, pack buckets, R2-wide outage). The admission sent to a leader
+/// carries it as `placement_ok`, before the request has a placement in hand.
+fn placement_failing(c: &Ctx<'_>) -> bool {
+    let active: Vec<SiteId> = c.sites.0.iter().filter(|s| !s.spare).map(|s| s.id).collect();
+    graftyard_git::probe::failing(c.sites, &active, red_buckets(c), Copies::TwoRegions)
+}
+
+/// Whether placement fails for `repo`'s own placement, and the buckets a pack of it goes to meanwhile: its ready ones
+/// while they span two regions, else all of them (`graftyard_git::probe::usable`).
+fn placement_for(c: &Ctx<'_>, repo: &Repo) -> (bool, Vec<SiteId>) {
+    let red = red_buckets(c);
+    let sites: Vec<SiteId> = repo.record.sites.to_vec();
+    (
+        graftyard_git::probe::failing(c.sites, &sites, red, Copies::TwoRegions),
+        graftyard_git::probe::usable(c.sites, &sites, red, Copies::TwoRegions),
+    )
 }
 
 /// The admission a command by `who` carries to its leader (`graftyard_git::agent::admit_class`), or `None` for an
@@ -1797,7 +1829,7 @@ async fn authz_fold(c: &Ctx<'_>, owner: AccountId, record: &PlacementRecord) -> 
 }
 
 /// The owner's `Placement` row on `account_shard(owner)`.
-async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<PlacementRecord>, String> {
+pub(crate) async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<PlacementRecord>, String> {
     let read = async {
         let v = system_read(c, ChainId::Names(account_shard(owner)), json!({ "placement": owner.0.0 })).await?;
         serde_json::from_value(v["placement"].clone()).map_err(|e| e.to_string())
@@ -1808,7 +1840,7 @@ async fn placement(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<
 /// A `fresh` read of a system chain's group, found by its record in the `Release` view. A shard with no group holds
 /// no rows, so it reads as empty (`null`). A miss under the edge's genesis binding is retried once under the view's
 /// record when the view holds another genesis (`Ctx::rebind`).
-async fn system_read(
+pub(crate) async fn system_read(
     c: &Ctx<'_>,
     chain: ChainId,
     q: serde_json::Value,
@@ -1958,6 +1990,15 @@ pub(crate) fn token_of(req: &Request) -> Result<Option<String>> {
     })
 }
 
+/// The REST answer to a token `authenticate` refused: 403 for an MCP-scoped token outside its `WriteScope`, else 401.
+pub(crate) fn refused(c: &Ctx<'_>) -> graftyard_wire::Reply {
+    if c.scope_refused.get() {
+        graftyard_wire::Reply::error(403, "This token's graftyard_write does not allow this request", "graftyard/mcp")
+    } else {
+        graftyard_wire::Reply::error(401, "Bad credentials", "rest")
+    }
+}
+
 #[derive(Clone, Deserialize)]
 struct TokenRow {
     account: i64,
@@ -1974,7 +2015,7 @@ struct TokenRow {
 /// The caller, or `None` for no credential or a refused one: a stored token's row read through `fresh` on its
 /// `Tokens` shard, never a cache, or a `ghs_` token verified offline (`ident::stateless`). The leader re-reads the
 /// row, or the `jti` row, at `decide` either way.
-async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
+pub(crate) async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
     if c.ssh_front {
         return ssh::principal(c, req).await;
     }
@@ -2003,6 +2044,13 @@ async fn authenticate(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
     // A `ghr_` only refreshes (`usertok`), and a lapsed token is no caller: `decide` sees no clock. Checked on every
     // use, so a cached row lapses at its `expires`.
     let row = row.filter(|r| !r.revoked && usertok::usable(r.kind, r.expires, now()));
+    // An MCP-scoped token (`write` on its row, from `token/scoped`) acts only within its `WriteScope`, whatever route
+    // it reaches: outside it, it is no caller, and `refused` answers 403 (FX-24, "the host enforces `WriteScope`").
+    let fields = row.as_ref().and_then(|r| r.fields.as_ref());
+    if !graftyard_identity::scope_allows(fields, req.method().as_ref(), &req.path(), c.gql_need.get()) {
+        c.scope_refused.set(true);
+        return Ok(None);
+    }
     c.token_app.set(row.as_ref().and_then(|r| r.fields.as_ref()?.app));
     c.token_fields.replace(row.as_ref().and_then(|r| r.fields.clone()));
     Ok(row.map(|r| Principal {
@@ -2042,7 +2090,7 @@ async fn ensure_group(c: &Ctx<'_>, repo: &Repo) -> std::result::Result<(), Strin
 /// One page of the repository's refs whose names start with `prefix`, after `after` (`RefsPage::next`), from its
 /// leader through `fresh` (`graftyard_git::group::refs_read`). No read answers every ref at once, so neither the
 /// leader nor the edge holds a whole ref set of a large repository (`repo:65536`, 571,872 refs).
-async fn refs_page(
+pub(crate) async fn refs_page(
     c: &Ctx<'_>,
     repo: &Repo,
     prefix: &[u8],
@@ -2399,6 +2447,11 @@ struct Ctx<'a> {
     token_app: std::cell::Cell<Option<graftyard_identity::AppId>>,
     /// `authenticate`'s token's optional fields: a `github_pat_`'s scope, which REST reads check (`usertok::reaches`).
     token_fields: std::cell::RefCell<Option<graftyard_identity::TokenFields>>,
+    /// `authenticate` refused an MCP-scoped token outside its `WriteScope` (`graftyard_identity::scope_allows`).
+    scope_refused: std::cell::Cell<bool>,
+    /// A GraphQL request's need of an MCP-scoped token, the highest `WriteScope::graphql_need` of its root fields, set
+    /// before `authenticate`; `None` refuses one.
+    gql_need: std::cell::Cell<Option<graftyard_identity::WriteScope>>,
     /// The request sent `X-Graftyard-Agent-Session`, which classes a user token's commands Agent and grants nothing.
     agent_session: bool,
     /// A read-class request (a REST `GET` or a GraphQL query on `api`, a git fetch, `git_class`): its token, name,
@@ -2413,6 +2466,9 @@ struct Ctx<'a> {
     /// A write (a push, a REST call other than `GET`, a GraphQL mutation): a read its members shed is asked again,
     /// backing off, within SHED_RETRY_FOR, before the write fails 503 (`spread_read`).
     write: std::cell::Cell<bool>,
+    /// M7-WP13: this request's read gate let a site admin in on a live unlock (`admin::unlocked`), so its issue writes
+    /// go as `Actor::SiteAdmin`. False for every other request.
+    site_admin: std::cell::Cell<bool>,
     /// A REST merge (`api::rest_merge`): its owner's `Authz` reads, the name lookup and the fold, go to the `Authz`
     /// group's leader by `call_opt`, as its rows go to the repository's (`merge-p99`). False for every other request.
     leader_reads: std::cell::Cell<bool>,
@@ -2434,6 +2490,8 @@ struct Ctx<'a> {
     /// (`ssh`): its caller is the SSH key in `x-graftyard-ssh-key`, and no other credential counts. A public request
     /// has no props, so no client can set this.
     ssh_front: bool,
+    /// The repository chain this request resolved first, for its traffic point (`traffic`).
+    chain: std::rc::Rc<std::cell::Cell<Option<ChainId>>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -2488,10 +2546,13 @@ impl<'a> Ctx<'a> {
             advert_force: None,
             token_app: std::cell::Cell::new(None),
             token_fields: std::cell::RefCell::new(token_fields),
+            scope_refused: std::cell::Cell::new(false),
+            gql_need: std::cell::Cell::new(None),
             agent_session: false,
             read_class: std::cell::Cell::new(false),
             decided: std::cell::Cell::new(false),
             write: std::cell::Cell::new(false),
+            site_admin: std::cell::Cell::new(false),
             leader_reads: std::cell::Cell::new(false),
             timing: api::Timing::default(),
             bound: std::cell::Cell::new(None),
@@ -2499,6 +2560,7 @@ impl<'a> Ctx<'a> {
             push_rows: std::cell::RefCell::new(None),
             install: std::cell::RefCell::new(None),
             ssh_front,
+            chain: Default::default(),
         }
     }
 }
@@ -2548,10 +2610,23 @@ impl Ctx<'_> {
     /// outcome is logged; the isolate submits it again after `MINT_RESEND_MS` while the errors last.
     fn submit_mint_undo(&self, e: graftyard_release::SignedEntry) {
         let Some(record) = graftyard_lookup::view::release_record() else {
-            console_error!("PAGE mint errors past MINT_ERROR_RATIO, but this isolate has no Release record");
+            graftyard_lookup::page(
+                self.env,
+                "edge",
+                "PAGE mint errors past MINT_ERROR_RATIO, but this isolate has no Release record",
+            );
             return;
         };
-        console_error!("graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer");
+        // The design's mint-error alarm: paged once per isolate, not at every resend.
+        if !MINT_PAGED.with(|p| p.replace(true)) {
+            graftyard_lookup::page(
+                self.env,
+                "edge",
+                "PAGE graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer",
+            );
+        } else {
+            console_error!("graft-ops mint errors past MINT_ERROR_RATIO: submitting the pre-signed OpsPointer");
+        }
         let (env, sites, colo) = (self.env.clone(), self.sites.clone(), self.colo);
         self.ctx.wait_until(async move {
             let b = graftyard_lookup::Bindings { env: &env, sites: &sites };
@@ -2722,8 +2797,9 @@ async fn receive_pack(
         // A group whose leader asked this isolate to stage within HOT_WINDOW, or an Agent pack past
         // AGENT_INLINE_ENTRY: stage now rather than after a refused commit (`hot`). Any other push keeps its inline
         // pack. A Human push classes without a read, and `admission` reads the install's `Authz` once per request.
+        let (failing, usable) = placement_for(c, repo);
         let first = inline
-            && !placement_failing(c)
+            && !failing
             && admission(c, &push.actor, &[], true, 0).await.is_some_and(|a| {
                 hot::stage_first(repo.id, now(), pack.len(), a.class == graftyard_git::group::ClassWire::Agent)
             });
@@ -2734,7 +2810,7 @@ async fn receive_pack(
         }
         // While placement fails a pack that cannot go inline cannot be placed: an agent's is refused at once in the
         // admission shape (B0-31's placement-failing half), any other's is a 503 (Failure modes, R2 outage).
-        if placement_failing(c) && !inline {
+        if failing && !inline {
             let agentish = matches!(
                 admission(c, &push.actor, &[], true, 0).await,
                 Some(a) if a.class == graftyard_git::group::ClassWire::Agent
@@ -2748,9 +2824,8 @@ async fn receive_pack(
         }
         let tips: Vec<String> = push.updates.iter().filter_map(|u| u.new.map(|o| o.hex())).collect();
         let raw = buckets(c.env, c.sites)?;
-        // The three site buckets of the network's placement.
-        let refs: Vec<(SiteId, &R2)> =
-            raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+        // The site buckets of the network's placement, less any the probe holds red while the rest span two regions.
+        let refs: Vec<(SiteId, &R2)> = raw.iter().filter(|(s, _)| usable.contains(s)).map(|(s, b)| (*s, b)).collect();
         let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
         let id = PackId(Ulid::new(now(), rand10()));
         let meta = ObjectMeta { chain: ChainId::Repo(repo.id), request: c.rid };
@@ -2881,13 +2956,13 @@ async fn receive_pack(
         hot::staged(repo.id, now());
     }
     // `AdmitError::Stage`: the leader asks for the inline pack as a stored one, sent again under the same request id.
-    if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), true) = (&reply, placement_failing(c)) {
+    let (failing, usable) = placement_for(c, repo);
+    if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), true) = (&reply, failing) {
         return refuse(Refusal::agent_full(OUTAGE_RETRY_S));
     }
     if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), Some(ix), Some(mut a)) = (&reply, index, admit) {
         let raw = buckets(c.env, c.sites)?;
-        let refs: Vec<(SiteId, &R2)> =
-            raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+        let refs: Vec<(SiteId, &R2)> = raw.iter().filter(|(s, _)| usable.contains(s)).map(|(s, b)| (*s, b)).collect();
         let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
         let stage = Stage {
             network: repo.network(),
@@ -3556,6 +3631,54 @@ fn validate_timing(h: &str) -> Vec<(&'static str, u64)> {
         .collect()
 }
 
+/// A `rest:git` write's pack (`graftyard_api::git_objects`, format 32.44): validated by the git cache and placed as a
+/// push's is, inline up to `INLINE_MAX`, then committed as a `Push` with no ref update under the caller's credential,
+/// so every shard's catch-up ingests it. The outcome is the leader's.
+pub(crate) async fn commit_objects(
+    c: &Ctx<'_>,
+    repo: &Repo,
+    who: &Principal,
+    pack: &[u8],
+) -> std::result::Result<std::result::Result<PushOutcome, CommitFail>, String> {
+    let raw = buckets(c.env, c.sites).map_err(|e| e.to_string())?;
+    let refs: Vec<(SiteId, &R2)> =
+        raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+    let stage = Stage {
+        network: repo.network(),
+        id: PackId(Ulid::new(now(), rand10())),
+        meta: ObjectMeta { chain: ChainId::Repo(repo.id), request: c.rid },
+        bytes: pack,
+        inline: pack.len() <= INLINE_MAX,
+        part: c.cfg.part,
+    };
+    let check = async {
+        let (ix, _) = validate(c, repo, pack, &[], "", false, None).await.map_err(|e| e.to_string())?;
+        ix.ok_or_else(|| "validate gave no index".to_owned())
+    };
+    let (d, _) = store.place_teed(stage, check).await.map_err(|e| e.to_string())?;
+    let push = Push {
+        updates: Vec::new(),
+        atomicity: Atomicity::PerRef,
+        pack: Some(d.into_pack()),
+        actor: who.clone(),
+        options: Vec::new(),
+        request: c.rid,
+        agent: None,
+        provenance: Vec::new(),
+        protected: Vec::new(),
+        changed: Vec::new(),
+        leases: false,
+        test_format: false,
+        base_owner: None,
+    };
+    let mut body = serde_json::to_value(CommitReq { rid: c.rid.to_string(), cmd: push }).map_err(|e| e.to_string())?;
+    if let Some(a) = admission(c, who, &[], true, pack.len()).await {
+        body["admit"] = serde_json::to_value(a).map_err(|e| e.to_string())?;
+    }
+    commit(c, repo, &body, None, None, None).await.map_err(|e| e.to_string())
+}
+
 /// `auto_init`'s first commit on a new repository (`crate::repos`): the README commit's pack, validated by the git
 /// cache and placed as a push's is, then committed as an ordinary `Push` of `refs/heads/main` under the caller's
 /// credential. `Ok(false)` when the leader refused it; the repository then has no commit, as a create without
@@ -3774,7 +3897,7 @@ async fn upload_pack(c: &Ctx<'_>, repo: &Repo, front: UploadFront) -> Result<Res
     // On the lifeboat, `ls-refs` too comes from `graft-git`, so the refs it names are always ones it can send
     // (`lifeboat::git`); the edge's normal path is unchanged.
     if graftyard_lookup::lifeboat() {
-        return lifeboat::git(c, repo.network(), &proto, Some(body), &Service::UploadPack.result_type()).await;
+        return lifeboat::git(c, repo.network(), repo.id, &proto, Some(body), &Service::UploadPack.result_type()).await;
     }
     let is_ls = v2.as_ref().is_some_and(|v| v.command == "ls-refs");
     #[cfg(feature = "test-faults")]
@@ -3879,7 +4002,15 @@ async fn info_refs(c: &Ctx<'_>, req: &Request, repo: &Repo, service: Service, si
                 .with_headers(git_headers(c.rid, &service.advertisement_type())?))
         }
         Service::UploadPack if graftyard_lookup::lifeboat() => {
-            lifeboat::git(c, repo.network(), proto.as_deref().unwrap_or(""), None, &service.advertisement_type()).await
+            lifeboat::git(
+                c,
+                repo.network(),
+                repo.id,
+                proto.as_deref().unwrap_or(""),
+                None,
+                &service.advertisement_type(),
+            )
+            .await
         }
         Service::UploadPack => {
             // v0: the shard's own advertisement, after it caught up to the leader's refs.
@@ -4723,7 +4854,14 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     // the client's response, so no client response changes.
     let report = req.headers().has(FRONT_HEADER)?;
     let method = req.method();
-    let r = serve(req, &env, &ctx, rid, &cfg, url, path.clone(), &sites, anchor).await;
+    let region = traffic::client_region(&req);
+    let chain = std::rc::Rc::new(std::cell::Cell::new(None));
+    let r = serve(req, &env, &ctx, rid, &cfg, url, path.clone(), &sites, anchor, chain.clone()).await;
+    let status = match &r {
+        Ok(res) => res.status_code(),
+        Err(_) => 500,
+    };
+    traffic::count(&env, &ctx, chain.get(), region, route_kind(&method, &path), method == Method::Get, status);
     // The lifeboat's front: every response carries the copy's lag (`LifeboatStatus`), and `/api/v3/meta` its status.
     let r = match r {
         Ok(res) if boat => Ok(lifeboat::stamp(&env, res, &path).await?),
@@ -4767,6 +4905,32 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
         }
         (r, _) => r,
     }
+}
+
+/// Email Routing's `email()` event (M7-WP9): a reply to a notification, posted as a comment by `mail::inbound`. Only
+/// a failure to commit fails the event, which Email Routing answers with a temporary error so the sender retries.
+#[event(email)]
+async fn email(message: ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+    let cfg = Config::read(&env)?;
+    let sites: SiteTable = serde_json::from_str(&env.var("GRAFTYARD_SITES")?.to_string())?;
+    let anchor = match (env.var("GRAFTYARD_INSTALL"), env.var("GRAFTYARD_CUSTOMER_KEY")) {
+        (Ok(i), Ok(k)) => Anchor::from_vars(&i.to_string(), &k.to_string()).ok(),
+        _ => None,
+    };
+    if let Some(a) = &anchor
+        && let Err(e) =
+            graftyard_lookup::bind_genesis(a, || env.var("GRAFTYARD_GENESIS_SIGNED").ok().map(|v| v.to_string()))
+    {
+        console_error!("{e}");
+    }
+    // Larger than any reply worth posting: the comment keeps `MAX_REPLY` characters of the text above the quote.
+    if message.raw_size() > 1_048_576.0 {
+        console_log!("mail: reply dropped: {} bytes", message.raw_size());
+        return Ok(());
+    }
+    let raw = message.raw_bytes().await?;
+    let c = Ctx::background(&env, &ctx, &cfg, &sites, anchor, 0, None, false);
+    mail::inbound(&c, &message.to(), &raw).await.map_err(Error::RustError)
 }
 
 /// A git request's class, (read-class, write). A fetch, upload-pack's advertisement and its POSTs (a v2 `ls-refs`
@@ -4828,6 +4992,8 @@ pub const OPS_VERSION_HEADER: &str = "x-graftyard-ops-version";
 thread_local! {
     /// This isolate's mint counts for `MINT_ERROR_RATIO` (`Ctx::ops`).
     static MINTS: std::cell::RefCell<graftyard_release::gate::MintWatch> = std::cell::RefCell::default();
+    /// Whether this isolate paged its mint errors (`submit_mint_undo`).
+    static MINT_PAGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The request header `graft-front` sends, asking for `EDGE_VERSION_HEADER`.
@@ -4846,6 +5012,7 @@ async fn serve(
     path: String,
     sites: &SiteTable,
     anchor: Option<Anchor>,
+    chain: std::rc::Rc<std::cell::Cell<Option<ChainId>>>,
 ) -> Result<Response> {
     let c = Ctx {
         env,
@@ -4857,9 +5024,12 @@ async fn serve(
         colo: colo_id(&req),
         token_app: std::cell::Cell::new(None),
         token_fields: std::cell::RefCell::new(None),
+        scope_refused: std::cell::Cell::new(false),
+        gql_need: std::cell::Cell::new(None),
         agent_session: req.headers().has("x-graftyard-agent-session")?,
         read_class: std::cell::Cell::new(false),
         write: std::cell::Cell::new(false),
+        site_admin: std::cell::Cell::new(false),
         leader_reads: std::cell::Cell::new(false),
         timing: api::Timing::default(),
         bound: std::cell::Cell::new(None),
@@ -4868,6 +5038,7 @@ async fn serve(
         push_rows: std::cell::RefCell::new(None),
         install: std::cell::RefCell::new(None),
         ssh_front: ssh::from_front(ctx),
+        chain,
         #[cfg(feature = "test-faults")]
         kill: req.headers().get("x-graft-kill")?,
         #[cfg(feature = "test-faults")]
@@ -4966,6 +5137,9 @@ async fn serve(
     if let Some(r) = purge::route(&c, &mut req, &path).await? {
         return agents::respond(&c, r);
     }
+    if let Some(r) = Box::pin(admin::route(&c, &mut req, &path)).await? {
+        return agents::respond(&c, r);
+    }
     if path == usertok::TOKENS_PATH {
         let r = usertok::create_fine_grained(&c, &mut req).await?;
         return agents::respond(&c, r);
@@ -4991,6 +5165,14 @@ async fn serve(
     }
     if let Some(rest) = path.strip_prefix(actions::SERVICES) {
         return actions::serve(&c, req, rest).await;
+    }
+    // RFC 8058's one-click unsubscribe from a notification's `List-Unsubscribe` (M7-WP9); 404 as before until email is
+    // set up. GHES serves no `/notifications/unsubscribe/` page path.
+    if let Some(token) = path.strip_prefix("/notifications/unsubscribe/").filter(|t| !t.contains('/'))
+        && matches!(req.method(), Method::Get | Method::Post)
+        && let Some(r) = mail::unsubscribe(&c, &req, token).await?
+    {
+        return Ok(r);
     }
     if let Some(rest) = path.strip_prefix(actions::VIEWER) {
         return actions::viewer(&c, req, rest).await;
@@ -5215,6 +5397,16 @@ async fn serve(
         } else {
             gate.await
         }?;
+        // M7-WP13 (F235): a fetch the gate refused, by a site admin who holds a live unlock of this repository, goes
+        // through; the unlock entry is its audit. A push never does. Read only on a refusal, so no other fetch pays it.
+        let gate = match (gate, &who) {
+            (Ok(graftyard_identity::Decision::Hidden | graftyard_identity::Decision::Forbidden), Some(w))
+                if read_class && admin::unlocked(&c, w, repo.id, repo.owner).await =>
+            {
+                Ok(graftyard_identity::Decision::Allow)
+            }
+            (g, _) => g,
+        };
         // AGENT_PUSH_BOUND at the read gate: an authenticated push the edge classes Agent, whose gate read its members
         // shed until the bound, answers B0-32's `ng` once git has sent its commands, not 503. The repository resolved,
         // so the `ng` says no more than the 503 did: an unknown repository is 404 before the gate.

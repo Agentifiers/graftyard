@@ -50,6 +50,13 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, rest: &str) -> Result<Respons
     // `rcache` (`Ctx::decided`, `write-identity`). The `Authz` routes read fresh: their refusal renders as
     // `agents::refused` gives it, and they read the owner's rows back after the commit.
     c.decided.set(writes(&method) && matches!(route, Route::Policy { .. } | Route::Tasks(_) | Route::Leases(_)));
+    // `graft-mcp` reads an org's `code_mode` with the `Graftyard MCP` client credentials ("API reference").
+    if let (Route::Org(login), Method::Get) = (&route, &method) {
+        let auth = req.headers().get("authorization")?;
+        if graftyard_api::mcp::basic(auth.as_deref()).is_some() {
+            return respond(c, org_for_mcp(c, login, auth.as_deref()).await?);
+        }
+    }
     let who = crate::authenticate(c, req).await?;
     c.write.set(writes(&method));
     let body = match method {
@@ -137,8 +144,8 @@ async fn authz_route(c: &Ctx<'_>, route: Route<'_>, who: &Principal, method: Met
             Err(r) => return Ok(r),
         },
         (Route::App(app), Method::Delete) => AuthzOp::DeleteAgentApp { app: *app },
-        (Route::Org(_), Method::Patch) => match agents::parse_org(body) {
-            Ok((enabled, workspace)) => AuthzOp::SetOrgAgents { enabled, workspace },
+        (Route::Org(login), Method::Patch) => match agents::parse_org(body) {
+            Ok(p) => return org_patch(c, login, who, owner, &record, p).await,
             Err(r) => return Ok(r),
         },
         _ => return Ok(Reply::error(405, "Method Not Allowed", "graftyard/agents")),
@@ -147,29 +154,8 @@ async fn authz_route(c: &Ctx<'_>, route: Route<'_>, who: &Principal, method: Met
         AuthzOp::PutAgentApp(a) => Some(a.clone()),
         _ => None,
     };
-    let cmd = AuthzCmd { cred: who.credential_shard(), op };
-    let body = json!({ "rid": c.rid.to_string(), "cmd": cmd }).to_string();
-    let r = graftyard_lookup::commit_hedged(
-        &c.bindings(),
-        chain,
-        &record,
-        body.as_bytes(),
-        c.colo,
-        60_000,
-        graftyard_lookup::Hooks::default(),
-    )
-    .await;
-    let done = match r {
-        Ok(d) => d,
-        Err(Ok(e)) => return Ok(unavailable(&format!("the owner's members refused the call: {e}"))),
-        Err(Err(e)) => return Ok(unavailable(&e)),
-    };
-    if let Some(r) = done.get("refused") {
-        let status = r["status"].as_u64().and_then(|s| u16::try_from(s).ok()).unwrap_or(422);
-        return Ok(agents::refused(status, r["err"].as_str().unwrap_or("")));
-    }
-    if done.get("ok").is_none() {
-        return Ok(unavailable(&format!("no outcome: {done}")));
+    if let Some(r) = commit(c, who, chain, &record, op).await? {
+        return Ok(r);
     }
     // The reply is what the acknowledged command wrote, read back from the leader after its entry applied.
     let f = match read(fold().await) {
@@ -179,9 +165,114 @@ async fn authz_route(c: &Ctx<'_>, route: Route<'_>, who: &Principal, method: Met
     Ok(match (route, put) {
         (Route::App(_), Some(a)) => Reply::json(200, agents::app_json(&f, &a)),
         (Route::App(_), None) => Reply::empty(204),
-        (Route::Org(o), _) => Reply::json(200, agents::org_json(o, &f.policy())),
         _ => Reply::empty(204),
     })
+}
+
+/// Commits one command on `chain` under the caller's credential: `None` once it is acknowledged, else the reply.
+async fn commit(
+    c: &Ctx<'_>,
+    who: &Principal,
+    chain: ChainId,
+    record: &graftyard_types::PlacementRecord,
+    op: AuthzOp,
+) -> Result<Option<Reply>> {
+    let cmd = AuthzCmd { cred: who.credential_shard(), op };
+    let body = json!({ "rid": c.rid.to_string(), "cmd": cmd }).to_string();
+    let r = graftyard_lookup::commit_hedged(
+        &c.bindings(),
+        chain,
+        record,
+        body.as_bytes(),
+        c.colo,
+        60_000,
+        graftyard_lookup::Hooks::default(),
+    )
+    .await;
+    let done = match r {
+        Ok(d) => d,
+        Err(Ok(e)) => return Ok(Some(unavailable(&format!("the owner's members refused the call: {e}")))),
+        Err(Err(e)) => return Ok(Some(unavailable(&e))),
+    };
+    if let Some(r) = done.get("refused") {
+        let status = r["status"].as_u64().and_then(|s| u16::try_from(s).ok()).unwrap_or(422);
+        return Ok(Some(agents::refused(status, r["err"].as_str().unwrap_or(""))));
+    }
+    if done.get("ok").is_none() {
+        return Ok(Some(unavailable(&format!("no outcome: {done}"))));
+    }
+    Ok(None)
+}
+
+/// `PATCH /orgs/{org}/agents`: `agents_enabled` and `workspace` as one `SetOrgAgents` (format 0x12.3), then
+/// `code_mode` as `SetCodeMode` (0x12.17, 503 until `FormatsEnable` enabled it). Each command's `decide` refuses a
+/// caller who does not administer the org, so a non-admin's `PATCH` commits nothing. The reply is read back after.
+async fn org_patch(
+    c: &Ctx<'_>,
+    login: &str,
+    who: &Principal,
+    owner: graftyard_types::AccountId,
+    record: &graftyard_types::PlacementRecord,
+    p: agents::OrgPatch,
+) -> Result<Reply> {
+    if p.code_mode.is_some() && !c.cfg.enabled.contains(&graftyard_identity::AUTHZ_FORMAT_V17) {
+        return Ok(off(graftyard_identity::AUTHZ_FORMAT_V17));
+    }
+    let chain = ChainId::Authz(owner);
+    if p.enabled.is_some() || p.workspace.is_some() || p.code_mode.is_none() {
+        let op = AuthzOp::SetOrgAgents { enabled: p.enabled, workspace: p.workspace };
+        if let Some(r) = commit(c, who, chain, record, op).await? {
+            return Ok(r);
+        }
+    }
+    if let Some(on) = p.code_mode
+        && let Some(r) = commit(c, who, chain, record, AuthzOp::SetCodeMode { on }).await?
+    {
+        return Ok(r);
+    }
+    Ok(match crate::authz_fold(c, owner, record).await {
+        Some(f) => Reply::json(200, agents::org_json(login, &f.policy())),
+        None => unavailable("the owner's Authz chain did not answer; retry"),
+    })
+}
+
+/// `GET /orgs/{org}/agents` with the install's `Graftyard MCP` client id and secret as Basic credentials, which
+/// `graft-mcp` reads `code_mode` with before it serves `/codemode`. Read fresh, never through `rcache`, so turning
+/// Code Mode off reaches `graft-mcp` on its next read. A user account answers 404, as for an admin.
+async fn org_for_mcp(c: &Ctx<'_>, login: &str, auth: Option<&str>) -> Result<Reply> {
+    let install = graftyard_identity::install_account();
+    let mcp = match crate::ident::authz_of(c, install).await {
+        Ok(Some(f)) => f
+            .more
+            .more
+            .agent_apps
+            .values()
+            .filter(|a| a.kind == graftyard_identity::AgentKind::Mcp)
+            .filter_map(|a| f.app(a.app))
+            .find(|r| r.slug.as_str() == graftyard_api::mcp::MCP_SLUG)
+            .cloned(),
+        Ok(None) => None,
+        Err(e) => return Ok(unavailable(&e)),
+    };
+    if let Err(r) = graftyard_api::mcp::client_auth(mcp.as_ref(), auth) {
+        return Ok(r);
+    }
+    let owner = match crate::account_of(c, login).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Ok(Reply::not_found()),
+        Err(e) => return Ok(unavailable(&e)),
+    };
+    let Some(record) = crate::placement(c, owner).await.map_err(Error::RustError)? else {
+        return Ok(Reply::not_found());
+    };
+    match crate::authz_read_as(c, owner, &record, false).await {
+        Ok(Some(f)) if f.opened() == Some(graftyard_identity::AccountKind::Org) => {
+            Ok(Reply::json(200, agents::org_json(login, &f.policy())))
+        }
+        Ok(Some(_)) => Ok(Reply::not_found()),
+        Ok(None) => Ok(unavailable("the owner's Authz chain did not answer; retry")),
+        Err(e) => Ok(unavailable(&e)),
+    }
 }
 
 /// `GET /overlaps` and `GET /provenance` (AM2-WP2b, `graftyard_api::overlaps`), which `graft-mcp`'s

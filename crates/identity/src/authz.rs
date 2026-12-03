@@ -32,7 +32,8 @@ use crate::sealed::{ActionsName, SealKey, SecretRecord, SecretScope, VariableRec
 use crate::tokens::RepoScope;
 use crate::{
     AUTHZ_FORMAT, AUTHZ_FORMAT_V2, AUTHZ_FORMAT_V3, AUTHZ_FORMAT_V4, AUTHZ_FORMAT_V11, AUTHZ_FORMAT_V12,
-    AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17,
+    AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17, AUTHZ_FORMAT_V18,
+    AUTHZ_FORMAT_V19,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -195,7 +196,33 @@ pub enum AuthzEvent {
         parent: RepoId,
         network: graftyard_types::NetworkId,
     },
-    // ---- AM3-WP6, format 17 ----
+    // ---- AM4-WP3, format 17 ----
+    /// `OrgPolicy.code_mode`: whether `graft-mcp` serves Code Mode for the org's repositories.
+    CodeMode {
+        on: bool,
+    },
+    // ---- M7-WP13, format 18 ----
+    /// SHARED's `Deleted { retain_until }`: the account itself is deleted, by a site admin, and kept until
+    /// `retain_until`. Its repositories stop resolving for everyone but a site admin, and its `Account` row is suspended
+    /// (`crate::audit`, `Owed::Account`), with `suspended` the row's value before, which the undelete puts back.
+    /// Canonical tag 11, which M3 kept for it.
+    Deleted {
+        retain_until: Timestamp,
+        actor: AccountId,
+        suspended: bool,
+        reason: Box<str>,
+    },
+    /// SHARED's `Undeleted`, naming the site admin and why: with `repo: None` the account comes back before its
+    /// `retain_until`, with `suspended` the `Account` row's value from before the delete. With `repo: Some`, the
+    /// repository's name went `Live` again in this entry, and its chain's tombstone is owed next (`Owed::Undelete`).
+    /// Canonical tag 12.
+    Undeleted {
+        actor: AccountId,
+        repo: Option<RepoId>,
+        suspended: bool,
+        reason: Box<str>,
+    },
+    // ---- AM3-WP6, format 19 ----
     /// A manifest flow's one-time code (`crate::manifest`), by its hash: written with the App's record, removed when
     /// the conversion spends it.
     ManifestCode {
@@ -203,6 +230,21 @@ pub enum AuthzEvent {
         row: Option<crate::manifest::ManifestCode>,
     },
 }
+
+/// An account's tombstone (`AuthzEvent::Deleted`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountTombstone {
+    pub retain_until: Timestamp,
+    pub actor: AccountId,
+    pub suspended: bool,
+}
+
+/// How long a deleted account or repository is kept before it may be purged (`design/SHARED.md`, \"Repository repair,
+/// tombstones, and retention\": 90 days by default).
+pub const RETAIN_DELETED_MS: u64 = 90 * 86_400_000;
+
+/// The longest reason a site admin's audited action carries [guess: a sentence or a ticket link].
+pub const SITE_ADMIN_REASON_MAX: usize = 512;
 
 /// BF-76's org policy: `tags` substitutes `actions/<name>@<tag>` by its `graftyard-actions` fork, and `pin_map` is the
 /// SHA-256 of the one pin map an org admin approved, whose pins substitute SHA pins. Off and none until set.
@@ -328,7 +370,7 @@ impl Record for AuthzEvent {
                 e.u8(7);
                 org::invitation_event(&mut e, i);
             }
-            // `Deleted` 11 and `Undeleted` 12 stay free; `Installation` is 5.
+            // `Deleted` 11 and `Undeleted` 12 are M7-WP13's, below; `Installation` is 5.
             AuthzEvent::InstanceAuth(a) => {
                 e.u8(10);
                 org::instance_auth(&mut e, a);
@@ -384,8 +426,21 @@ impl Record for AuthzEvent {
                 e.u8(22);
                 graftyard_fold::canon::write(e.0, &(key, name, repo, init, parent, network));
             }
-            AuthzEvent::ManifestCode { code, row } => {
+            AuthzEvent::CodeMode { on } => {
                 e.u8(23);
+                e.u8(u8::from(*on));
+            }
+            // M7-WP13: the tags M3 kept for SHARED's `Deleted` and `Undeleted`.
+            AuthzEvent::Deleted { retain_until, actor, suspended, reason } => {
+                e.u8(11);
+                graftyard_fold::canon::write(e.0, &(retain_until, actor, suspended, reason));
+            }
+            AuthzEvent::Undeleted { actor, repo, suspended, reason } => {
+                e.u8(12);
+                graftyard_fold::canon::write(e.0, &(actor, repo, suspended, reason));
+            }
+            AuthzEvent::ManifestCode { code, row } => {
+                e.u8(25);
                 e.0.extend_from_slice(code);
                 e.option(row.as_ref(), |e, r| {
                     apps::app_id(e, r.app);
@@ -528,15 +583,41 @@ tail_serde!(ActionsRows {
     variables: BTreeMap<ActionsName, (SecretScope, VariableRecord)>,
 } more: SubstitutionRows);
 
-/// The org's substitution policy (`AuthzEvent::ActionsSubstitution`).
+/// The org's substitution policy (`AuthzEvent::ActionsSubstitution`), then AM4-WP3's `code_mode` as a trailing part,
+/// so a fold that never set it keeps BF-76's bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SubstitutionRows {
     pub substitution: ActionsSubstitution,
-    /// AM3-WP6's manifest codes (format 0x12.17), a trailing part so a fold that never held one keeps its bytes.
+    pub more: CodeModeRows,
+}
+
+tail_serde!(SubstitutionRows {
+    substitution: ActionsSubstitution,
+} more: CodeModeRows);
+
+/// `OrgPolicy.code_mode` (`AuthzEvent::CodeMode`, format 0x12.17), then M7-WP13's account tombstone as a trailing
+/// part, so a fold that was never deleted keeps AM4-WP3's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CodeModeRows {
+    pub code_mode: bool,
+    pub more: TombstoneRows,
+}
+
+tail_serde!(CodeModeRows {
+    code_mode: bool,
+} more: TombstoneRows);
+
+/// The account's own tombstone (`AuthzEvent::Deleted`, format 0x12.18), `None` while it is not deleted, then AM3-WP6's
+/// manifest codes (format 0x12.19) as a trailing part, so a fold that never held one keeps M7-WP13's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TombstoneRows {
+    pub account: Option<AccountTombstone>,
     pub more: crate::manifest::ManifestRows,
 }
 
-tail_serde!(SubstitutionRows { substitution: ActionsSubstitution } more: crate::manifest::ManifestRows);
+tail_serde!(TombstoneRows {
+    account: Option<AccountTombstone>,
+} more: crate::manifest::ManifestRows);
 
 impl ActionsRows {
     fn write(&mut self, ev: &AuthzEvent) {
@@ -560,11 +641,17 @@ impl ActionsRows {
                 self.variables.remove(name);
             }
             AuthzEvent::ActionsSubstitution(p) => self.more.substitution = *p,
+            AuthzEvent::CodeMode { on } => self.more.more.code_mode = *on,
+            AuthzEvent::Deleted { retain_until, actor, suspended, .. } => {
+                self.more.more.more.account =
+                    Some(AccountTombstone { retain_until: *retain_until, actor: *actor, suspended: *suspended });
+            }
+            AuthzEvent::Undeleted { repo: None, .. } => self.more.more.more.account = None,
             AuthzEvent::ManifestCode { code, row: Some(r) } => {
-                self.more.more.codes.insert(*code, r.clone());
+                self.more.more.more.more.codes.insert(*code, r.clone());
             }
             AuthzEvent::ManifestCode { code, row: None } => {
-                self.more.more.codes.remove(code);
+                self.more.more.more.more.codes.remove(code);
             }
             _ => {}
         }
@@ -623,7 +710,8 @@ impl OrgRows {
             }
             // The agent fields are `OrgAgents`'s, never a `Policy` entry's (`OrgPolicy`'s note).
             AuthzEvent::Policy(p) => {
-                self.policy = OrgPolicy { agents_enabled: false, agents_workspace: WorkspaceMode::Fork, ..*p }
+                self.policy =
+                    OrgPolicy { agents_enabled: false, agents_workspace: WorkspaceMode::Fork, code_mode: false, ..*p }
             }
             AuthzEvent::Invitation(InvitationEvent::Sent { id, invitee, grant, inviter, expires }) => {
                 let row =
@@ -767,6 +855,8 @@ pub trait AuthzRead {
     fn agent_app(&self, app: AppId) -> Option<&AgentApp>;
     /// The whole org policy, with its agent fields.
     fn policy(&self) -> OrgPolicy;
+    /// The account's own tombstone (M7-WP13), `None` while it is not deleted.
+    fn tombstone(&self) -> Option<&AccountTombstone>;
     /// The enterprise an org belongs to, whose own `Authz` chain is a third dependency.
     fn enterprise(&self) -> Option<AccountId> {
         self.org().enterprise
@@ -799,6 +889,10 @@ pub trait AuthzRead {
 
     /// The repository a key resolves to, and whether the key is its live name (an `Alias` answers 301).
     fn resolve(&self, key: &RepoNameKey) -> Option<(RepoId, bool)> {
+        // A deleted account's repositories resolve for no one until it is undeleted (M7-WP13).
+        if self.tombstone().is_some() {
+            return None;
+        }
         match self.name(key)? {
             RepoEntry::Live { repo, .. } => Some((repo, true)),
             RepoEntry::Alias { repo, .. } => Some((repo, false)),
@@ -848,8 +942,12 @@ impl AuthzRead for AuthzFold {
         OrgPolicy {
             agents_enabled: self.more.more.agents_enabled,
             agents_workspace: self.more.more.agents_workspace,
+            code_mode: self.more.more.more.more.more.more.code_mode,
             ..self.more.org.policy
         }
+    }
+    fn tombstone(&self) -> Option<&AccountTombstone> {
+        self.more.more.more.more.more.more.more.account.as_ref()
     }
 }
 
@@ -948,6 +1046,9 @@ where
         | AuthzEvent::OrgSecret { .. }
         | AuthzEvent::OrgVariable { .. }
         | AuthzEvent::ActionsSubstitution(_)
+        | AuthzEvent::CodeMode { .. }
+        | AuthzEvent::Deleted { .. }
+        | AuthzEvent::Undeleted { .. }
         | AuthzEvent::ManifestCode { .. } => {}
         AuthzEvent::Team(TeamEvent::Created { team, .. }) => t.ids.apply_assigned(team.0),
         AuthzEvent::Invitation(InvitationEvent::Sent { id, .. }) => t.ids.apply_assigned(id.0),
@@ -1027,7 +1128,15 @@ impl AuthzRead for AuthzScratch<'_> {
         self.agent_apps.get(&app)
     }
     fn policy(&self) -> OrgPolicy {
-        OrgPolicy { agents_enabled: self.agents.0, agents_workspace: self.agents.1, ..self.org.policy }
+        OrgPolicy {
+            agents_enabled: self.agents.0,
+            agents_workspace: self.agents.1,
+            code_mode: self.actions.more.more.code_mode,
+            ..self.org.policy
+        }
+    }
+    fn tombstone(&self) -> Option<&AccountTombstone> {
+        self.actions.more.more.more.account.as_ref()
     }
 }
 
@@ -1070,6 +1179,9 @@ impl Scratch for AuthzScratch<'_> {
                 | AuthzEvent::OrgSecret { .. }
                 | AuthzEvent::OrgVariable { .. }
                 | AuthzEvent::ActionsSubstitution(_)
+                | AuthzEvent::CodeMode { .. }
+                | AuthzEvent::Deleted { .. }
+                | AuthzEvent::Undeleted { .. }
                 | AuthzEvent::ManifestCode { .. }
         ) {
             self.actions.to_mut().write(ev);
@@ -1093,7 +1205,12 @@ impl Scratch for AuthzScratch<'_> {
             AuthzEvent::RepoName {
                 key,
                 entry: Some(RepoEntry::Live { repo, .. } | RepoEntry::Reserved { repo, .. }),
-            } if !free_for(self.name(key), *repo) => Err(format!("{key:?} is held by {:?}", self.name(key)).into()),
+            } if !free_for(self.name(key), *repo)
+                // A repository's undelete (0x12.18) takes back its own `Deleted` name.
+                && !matches!((self.name(key), ev), (Some(RepoEntry::Deleted { repo: r, .. }), AuthzEvent::RepoName { entry: Some(RepoEntry::Live { .. }), .. }) if r == *repo) =>
+            {
+                Err(format!("{key:?} is held by {:?}", self.name(key)).into())
+            }
             AuthzEvent::RepoCreate { key, repo, .. } | AuthzEvent::ForkCreate { key, repo, .. } if !matches!(self.name(key), Some(RepoEntry::Live { repo: r, .. }) if r == *repo) => {
                 Err(format!("{key:?} is not live for {repo:?}").into())
             }
@@ -1124,6 +1241,13 @@ impl Scratch for AuthzScratch<'_> {
             }
             AuthzEvent::InstanceAuth(_) if !self.fold.owner.is_some_and(is_install_account) => {
                 Err("InstanceAuth off the install's own chain".into())
+            }
+            AuthzEvent::Deleted { .. } if self.tombstone().is_some() => Err("the account is deleted twice".into()),
+            AuthzEvent::Deleted { .. } if self.fold.owner.is_some_and(is_install_account) => {
+                Err("the install's own account is never deleted".into())
+            }
+            AuthzEvent::Undeleted { repo: None, .. } if self.tombstone().is_none_or(|t| self.at >= t.retain_until) => {
+                Err(format!("no tombstone before {:?} to undelete", self.at).into())
             }
             AuthzEvent::AgentApp { .. } if self.fold.owner != Some(agents::install_account()) => {
                 Err("AgentApp off Authz(Genesis.account)".into())
@@ -1437,7 +1561,33 @@ pub enum AuthzOp {
         parent: RepoId,
         network: graftyard_types::NetworkId,
     },
-    // ---- AM3-WP6, format 17 ----
+    // ---- AM4-WP3, format 17 ----
+    /// `PATCH /orgs/{org}/agents` with `code_mode`: an org admin turns Code Mode on or off for the org.
+    SetCodeMode {
+        on: bool,
+    },
+    // ---- M7-WP13, format 18 ----
+    /// `DELETE /api/graftyard/v1/admin/accounts/{login}`: the account is kept until `retain_until`, after the entry and
+    /// at most `RETAIN_DELETED_MS` past it (the edge sends 90 days; a test edge may send less), then may be purged. A site admin's (`site_admin`), never the owner's own: an org's admin deletes nothing here.
+    /// `suspended` is the `Account` row's value the edge read, which the undelete puts back.
+    DeleteAccount {
+        retain_until: Timestamp,
+        suspended: bool,
+        reason: Box<str>,
+    },
+    /// `POST .../accounts/{login}/undelete`, a site admin's, before the tombstone's `retain_until`.
+    UndeleteAccount {
+        reason: Box<str>,
+    },
+    /// `POST .../repos/{owner}/{repo}/undelete` (`graftyard admin undelete`): the name held `Deleted` for `repo` goes
+    /// `Live` again, at a new epoch, before its `retain_until`. The commit point of a repository's undelete; the
+    /// chain's own `Undeleted` follows (`Owed::Undelete`).
+    UndeleteRepo {
+        key: RepoNameKey,
+        repo: RepoId,
+        reason: Box<str>,
+    },
+    // ---- AM3-WP6, format 19 ----
     /// The manifest flow's create (`crate::manifest`), an owner admin's after the slug's `ClaimSlug` committed for
     /// this App and owner: `PutApp`'s record, which holds no key and no secret yet, and the code's row, expiring
     /// `MANIFEST_CODE_TTL` after the entry. The same entry drops the owner's lapsed codes.
@@ -1535,6 +1685,14 @@ pub enum AuthzErr {
     NotOwnApp,
     /// 404: an org secret or variable that does not exist (M4-WP3).
     NoRecord,
+    /// 409: an undelete after the tombstone's `retain_until` (M7-WP13).
+    RetentionEnded {
+        retain_until: Timestamp,
+    },
+    /// 409: an undelete of an account or repository that is not deleted.
+    NotDeleted,
+    /// 409: a delete of an account that is already deleted.
+    AlreadyDeleted,
 }
 
 impl Record for AuthzCmd {
@@ -1723,15 +1881,32 @@ impl Record for AuthzCmd {
                 e.u8(40);
                 graftyard_fold::canon::write(e.0, &(name, init, parent, network));
             }
-            AuthzOp::PutManifestApp { record, code, url, description } => {
+            AuthzOp::SetCodeMode { on } => {
+                // 41 to 43 are M7-WP13's (the lead's coordination rule for Authz changes).
+                e.u8(44);
+                e.u8(u8::from(*on));
+            }
+            AuthzOp::DeleteAccount { retain_until, suspended, reason } => {
                 e.u8(41);
+                graftyard_fold::canon::write(e.0, &(retain_until, suspended, reason));
+            }
+            AuthzOp::UndeleteAccount { reason } => {
+                e.u8(42);
+                graftyard_fold::canon::write(e.0, reason);
+            }
+            AuthzOp::UndeleteRepo { key, repo, reason } => {
+                e.u8(43);
+                graftyard_fold::canon::write(e.0, &(key, repo, reason));
+            }
+            AuthzOp::PutManifestApp { record, code, url, description } => {
+                e.u8(45);
                 apps::app_record(&mut e, record);
                 e.0.extend_from_slice(code);
                 apps::url(&mut e, url);
                 e.option(description.as_ref(), |e, d| e.str(d));
             }
             AuthzOp::ConvertManifest { code, public, client_secret, webhook_secret } => {
-                e.u8(42);
+                e.u8(46);
                 e.0.extend_from_slice(code);
                 e.bytes(&public.0);
                 e.0.extend_from_slice(&client_secret.0);
@@ -1794,9 +1969,100 @@ impl AuthzCmd {
                     d.push(ChainId::Authz(*app_owner));
                 }
             }
+            // A site admin's op reads the install's own chain, where its admin role is (`site_admin`).
+            AuthzOp::DeleteAccount { .. } | AuthzOp::UndeleteAccount { .. } | AuthzOp::UndeleteRepo { .. }
+                if fold.owner != Some(agents::install_account()) =>
+            {
+                d.push(ChainId::Authz(agents::install_account()))
+            }
             _ => {}
         }
         d
+    }
+
+    /// M7-WP13's ops: only a site admin, an admin of the install's own org read on `Authz(Genesis.account)` (this
+    /// chain, or a dependency read once per entry), never the operator or the owner's own admin. The admin is the
+    /// account every event names. The install account itself is never deleted.
+    fn decide_site_admin(&self, s: &AuthzScratch<'_>, deps: &[(ChainId, IdentityDep)]) -> Option<Decided> {
+        let reason = match &self.op {
+            AuthzOp::DeleteAccount { reason, .. }
+            | AuthzOp::UndeleteAccount { reason }
+            | AuthzOp::UndeleteRepo { reason, .. } => reason,
+            _ => return None,
+        };
+        Some((|| {
+            let owner = s.owner().ok_or(AuthzErr::NotOpened)?;
+            if s.opened().is_none() {
+                return Err(AuthzErr::NotOpened);
+            }
+            let admin = self.cred.account.ok_or(AuthzErr::Forbidden)?;
+            let install = agents::install_account();
+            let is_site_admin = if owner == install {
+                s.is_admin(UserId(admin))
+            } else {
+                match deps.iter().find(|(c, _)| *c == ChainId::Authz(install)) {
+                    Some((_, IdentityDep::Authz(f))) if f.owner() == Some(install) => f.is_admin(UserId(admin)),
+                    Some(_) => false,
+                    None => return Err(AuthzErr::Unauthorized(CredentialRefusal::NotRead(ChainId::Authz(install)))),
+                }
+            };
+            if !is_site_admin {
+                return Err(AuthzErr::Forbidden);
+            }
+            if reason.trim().is_empty() || reason.len() > SITE_ADMIN_REASON_MAX {
+                return Err(AuthzErr::BadRecord);
+            }
+            let tomb = s.tombstone();
+            let ev = match &self.op {
+                AuthzOp::DeleteAccount { retain_until, suspended, .. } => {
+                    if is_install_account(owner) {
+                        return Err(AuthzErr::Forbidden);
+                    }
+                    if tomb.is_some() {
+                        return Err(AuthzErr::AlreadyDeleted);
+                    }
+                    if *retain_until <= s.at || retain_until.0 > s.at.0.saturating_add(RETAIN_DELETED_MS) {
+                        return Err(AuthzErr::BadRecord);
+                    }
+                    AuthzEvent::Deleted {
+                        retain_until: *retain_until,
+                        actor: admin,
+                        suspended: *suspended,
+                        reason: reason.clone(),
+                    }
+                }
+                AuthzOp::UndeleteAccount { .. } => {
+                    let t = tomb.ok_or(AuthzErr::NotDeleted)?;
+                    if s.at >= t.retain_until {
+                        return Err(AuthzErr::RetentionEnded { retain_until: t.retain_until });
+                    }
+                    AuthzEvent::Undeleted { actor: admin, repo: None, suspended: t.suspended, reason: reason.clone() }
+                }
+                AuthzOp::UndeleteRepo { key, repo, .. } => {
+                    // An account's own tombstone comes back first: its repositories hide with it.
+                    if tomb.is_some() {
+                        return Err(AuthzErr::Forbidden);
+                    }
+                    let Some(RepoEntry::Deleted { repo: r, retain_until }) = s.name(key) else {
+                        return Err(AuthzErr::NotDeleted);
+                    };
+                    if r != *repo {
+                        return Err(AuthzErr::NotDeleted);
+                    }
+                    if s.at >= retain_until {
+                        return Err(AuthzErr::RetentionEnded { retain_until });
+                    }
+                    let epoch = NameEpoch(s.epoch.0 + 1);
+                    let live =
+                        AuthzEvent::RepoName { key: key.clone(), entry: Some(RepoEntry::Live { repo: r, epoch }) };
+                    let ev =
+                        AuthzEvent::Undeleted { actor: admin, repo: Some(r), suspended: false, reason: reason.clone() };
+                    return Ok((smallvec![live, ev], AuthzOut::Repo { repo: r, epoch }));
+                }
+                _ => unreachable!("matched above"),
+            };
+            Ok((smallvec![ev], AuthzOut::Done))
+        })())
     }
 
     /// An installation follows its commit point: the id's `Names` route names this App and owner. Its permissions
@@ -1917,6 +2183,11 @@ impl AuthzCmd {
             None => self.cred.is_operator(),
         };
         if !admin {
+            return Err(AuthzErr::Forbidden);
+        }
+        // A deleted account takes no command from its own admins until a site admin undeletes it (M7-WP13). No entry
+        // committed before 0x12.18 holds a tombstone, so this binds no committed history.
+        if s.tombstone().is_some() && !self.cred.is_operator() {
             return Err(AuthzErr::Forbidden);
         }
         let next = NameEpoch(s.epoch.0 + 1);
@@ -2061,6 +2332,9 @@ impl AuthzCmd {
             }
             AuthzOp::Accept { .. } | AuthzOp::Decline { .. } | AuthzOp::SetInstanceAuth(_) => {
                 unreachable!("decide_m3's")
+            }
+            AuthzOp::DeleteAccount { .. } | AuthzOp::UndeleteAccount { .. } | AuthzOp::UndeleteRepo { .. } => {
+                unreachable!("decide_site_admin's")
             }
             AuthzOp::CreateTeam { name } => {
                 org_only(s)?;
@@ -2239,6 +2513,13 @@ impl AuthzCmd {
                 }
                 Ok((smallvec![AuthzEvent::ActionsSubstitution(now)], AuthzOut::Done))
             }
+            AuthzOp::SetCodeMode { on } => {
+                org_only(s)?;
+                if s.policy().code_mode == *on {
+                    return Ok((SmallVec::new(), AuthzOut::Done));
+                }
+                Ok((smallvec![AuthzEvent::CodeMode { on: *on }], AuthzOut::Done))
+            }
             AuthzOp::SetAppHook { app, webhook, secret } => {
                 let Some(have) = s.app(*app) else { return Err(AuthzErr::NoApp) };
                 let record = AppRecord { webhook: webhook.clone(), webhook_secret: secret.clone(), ..have.clone() };
@@ -2267,6 +2548,8 @@ impl AuthzCmd {
                     .actions
                     .more
                     .more
+                    .more
+                    .more
                     .codes
                     .iter()
                     .filter(|(_, c)| c.expires <= s.at)
@@ -2287,7 +2570,7 @@ impl AuthzCmd {
                 if !self.cred.is_operator() {
                     return Err(AuthzErr::Forbidden);
                 }
-                let row = s.actions.more.more.codes.get(code).filter(|c| c.expires > s.at);
+                let row = s.actions.more.more.more.more.codes.get(code).filter(|c| c.expires > s.at);
                 let Some(have) = row.and_then(|c| s.app(c.app)) else { return Err(AuthzErr::NoRecord) };
                 let key = apps::AppKey { id: graftyard_types::DbId(1), public: public.clone(), created: s.at };
                 let record = AppRecord {
@@ -2409,7 +2692,11 @@ impl Command for AuthzCmd {
             AuthzOp::SetAppHook { .. } => AUTHZ_FORMAT_V13,
             AuthzOp::SetActionsSubstitution { .. } => AUTHZ_FORMAT_V15,
             AuthzOp::CreateFork { .. } => AUTHZ_FORMAT_V16,
-            AuthzOp::PutManifestApp { .. } | AuthzOp::ConvertManifest { .. } => AUTHZ_FORMAT_V17,
+            AuthzOp::SetCodeMode { .. } => AUTHZ_FORMAT_V17,
+            AuthzOp::DeleteAccount { .. } | AuthzOp::UndeleteAccount { .. } | AuthzOp::UndeleteRepo { .. } => {
+                AUTHZ_FORMAT_V18
+            }
+            AuthzOp::PutManifestApp { .. } | AuthzOp::ConvertManifest { .. } => AUTHZ_FORMAT_V19,
             AuthzOp::Install { ref row, .. } if row.app == crate::stateless::ACTIONS_APP => AUTHZ_FORMAT_V14,
             AuthzOp::PutAgentApp(_) | AuthzOp::DeleteAgentApp { .. } | AuthzOp::SetOrgAgents { .. } => AUTHZ_FORMAT_V3,
             AuthzOp::PutApp { .. }
@@ -2455,6 +2742,9 @@ impl Command for AuthzCmd {
         self.check_claim(s, deps)?;
         self.check_install(s, deps)?;
         if let Some(r) = self.decide_m3(s, deps) {
+            return r;
+        }
+        if let Some(r) = self.decide_site_admin(s, deps) {
             return r;
         }
         if let (AuthzOp::ReserveTransfer { from, .. }, Some(a)) = (&self.op, self.cred.account) {

@@ -78,7 +78,7 @@ pub enum ActorId {
 impl ActorId {
     pub fn of(p: &Principal) -> Option<ActorId> {
         match p.actor {
-            Actor::User(u) => Some(ActorId::User(u)),
+            Actor::User(u) | Actor::SiteAdmin(u) => Some(ActorId::User(u)),
             Actor::App { app, installation } => Some(ActorId::App { app, installation }),
             Actor::Anonymous => None,
         }
@@ -358,7 +358,11 @@ impl LeaseView<'_> {
     /// push access, its task (if it names one) does not read final, and a plan-block lease's draft is still open.
     pub fn holds(&self, r: &LeaseRow) -> bool {
         let l = &r.lease;
-        if self.at >= l.expires || !self.can_push(l.holder.actor, l.granted) {
+        if self.at >= l.expires {
+            return false;
+        }
+        let task_app = l.mode == LeaseMode::Shared && self.task_app(l.holder.actor, l.holder.session.as_ref());
+        if !task_app && !self.can_push(l.holder.actor, l.granted) {
             return false;
         }
         if let Some(s) = &l.holder.session
@@ -373,6 +377,20 @@ impl LeaseView<'_> {
             }
             None => true,
         }
+    }
+
+    /// Whether `actor` is the App of `session`, a live Graftyard-run task of this repository, through the task's own
+    /// installation (`fork-mode`): `graftyard-agent`, which reads contents only and so never passes `can_push`. In fork
+    /// mode it is the one token of the controller that reaches the base, and it holds the task's Shared lease there,
+    /// held while the task is live. A Shared lease refuses nothing, so no push decides differently for it.
+    pub fn task_app(&self, actor: ActorId, session: Option<&SessionId>) -> bool {
+        let (ActorId::App { app, installation }, Some(s @ SessionId::Run(_))) = (actor, session) else { return false };
+        crate::task::task_core(self.core, s).is_some_and(|t| {
+            t.kind == crate::task::TaskKind::GraftyardRun
+                && t.app == app
+                && t.installation == installation
+                && crate::task::effective(&t, self.owner, self.repo, self.at).is_live()
+        })
     }
 
     /// The live leases, in grant order.
@@ -528,7 +546,7 @@ pub fn holder_session(
             let s = SessionId::parse(named?, Some(app))?;
             crate::task::task_core(core, &s).filter(|t| t.app == app).map(|_| s)
         }
-        Actor::User(u) => {
+        Actor::User(u) | Actor::SiteAdmin(u) => {
             let s = SessionId::parse(named?, token_app)?;
             let t = crate::task::task_core(core, &s)?;
             let mine = match token_app {
@@ -582,7 +600,9 @@ pub fn decide(op: &crate::issue_ops::IssueOp<impl Clone>, p: &Principal, ctx: &L
     let actor = ActorId::of(p).ok_or(LeaseErr::NoPush)?;
     match op {
         IssueOp::AcquireLease(n) => {
-            if !ctx.push {
+            let session = holder_session(v.core, p, ctx.token_app, n.session.as_deref());
+            // A Graftyard-run task's own App may take a Shared lease for its live task without push (`task_app`).
+            if !ctx.push && !(n.mode == LeaseMode::Shared && v.task_app(actor, session.as_ref())) {
                 return Err(LeaseErr::NoPush);
             }
             let scope = scope_of(&n.paths, &n.refs)?;
@@ -590,7 +610,6 @@ pub fn decide(op: &crate::issue_ops::IssueOp<impl Clone>, p: &Principal, ctx: &L
                 return Err(LeaseErr::Invalid("intent"));
             }
             let ttl = ttl(n.ttl_seconds)?;
-            let session = holder_session(v.core, p, ctx.token_app, n.session.as_deref());
             let app = match p.actor {
                 Actor::App { app, .. } => Some(app),
                 _ => ctx.token_app,

@@ -75,7 +75,9 @@ reqs=("/api/v3/repos/o/r" "/api/v3/repos/o/r/pulls?state=all&per_page=5" "/api/v
   "/api/v3/repos/o/r/assignees/o" "POST /api/v3/repos/o/r/forks" "/api/v3/repos/o/r/forks" \
   "/api/v3/repos/o/r/milestones" "/api/v3/repos/o/r/milestones/1" \
   "/api/v3/repos/o/r/milestones/1/labels" "POST /api/v3/repos/o/r/milestones" "PATCH /api/v3/repos/o/r/milestones/1" \
-  "DELETE /api/v3/repos/o/r/milestones/1")
+  "DELETE /api/v3/repos/o/r/milestones/1" \
+  "/api/graftyard/v1/admin/accounts/o" "POST /api/graftyard/v1/admin/repos/o/r/undelete" \
+  "POST /api/graftyard/v1/admin/repos/o/r/unlock" "/api/graftyard/v1/admin/repos/o/r/audit")
 # With no member bound, each lookup here waits out LOOKUP_FOR (20 s) before its 503, so the requests go out together and
 # are checked in order after: one after another they took about 10 minutes of the CI job. Together they queue on the
 # isolate's shared read wait (`rcwait`) and some answer after 30 s, so curl allows 90 s: a hang is still 000.
@@ -85,7 +87,7 @@ for i in "${!reqs[@]}"; do
   m=GET; case "${p##*/}" in git-upload-pack|comments) m=POST;; esac
   # A request written "METHOD path" names its method: F141's issue PATCH, through its 32.33 gate, and F137's comment
   # edit and delete, the lock, through 32.35's (both off here: 404, never a trap); AM3-WP2a's forks, through the
-  # repository's read gate (no member bound: 503, never a trap).
+  # repository's read gate (no member bound: 503, never a trap). M7-WP13's site-admin routes ask a token (401).
   case "$p" in *" "*) m=${p%% *}; p=${p#* };; esac
   curl -s -m 90 -X $m -D "$B/h$i" -o "$B/body$i" -w '%{http_code}' "${hdr[@]}" "http://127.0.0.1:$P$p" >"$B/code$i" & pids+=($!)
 done

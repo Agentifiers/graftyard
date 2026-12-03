@@ -9,9 +9,9 @@ use common::{A, B, C, acct};
 use graftyard_identity::appauth::{app_key, client_secret_ok, secret_hash, sign_app_jwt, verify_app_jwt};
 use graftyard_identity::manifest::{self, MANIFEST_CODE_TTL, code_hash, code_owner, new_code};
 use graftyard_identity::{
-    AUTHZ_FORMAT_V17, Access, AccountKind, ActionsSubstitution, AppId, AuthzCmd, AuthzErr, AuthzFold, AuthzOp,
-    AuthzRead, IdBlock, NameKey, NamesCmd, NamesErr, NamesOp, NamesOut, NamesRead, OrgRole, RsaPublic,
-    SubstitutionRows, UserId, account_shard, name_shard,
+    AUTHZ_FORMAT_V19, Access, AccountKind, AccountTombstone, ActionsSubstitution, AppId, AuthzCmd, AuthzErr, AuthzFold,
+    AuthzOp, AuthzRead, IdBlock, NameKey, NamesCmd, NamesErr, NamesOp, NamesOut, NamesRead, OrgRole, RsaPublic,
+    SubstitutionRows, TombstoneRows, UserId, account_shard, name_shard,
 };
 use graftyard_raft::{CommitError, codec};
 use graftyard_types::{AccountId, ChainId, CredentialShard, Timestamp};
@@ -139,7 +139,7 @@ fn a_claude_manifest_registers_and_converts_exactly_once() {
         ["pull_request", "issue_comment", "pull_request_review_comment", "pull_request_review", "check_run", "status"]
     );
     assert!(rec.keys.is_empty() && rec.client_secrets.is_empty() && rec.webhook_secret.is_none(), "nothing secret");
-    let row = &f.actions().more.more.codes[&code_hash(&code)];
+    let row = &f.actions().more.more.more.more.codes[&code_hash(&code)];
     assert_eq!((row.app, &*row.url.0), (id, "https://claude.ai"));
     assert_eq!(names_owner(&mut w, id), Some(dev));
     // A re-sent create writes nothing.
@@ -159,11 +159,11 @@ fn a_claude_manifest_registers_and_converts_exactly_once() {
         rsa::RsaPrivateKey::from_pkcs1_der(&der).expect("the body is PKCS#1, not PKCS#8 under its label");
     }
     let cmd = convert(&code, public, "s3cret");
-    assert_eq!(graftyard_raft::Command::format(&cmd), AUTHZ_FORMAT_V17);
+    assert_eq!(graftyard_raft::Command::format(&cmd), AUTHZ_FORMAT_V19);
     w.authz_cmd(dev, cmd).unwrap();
     let f: AuthzFold = w.authz(dev).fresh_leader();
     let rec = f.app(id).unwrap();
-    assert!(f.actions().more.more.codes.is_empty(), "the code is spent");
+    assert!(f.actions().more.more.more.more.codes.is_empty(), "the code is spent");
     assert!(client_secret_ok(&rec.client_secrets, "s3cret"));
     assert_eq!(rec.webhook_secret.as_deref(), Some(&[7u8, 7, 7][..]));
     let now = Timestamp(1_800_000_000_000);
@@ -208,8 +208,8 @@ fn an_expired_or_unknown_code_is_refused() {
     b["name"] = json!("Claude Three");
     create(&mut w, &manifest::parse(&b).unwrap(), dev, dev, 4);
     let f: AuthzFold = w.authz(dev).fresh_leader();
-    assert!(!f.actions().more.more.codes.contains_key(&code_hash(&late_code)), "the lapsed row is dropped");
-    assert_eq!(f.actions().more.more.codes.len(), 1);
+    assert!(!f.actions().more.more.more.more.codes.contains_key(&code_hash(&late_code)), "the lapsed row is dropped");
+    assert_eq!(f.actions().more.more.more.more.codes.len(), 1);
     for bad in ["", "zz", &late_code[..55], &format!("{late_code}0"), &"0".repeat(56)] {
         assert_eq!(code_owner(bad), None, "{bad}");
     }
@@ -224,7 +224,7 @@ fn a_code_lapses_at_its_expiry_to_the_millisecond() {
     open(&mut w, dev, AccountKind::User);
     let (_, code) = create(&mut w, &manifest::parse(&claude()).unwrap(), dev, dev, 6);
     let f: AuthzFold = w.authz(dev).fresh_leader();
-    let expires = f.actions().more.more.codes[&code_hash(&code)].expires;
+    let expires = f.actions().more.more.more.more.codes[&code_hash(&code)].expires;
     let at = |t: u64| {
         let s = f.scratch_at(Timestamp(t), graftyard_raft::TierSet::CORE);
         convert(&code, draw(31).1, "x").decide(&s, &[]).map(|_| ())
@@ -278,7 +278,7 @@ fn only_the_user_or_an_org_admin_owns_the_app() {
 
 /// What a manifest may say: GitHub's field names or the web form's, `metadata: read` always, an inactive hook kept as
 /// no webhook, and a 422's field for a bad one. A client that never uses the flow sees no change: an owner's fold with
-/// no code row is the bytes it was before 0x12.17.
+/// no code row is the bytes it was before 0x12.19.
 #[test]
 fn manifests_parse_and_older_folds_keep_their_bytes() {
     let form = json!({ "name": "  Octo  App!  ", "homepage_url": "https://octo.example", "description": "",
@@ -303,11 +303,15 @@ fn manifests_parse_and_older_folds_keep_their_bytes() {
     assert_eq!(bad(json!({ "hook_attributes": { "url": "https://x", "secret": "mine" } })), "hook_attributes.secret");
     assert_eq!(bad(json!({ "default_permissions": { "issues": "all" } })), "default_permissions");
     assert_eq!(bad(json!({ "callback_urls": vec!["https://x"; 11] })), "callback_urls");
-    // The trailing part is absent until a code is written.
+    // The trailing part is absent until a code is written: M7-WP13's tombstone keeps its bytes, and so does BF-76's
+    // policy above it.
     let p = ActionsSubstitution { tags: true, pin_map: None };
     let rows = SubstitutionRows { substitution: p, more: Default::default() };
     assert_eq!(codec::to_bytes(&rows), codec::to_bytes(&p));
-    let mut with = rows.clone();
+    let gone = AccountTombstone { retain_until: Timestamp(7), actor: acct(1, 0, 1), suspended: false };
+    let tomb = TombstoneRows { account: Some(gone), more: Default::default() };
+    assert_eq!(codec::to_bytes(&tomb), codec::to_bytes(&tomb.account));
+    let mut with = tomb.clone();
     with.more.codes.insert(
         [1; 32],
         manifest::ManifestCode {
@@ -317,6 +321,10 @@ fn manifests_parse_and_older_folds_keep_their_bytes() {
             description: None,
         },
     );
-    assert_eq!(codec::from_bytes::<SubstitutionRows>(&codec::to_bytes(&with)).unwrap(), with);
+    assert_eq!(codec::from_bytes::<TombstoneRows>(&codec::to_bytes(&with)).unwrap(), with);
+    assert_eq!(codec::from_bytes::<TombstoneRows>(&codec::to_bytes(&tomb.account)).unwrap(), tomb);
+    let mut deep = rows.clone();
+    deep.more.more = with;
+    assert_eq!(codec::from_bytes::<SubstitutionRows>(&codec::to_bytes(&deep)).unwrap(), deep);
     assert_eq!(codec::from_bytes::<SubstitutionRows>(&codec::to_bytes(&p)).unwrap(), rows);
 }

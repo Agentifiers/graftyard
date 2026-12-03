@@ -117,13 +117,18 @@ async fn sign_in(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     else {
         return respond(c, wrong());
     };
-    let hash = match identity_fold(c, account).await {
-        Ok(Some(f)) => f.password.map(|p| p.0),
-        Ok(None) => None,
+    let fold = match identity_fold(c, account).await {
+        Ok(f) => f,
         Err(e) => return respond(c, unavailable(&e)),
     };
+    let hash = fold.as_ref().and_then(|f| f.password.as_ref()).map(|p| p.0.clone());
     if !hash.is_some_and(|h| graftyard_identity::password::verify_password(password, &h)) {
         return respond(c, wrong());
+    }
+    // M7-WP9: an account that signed up with an address signs in only once one is verified (BF-81). An account with no
+    // address, as seeds make, is unaffected.
+    if fold.as_ref().is_some_and(|f| !f.email().addresses.is_empty() && f.email().verified().next().is_none()) {
+        return respond(c, Reply::error(403, "Confirm your email address first: open the link we sent you.", DOC));
     }
     let id = WebSessionId(Ulid::new(crate::now(), crate::rand10()));
     let install = graftyard_identity::install_account();
@@ -165,10 +170,7 @@ async fn set_password(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     else {
         return respond(c, Reply::error(422, "password must be at least 8 characters", DOC));
     };
-    let mut salt = [0u8; 16];
-    salt[..10].copy_from_slice(&crate::rand10());
-    salt[10..].copy_from_slice(&crate::rand10()[..6]);
-    let hash = graftyard_identity::password::hash_password(p, &salt);
+    let hash = new_password_hash(p);
     let cmd = json!({ "cred": who.credential_shard(), "op": { "SetPassword": { "hash": hash } } });
     let r = match crate::ident::commit_owner(c, ChainId::Identity(me.0), me.0, cmd).await {
         Ok(d) => match crate::ident::refused(&d).as_deref() {
@@ -181,8 +183,16 @@ async fn set_password(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     respond(c, r)
 }
 
+/// A PBKDF2 hash of `p` under a fresh 16-byte salt.
+pub(crate) fn new_password_hash(p: &str) -> String {
+    let mut salt = [0u8; 16];
+    salt[..10].copy_from_slice(&crate::rand10());
+    salt[10..].copy_from_slice(&crate::rand10()[..6]);
+    graftyard_identity::password::hash_password(p, &salt)
+}
+
 /// The account's whole `Identity` fold, read through `fresh` on its group.
-async fn identity_fold(
+pub(crate) async fn identity_fold(
     c: &Ctx<'_>,
     account: AccountId,
 ) -> std::result::Result<Option<graftyard_identity::IdentityFold>, String> {
@@ -211,6 +221,9 @@ fn respond(c: &Ctx<'_>, r: Reply) -> Result<Response> {
 pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, rest: &str) -> Result<Response> {
     let segs: Vec<&str> = rest.split('/').collect();
     let method = req.method();
+    if let Some(r) = crate::mail::ui_route(c, req, &segs).await? {
+        return respond(c, r);
+    }
     match (&method, segs.as_slice()) {
         (Method::Post, ["login", "session"]) => return sign_in(c, req).await,
         (Method::Put, ["settings", "password"]) => return set_password(c, req).await,
@@ -312,7 +325,7 @@ async fn repo_get(
     })
 }
 
-fn decode(s: &str) -> String {
+pub(crate) fn decode(s: &str) -> String {
     url::form_urlencoded::parse(format!("x={}", s.replace('+', "%2B")).as_bytes())
         .next()
         .map(|(_, v)| v.into_owned())

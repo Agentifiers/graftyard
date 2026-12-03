@@ -5,6 +5,8 @@ import type { InstallApp, StaffRepo } from "@/areas/admin/stafftools-api";
 import { encodeEntry, type DecodedEntry } from "@/areas/admin/release-codec";
 import { API, HOST, id, sha, users } from "../world";
 import { db as core } from "./core-db";
+import { ownerHidden } from "./admin-db";
+import { unlockedUntil } from "./admin-undelete-db";
 import {
   elapsed,
   iso,
@@ -192,13 +194,16 @@ export function archiveBytes(m: Migration) {
   return new TextEncoder().encode(`schema.json\n${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-// Every repository, with the migration that holds a lock on it.
+// Every repository, with the migration that holds a lock on it and any site-admin unlock.
+// A repository whose owner is tombstoned is hidden until the owner comes back.
 export function staffRepos(): StaffRepo[] {
   return core
     .repos()
+    .filter((r) => !ownerHidden(r.owner.login))
     .sort((a, b) => a.full_name.localeCompare(b.full_name))
     .map((r) => ({
       ...r,
+      unlocked_until: unlockedUntil(r.full_name),
       locked_by_migration:
         migrations.find(
           (m) =>

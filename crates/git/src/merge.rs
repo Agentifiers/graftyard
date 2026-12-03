@@ -50,6 +50,24 @@ pub struct MergeRequest {
     pub base_old: ObjectId,
     pub head: ObjectId,
     pub method: MergeMethod,
+    /// The head branch when it is another repository's (a fork of the network): `head` is then the tip the base chain
+    /// recorded, and the planner reads the fork's chain fresh and plans `at_tip` (`design/SHARED.md`, "Fork merge").
+    pub fork: Option<crate::issues::HeadSpec>,
+}
+
+impl MergeRequest {
+    /// The request at the head the planner read through the fork's `fresh`: a fork head is planned at its fresh tip,
+    /// pinned in the plan, and a fork branch that is gone, or GitHub's `sha` other than that tip, refuses as a moved
+    /// head. A same-repository request is as it was, since `decide` reads its head on the fold it commits on.
+    pub fn at_tip(mut self, tip: Option<ObjectId>, sha: Option<ObjectId>) -> Result<MergeRequest, MergeError> {
+        if self.fork.is_some() {
+            self.head = tip.ok_or(MergeError::HeadModified)?;
+            if sha.is_some_and(|s| s != self.head) {
+                return Err(MergeError::HeadModified);
+            }
+        }
+        Ok(self)
+    }
 }
 
 /// Produced by the git cache. The tree-diff check has already passed when this exists.
@@ -391,11 +409,17 @@ pub(crate) fn open_pull(core: &dyn Read, n: IssueNumber) -> Result<PullHead, Mer
 }
 
 /// What to ask the git cache for: the pull request's base, the base's tip, and the head, read from the fresh core
-/// tier. The edge calls this, then `GitCacheShard::merge`, then commits `Merge`.
-pub fn merge_request(core: &dyn Read, n: IssueNumber, method: MergeMethod) -> Result<MergeRequest, MergeError> {
+/// tier of `repo`. The edge calls this, then `GitCacheShard::merge`, then commits `Merge`.
+pub fn merge_request(
+    core: &dyn Read,
+    repo: graftyard_types::RepoId,
+    n: IssueNumber,
+    method: MergeMethod,
+) -> Result<MergeRequest, MergeError> {
     let ph = open_pull(core, n)?;
     let base_old = get_rec(core, "ref", &[crate::tiers::ref_key(&ph.base)]).ok_or(MergeError::BaseModified)?;
-    Ok(MergeRequest { n, base: ph.base, base_old, head: ph.head_sha, method })
+    let fork = (ph.head.repo != repo).then(|| ph.head.clone());
+    Ok(MergeRequest { n, base: ph.base, base_old, head: ph.head_sha, method, fork })
 }
 
 /// The actor's user and permission, after the credential check every user command runs.
@@ -511,7 +535,10 @@ impl Merge {
         }
         let core = v.core();
         let ph = open_pull(core, self.n)?;
-        let head = ph.head_sha;
+        // A fork head is on the fork's chain, which no dep reads: the planner read it through the fork's `fresh` and
+        // pinned it in the plan, so the merge lands that head, and a push to the fork after the plan is not merged
+        // (`design/SHARED.md`, "Fork merge"). The head the base chain recorded at open is not the fork's tip.
+        let head = if ph.head.repo == v.repo() { ph.head_sha } else { self.plan.head };
         if self.plan.head != head || self.expected_head.is_some_and(|h| h != head) {
             return Err(MergeError::HeadModified);
         }
@@ -575,10 +602,7 @@ pub enum MergeCmdOut {
 /// The canonical form of a principal, for `Record::encode`: a stored token's is Milestone 2's four fields, and a web
 /// session's adds its id.
 fn principal_key(p: &Principal) -> PrincipalKey {
-    let actor = match p.actor {
-        Actor::User(u) => Some(u.0.0.0),
-        Actor::App { .. } | Actor::Anonymous => None,
-    };
+    let actor = p.actor.user().map(|u| u.0.0.0);
     let (h, session) = p.credential.wire();
     let app = matches!(p.actor, Actor::App { .. }).then(|| crate::repo::principal_bytes(p));
     PrincipalKey { base: (actor, p.scopes.0, h, p.sso_orgs.iter().map(|o| o.0.0.0).collect()), session, app }

@@ -1,0 +1,17 @@
+{{repo}} · #{{number}}
+
+{{title}}
+
+Merged
+
+{{actor}} merged this pull request into {{base}}.
+
+View the pull request {{thread_url}}
+
+----------------------------------------
+
+Reply to this email to comment as {{login}}, or view it on Graftyard {{thread_url}}. You are receiving this because {{reason}}.
+
+Unsubscribe from this thread {{unsubscribe_url}} · Notification settings https://{{host}}/settings/notifications
+
+Graftyard · Git hosting compatible with GHES 3.22 · {{host}}

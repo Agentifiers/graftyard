@@ -98,15 +98,24 @@ pub fn apps_json(install: &AuthzFold) -> Value {
 
 // ---- org agents ----
 
-fn workspace_str(w: WorkspaceMode) -> &'static str {
+pub fn workspace_str(w: WorkspaceMode) -> &'static str {
     match w {
         WorkspaceMode::Fork => "fork",
         WorkspaceMode::InRepo => "in_repo",
     }
 }
 
-/// `PATCH /orgs/{org}/agents` with `{agents_enabled?, workspace?}`. `code_mode` is AM2's and refused here.
-pub fn parse_org(body: &Value) -> Result<(Option<bool>, Option<WorkspaceMode>), Reply> {
+/// What a `PATCH /orgs/{org}/agents` asks: `agents_enabled?` and `workspace?` (`AuthzOp::SetOrgAgents`), and
+/// `code_mode?` (`AuthzOp::SetCodeMode`, format 0x12.17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OrgPatch {
+    pub enabled: Option<bool>,
+    pub workspace: Option<WorkspaceMode>,
+    pub code_mode: Option<bool>,
+}
+
+/// `PATCH /orgs/{org}/agents` with `{agents_enabled?, workspace?, code_mode?}`.
+pub fn parse_org(body: &Value) -> Result<OrgPatch, Reply> {
     let enabled = match body.get("agents_enabled") {
         None => None,
         Some(Value::Bool(b)) => Some(*b),
@@ -118,19 +127,21 @@ pub fn parse_org(body: &Value) -> Result<(Option<bool>, Option<WorkspaceMode>), 
         Some(Some("in_repo")) => Some(WorkspaceMode::InRepo),
         Some(_) => return Err(invalid("OrgAgents", "workspace", "invalid")),
     };
-    if body.get("code_mode").is_some() {
-        return Err(invalid("OrgAgents", "code_mode", "invalid"));
-    }
-    Ok((enabled, workspace))
+    let code_mode = match body.get("code_mode") {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err(invalid("OrgAgents", "code_mode", "invalid")),
+    };
+    Ok(OrgPatch { enabled, workspace, code_mode })
 }
 
-/// `org_agents` for `org`'s policy. `code_mode` is false until AM2 builds it.
+/// `org_agents` for `org`'s policy.
 pub fn org_json(org: &str, p: &OrgPolicy) -> Value {
     json!({
         "agents_enabled": p.agents_enabled,
         "workspace": workspace_str(p.agents_workspace),
         "workspace_org": format!("{org}-agents"),
-        "code_mode": false,
+        "code_mode": p.code_mode,
     })
 }
 
@@ -215,8 +226,9 @@ mod tests {
         assert_eq!(a.confine.as_ref().map(RefPattern::as_str), Some("refs/heads/claude/**"));
         assert_eq!(parse_app(AppId(DbId(5)), &json!({})).unwrap_err().status, 422);
         assert_eq!(parse_app(AppId(DbId(5)), &json!({ "kind": "robot" })).unwrap_err().status, 422);
-        assert_eq!(parse_org(&json!({ "workspace": "in_repo" })).unwrap(), (None, Some(WorkspaceMode::InRepo)));
-        assert_eq!(parse_org(&json!({ "code_mode": true })).unwrap_err().status, 422);
+        let p = parse_org(&json!({ "workspace": "in_repo", "code_mode": true })).unwrap();
+        assert_eq!(p, OrgPatch { enabled: None, workspace: Some(WorkspaceMode::InRepo), code_mode: Some(true) });
+        assert_eq!(parse_org(&json!({ "code_mode": "yes" })).unwrap_err().status, 422);
         let body = json!({ "ci": "auto_read_only", "labels": ["agent"], "extra_paths": ["build.rs"],
             "extra_human_approvals": 1, "leases": "agents_exclusive" });
         let p = parse_policy(&body).unwrap();

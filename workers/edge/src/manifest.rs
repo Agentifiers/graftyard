@@ -1,5 +1,5 @@
 //! The GitHub App manifest flow on the edge (`graftyard_identity::manifest`; `design/AGENT-LAYER.md`, journey A2 step
-//! 1; `build/BUILD-PLAN.md`, AM3-WP6). Every route is served only once `FormatsEnable` enabled 0x12.17; before that
+//! 1; `build/BUILD-PLAN.md`, AM3-WP6). Every route is served only once `FormatsEnable` enabled 0x12.19; before that
 //! each answers what it did before (the web shell or 404, and `/api/v3`'s 404).
 //!
 //! - `POST /settings/apps/new` and `POST /organizations/{org}/settings/apps/new`, the vendor page's form post (field
@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use graftyard_identity::finish::Step;
 use graftyard_identity::manifest::{self, Manifest};
 use graftyard_identity::{
-    AUTHZ_FORMAT_V17, Access, Actor, AppId, AppRecord, AuthzOp, AuthzRead as _, NameKey, NamesOp, Principal, UserId,
+    AUTHZ_FORMAT_V19, Access, Actor, AppId, AppRecord, AuthzOp, AuthzRead as _, NameKey, NamesOp, Principal, UserId,
 };
 use graftyard_types::{AccountId, ChainId, CredentialShard, RequestId, Ulid};
 use graftyard_wire::{FieldError, Reply};
@@ -32,9 +32,9 @@ const DOC_CONVERT: &str = "rest/apps/apps#create-a-github-app-from-a-manifest";
 const DOC_FLOW: &str = "apps/sharing-github-apps/registering-a-github-app-from-a-manifest";
 const TITLE: &str = "Register new GitHub App";
 
-/// Whether the flow is served: 0x12.17 is enabled.
+/// Whether the flow is served: 0x12.19 is enabled.
 pub fn on(c: &Ctx<'_>) -> bool {
-    c.cfg.enabled.contains(&AUTHZ_FORMAT_V17)
+    c.cfg.enabled.contains(&AUTHZ_FORMAT_V19)
 }
 
 /// The org a confirm path names: `Some(None)` for `/settings/apps/new`, `Some(Some(org))` for the org route.
@@ -270,7 +270,7 @@ pub async fn convert(c: &Ctx<'_>, code: &str) -> Result<Reply> {
         Ok(None) => return Ok(not_found()),
         Err(e) => return Ok(crate::api::unavailable(&e)),
     };
-    let row = fold.actions().more.more.codes.get(&hash).filter(|r| r.expires > crate::now());
+    let row = fold.actions().more.more.more.more.codes.get(&hash).filter(|r| r.expires > crate::now());
     let Some((row, rec)) = row.and_then(|r| Some((r.clone(), fold.app(r.app)?.clone()))) else {
         return Ok(not_found());
     };

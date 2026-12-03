@@ -60,7 +60,7 @@ impl AdmitWire {
     /// `Member::commit` takes.
     pub fn of(class: AdmitClass, p: &graftyard_identity::Principal, push: bool, inline: usize) -> Option<AdmitWire> {
         let actor = match p.actor {
-            graftyard_identity::Actor::User(u) => Some(u.0.0.0 as u64),
+            graftyard_identity::Actor::User(u) | graftyard_identity::Actor::SiteAdmin(u) => Some(u.0.0.0 as u64),
             graftyard_identity::Actor::App { app, .. } => Some(1 << 63 | app.0.0 as u64),
             graftyard_identity::Actor::Anonymous => None,
         };

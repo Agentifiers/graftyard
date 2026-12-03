@@ -1,0 +1,9 @@
+2026-12-03T09:42:32.806Z b024a: source ports 49152,49955,51001-51020 reserved (34416,36320,38764,39684,44316,45576,49098,49152,49955,51001-51020,53602,58504)
+2026-12-03T09:42:32.816Z b024a load start/resume: n=0 kills=0 until 2026-12-03T17:42:32.816Z
+2026-12-03T09:42:32.816Z b024a cost stops: row $8 from 2026-12-03T09:10:08Z, install $40 a UTC day, account $200 a UTC day
+2026-12-03T09:43:09.605Z b024a workers: clone,clone,clone,clone,clone,clone,push; kills none
+2026-12-03T09:43:09.607Z orb paused 36.791 s
+2026-12-03T10:37:28.297Z session #3781 matched --stop-error (1 of 3)
+2026-12-03T11:02:00.199Z STOP: portstop.json: the lead: stop, case 1 named the hop (2026-12-03)
+2026-12-03T11:02:03.345Z b024a load end: n=5469 kills=0, stopped: portstop.json: the lead: stop, case 1 named the hop (2026-12-03)
+load exit 0
