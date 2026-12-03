@@ -1,0 +1,19 @@
+2026-12-03T19:54:35Z
+a8361460
+graft-m4a today $5.62 (row start $5.4); graft-agents-m4a- since 2026-12-03T19:18:21Z $0.01; the row $0.23 (stop $3)
+2026-12-03T19:54:42.866Z {"y_ghs":201}
+2026-12-03T19:54:47.783Z {"y_lease":201,"overlaps":[{"paths":["**"],"mode":"shared","session":"01a23d71-c7c6-8936-9b39-917bf05fc784"},{"paths":["pkg/auth/**"],"mode":"shared","session":"131072.a5-y-a5-r2"}]}
+2026-12-03T19:54:47.784Z {"check":"Y's Shared acquire answer lists X's lease","ok":true}
+2026-12-03T19:54:49.205Z {"feed":410,"cursor0":"AQAAAAAAAQB0AAAAAAAAAKg","y_verdicts":[]}
+2026-12-03T19:54:49.205Z {"incomplete":"the feed's ring no longer holds a5's verdict (410)"}
+2026-12-03T19:54:52.522Z {"y_pr":200,"errors":[{"message":"A pull request already exists for this head and base.","path":["createPullRequest"],"type":"UNPROCESSABLE"}]}
+2026-12-03T19:57:54.186Z {"timeout":"Y's labels","ms":180000}
+2026-12-03T19:57:54.526Z {"labels":null,"x_pr":1,"x_labels":["agent:graftyard-agent","overlap:1"]}
+2026-12-03T19:57:54.526Z {"check":"Y's pull request carries agent:<app> and null, the cluster's lowest pull request","ok":false,"labels":null}
+2026-12-03T19:57:54.527Z {"check":"X's draft carries the same overlap: label","ok":false}
+2026-12-03T19:57:55.523Z {}
+2026-12-03T19:57:55.523Z {"check":"graftyard_overlaps under the agent media type lists X with conflict","ok":false}
+VERDICT y FAIL Y's pull request carries agent:<app> and null, the cluster's lowest pull request; X's draft carries the same overlap: label; graftyard_overlaps under the agent media type lists X with conflict; incomplete: the feed's ring no longer holds a5's verdict (410)
+y exit 1
+agents-account secrets named MCP or INSIGHTS: []
+graft-m4a today $5.66 (row start $5.4); graft-agents-m4a- since 2026-12-03T19:18:21Z $0.01; the row $0.27 (stop $3)

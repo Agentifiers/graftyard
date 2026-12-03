@@ -43,3 +43,23 @@ LF-11 passes. LM-4's A5 fails on two clauses (F207, F208) and its A6 passes exce
 ## Teardown
 
 At 18:02Z: hold released, X cancelled (409, already finished), `m3-ci` unflagged, `m3org/a5-r1` deleted, `graftyard-insights` uninstalled, `graft-m4a-mcp` and its aux Worker and the three MCP secrets deleted, the agents container app and box namespaces gone, `teardown.py --sweep --shardkill` exit 0 with no shard container running. The consumer stayed on and `graft-m4a-INSIGHTS_APP_KEY_A` stayed in the store; the fork-mode rerun's site day from `0c8c362c` turned the consumer off again.
+
+## The rerun r2 (2026-12-03, $0.31)
+
+A5's `y` and `feed` lines again, after F208 and F207 were fixed (`decisions/DECISIONS.md`, "`verdict-feed-paths`"), on the lead's GO with a $3 stop counted from graft-m4a's day total at the start ($5.40). Main `a8361460`: the site day with `--insights` (sites `052f4685` / `91800955` / `912069ea`, shard image `40badd3e…`, the one the fork rerun left), the edge day (edge `d095a660`, plain-var diff empty, FORMATS_ENABLED unchanged), `graftyard apps init`, and the agents half (a new Keys entry at Release index 1455). Raw rows in `tests/am4/raw/a5-r2/` and `tests/am3/raw/kill-a5-r2/`.
+
+The `a5` line ran first, since the agents half was new; it carries every A5 clause, so this rerun is A5 whole on the fixed code.
+
+| Clause | r1 | r2 |
+| --- | --- | --- |
+| The neutral `graftyard/overlap` run on Y's head before any pull request, with `external_id` and X's ref | pass, 8.2 s | **pass, 3.1 s** |
+| `/overlaps`, `coordination.overlaps`, `graftyard_overlaps`; none under the plain media type | pass | **pass** |
+| The feed's `verdict` for Y on a poll with `paths=pkg/auth/**` (F208) | fail | **pass**: `conflict`, `files: [pkg/auth/session.go]`, the same as `/overlaps'` |
+| `feed` line: a held poll with `paths` from the newest cursor while Y pushes again | fail | **pass**: the verdict 6.2 s after the push |
+| `feed` line control: from the same cursor, `paths=docs/**` gets no verdict for Y | (not run) | **pass**: 0 events |
+| `agent:<app>` and `overlap:<cluster>` on Y's pull request, opened after its push (F207) | fail | **pass**: #2 has `agent:m3-ci` and `overlap:1`; X's #1 has `agent:graftyard-agent` and `overlap:1` |
+| X's new head gets its own run; X's harness reads the verdict naming Y at `/verdicts` (F146) | pass | **pass** |
+
+**LM-4's A5 passes.** The `y` line, run after `a5` in this rerun, read FAIL: it opened a second pull request for Y's ref (422, "already exists") and then watched a pull request numbered `null`. Read directly after it, #2 carried `agent:m3-ci` and `overlap:1`, and `graftyard_overlaps` listed X with `conflict`. The driver now reuses the seed's pull request. Its feed check read 410 from `cursor=0`, the designed ring restart.
+
+Teardown at 19:59Z: hold released, X cancelled, `m3-ci` unflagged, `m3org/a5-r2` deleted, `graftyard-insights` uninstalled, the MCP Workers and three secrets deleted, the agents container app deleted with 0 running, no TaskBox namespaces, the `--shardkill` sweep exit 0 and a second sweep at 20:03Z with no shard container running. The consumer stays on with `graft-m4a-INSIGHTS_APP_KEY_A`. graft-m4a's day total read $5.71 at 20:02Z and at 20:04Z.

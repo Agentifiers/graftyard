@@ -1,0 +1,29 @@
+2026-12-03T19:35:20Z
+a8361460
+graft-m4a today $5.43 (row start $5.4); graft-agents-m4a- since 2026-12-03T19:18:21Z $0; the row $0.03 (stop $3)
+kept as live: GRAFTYARD_ACTIONS_CACHE GRAFTYARD_ACTIVITY GRAFTYARD_AGENT_CI GRAFTYARD_APP_HOOKS GRAFTYARD_ARTIFACTS_V4 GRAFTYARD_AUDIT GRAFTYARD_HOST GRAFTYARD_JOB_TOKENS GRAFTYARD_OIDC_CLAIMS GRAFTYARD_OIDC_HEAD_REF GRAFTYARD_PR_TRIGGER GRAFTYARD_REUSABLE GRAFTYARD_SECRETS_BRANCH GRAFTYARD_SECRETS_WAIT SHARD_INSTANCE 
+image kept: sha256:40badd3e2840049619ec2801d5df034ee873bae4ac5af352382426aef6d59e3b
+insights: 1
+before {"script":"graft-m4a-site-a","created_on":"2026-12-03T19:33:00.393466Z","versions":["90e1f401 100"]}
+before {"script":"graft-m4a-site-b","created_on":"2026-12-03T19:33:11.211231Z","versions":["dd0e81cd 100"]}
+before {"script":"graft-m4a-site-c","created_on":"2026-12-03T19:33:20.871611Z","versions":["f87a0706 100"]}
+deploy exit 0
+Current Version ID: 940b531d-c5c9-4b75-8623-a5905d384c23
+Current Version ID: 4d3db29f-a235-42b2-bb46-19fd9d8046a5
+Current Version ID: 67059765-18ae-4b28-8a3e-b6b136b1a98e
+Current Version ID: 052f4685-11eb-41fd-8544-99583e6b5e8e
+Current Version ID: 91800955-9eb3-4155-8ccb-6ec41aa46837
+Current Version ID: 912069ea-2d11-46bd-963f-fe5dab58f47a
+recorded a83614607 for graft-m4a-site-a, graft-m4a-site-b, graft-m4a-site-c
+{"graft-m4a-site-a":[]}
+after {"script":"graft-m4a-site-a","created_on":"2026-12-03T19:36:17.965038Z","versions":["052f4685 100"]}
+  vars changed: 
+  INSIGHTS_APP_KEY_A: ["graft-m4a-INSIGHTS_APP_KEY_A"]
+{"graft-m4a-site-b":[]}
+after {"script":"graft-m4a-site-b","created_on":"2026-12-03T19:36:27.995914Z","versions":["91800955 100"]}
+  vars changed: 
+  INSIGHTS_APP_KEY_A: ["graft-m4a-INSIGHTS_APP_KEY_A"]
+{"graft-m4a-site-c":[]}
+after {"script":"graft-m4a-site-c","created_on":"2026-12-03T19:36:43.961035Z","versions":["912069ea 100"]}
+  vars changed: 
+  INSIGHTS_APP_KEY_A: ["graft-m4a-INSIGHTS_APP_KEY_A"]

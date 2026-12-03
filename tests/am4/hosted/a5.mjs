@@ -270,11 +270,15 @@ if (line === "install") {
   ev({ feed: f.status, cursor0: feed0.body?.cursor, y_verdicts: fv });
   if (f.status === 410) gap(`the feed's ring no longer holds a5's verdict (410)`);
   else check(fv.some((e) => e.verdict === "conflict"), "the feed carries Y's conflict verdict");
-  const rid = (await gql(admin, `query { repository(owner: "m3org", name: "${name}") { id } }`)).body?.data?.repository?.id;
-  const pr = await api("POST", "/api/graphql", ytok, { query: "mutation($i: CreatePullRequestInput!) { createPullRequest(input: $i) { pullRequest { number } } }",
-    variables: { i: { repositoryId: rid, baseRefName: "main", headRefName: "y/a5", title: "a5 y", body: "y", draft: true } } }, sess);
-  const n = pr.body?.data?.createPullRequest?.pullRequest?.number;
-  ev({ y_pr: pr.status, n, errors: pr.body?.errors });
+  // Y's pull request: the one `a5` opened (its seed's `n`), else a new one; a second open answers "already exists".
+  let n = s.n;
+  if (!n) {
+    const rid = (await gql(admin, `query { repository(owner: "m3org", name: "${name}") { id } }`)).body?.data?.repository?.id;
+    const pr = await api("POST", "/api/graphql", ytok, { query: "mutation($i: CreatePullRequestInput!) { createPullRequest(input: $i) { pullRequest { number } } }",
+      variables: { i: { repositoryId: rid, baseRefName: "main", headRefName: "y/a5", title: "a5 y", body: "y", draft: true } } }, sess);
+    n = pr.body?.data?.createPullRequest?.pullRequest?.number;
+    ev({ y_pr: pr.status, n, errors: pr.body?.errors });
+  }
   writeFileSync(SEED, JSON.stringify({ ...s, n }, null, 1));
   const xpr = (await api("GET", `${V1}/tasks/${encodeURIComponent(X)}`, admin)).body?.pr_number;
   const want = xpr && n ? `overlap:${Math.min(xpr, n)}` : null;
@@ -322,6 +326,11 @@ if (line === "install") {
   ev({ feed_verdict: fv, ms: fv ? Date.now() - t0 : null, overlaps_verdict: ox?.verdict, last_push: ox?.last_push });
   check(!!fv && fv.verdict === ox?.verdict && fv.verdict === "conflict", "the feed carries Y's verdict, conflict, the same as /overlaps'");
   check(!!fv && (fv.files ?? []).includes(FILE), "the feed's verdict names the conflicting file under contents: read");
+  // F208's control: from the same start, a poll whose paths miss Y's gets no verdict for Y.
+  const off = await api("GET", `${V1}/activity?cursor=${encodeURIComponent(start.body?.cursor)}&paths=${encodeURIComponent("docs/**")}`, ytok, undefined, sess);
+  const offV = (off.body?.events ?? []).filter((e) => e.type === "verdict" && e.ref === YREF);
+  ev({ feed_off: off.status, verdicts: offV.length, events: (off.body?.events ?? []).length });
+  check(off.status === 200 && offV.length === 0, "a poll with paths=docs/** gets no verdict for Y (F208)");
   writeFileSync(SEED, JSON.stringify({ ...s, yHead: head }, null, 1));
   verdict();
 } else if (line === "a6") {

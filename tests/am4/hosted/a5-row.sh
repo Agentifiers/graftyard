@@ -81,7 +81,8 @@ site_day() {  # <with insights: 1|0>
   echo "kept as live: $(printf '%s ' "${VARS[@]}" | grep -o -- '--var [A-Z_0-9]*' | cut -c7- | tr '\n' ' ')"
   local app img stream
   app=$(api /containers/applications | jq -r '.result[] | select(.name == "graft-m4a-site-a-gitshard") | .id')
-  img=$(api "/containers/applications/$app/instances?per_page=1000" | jq -r '[.result.instances[]? | .image] | sort | last')
+  # IMG names the shard image (the last site day's); without it, the newest instance's, not the digest that sorts last.
+  img=${IMG:-$(api "/containers/applications/$app/instances?per_page=1000" | jq -r '[.result.instances[]? | select(.image != null)] | sort_by(.started_at // "") | last | .image')}
   [ -n "$img" ] && [ "$img" != null ] || img=$(api "/containers/applications/$app" | jq -r '.result.configuration.image')
   echo "image kept: ${img##*@}"
   stream=$(api /workers/scripts/graft-m4a-site-a/settings | jq -r '.result.bindings[] | select(.name == "AUDIT_STREAM") | .pipeline')
