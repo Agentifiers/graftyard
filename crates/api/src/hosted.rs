@@ -472,6 +472,20 @@ pub struct HostedDir {
     /// binding: only the plan reads it, and the leader's render names the head by `PullHead`.
     #[serde(skip)]
     pub heads: Vec<(RepoRef, RefName, ObjectId)>,
+    /// Other repositories of the network a render names, by owner and name: a fork pull request's head (F273). The
+    /// edge reads the ones a render asked for (`repos_asked`) and renders again, and they cross the binding, so a
+    /// write's reply rendered on the leader names the same head. Absent until a render names one, so other bytes
+    /// are unchanged.
+    /// Each with whether its owner is an organization.
+    #[serde(default, skip_serializing_if = "none_read")]
+    pub repos: std::cell::RefCell<Vec<(RepoRef, bool)>>,
+    /// The repositories `Directory::repo` was asked for and could not answer.
+    #[serde(skip)]
+    pub repos_asked: std::cell::RefCell<Vec<RepoId>>,
+}
+
+fn none_read(repos: &std::cell::RefCell<Vec<(RepoRef, bool)>>) -> bool {
+    repos.borrow().is_empty()
 }
 
 mod authz_hex {
@@ -498,14 +512,19 @@ mod authz_hex {
 }
 
 impl Directory for HostedDir {
+    /// The login the edge read for the account, or the owner's of a repository it read for a render (`repos`).
     fn login(&self, id: AccountId) -> Option<String> {
-        self.logins.get(&id.0.0).cloned()
+        self.logins
+            .get(&id.0.0)
+            .cloned()
+            .or_else(|| self.repos.borrow().iter().find(|r| r.0.owner_id == id).map(|r| r.0.owner.clone()))
     }
     fn name(&self, _: AccountId) -> Option<String> {
         None
     }
     fn is_org(&self, id: AccountId) -> bool {
         self.authz.as_ref().is_some_and(|a| a.owner() == Some(id) && a.opened() == Some(AccountKind::Org))
+            || self.repos.borrow().iter().any(|(r, org)| *org && r.owner_id == id)
     }
     fn by_login(&self, login: &str) -> Option<AccountId> {
         self.logins.iter().find(|(_, l)| l.eq_ignore_ascii_case(login)).map(|(id, _)| AccountId(DbId(*id)))
@@ -515,11 +534,22 @@ impl Directory for HostedDir {
         let user = UserId(id);
         if a.is_admin(user) { Some(RepoPermission::Admin) } else { a.grant(home.id, user) }
     }
+    /// The home repository, a fork head the edge read for a plan (`heads`), or one it read for a render (`repos`); any
+    /// other is recorded in `repos_asked` for the edge to read.
     fn repo(&self, id: RepoId) -> Option<RepoRef> {
-        self.home
+        let found = self
+            .home
             .clone()
             .filter(|h| h.id == id)
             .or_else(|| self.heads.iter().find(|h| h.0.id == id).map(|h| h.0.clone()))
+            .or_else(|| self.repos.borrow().iter().find(|h| h.0.id == id).map(|h| h.0.clone()));
+        if found.is_none() {
+            let mut asked = self.repos_asked.borrow_mut();
+            if !asked.contains(&id) {
+                asked.push(id);
+            }
+        }
+        found
     }
     /// A fork head's tip, as the edge read it on the head's group (`heads`); none for any other ref.
     fn ref_of(&self, repo: RepoId, name: &RefName) -> Option<ObjectId> {

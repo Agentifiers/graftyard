@@ -427,6 +427,23 @@ pub(crate) fn pull_request_simple(r: &Repo<'_>, it: &Item) -> Value {
         json!({ "label": format!("{o}:{}", branch(b)), "ref": branch(b), "sha": sha.hex(),
             "user": simple_user(r.host, r.dir, Some(r.at.owner_id)), "repo": repo.clone() })
     };
+    // A fork's head names the fork, its owner and its owner's login (F273). The edge reads the fork when a render asks
+    // for it (`Directory::repo`); one it could not read renders as GitHub renders a deleted fork's head, with a null
+    // `repo` and `user` and the branch alone as its label.
+    let head_side = if pull.head.repo == r.at.id {
+        side(&head.head.branch, head.head_sha)
+    } else {
+        let b = &head.head.branch;
+        match r.dir.repo(pull.head.repo) {
+            Some(at) => json!({
+                "label": format!("{}:{}", at.owner, branch(b)), "ref": branch(b), "sha": head.head_sha.hex(),
+                "user": simple_user(r.host, r.dir, Some(at.owner_id)),
+                "repo": crate::repos::network_repository(r, at),
+            }),
+            None => json!({ "label": branch(b), "ref": branch(b), "sha": head.head_sha.hex(), "user": null,
+                "repo": null }),
+        }
+    };
     let base_tip = r.ref_value(&pull.base).unwrap_or(pull.base_sha);
     let labels: Vec<Value> = r.labels_of(it.n).iter().map(|(id, l)| crate::rest::label_json(r, *id, l)).collect();
     let assignees: Vec<Value> = r.assignees_of(it.n).into_iter().map(|a| simple_user(r.host, r.dir, Some(a))).collect();
@@ -449,7 +466,7 @@ pub(crate) fn pull_request_simple(r: &Repo<'_>, it: &Item) -> Value {
         "closed_at": row.closed.map(iso), "merged_at": if merged { row.closed.map(iso) } else { None },
         "merge_commit_sha": merge_commit, "assignee": assignees.first().cloned().unwrap_or(Value::Null),
         "assignees": assignees, "requested_reviewers": [], "requested_teams": [],
-        "head": side(&head.head.branch, head.head_sha), "base": side(&pull.base, base_tip),
+        "head": head_side, "base": side(&pull.base, base_tip),
     });
     let rest = json!({
         "_links": {

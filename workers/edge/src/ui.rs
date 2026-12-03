@@ -362,11 +362,14 @@ pub(crate) fn decode(s: &str) -> String {
 
 /// Reads the git cache's counts for every (base tip, head) pair a render of `rd` asked for (`HostedDir::asked`) into
 /// `rd.dir.compares`, so the next render shows GHES's `commits`, `additions`, `deletions`, and `changed_files`. Returns
-/// whether it read any. A pair the shard did not answer stays 0, as before the shard computed counts.
+/// whether it read any. A pair the shard did not answer stays 0, as before the shard computed counts. It also reads
+/// the other repositories of the network the render named (`HostedDir::repos_asked`, a fork pull request's head,
+/// F273) into `rd.dir.repos`; one that does not answer renders as a deleted fork.
 pub(crate) async fn read_compares(c: &Ctx<'_>, rd: &Read) -> bool {
+    let repos = read_repos(c, rd).await;
     let mut asked = std::mem::take(&mut *rd.dir.asked.borrow_mut());
     if asked.is_empty() {
-        return false;
+        return repos;
     }
     // A list that selects the counts reads at most `COMPARES_MAX` pairs; the rest count 0.
     asked.truncate(COMPARES_MAX);
@@ -383,6 +386,33 @@ pub(crate) async fn read_compares(c: &Ctx<'_>, rd: &Read) -> bool {
 /// The most (base tip, head) pairs one request reads from the shard for counts [guess: a page of 25 pull requests,
 /// with room, well under the Workers subrequest limit].
 const COMPARES_MAX: usize = 50;
+
+/// The most other repositories one render reads by id (a page of fork pull requests from distinct forks); each is a
+/// `Names` read, a placement read, and an owner's login and `Authz` read [guess: as `COMPARES_MAX`, well under the
+/// subrequest limit]. The rest render as deleted forks.
+const REPOS_MAX: usize = 10;
+
+/// Reads each repository `rd`'s render asked `Directory::repo` for and could not answer, by id, into `rd.dir.repos`
+/// with its owner's login and kind. Only a repository of `rd`'s network is kept: a pull request's head is always one,
+/// and the network is what lets the caller read it. Returns whether it read any.
+async fn read_repos(c: &Ctx<'_>, rd: &Read) -> bool {
+    let mut asked = std::mem::take(&mut *rd.dir.repos_asked.borrow_mut());
+    if asked.is_empty() {
+        return false;
+    }
+    asked.truncate(REPOS_MAX);
+    let network = graftyard_git::tiers::network(&rd.core, rd.repo.id);
+    let reads = asked.into_iter().map(|id| async move {
+        let repo = crate::repo_by_id(c, id).await.ok().filter(|r| r.network() == network)?;
+        let (login, name, repo, a) = crate::api::repo_named(c, repo).await?;
+        let org = graftyard_identity::AuthzRead::opened(&a) == Some(graftyard_identity::AccountKind::Org);
+        Some((graftyard_api::view::RepoRef { id: repo.id, owner: login, owner_id: repo.owner, name }, org))
+    });
+    let got: Vec<_> = futures_util::future::join_all(reads).await.into_iter().flatten().collect();
+    let read = !got.is_empty();
+    rd.dir.repos.borrow_mut().extend(got);
+    read
+}
 
 /// Records the shard's `/ui/compare` reply for `pair` as the counts the next render of `rd` shows.
 fn record_compare(rd: &Read, pair: (graftyard_git::refs::ObjectId, graftyard_git::refs::ObjectId), x: &Value) {

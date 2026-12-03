@@ -159,6 +159,25 @@ pub fn full_repository(r: &Repo<'_>) -> Value {
     v
 }
 
+/// `full-repository` for `at`, another repository of `r`'s network (a fork pull request's head, F273), whose tiers
+/// the edge did not read: its settings, counts and creation time read as a repository with no rows (`defaults`), and
+/// `fork` is whether it is not the network's root. No `permissions`, since the viewer's are on `r` only. The open
+/// issue count is set to 0 here, not read: `issue_count` goes through the directory's picks, which are `r`'s.
+pub fn network_repository(r: &Repo<'_>, at: crate::view::RepoRef) -> Value {
+    let none = graftyard_fold::MemStore::default();
+    let root = graftyard_git::tiers::network(r.core, r.at.id).root();
+    let fork = at.id != root;
+    let other = Repo { host: r.host, at, core: &none, meta: &none, dir: r.dir };
+    let mut v = full_repository(&other);
+    v["fork"] = json!(fork);
+    v["open_issues"] = json!(0);
+    v["open_issues_count"] = json!(0);
+    if let Some(m) = v.as_object_mut() {
+        m.remove("permissions");
+    }
+    v
+}
+
 /// `GET /repos/{o}/{r}`: 200 with an ETag that changes with the tiers' index.
 pub fn get(r: &Repo<'_>, index: graftyard_types::Index) -> Reply {
     let tag = graftyard_wire::etag(&format!("repos/{}", r.at.id.0.0), index);
