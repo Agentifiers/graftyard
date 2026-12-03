@@ -85,6 +85,7 @@ impl World {
                     graftyard_identity::AUTHZ_FORMAT_V15,
                     AUTHZ_FORMAT_V16,
                     graftyard_identity::AUTHZ_FORMAT_V17,
+                    graftyard_identity::AUTHZ_FORMAT_V18,
                 ],
                 AuthzFold::new(owner),
             );
