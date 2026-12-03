@@ -71,6 +71,7 @@ fn push(actor: Principal, agent: Option<&str>) -> Push {
         test_format: false,
         base_owner: None,
         audit: None,
+        walked: None,
     }
 }
 

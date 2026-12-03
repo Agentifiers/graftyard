@@ -159,6 +159,10 @@ pub struct Push {
     /// Format 32.55 (`REPO_FORMAT_AUDIT`): the edge enabled it, so the push's entry carries `RepoEvent::Audit`. Not
     /// encoded but through 32.55's wrapper, which carries it around the inner form.
     pub audit: Option<AuditMark>,
+    /// Format 32.53 (`crate::gc::REPO_FORMAT_GC_GUARD`): the chain index the disk that validated the push had caught
+    /// up to (the shard's `x-graft-walked`), which `decide` holds against `crate::gc::expired_at`. Encoded through
+    /// 32.53's wrapper around the inner form, inside 32.55's when the push carries both.
+    pub walked: Option<Index>,
 }
 
 /// What a 32.55 push carries beyond its inner form: whether the request sent `X-Graftyard-Agent-Session`, which
@@ -224,6 +228,9 @@ pub enum PushErr {
     /// An agent rule refused a push whose format cannot store a per-ref agent reason, or the push lacks the
     /// `validate` outputs its class needs (`AgentRule::Reclass`). Nothing is applied.
     Agent(AgentRefusal),
+    /// GC's push guard (`Push::walked`): the disk that validated the push was behind the chain's newest expiring
+    /// `Collect`. A re-send validated after the shard's rehydrate goes through.
+    GcBehind { walked: Index, expired: Index },
 }
 
 /// Wire tags: postcard stores and sends the variants by position, JSON by name (`crates/git/tests/wire_tags.golden`).
@@ -1293,6 +1300,22 @@ pub fn base_rows(fold: &RepoFold) -> Option<graftyard_identity::BaseRows> {
 }
 
 impl Push {
+    /// GC's push guard (`decisions/DECISIONS.md`, "`object-gc`", the push side): a push that names an object (a pack,
+    /// or an update to a new value), validated on a disk that had not caught up to the chain's newest expiring
+    /// `Collect`, may name an object that run expired, which that disk still held. Refused whole, so the client sends
+    /// it again once the shard has rehydrated past the run. A push in a form without `walked` counts as 0. No
+    /// committed entry can meet the rule before an expiring `Collect` commits, and only a leader of this release
+    /// records one (`crate::gc::expired_at` is the activation point); a follower's `verify` checks events, never
+    /// `walked`.
+    fn walked_past_gc(&self, core: &dyn Read) -> Result<(), PushErr> {
+        let names = self.pack.is_some() || self.updates.iter().any(|u| u.new.is_some());
+        let walked = self.walked.unwrap_or_default();
+        match crate::gc::expired_at(core) {
+            Some(expired) if names && walked < expired => Err(PushErr::GcBehind { walked, expired }),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether the push's entry may carry `PathSet` and store `Leased`: 32.14, and 32.39, its superset.
     fn lease_mark(&self) -> bool {
         matches!(self.inner_format(), REPO_FORMAT_LEASES | REPO_FORMAT_FORK_MODE)
@@ -1326,7 +1349,13 @@ impl Push {
         }
     }
 
-    /// The one form the push takes without the audit mark: what `format()` is unmarked, and what 32.55 wraps.
+    /// The form the push takes without the audit mark, which 32.55 wraps: 32.53 when it carries `walked`, else its
+    /// inner form.
+    pub fn guard_format(&self) -> Format {
+        if self.walked.is_some() { crate::gc::REPO_FORMAT_GC_GUARD } else { self.inner_format() }
+    }
+
+    /// The one form the push takes with neither wrapper: what 32.53, or 32.55 alone, wraps.
     pub fn inner_format(&self) -> Format {
         let stateless =
             matches!(self.actor.credential, Credential::Stateless(_)) || matches!(self.actor.actor, Actor::App { .. });
@@ -1620,12 +1649,19 @@ impl Push {
 
     fn encode_with(&self, out: &mut Vec<u8>, pack: Option<&PackRef>) {
         let mut e = Enc(out);
-        // 32.55's wrapper: the inner form's format and the flags, then the inner form's bytes as they are unmarked.
+        // 32.55's wrapper: the form it wraps (32.53 or the inner form) and the flags, then that form's bytes.
         if let Some(m) = self.audit {
-            let inner = self.inner_format();
+            let inner = self.guard_format();
             e.u16(inner.family);
             e.u16(inner.version);
             e.u8(u8::from(m.session_header));
+        }
+        // 32.53's wrapper: the inner form's format and `walked`, then the inner form's bytes as they are unwrapped.
+        if let Some(w) = self.walked {
+            let inner = self.inner_format();
+            e.u16(inner.family);
+            e.u16(inner.version);
+            e.u64(w.0);
         }
         e.u8(match self.atomicity {
             Atomicity::AllOrNothing => 0,
@@ -1671,11 +1707,12 @@ impl Push {
 
     /// Decodes `to_wire` bytes in any format this release reads. `Err(Some(format))` names a format it does not.
     /// 32.55 wraps one other form: its inner format and flags, then that form's bytes, decoded as they are alone.
+    /// 32.53 wraps one unwrapped form the same way, with `walked` in place of the flags, alone or inside 32.55.
     pub fn from_wire(b: &[u8]) -> Result<Push, WireError> {
         let mut d = Dec(b);
         let format = Format { family: d.u16()?, version: d.u16()? };
         if format != REPO_FORMAT_AUDIT {
-            return Push::decode_form(format, d);
+            return Push::decode_guarded(format, d);
         }
         let inner = Format { family: d.u16()?, version: d.u16()? };
         if inner == REPO_FORMAT_AUDIT {
@@ -1686,8 +1723,23 @@ impl Push {
             1 => true,
             _ => return Err(WireError::Malformed("audit flags")),
         };
-        let mut push = Push::decode_form(inner, d)?;
+        let mut push = Push::decode_guarded(inner, d)?;
         push.audit = Some(AuditMark { session_header });
+        Ok(push)
+    }
+
+    /// A form 32.55 may wrap: 32.53 around an unwrapped form, or an unwrapped form.
+    fn decode_guarded(format: Format, mut d: Dec) -> Result<Push, WireError> {
+        if format != crate::gc::REPO_FORMAT_GC_GUARD {
+            return Push::decode_form(format, d);
+        }
+        let inner = Format { family: d.u16()?, version: d.u16()? };
+        if inner == REPO_FORMAT_AUDIT || inner == crate::gc::REPO_FORMAT_GC_GUARD {
+            return Err(WireError::Malformed("32.53 wraps only an unwrapped form"));
+        }
+        let walked = Index(d.u64()?);
+        let mut push = Push::decode_form(inner, d)?;
+        push.walked = Some(walked);
         Ok(push)
     }
 
@@ -1780,6 +1832,7 @@ impl Push {
             test_format,
             base_owner,
             audit: None,
+            walked: None,
         };
         // One form per command, so its digest is one: a format that does not match the command is malformed.
         if push.format() != format {
@@ -2376,9 +2429,9 @@ impl Command for Push {
     type Out = PushOut;
     type Err = PushErr;
 
-    /// 32.55 whenever the push carries the audit mark, else its one unmarked form (`Push::inner_format`).
+    /// 32.55 whenever the push carries the audit mark, else the form it would wrap (`Push::guard_format`).
     fn format(&self) -> Format {
-        if self.audit.is_some() { REPO_FORMAT_AUDIT } else { self.inner_format() }
+        if self.audit.is_some() { REPO_FORMAT_AUDIT } else { self.guard_format() }
     }
     /// Core, and Metadata too when the push carries provenance, whose `Provenance` event is a Metadata row, or is
     /// 32.14 with `changed` paths, whose `PathSet` is.
@@ -2424,6 +2477,7 @@ impl Command for Push {
         if !may_write(&self.actor, s, deps) {
             return Err(PushErr::Forbidden);
         }
+        self.walked_past_gc(s.core())?;
         // The class from the install's rows this entry read, never the edge's: an unflagged App is not an `Agent` in
         // the first decision after the unflag commits (LF-2).
         let install = install_authz(deps);

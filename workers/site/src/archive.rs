@@ -260,6 +260,23 @@ impl SiteHost<'_> {
     }
 }
 
+/// How many forks the network chain lists, through its leader's `fresh`; 0 when it has no group, which the first
+/// fork's `ForkAdded` creates.
+async fn network_forks(env: &Env, n: NetworkId) -> std::result::Result<usize, String> {
+    let owner = crate::member::repo_owner(env, n.root()).await?;
+    let record = crate::member::owner_record(env, owner).await?;
+    let site = crate::SiteEnv::read(env).map_err(|e| e.to_string())?;
+    let b = graftyard_lookup::Bindings { env, sites: &site.sites };
+    let q = serde_json::json!({ "q": { "dep": true } }).to_string();
+    let Some((v, _, _)) = graftyard_lookup::call_opt(&b, ChainId::Network(n), &record, "/read", q.as_bytes()).await?
+    else {
+        return Ok(0);
+    };
+    let bytes = v.get("value").and_then(serde_json::Value::as_str).and_then(crate::host::unhex).ok_or("no fold")?;
+    let fold: git::network::NetworkFold = graftyard_raft::codec::from_bytes(&bytes).map_err(|e| e.to_string())?;
+    Ok(fold.forks.len())
+}
+
 impl ArchiveHost for SiteHost<'_> {
     fn rollup(&self) -> bool {
         log_archive::rollup_enabled(self.h.env.var("GRAFTYARD_ROLLUP").ok().map(|v| v.to_string()).as_deref())
@@ -353,17 +370,32 @@ impl ArchiveHost for SiteHost<'_> {
         in_band(&self.h.env, &p).await
     }
 
-    fn gc_plan(&self, now: Timestamp) -> git::gc::Plan {
-        let on = git::gc::enabled(self.h.env.var("GRAFTYARD_GC").ok().map(|v| v.to_string()).as_deref());
-        let core = self.h.core.borrow();
-        let Some(c) = core.as_ref() else { return git::gc::Plan::Wait };
-        let fold = &c.m.group_fold().fold;
-        let ChainId::Repo(repo) = c.join.chain else { return git::gc::Plan::Wait };
-        // A fork's chain is never a network's only member (F229). A root's forks are on the network chain, which step
-        // 3 reads before it turns expiry on; with expiry off here, a root's count changes nothing.
-        let members = if git::tiers::network(&*fold.core, repo).root() == repo { 1 } else { 2 };
-        // Expiry waits for the push guard (`Push::walked`, step 3), which this release does not send yet.
-        git::gc::plan(&*fold.core, now, on, members, false)
+    async fn gc_plan(&self, now: Timestamp) -> git::gc::Plan {
+        let var = |k: &str| self.h.env.var(k).ok().map(|v| v.to_string());
+        let on = git::gc::enabled(var("GRAFTYARD_GC").as_deref());
+        // Expiry has its own switch, which a site day sets only after the edge day that enabled the push form with
+        // `walked` (32.53): before it every push counts as walked 0, and after an expiring `Collect` each one that
+        // names objects would be refused.
+        let expiry = git::gc::enabled(var("GRAFTYARD_GC_EXPIRE").as_deref());
+        let (plan, network) = {
+            let core = self.h.core.borrow();
+            let Some(c) = core.as_ref() else { return git::gc::Plan::Wait };
+            let fold = &c.m.group_fold().fold;
+            let ChainId::Repo(repo) = c.join.chain else { return git::gc::Plan::Wait };
+            let network = git::tiers::network(&*fold.core, repo);
+            // A fork's chain is never a network's only member (F229): it keeps every generation.
+            if network.root() != repo {
+                return git::gc::plan(&*fold.core, now, on, 2, expiry);
+            }
+            (git::gc::plan(&*fold.core, now, on, 1, expiry), network)
+        };
+        // A root may expire only while its network chain lists no fork (F229). The read happens only for a run that
+        // would expire; one that fails keeps every generation for this run.
+        let git::gc::Plan::Run { expire } = plan else { return plan };
+        if expire.is_empty() || matches!(network_forks(&self.h.env, network).await, Ok(0)) {
+            return git::gc::Plan::Run { expire };
+        }
+        git::gc::Plan::Run { expire: Vec::new() }
     }
 
     fn gc_inputs(&self, expire: Vec<Index>) -> Option<git::gc::RunInputs> {

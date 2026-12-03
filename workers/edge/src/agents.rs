@@ -786,6 +786,7 @@ pub(crate) async fn write_ref(
         test_format: false,
         base_owner: None,
         audit: None,
+        walked: None,
     };
     let mut agent = push_context(c, &rd.repo, &push).await;
     let lines = graftyard_git::agent::detail_lines(&push.updates, true);
@@ -809,6 +810,8 @@ pub(crate) async fn write_ref(
             f.family, f.version
         )));
     }
+    // Its new tip is an object the git cache found on its disk: GC's push guard holds it to that disk's cursor.
+    push.walked = crate::gc_walked(c);
     push.audit = crate::audit_mark(c);
     let admit = crate::admission(c, who, &push.provenance, true, 0).await;
     let mut body = serde_json::to_value(CommitReq { rid: c.rid.to_string(), cmd: push })?;
@@ -837,10 +840,12 @@ pub(crate) async fn write_ref(
 }
 
 /// A REST ref write's `Push` that `decide` refused, other than 403: a credential refusal (401) is GitHub's "Bad
-/// credentials", as the edge answers a token it refuses at the front, and any other is 422 with the leader's reason.
+/// credentials", as the edge answers a token it refuses at the front, GC's push guard (503) is retryable, and any other
+/// is 422 with the leader's reason.
 pub(crate) fn ref_refused(status: u16, err: &str, doc: &str) -> Reply {
     match status {
         401 => Reply::error(401, "Bad credentials", "rest"),
+        503 => unavailable(err),
         _ => Reply::error(422, err, doc),
     }
 }
@@ -1137,6 +1142,7 @@ mod tests {
             test_format: false,
             base_owner: None,
             audit: None,
+            walked: None,
         }
     }
 

@@ -698,6 +698,7 @@ pub fn push(who: Principal, updates: Vec<RefUpdate>, paths: &[&str]) -> graftyar
         test_format: false,
         base_owner: None,
         audit: None,
+        walked: None,
     }
 }
 

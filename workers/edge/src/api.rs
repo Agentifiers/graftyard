@@ -1936,6 +1936,7 @@ async fn delete_ref(c: &Ctx<'_>, rd: &Read, who: &Principal, u: graftyard_git::r
         test_format: false,
         base_owner: None,
         audit: None,
+        walked: None,
     };
     push.audit = crate::audit_mark(c);
     let admit = crate::admission(c, who, &[], true, 0).await;

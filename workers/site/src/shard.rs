@@ -1399,6 +1399,10 @@ impl DurableObject for GitShard {
                 sums.extend(
                     q(&url, "basehead").filter(|v| graftyard_git::agent::plain_ref(v)).map(|v| ("basehead", v)),
                 );
+                // GC's push guard: the cursor this disk held when the validate began, a bound below what it had walked
+                // (`graftyard_git::repo::Push::walked`); a held request reads it again before each retry below.
+                let walked_at = || cursor_at(&(obj.clone(), net.0.0), chain).unwrap_or(0);
+                let mut walked = walked_at();
                 let r = match host.validate(net, tipsn, detailn, agent, derived, disk, body(), &sums, refns).await {
                     // The container sweeps the request it kept within the hour.
                     Ok(Validated::MissingBase { .. }) if back => return sent_back(),
@@ -1429,6 +1433,7 @@ impl DurableObject for GitShard {
                                 Err(e) => return Response::error(e, graftyard_git::validate_status(None)),
                             };
                             let disk = if caught { OnDisk::Held(&held) } else { OnDisk::HeldOnDisk(&held) };
+                            walked = walked_at();
                             match host.validate(net, tipsn, detailn, agent, derived, disk, None, &[], refns).await {
                                 Ok(Validated::MissingBase { held: again }) if !caught => held = again,
                                 Ok(Validated::Busy { .. }) if !caught => {}
@@ -1450,6 +1455,7 @@ impl DurableObject for GitShard {
                             "x-graft-validate-timing",
                             &format!("lock_wait;dur={}, index;dur={}, walk;dur={}", ms.lock_wait, ms.index, ms.walk),
                         )?;
+                        r.headers().set("x-graft-walked", &walked.to_string())?;
                         Ok(r)
                     }
                     Ok(graftyard_git::host::Validated::Busy { retry_after_s }) => {

@@ -695,6 +695,7 @@ fn the_member_wire_form_reads_a_push_and_a_sync() {
         test_format: false,
         base_owner: None,
         audit: None,
+        walked: None,
     };
     let v = serde_json::to_value(RepoCmd::Push(push.clone())).unwrap();
     assert!(v.is_string(), "a push keeps its base64 wire form");
