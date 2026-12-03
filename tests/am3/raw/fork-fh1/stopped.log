@@ -1,0 +1,9 @@
+2026-12-03T12:02:52Z
+dc80cd0c3
+row since 2026-12-03T11:17:00Z: graft-m4a $0.64, graft-agents-m4a- $0, graft-runners $0.0, total $0.64 (stop $3.50)
+2026-12-03T12:02:59.405Z {"fork":202,"full_name":"m3-fork/fork-fh1-stopped"}
+2026-12-03T12:02:59.411Z {"check":"the stopped create commits its name (202)","ok":true}
+2026-12-03T12:07:24.312Z {"genesis_after_s":265}
+2026-12-03T12:07:24.312Z {"check":"the stopped create reaches Genesis through the finisher","ok":true}
+VERDICT stopped PASS 
+stopped exit 0
