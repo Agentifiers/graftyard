@@ -849,6 +849,43 @@ fn an_unserved_field_is_undefined_field_not_null() {
     assert!(reply.get("data").is_none());
 }
 
+/// Renovate 45.13.1's `repoInfoQuery` (`lib/modules/platform/github/graphql.ts`), which it sends before anything else
+/// and aborts on any error in: every field it selects resolves, and the default branch's tip is `target.oid`, which
+/// its fork mode branches from (M7-WP11, BF-83).
+#[test]
+fn renovate_s_repo_info_query_resolves_every_field() {
+    let mut c = seeded();
+    let (h, dir) = (host(), Dir::new(WRITER));
+    let q = r#"query($owner: String!, $name: String!, $user: String) {
+  repository(owner: $owner, name: $name) {
+    id sshUrl isFork parent { nameWithOwner } isArchived nameWithOwner hasIssuesEnabled hasVulnerabilityAlertsEnabled
+    autoMergeAllowed mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed mergeQueue { id }
+    defaultBranchRef { name target { oid } }
+    issues(orderBy: { field: UPDATED_AT, direction: DESC }, filterBy: { createdBy: $user }, first: 5) {
+      nodes { id number state title body updatedAt }
+    }
+  }
+}"#;
+    let vars = json!({ "owner": "o", "name": "r", "user": "writer" }).as_object().cloned();
+    let ask = |c: &Chain| query(&Request::parse(q, vars.clone(), None).unwrap(), Some(&c.repo(0, &h, &dir)));
+    let v = ask(&c);
+    assert!(v.get("errors").is_none(), "{v}");
+    let d = Doc { name: "renovate-repoInfoQuery".into(), query: q.into(), variables: vars.clone() };
+    keep("renovate-repoInfoQuery", &d, &vars, &v);
+    let repo = &v["data"]["repository"];
+    assert_eq!(
+        (&repo["isFork"], &repo["isArchived"], &repo["autoMergeAllowed"], &repo["mergeQueue"]),
+        (&json!(false), &json!(false), &json!(false), &Value::Null)
+    );
+    assert_eq!(repo["defaultBranchRef"], json!({ "name": "main", "target": { "oid": oid(1).hex() } }));
+    // The tip follows the branch, and an archived repository says so, which Renovate stops on.
+    c.push("refs/heads/main", oid(9));
+    c.commit(OWNER, IssueOp::Settings(RepoSettings { archived: true, allow_auto_merge: true, ..settings() })).unwrap();
+    let repo = ask(&c)["data"]["repository"].clone();
+    assert_eq!(repo["defaultBranchRef"]["target"]["oid"], json!(oid(9).hex()));
+    assert_eq!((&repo["isArchived"], &repo["autoMergeAllowed"]), (&json!(true), &json!(true)));
+}
+
 #[test]
 fn node_ids_in_either_format_reach_the_pull_request_but_a_legacy_one_cannot_route() {
     let c = seeded();

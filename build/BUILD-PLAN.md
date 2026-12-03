@@ -2170,7 +2170,15 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 - The three merge rules, branch `m7-m2-surfaces` (plants 354 and 355; `decisions/DECISIONS.md`, "`merge-rule-facts`"):
   - **Code owners and signatures.** The edge sends a `Merge` whose `MergePlan` carries `RuleFacts`, in repository format `REPO_FORMAT_RULES` (32.47 as built, main's newest plus one when it merges). It does so only when that format is enabled and the base's rule asks for code owners or signatures. The git cache's `POST /rules` reads the base's `CODEOWNERS` against the changed paths and runs `git verify-commit` on each commit against only its committer's keys. The edge resolves owners to accounts with write access, and committer addresses to the GPG and SSH keys of the accounts that verified them. A plan without facts refuses both rules, as every merge did before.
   - **Last push.** `PrSync` records `RepoEvent::LastPush` (tag 54) for an open pull request's new head with the account that pushed it. It records only on a site whose `GRAFTYARD_LAST_PUSH=1`, set once `REPO_FORMAT_RULES` is enabled. The rule reads the row for the current head. **The no-row case:** a pull request whose head was pushed before the site recorded pushers has no row, and the last-push rule refuses it as every merge was refused before, until its next head push records one. BF-83's last-push case pushes after the flag is set.
-- Not yet: S/MIME certificates have no storage, so only GPG and SSH signatures can satisfy the signature rule on an install (F227); BF-83's hosted row; and the GCM oracle (F226).
+- `required_signatures`: GHES's `GET`, `POST` and `DELETE /branches/{b}/protection/required_signatures`, the only route that turns the signature rule on, served once `REPO_FORMAT_RULES` is enabled (404 before). The protection `PUT` keeps a rule's `signatures`.
+- Renovate's `repoInfoQuery`: `Repository.isFork`, `isArchived`, `autoMergeAllowed`, `hasVulnerabilityAlertsEnabled` (false), `mergeQueue` (null) and `defaultBranchRef.target`, which answered `undefinedField` and stopped Renovate before its first request.
+
+**BF-83 (2026-12-03), graft-m7r: pass but S/MIME** (`tests/m7/results/m7-wp11-bf83.md`), $1.21 at peak, torn down. Formats were enabled through the edge's `FORMATS_ENABLED` var (F124).
+- Renovate 45.13.1's `platformCommit` created `renovate/left-pad-1.x` through `POST /git/trees` and `/git/commits`. Its `POST /pulls` answered 404: REST pull request creation is not built, so Renovate opens no PR (an open question, id from the lead).
+- Raw: `text/plain`, `nosniff` and the sandbox CSP for a `.txt` and an `.html`, bytes equal.
+- Each rule refused its case and allowed the other: a non-owner's approval, then the code owner's; the last pusher's own approval, then another reviewer's; an unsigned commit and one signed by an unregistered key, then GPG- and SSH-signed commits with registered keys.
+- GCM 3.0.2 detected the host as GitHub and cloned (F226 answered).
+- Not yet: S/MIME, which has no certificate storage (F227); the lead set it aside for its own package.
 
 ### M7-WP12. Operations: GC, crons, metrics, paging, and the readiness probe
 
