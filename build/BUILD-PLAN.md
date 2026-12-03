@@ -1976,7 +1976,7 @@ LM-4 enables it only if it serves 2026-07-28.
 - `org_agents.code_mode`: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode` in Authz format 0x12.17, org admin only, and the `PATCH` that commits it.
 - Checks: LF-18's rows natively (`workers/mcp/tests/wp2a.rs`), the switch on real members (`crates/identity/tests/agents.rs`), and `bash tests/codemodebed/run.sh` (graft-mcp's own build in local workerd, 14 checks, about 4 minutes). Plant 340 (`tests/m0carried/plant340.py`).
 - The host's own `WriteScope` check (FX-24), which nothing enforced before: the edge's `authenticate` refuses an MCP-scoped token outside its scope on every route, 403 (`graftyard_identity::scope_allows`; `decisions/DECISIONS.md`, "`mcp-scope-at-edge`"). Checks: `crates/identity/tests/access.rs`, `an_mcp_scoped_token_acts_only_within_its_write_scope`; `workers/mcp/tests/wp2a.rs`, `the_hosts_write_scope_check_passes_every_call_a_tool_makes_within_its_scope`; both edgeboot builds. Plant 341 (`tests/m0carried/plant341.py`).
-- Left: LF-18 hosted on graft-m4a (the lead's GO, $3 stop), once this check is on main and in an edge day there. Step 7b sends step 7's 100 approve and merge calls straight to the edge with the `Write`-scoped token; pass is 0 of 100 served.
+- LF-18 hosted on graft-m4a, 2026-12-03: **PASS, 8 of 8**, including step 7b (0 of 400 approve and merge calls served straight to the edge with a `Write`-scoped token), $0.11 (`tests/am4/results/lf18.md`).
 
 ### AM4-WP4. AM4 gate
 
@@ -2022,6 +2022,8 @@ A self-hosted smoke on the test account passed on 2026-12-03 (`tests/m7/results/
 
 **Acceptance.** No gate row of its own. B0-17 decides whether it is built.
 
+**Carried by M7-WP3 (2026-12-03, the lead).** B0-17 passed, and a managed cell reaches the front account's `Names` and `Tokens` the same way, so M7-WP3 builds `SiteLink::Https`, ring keys in `Keys.ring`, the key-before-switch rule, and `sites add --link https` as this package describes. A cell's use of it is the first.
+
 ### M7-WP3. Managed front and cell accounts
 
 **Build.** A front account with the zone, `graft-front`, the edge, and the global `Names` and `Tokens` groups on its own three sites. The front edge resolves an owner's cell from `Names`, or from the cell bits of a `DbId`, and calls the cell's edge over Ed25519-signed HTTPS, and it reads each cell's pointers the same way (`design/DESIGN.md`, Shape, "Managed cells" and "Chains", `DbId`). The Data Localization Suite for EU cells. The managed public service rules: anonymous access, rate limits, abuse, takedowns, and public content behind a CDN (`design/SHARED.md`, "Public service concerns"). The rate limits count in `RateCounter` objects, one per `RateKey`, which isolates update every `RATE_FLUSH` requests or 1 s. An isolate that cannot reach its counter counts locally against the full limit (`design/DESIGN.md`, Shape, "Identity"; `design/SHARED.md`, `rest:rate-limit`). BYOC and self-hosted installs that turn GHES rate limits on use the same class ("Deployment modes", `derived stores`).
@@ -2035,6 +2037,10 @@ A self-hosted smoke on the test account passed on 2026-12-03 (`tests/m7/results/
 | BF-66 | 20 isolates hit one key at the limit, then the counter object is killed | `x-ratelimit-remaining` and enforcement overshoot by at most 20 requests times the number of isolates. The kill refunds at most one window | An overshoot above that bound, or more than one window refunded |
 
 It also carries the managed-cell half of BF-9.
+
+It also carries M7-WP2's build (above).
+
+**Status (2026-12-03).** In progress on branch `m7-managed`, at $0. Built: `RateCounter` (`crates/wire/src/rate.rs`, `workers/site/src/rate.rs`, `workers/edge/src/rate.rs`; `decisions/DECISIONS.md`, "`rate-counter`"), off unless the edge's `RATE_LIMITS` is `on`. BF-66 passes in memory over 40 seeds and in local workerd (`tests/ratebed/run.sh`): 20 edge isolates on one address admitted 226 of 400 against a bound of 460, and after a kill 242 and after a kill with its storage deleted 294 in the window, against 520. Its hosted run waits for the lead's GO. Decided: an id with the front's own cell bits routes through its owner's `Placement` ("`front-ids`"). Not yet built: `SiteLink::Https`, the front and cell accounts, the managed-cell half of BF-9, and the managed agents account.
 
 It also builds managed mode's agents account per cell with per-tenant App keys (`design/AGENT-LAYER.md`, "Deployment modes"; the operator, 2026-12-03, `FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes").
 
@@ -2165,6 +2171,15 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 | --- | --- | --- | --- |
 | BF-83 | Renovate's `platformCommit` against a test repository; `curl` of a raw file and of an HTML file; protected `main` with each of the three rules on in turn: a PR reviewed by a non-owner then by a code owner, a PR whose last pusher approves, and unsigned then signed commits under GPG, SSH, and S/MIME; then `GCM_TRACE=1 git clone` | Renovate's commit lands through `rest:git`. Raw serves bytes with `text/plain`, `nosniff`, and the sandbox CSP. Each rule refuses the case it names and allows the other, and no rule refuses every merge. GCM clones | A Renovate failure, raw HTML rendered, a rule that refuses every merge or allows its case, or GCM failing |
 
+**Built so far (2026-12-03), at $0, branch `m7-m2-surfaces`.** Every piece answers as before until its format is enabled, so a client that does not opt in sees no change.
+- `raw-content` and the `rest:git` reads, merged: the git cache's `/ui/raw` and `/ui/object`, and the edge's sandboxed `text/plain` answer.
+- The `rest:git` writes, merged: blobs, trees, commits and tags written by the git cache as a small pack and committed as a `Push` with no ref update, repository format 32.44.
+- GPG keys on `rest:users`, merged: `Identity` format 0x14.6, `/user/gpg_keys` and `/users/{u}/gpg_keys` in GHES's `gpg-key` shape (plant 353).
+- The three merge rules, branch `m7-m2-surfaces` (plants 354 and 355; `decisions/DECISIONS.md`, "`merge-rule-facts`"):
+  - **Code owners and signatures.** The edge sends a `Merge` whose `MergePlan` carries `RuleFacts`, in repository format `REPO_FORMAT_RULES` (32.47 as built, main's newest plus one when it merges). It does so only when that format is enabled and the base's rule asks for code owners or signatures. The git cache's `POST /rules` reads the base's `CODEOWNERS` against the changed paths and runs `git verify-commit` on each commit against only its committer's keys. The edge resolves owners to accounts with write access, and committer addresses to the GPG and SSH keys of the accounts that verified them. A plan without facts refuses both rules, as every merge did before.
+  - **Last push.** `PrSync` records `RepoEvent::LastPush` (tag 54) for an open pull request's new head with the account that pushed it. It records only on a site whose `GRAFTYARD_LAST_PUSH=1`, set once `REPO_FORMAT_RULES` is enabled. The rule reads the row for the current head. **The no-row case:** a pull request whose head was pushed before the site recorded pushers has no row, and the last-push rule refuses it as every merge was refused before, until its next head push records one. BF-83's last-push case pushes after the flag is set.
+- Not yet: S/MIME certificates have no storage, so only GPG and SSH signatures can satisfy the signature rule on an install (F227); BF-83's hosted row; and the GCM oracle (F226).
+
 ### M7-WP12. Operations: GC, crons, metrics, paging, and the readiness probe
 
 Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). `design/DESIGN.md`, "Stack" and "Failure modes", names each of these. The plan credited object GC to M1-WP1 without building it, and M3 and M5 closed with `graft-ops`'s Cloudflare API crons unbuilt (`workers/ops/src/lib.rs`).
@@ -2186,7 +2201,7 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 | Row | Measurement | Pass | Fail |
 | --- | --- | --- | --- |
-| BF-84 | On a test install: force-push away 1,000 objects and delete a 50 MB blob, then wait out the windows; fail one site's bucket for 30 minutes; trip a `PAGE` from the executor; drive one group past `LEARNER_AT` | Objects and the blob are deleted after their windows and none inside them; the probe marks the bucket failed within 2 minutes and ready within 2 minutes of recovery; the page reaches the operator's channel within 5 minutes; `place_learners` adds a learner from the Analytics Engine counts; SLO points for the window are queryable in Basin SQL | An object deleted inside its window or kept past it, a missed or late page, no learner placed, or missing SLO points |
+| BF-84 | On a test install: force-push away 1,000 objects that arrived in a stored pack (over 1 MiB; an inline push's objects stay in `archive/` and the vault, `decisions/OPEN-QUESTIONS.md`, F230) and delete a 50 MB blob, then wait out the windows; fail one site's bucket for 30 minutes; trip a `PAGE` from the executor; drive one group past `LEARNER_AT` | Objects and the blob are deleted after their windows and none inside them; the probe marks the bucket failed within 2 minutes and ready within 2 minutes of recovery; the page reaches the operator's channel within 5 minutes; `place_learners` adds a learner from the Analytics Engine counts; SLO points for the window are queryable in Basin SQL | An object deleted inside its window or kept past it, a missed or late page, no learner placed, or missing SLO points |
 
 ### M7-WP13. Admin console, site-admin bypass, and undelete
 
@@ -2225,11 +2240,26 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 | --- | --- | --- | --- |
 | BF-86 | An Okta SAML org with SCIM, a managed user created and deprovisioned by SCIM, and LDAP sign-in on a self-hosted install; a resident org's fork PR and a cross-boundary transfer; one account pushing at 10 times its byte cap while another pushes normally; a deployment to an environment with a required reviewer; `docker push` and `pull` of a 500 MB image | SSO and SCIM create and remove the managed user, and LDAP signs in. The residency cases follow SHARED's rows. The capped account is throttled while the other's push p99 stays within 20% of baseline. The job waits for approval. The image round-trips byte for byte | A managed user left after deprovision, a residency rule broken, the other account slowed past 20%, an unapproved deployment job, or a corrupted image |
 
+### M7-WP15. Retention for inline objects
+
+Added by the lead (T-01a17bda, 2026-12-03) for `decisions/OPEN-QUESTIONS.md`, F230: GC deletes stored packs and blobs, but an inline push's pack (under `INLINE_MAX`, 1 MiB) is kept inside its entry, in the write-once `archive/` objects and in the vault's `entries/`, so `design/SHARED.md`'s Retention row ("14 days, then GC deletes them") does not hold for it.
+
+**Build.**
+- An inline push's objects get SHARED's Retention promise: once they are outside every member chain's refs and `ref_log` for the GC window, they are gone from the live log's archive path, from `archive/`, and from the vault's `entries/`.
+
+**Depends on.** M7-WP12 (GC step 3, the push guard and the sweeper's deletion of consumed packs).
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-87 | On a test install: force-push away 100 objects that arrived inline, then wait out the window | Each of them is unreadable from every bucket's `archive/` and from the vault after the window, and every fold still rebuilds from genesis with the same digests | Any of them still readable after the window, any deleted inside it, or any fold digest change |
+
 ### M7-WP8. Milestone 7 gate
 
 **Build.** Nothing new.
 
-**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9 to M7-WP14, and M7-WP2 if B0-17 passed.
+**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9 to M7-WP15, and M7-WP2 if B0-17 passed.
 
 **Acceptance.**
 
@@ -2254,8 +2284,8 @@ It also carries L0-10 from LM-3 (AM3-WP5; `decisions/DECISIONS.md`, "`l010-at-bm
 | AM3 | AM3-WP1 to AM3-WP6, and AM3-WP2a | 7 |
 | M6 | M6-WP1 to M6-WP4 | 4 |
 | AM4 | AM4-WP1 to AM4-WP4 | 4 |
-| M7 | M7-WP1 to M7-WP14 | 14 |
-| Total | | 88 |
+| M7 | M7-WP1 to M7-WP15 | 15 |
+| Total | | 89 |
 
 ## Coverage table
 
@@ -2396,6 +2426,7 @@ Every gate row in `design/DESIGN.md`, "Build order from zero", and `design/AGENT
 | BF-84 | FRAME, operator decision 2026-12-03 (the plan's gaps) | Object GC, the bucket probe, paging, learner placement, and SLO points | M7-WP12 |
 | BF-85 | FRAME, operator decision 2026-12-03 (the plan's gaps) | The site-admin bypass and undelete within 90 days | M7-WP13 |
 | BF-86 | FRAME, operator decision 2026-12-03 (the plan's gaps) | SAML, SCIM, LDAP, residency rules, tenant caps, deployments, and the container registry | M7-WP14 |
+| BF-87 | `decisions/OPEN-QUESTIONS.md`, F230 (the lead, 2026-12-03) | Inline objects deleted from `archive/` and the vault after the GC window | M7-WP15 |
 | L0-01 | AGENT-LAYER, Milestone 0 rows | Gray enam during the A1 replay | M0-WP12 |
 | L0-02 | AGENT-LAYER, Milestone 0 rows | Sandbox containment | M0-WP14 |
 | L0-03 | AGENT-LAYER, Milestone 0 rows | Token ceilings with raw tokens | M0-WP13 |

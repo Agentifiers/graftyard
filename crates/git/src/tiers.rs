@@ -88,7 +88,7 @@ pub fn tier_of(e: &RepoEvent) -> TierSet {
         RepoEvent::Created { .. } | RepoEvent::Deleted { .. } => TierSet::CORE,
         RepoEvent::LeaseAcquire { .. } | RepoEvent::LeaseRenew { .. } | RepoEvent::LeaseRelease { .. } => TierSet::CORE,
         RepoEvent::PathSet(_) => TierSet::METADATA,
-        RepoEvent::Fanout { .. } | RepoEvent::Genesis { .. } => TierSet::CORE,
+        RepoEvent::Fanout { .. } | RepoEvent::Genesis { .. } | RepoEvent::LastPush { .. } => TierSet::CORE,
         RepoEvent::Hook { .. } | RepoEvent::HookCursor(_) => TierSet::CORE,
         RepoEvent::Watchers(_) => TierSet::METADATA,
         RepoEvent::Split(x) => crate::split::tiers(x),
@@ -190,6 +190,9 @@ pub const CORE: Schema = Schema {
         // (`RepoEvent::SiteAdmin`).
         t("site_unlock", &["admin"]),
         t("site_admin_log", &["at", "admin", "action"]),
+        // M7-WP11 (`crate::merge::REPO_FORMAT_RULES`): who pushed each open pull request's head (`RepoEvent::LastPush`),
+        // which the last-push rule reads; a pull request no `LastPush` named has no row.
+        t("pull_pusher", &["n"]),
     ],
 };
 
@@ -781,6 +784,19 @@ fn close_core(w: &mut dyn Rows, n: IssueNumber, state: PrState) {
     prune_required(w, &ph.head_sha);
 }
 
+/// Who pushed a pull request's head `head` (`RepoEvent::LastPush`), or `None` for a push no account made (an App's, or
+/// the host's own).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PusherRow {
+    pub head: ObjectId,
+    pub pusher: Option<AccountId>,
+}
+
+/// The pusher of pull request `n`'s head, while the row names its current head.
+pub fn pull_pusher(r: &(impl Read + ?Sized), n: IssueNumber, head: ObjectId) -> Option<PusherRow> {
+    get_rec::<PusherRow>(r, "pull_pusher", &[n_key(n)]).filter(|p| p.head == head)
+}
+
 /// `refs/pull/{n}/head`.
 pub fn head_ref(n: IssueNumber) -> RefName {
     RefName::parse(format!("refs/pull/{}/head", n.0).as_bytes()).expect("a pull ref is a ref name")
@@ -861,6 +877,9 @@ impl RepoTiers {
                 crate::queue::write(w, q, at);
             }
             RepoEvent::Refused { .. } => {}
+            RepoEvent::LastPush { n, head, pusher } => {
+                put_rec(w, "pull_pusher", vec![n_key(*n)], &PusherRow { head: *head, pusher: *pusher })
+            }
             RepoEvent::Promoted(p) => {
                 put_rec(w, "promoted", Vec::new(), p);
                 // Only a 32.25 entry logs its promotion for roll-up: a 32.1 `Promoted` committed before roll-up

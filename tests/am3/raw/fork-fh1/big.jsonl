@@ -1,0 +1,27 @@
+{"t":1796298022628,"create":"fork-fh1-big","status":201}
+{"t":1796298027400,"push":0,"ok":true}
+{"t":1796298030125,"push":250,"ok":true}
+{"t":1796298033303,"push":500,"ok":true}
+{"t":1796298036094,"push":750,"ok":true}
+{"t":1796298038700,"push":1000,"ok":true}
+{"t":1796298039555,"heads":1002}
+{"t":1796298039556,"check":"the base holds more than 1,000 branches (1002)","ok":true}
+{"t":1796298041356,"fork":202,"full_name":"m3-fork/fork-fh1-big","fork_flag":true}
+{"t":1796298057251,"fork_reads":[[16,200]]}
+{"t":1796298057252,"check":"the fork create commits (202)","ok":true}
+{"t":1796298057252,"check":"the fork never reaches Genesis (F200's refusal)","ok":false}
+{"t":1796298059092,"delete_base":204}
+{"t":1796299402179,"create":"fork-fh1-big2","status":201}
+{"t":1796299408512,"push":0,"ok":true}
+{"t":1796299410848,"push":250,"ok":true}
+{"t":1796299413145,"push":500,"ok":true}
+{"t":1796299415375,"push":750,"ok":true}
+{"t":1796299418091,"push":1000,"ok":true}
+{"t":1796299419296,"heads":1002}
+{"t":1796299419297,"check":"the base holds more than 1,000 branches (1002)","ok":true}
+{"t":1796299421231,"fork":202,"full_name":"m3-fork/fork-fh1-big2","fork_flag":true}
+{"t":1796300063115,"fork_reads":[[17,"200/0"],[642,"404/0"]]}
+{"t":1796300063115,"check":"the fork create commits (202)","ok":true}
+{"t":1796300063116,"check":"the fork never holds a branch (no Genesis: F200's refusal)","ok":true}
+{"t":1796300063116,"check":"the finisher aborts the create (404 after CREATE_ABORT_AFTER)","ok":true}
+{"t":1796300066106,"delete_base":204}
