@@ -1933,7 +1933,8 @@ impl Family for Authz {
         // `FormatsEnable` enabled it; 0x12.13 `PATCH /app/hook/config`'s `SetAppHook`, likewise; 0x12.14 the Actions
         // App's installation, which `acquirejob` commits only once `FormatsEnable` enabled it (`gh-token`); 0x12.15
         // BF-76's substitution policy, which the edge sends only once `FormatsEnable` enabled it (`pin-map`); 0x12.16
-        // AM3-WP2a's `CreateFork`, likewise; 0x12.17 AM4-WP3's `SetCodeMode`, likewise.
+        // AM3-WP2a's `CreateFork`, likewise; 0x12.17 AM4-WP3's `SetCodeMode`, likewise; 0x12.19 M7-WP10's
+        // `SetTwoFactorRequired`, likewise.
         vec![
             id::AUTHZ_FORMAT,
             id::AUTHZ_FORMAT_V2,
@@ -1946,6 +1947,7 @@ impl Family for Authz {
             id::AUTHZ_FORMAT_V15,
             id::AUTHZ_FORMAT_V16,
             id::AUTHZ_FORMAT_V17,
+            id::AUTHZ_FORMAT_V19,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's
@@ -2049,9 +2051,15 @@ impl Family for Identity {
     /// once `FormatsEnable` enabled it. 0x14.3 is M4-WP2's `SetRecord` and the `Counts` consumer's `CountsCursor`, on
     /// the same terms: the edge sends `SetRecord` only once 0x14.3 is enabled, and the consumer runs only under
     /// `GRAFTYARD_ACTIVITY` (`crate::activity`). 0x14.4 is AM2-WP1's `McpGrant` rows, sent by the edge only once
-    /// 0x14.4 is enabled.
+    /// 0x14.4 is enabled. 0x14.7 is M7-WP10's second factors, sent by the edge only once 0x14.7 is enabled.
     fn reads() -> Vec<Format> {
-        vec![id::IDENTITY_FORMAT, id::IDENTITY_FORMAT_V2, id::IDENTITY_FORMAT_V3, id::IDENTITY_FORMAT_V4]
+        vec![
+            id::IDENTITY_FORMAT,
+            id::IDENTITY_FORMAT_V2,
+            id::IDENTITY_FORMAT_V3,
+            id::IDENTITY_FORMAT_V4,
+            id::IDENTITY_FORMAT_V7,
+        ]
     }
     /// A leader's alarm right after it applies entries runs the `Counts` consumer (`crate::activity`).
     fn fold_alarm_ms(leading: bool) -> Option<i64> {

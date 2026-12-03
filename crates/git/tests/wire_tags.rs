@@ -360,6 +360,8 @@ fn current() -> (Vec<String>, Vec<String>) {
         git::workflow_job::JobAction,
         // Milestones (32.37): inside `RepoEvent::Milestones`.
         git::issues::MilestoneEvent,
+        // M7-WP10: inside `IdentityEvent::Factor` and `IdentityOp`'s factor ops (format 0x14.7).
+        id::factors::FactorEvent, id::factors::FactorKind, id::factors::Spend,
     }
 }
 

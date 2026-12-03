@@ -21,6 +21,7 @@ mod credential;
 pub mod edge;
 mod enc;
 pub mod export_token;
+pub mod factors;
 pub mod finish;
 pub mod glob;
 pub mod group_move;
@@ -49,7 +50,8 @@ pub use apps::{
 pub use authz::{
     AccountKind, ActionsRows, ActionsSubstitution, AgentRows, AuthzCmd, AuthzErr, AuthzEvent, AuthzFold, AuthzMore,
     AuthzOp, AuthzOut, AuthzRead, AuthzScratch, CREATE_INIT_MAX, CodeModeRows, CursorRows, InstallationRow,
-    InstallationState, NameEpoch, OrgRole, OrgRows, RepoEntry, RepoPermission, SubstitutionRows, actions_row,
+    InstallationState, NameEpoch, OrgRole, OrgRows, RepoEntry, RepoPermission, SubstitutionRows, TwoFactorRows,
+    actions_row, sole_admin_of_requiring,
 };
 pub use cache::{IDENTITY_BUDGET_PER_ISOLATE, IdentityCache, Lookup, READ_CACHE, RequestClass};
 pub use credential::{
@@ -58,9 +60,9 @@ pub use credential::{
 };
 pub use identity::{
     AUDIT_KEEP, AccountCapture, AuditEvent, CredentialEvent, CredentialRef, GrantRow, IDENTITY_FORMAT,
-    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IdentityCmd, IdentityErr, IdentityEvent, IdentityFold,
-    IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant, McpRows, RecordAt, SessionEvent, SsoEvent,
-    ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
+    IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V7, IdentityCmd, IdentityErr,
+    IdentityEvent, IdentityFold, IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant, McpRows, RecordAt,
+    SessionEvent, SsoEvent, ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, key_fingerprint,
 };
 pub use ids::{IdBlock, IdCursor, IdsCmd, IdsErr, IdsEvent, IdsFold, IdsScratch};
 pub use names::{
@@ -126,6 +128,9 @@ pub const AUTHZ_FORMAT_V16: Format = Format { family: 0x12, version: 16 };
 /// AM4-WP3: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode`, an org's `OrgPolicy.code_mode` (`decisions/DECISIONS.md`,
 /// "`codemode-own-lane`"). Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V17: Format = Format { family: 0x12, version: 17 };
+/// M7-WP10: `AuthzOp::SetTwoFactorRequired` and `AuthzEvent::TwoFactorRequired`, an org's
+/// `OrgPolicy.two_factor_required`. Read and enabled on the same terms as version 2. Version 18 is M7-WP13's.
+pub const AUTHZ_FORMAT_V19: Format = Format { family: 0x12, version: 19 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.
 pub const NAMES_FORMAT_V3: Format = Format { family: 0x10, version: 3 };

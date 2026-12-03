@@ -28,6 +28,7 @@ use crate::credential::{
     CredentialRefusal, IdentityDep, OrgId, Own, WebSessionId, check_credential, credential_chains, encode_cred,
 };
 use crate::enc;
+use crate::factors::{FactorEvent, FactorKind, FactorRows, Spend};
 use crate::names::{Login, NamesRead, account_shard};
 use crate::org::{SignInMethod, is_install_account};
 use crate::tokens::{
@@ -45,6 +46,10 @@ pub const IDENTITY_FORMAT_V3: Format = Format { family: 0x14, version: 3 };
 /// AM2-WP1: the account's `McpGrant` rows (`PutMcpGrant`, `McpGeneration`, `RevokeMcpGrant`, and their
 /// `IdentityEvent::McpGrant`). Sent only once `FormatsEnable` enabled it.
 pub const IDENTITY_FORMAT_V4: Format = Format { family: 0x14, version: 4 };
+/// M7-WP10: second factors (`crate::factors`): `AddFactor`, `NewRecoveryCodes`, `RemoveFactor`, `UseFactor`, and
+/// `HoldForOrg`, with their `IdentityEvent::Factor`. Sent only once `FormatsEnable` enabled it. 0x14.5 and 0x14.6 are
+/// M7-WP9's and M7-WP11's.
+pub const IDENTITY_FORMAT_V7: Format = Format { family: 0x14, version: 7 };
 
 /// The audit log keeps this many entries in the fold; the archive keeps them all [guess].
 pub const AUDIT_KEEP: usize = 1_000;
@@ -154,6 +159,8 @@ pub enum IdentityEvent {
         unscoped: [u8; 32],
         expires: Timestamp,
     },
+    /// Format 0x14.7: a second factor added, removed, or spent, or an org's hold (`crate::factors`).
+    Factor(FactorEvent),
 }
 
 /// `design/AGENT-LAYER.md`, Shape, "graft-mcp": one approved MCP client in the user's `Identity` group. `id` is drawn
@@ -189,11 +196,18 @@ impl GrantRow {
     }
 }
 
-/// Format 0x14.4's rows: the account's MCP grants by id.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Format 0x14.4's rows: the account's MCP grants by id. Then 0x14.7's `FactorRows` as a trailing part of its own, so
+/// a fold with no factor keeps 0x14.4's bytes. (M7-WP9's 0x14.5 rows take this place on its branch; whichever merges
+/// later moves its part after the other's.)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct McpRows {
     pub grants: BTreeMap<GrantId, GrantRow>,
+    pub more: FactorRows,
 }
+
+tail_serde!(McpRows {
+    grants: BTreeMap<GrantId, GrantRow>,
+} more: FactorRows);
 
 /// A notification thread: one issue or pull request of one repository, as GitHub's thread is [inference: DESIGN names
 /// `ThreadId` without fields]. Its REST id is `thread_id`'s decimal form.
@@ -397,6 +411,11 @@ impl Record for IdentityEvent {
                 e.0.extend_from_slice(unscoped);
                 enc::at(&mut e, *expires);
             }
+            IdentityEvent::Factor(f) => {
+                // 10 is M7-WP9's `Email` and 11 to 19 are left for 0x14.5 and 0x14.6.
+                e.u8(20);
+                crate::factors::factor_event(&mut e, f);
+            }
             IdentityEvent::Session(s) => {
                 e.u8(5);
                 match s {
@@ -554,6 +573,11 @@ impl IdentityFold {
         &self.more.more.more.grants
     }
 
+    /// The account's second factors and org holds (format 0x14.7).
+    pub fn factors(&self) -> &FactorRows {
+        &self.more.more.more.more
+    }
+
     /// A live grant of this account.
     pub fn live_grant(&self, id: GrantId) -> Option<&McpGrant> {
         self.grants().get(&id).filter(|r| r.live()).map(|r| &r.grant)
@@ -587,6 +611,7 @@ impl IdentityFold {
                     r.upstream = Some(*unscoped);
                 }
             }
+            IdentityEvent::Factor(ev) => self.more.more.more.more.write(ev, set.at),
             IdentityEvent::Record(r) => self.more.more.write(r, set),
             // `decide` emits it only forward.
             IdentityEvent::CountsCursor(i) => self.more.more.counts_cursor = *i,
@@ -676,6 +701,17 @@ impl Scratch for IdentityScratch<'_> {
             },
             IdentityEvent::McpScoped { grant, .. } if !f.grants().get(grant).is_some_and(GrantRow::live) => {
                 Err(format!("a scoped token under {grant:?}, which is not live").into())
+            }
+            // Format 0x14.7: a code or counter counts once, an attempt starts one session, and an id is never reused.
+            IdentityEvent::Factor(FactorEvent::Spent { id, spend }) => match f.factors().refuse_spend(*id, spend) {
+                Some(why) => Err(format!("factor {id}: {why}").into()),
+                None => Ok(()),
+            },
+            IdentityEvent::Factor(FactorEvent::AttemptUsed { hash }) if !f.factors().attempts.contains_key(hash) => {
+                Err("an attempt used twice or never started".into())
+            }
+            IdentityEvent::Factor(FactorEvent::Added { id, .. }) if *id < f.factors().next_id() => {
+                Err(format!("factor {id} added below the next id").into())
             }
             _ => Ok(()),
         }
@@ -788,6 +824,43 @@ pub enum IdentityOp {
         token: [u8; 32],
         expires: Timestamp,
     },
+    // ---- format 0x14.7 (M7-WP10) ----
+    /// A second factor, by the account itself, after the edge checked the new factor (a TOTP code from the new seed,
+    /// or a WebAuthn attestation). A `Recovery` set replaces the old one, and needs a TOTP seed or a WebAuthn key.
+    /// `proof` spends a current factor: required once the account has one, so a stolen session alone cannot swap
+    /// factors (GitHub's sudo mode asks for the factor too).
+    AddFactor {
+        kind: FactorKind,
+        proof: Option<(u32, Spend)>,
+    },
+    /// Removes a factor, by the account itself with `proof` of a current one. Removing the last TOTP seed or WebAuthn
+    /// key also removes the recovery set. Refused while the account is the only admin of an org it holds that requires
+    /// two factors: the leader reads each held org's `Authz`.
+    RemoveFactor {
+        id: u32,
+        proof: Option<(u32, Spend)>,
+    },
+    /// The password checked and a second factor is owed: the operator (the edge, before any session exists) records
+    /// the attempt's hash. `started` is the edge's clock, which the edge compares again at `UseFactor`.
+    StartAttempt {
+        hash: [u8; 32],
+        started: Timestamp,
+    },
+    /// The second step: the edge verified `spend` against factor `id`, and the leader refuses an unknown attempt, a
+    /// replayed code or counter, and a spent recovery code, then starts the session as `SignIn` does, in one entry.
+    UseFactor {
+        attempt: [u8; 32],
+        id: u32,
+        spend: Spend,
+        session: WebSessionId,
+        install: AccountId,
+    },
+    /// The operator records or drops a hold for `org`, an org that requires two factors and that this account
+    /// administers (`crate::factors`).
+    HoldForOrg {
+        org: AccountId,
+        on: bool,
+    },
 }
 
 /// What a committed `IdentityCmd` answers: a grant's row after the entry for the 0x14.4 ops, `Done` for the rest.
@@ -828,6 +901,17 @@ pub enum IdentityErr {
     BadGrant,
     /// `graftyard_write` above the grant's write scope.
     WriteAbove,
+    /// Format 0x14.7: no factor has that id, or the attempt is unknown or spent.
+    NoFactor,
+    /// Format 0x14.7: a second TOTP seed, a WebAuthn credential id already listed, more than `MAX_KEYS` keys, or a
+    /// recovery set with no factor to recover.
+    BadFactor,
+    /// Format 0x14.7: a change to the factors without `proof` of a current one.
+    NeedFactor,
+    /// Format 0x14.7: a TOTP step or WebAuthn counter at or behind the last, or a recovery code spent or not in the set.
+    Replayed,
+    /// Format 0x14.7: the last factor of the only admin of an org that requires two factors.
+    SoleAdmin,
 }
 
 impl Record for IdentityCmd {
@@ -903,8 +987,44 @@ impl Record for IdentityCmd {
                 e.0.extend_from_slice(token);
                 enc::at(&mut e, *expires);
             }
+            // 14 is M7-WP9's `Email` and 15 to 29 are left for 0x14.5 and 0x14.6.
+            IdentityOp::AddFactor { kind, proof } => {
+                e.u8(30);
+                crate::factors::factor_kind(&mut e, kind);
+                proof_enc(&mut e, proof);
+            }
+            IdentityOp::RemoveFactor { id, proof } => {
+                e.u8(31);
+                e.u32(*id);
+                proof_enc(&mut e, proof);
+            }
+            IdentityOp::StartAttempt { hash, started } => {
+                e.u8(32);
+                e.0.extend_from_slice(hash);
+                enc::at(&mut e, *started);
+            }
+            IdentityOp::UseFactor { attempt, id, spend, session, install } => {
+                e.u8(33);
+                e.0.extend_from_slice(attempt);
+                e.u32(*id);
+                crate::factors::spend_enc(&mut e, spend);
+                e.u128(session.0.0);
+                enc::account(&mut e, *install);
+            }
+            IdentityOp::HoldForOrg { org, on } => {
+                e.u8(34);
+                enc::account(&mut e, *org);
+                e.u8(u8::from(*on));
+            }
         }
     }
+}
+
+fn proof_enc(e: &mut Enc, p: &Option<(u32, Spend)>) {
+    e.option(p.as_ref(), |e, (id, s)| {
+        e.u32(*id);
+        crate::factors::spend_enc(e, s);
+    });
 }
 
 impl CredentialRef {
@@ -919,15 +1039,19 @@ impl CredentialRef {
 impl IdentityCmd {
     /// The chains the leader reads beyond the credential: a credential's `Tokens` shard, and for a sign-in the
     /// install's `Authz` chain and the account's `Account` row.
-    fn extra_deps(&self, account: Option<AccountId>) -> SmallVec<[ChainId; 2]> {
+    fn extra_deps(&self, fold: &IdentityFold) -> SmallVec<[ChainId; 2]> {
+        let account = fold.account;
         match (&self.op, account) {
             (IdentityOp::AddCredential { credential, .. } | IdentityOp::RemoveCredential { credential }, _) => {
                 smallvec![ChainId::Tokens(credential.shard())]
             }
             (IdentityOp::AddKey { fingerprint, .. }, _) => smallvec![ChainId::Tokens(fingerprint_shard(fingerprint))],
-            (IdentityOp::SignIn { install, .. }, Some(a)) => {
+            (IdentityOp::SignIn { install, .. } | IdentityOp::UseFactor { install, .. }, Some(a)) => {
                 smallvec![ChainId::Authz(*install), ChainId::Names(account_shard(a))]
             }
+            // Only a removal that leaves no factor can break a hold, but which removal that is depends on the fold,
+            // so every removal reads the held orgs: an account holds few.
+            (IdentityOp::RemoveFactor { .. }, _) => fold.factors().holds.iter().map(|o| ChainId::Authz(*o)).collect(),
             _ => SmallVec::new(),
         }
     }
@@ -997,6 +1121,11 @@ impl Command for IdentityCmd {
             | IdentityOp::McpGeneration { .. }
             | IdentityOp::RevokeMcpGrant { .. }
             | IdentityOp::McpScoped { .. } => IDENTITY_FORMAT_V4,
+            IdentityOp::AddFactor { .. }
+            | IdentityOp::RemoveFactor { .. }
+            | IdentityOp::StartAttempt { .. }
+            | IdentityOp::UseFactor { .. }
+            | IdentityOp::HoldForOrg { .. } => IDENTITY_FORMAT_V7,
             _ => IDENTITY_FORMAT,
         }
     }
@@ -1005,7 +1134,7 @@ impl Command for IdentityCmd {
     }
     fn deps(&self, fold: &IdentityFold) -> SmallVec<[ChainId; 3]> {
         let mut d = credential_chains(&self.cred, None);
-        for c in self.extra_deps(fold.account) {
+        for c in self.extra_deps(fold) {
             if !d.contains(&c) {
                 d.push(c);
             }
@@ -1068,24 +1197,7 @@ impl Command for IdentityCmd {
                 one(IdentityEvent::Credential(CredentialEvent::Password { hash: hash.clone() }))
             }
             IdentityOp::SignIn { id, method, install } => {
-                if !is_install_account(*install) {
-                    return Err(IdentityErr::NotInstall);
-                }
-                let IdentityDep::Authz(a) = dep(deps, ChainId::Authz(*install))? else {
-                    return Err(IdentityErr::NotInstall);
-                };
-                if a.owner() != Some(*install) {
-                    return Err(IdentityErr::NotInstall);
-                }
-                if !a.instance_auth().admits(*method) {
-                    return Err(IdentityErr::WrongMethod);
-                }
-                let IdentityDep::Names(n) = dep(deps, ChainId::Names(account_shard(account)))? else {
-                    return Err(IdentityErr::Suspended);
-                };
-                if !n.account(account).is_some_and(|r| !r.suspended) {
-                    return Err(IdentityErr::Suspended);
-                }
+                sign_in_allowed(account, *method, *install, deps)?;
                 if f.sessions.contains_key(id) {
                     return none();
                 }
@@ -1194,6 +1306,11 @@ impl Command for IdentityCmd {
                 };
                 one(IdentityEvent::McpScoped { grant: *grant, token: *token, unscoped, expires: *expires })
             }
+            IdentityOp::AddFactor { .. }
+            | IdentityOp::RemoveFactor { .. }
+            | IdentityOp::StartAttempt { .. }
+            | IdentityOp::UseFactor { .. }
+            | IdentityOp::HoldForOrg { .. } => decide_factor(self, f, account, deps),
         }
     }
     fn replay(&self, events: &[IdentityEvent]) -> IdentityOut {
@@ -1204,4 +1321,172 @@ impl Command for IdentityCmd {
             _ => IdentityOut::Done,
         }
     }
+}
+
+/// The account's own credential, for a change to its factors.
+fn own(cmd: &IdentityCmd, account: AccountId) -> Result<(), IdentityErr> {
+    if cmd.cred.account == Some(account) { Ok(()) } else { Err(IdentityErr::Forbidden) }
+}
+
+/// `proof`'s spend, once the account has a factor: required then, and checked as `UseFactor`'s is.
+fn proof_events(rows: &FactorRows, proof: &Option<(u32, Spend)>) -> Result<SmallVec<[IdentityEvent; 4]>, IdentityErr> {
+    match proof {
+        None if rows.enabled() => Err(IdentityErr::NeedFactor),
+        None => Ok(SmallVec::new()),
+        Some((id, spend)) => {
+            if !rows.factors.contains_key(id) {
+                return Err(IdentityErr::NoFactor);
+            }
+            if rows.refuse_spend(*id, spend).is_some() {
+                return Err(IdentityErr::Replayed);
+            }
+            Ok(spent(*id, spend))
+        }
+    }
+}
+
+/// The `Spent` event of a spend, if it moves anything: a WebAuthn key that keeps no counter (0) moves nothing.
+fn spent(id: u32, spend: &Spend) -> SmallVec<[IdentityEvent; 4]> {
+    match spend {
+        Spend::Counter(0) => SmallVec::new(),
+        s => smallvec![IdentityEvent::Factor(FactorEvent::Spent { id, spend: *s })],
+    }
+}
+
+/// Format 0x14.7's ops (`crate::factors`).
+fn decide_factor(
+    cmd: &IdentityCmd,
+    f: &IdentityFold,
+    account: AccountId,
+    deps: &[(ChainId, IdentityDep)],
+) -> Result<(SmallVec<[IdentityEvent; 4]>, IdentityOut), IdentityErr> {
+    use crate::factors::{MAX_KEYS, RECOVERY_CODES};
+    let rows = f.factors();
+    let ev = IdentityEvent::Factor;
+    let done = |evs| Ok((evs, IdentityOut::Done));
+    match &cmd.op {
+        IdentityOp::AddFactor { kind, proof } => {
+            own(cmd, account)?;
+            let mut evs = proof_events(rows, proof)?;
+            let id = rows.next_id();
+            match kind {
+                FactorKind::Totp { .. } if rows.totp().is_some() => return Err(IdentityErr::BadFactor),
+                FactorKind::WebAuthn { credential, public, .. }
+                    if rows.key(credential).is_some()
+                        || public.len() != 65
+                        || credential.is_empty()
+                        || rows.factors.values().filter(|r| matches!(r.kind, FactorKind::WebAuthn { .. })).count()
+                            >= MAX_KEYS =>
+                {
+                    return Err(IdentityErr::BadFactor);
+                }
+                FactorKind::Recovery { codes } => {
+                    if !rows.enabled() || codes.len() != RECOVERY_CODES {
+                        return Err(IdentityErr::BadFactor);
+                    }
+                    if let Some((old, _)) = rows.recovery() {
+                        evs.push(ev(FactorEvent::Removed { id: old }));
+                    }
+                }
+                _ => {}
+            }
+            evs.push(ev(FactorEvent::Added { id, kind: kind.clone() }));
+            done(evs)
+        }
+        IdentityOp::RemoveFactor { id, proof } => {
+            own(cmd, account)?;
+            let Some(row) = rows.factors.get(id) else { return Err(IdentityErr::NoFactor) };
+            let mut evs = proof_events(rows, proof)?;
+            evs.push(ev(FactorEvent::Removed { id: *id }));
+            let others = rows.factors.iter().any(|(i, r)| i != id && !matches!(r.kind, FactorKind::Recovery { .. }));
+            let last = !matches!(row.kind, FactorKind::Recovery { .. }) && !others;
+            if last {
+                // GHES: an org's only owner cannot turn off two-factor authentication while the org requires it.
+                for org in &rows.holds {
+                    let chain = ChainId::Authz(*org);
+                    let IdentityDep::Authz(a) = dep(deps, chain)? else {
+                        return Err(IdentityErr::Unauthorized(CredentialRefusal::NotRead(chain)));
+                    };
+                    if crate::sole_admin_of_requiring(a, account) {
+                        return Err(IdentityErr::SoleAdmin);
+                    }
+                }
+                if let Some((rec, _)) = rows.recovery() {
+                    evs.push(ev(FactorEvent::Removed { id: rec }));
+                }
+            }
+            done(evs)
+        }
+        IdentityOp::StartAttempt { hash, started } => {
+            if !cmd.cred.is_operator() {
+                return Err(IdentityErr::Forbidden);
+            }
+            if !rows.enabled() {
+                return Err(IdentityErr::NoFactor);
+            }
+            done(smallvec![ev(FactorEvent::Attempt { hash: *hash, started: *started })])
+        }
+        IdentityOp::UseFactor { attempt, id, spend, session, install } => {
+            if !cmd.cred.is_operator() {
+                return Err(IdentityErr::Forbidden);
+            }
+            if !rows.attempts.contains_key(attempt) {
+                return Err(IdentityErr::NoFactor);
+            }
+            if rows.refuse_spend(*id, spend).is_some() {
+                return Err(if rows.factors.contains_key(id) { IdentityErr::Replayed } else { IdentityErr::NoFactor });
+            }
+            sign_in_allowed(account, SignInMethod::Password, *install, deps)?;
+            if f.sessions.contains_key(session) {
+                return Err(IdentityErr::Replayed);
+            }
+            let mut evs = smallvec![ev(FactorEvent::AttemptUsed { hash: *attempt })];
+            evs.extend(spent(*id, spend));
+            evs.push(IdentityEvent::Session(SessionEvent::Started { id: *session, method: SignInMethod::Password }));
+            done(evs)
+        }
+        IdentityOp::HoldForOrg { org, on } => {
+            if !cmd.cred.is_operator() {
+                return Err(IdentityErr::Forbidden);
+            }
+            if rows.holds.contains(org) == *on {
+                return done(SmallVec::new());
+            }
+            // GHES refuses to require two factors for an owner who has none: the edge writes the hold first.
+            if *on && !rows.enabled() {
+                return Err(IdentityErr::NeedFactor);
+            }
+            done(smallvec![ev(if *on { FactorEvent::Held { org: *org } } else { FactorEvent::Released { org: *org } })])
+        }
+        _ => unreachable!("decide's 0x14.7 arm"),
+    }
+}
+
+/// `SignIn`'s rule, which `UseFactor` shares: the install's `InstanceAuth` takes `method`, and the account is not
+/// suspended.
+fn sign_in_allowed(
+    account: AccountId,
+    method: SignInMethod,
+    install: AccountId,
+    deps: &[(ChainId, IdentityDep)],
+) -> Result<(), IdentityErr> {
+    if !is_install_account(install) {
+        return Err(IdentityErr::NotInstall);
+    }
+    let IdentityDep::Authz(a) = dep(deps, ChainId::Authz(install))? else {
+        return Err(IdentityErr::NotInstall);
+    };
+    if a.owner() != Some(install) {
+        return Err(IdentityErr::NotInstall);
+    }
+    if !a.instance_auth().admits(method) {
+        return Err(IdentityErr::WrongMethod);
+    }
+    let IdentityDep::Names(n) = dep(deps, ChainId::Names(account_shard(account)))? else {
+        return Err(IdentityErr::Suspended);
+    };
+    if !n.account(account).is_some_and(|r| !r.suspended) {
+        return Err(IdentityErr::Suspended);
+    }
+    Ok(())
 }

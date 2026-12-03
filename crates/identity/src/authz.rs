@@ -32,7 +32,7 @@ use crate::sealed::{ActionsName, SealKey, SecretRecord, SecretScope, VariableRec
 use crate::tokens::RepoScope;
 use crate::{
     AUTHZ_FORMAT, AUTHZ_FORMAT_V2, AUTHZ_FORMAT_V3, AUTHZ_FORMAT_V4, AUTHZ_FORMAT_V11, AUTHZ_FORMAT_V12,
-    AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17,
+    AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17, AUTHZ_FORMAT_V19,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -198,6 +198,11 @@ pub enum AuthzEvent {
     // ---- AM4-WP3, format 17 ----
     /// `OrgPolicy.code_mode`: whether `graft-mcp` serves Code Mode for the org's repositories.
     CodeMode {
+        on: bool,
+    },
+    // ---- M7-WP10, format 19 ----
+    /// `OrgPolicy.two_factor_required`: every member and outside collaborator needs a second factor.
+    TwoFactorRequired {
         on: bool,
     },
 }
@@ -386,6 +391,10 @@ impl Record for AuthzEvent {
                 e.u8(23);
                 e.u8(u8::from(*on));
             }
+            AuthzEvent::TwoFactorRequired { on } => {
+                e.u8(24);
+                e.u8(u8::from(*on));
+            }
         }
     }
 }
@@ -532,10 +541,31 @@ tail_serde!(SubstitutionRows {
     substitution: ActionsSubstitution,
 } more: CodeModeRows);
 
-/// `OrgPolicy.code_mode` (`AuthzEvent::CodeMode`, format 0x12.17).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `OrgPolicy.code_mode` (`AuthzEvent::CodeMode`, format 0x12.17), then M7-WP10's `two_factor_required` as a
+/// trailing part, so a fold that never set it keeps AM4-WP3's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodeModeRows {
     pub code_mode: bool,
+    pub more: TwoFactorRows,
+}
+
+tail_serde!(CodeModeRows {
+    code_mode: bool,
+} more: TwoFactorRows);
+
+/// `OrgPolicy.two_factor_required` (`AuthzEvent::TwoFactorRequired`, format 0x12.19).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TwoFactorRows {
+    pub two_factor_required: bool,
+}
+
+/// Whether `user` is the only admin of an org that requires two factors: GHES refuses such an owner's removal of
+/// their last factor (`IdentityOp::RemoveFactor`).
+pub fn sole_admin_of_requiring(a: &AuthzFold, user: AccountId) -> bool {
+    a.policy().two_factor_required
+        && a.opened == Some(AccountKind::Org)
+        && a.members.get(&UserId(user)) == Some(&OrgRole::Admin)
+        && a.members.values().filter(|r| **r == OrgRole::Admin).count() == 1
 }
 
 impl ActionsRows {
@@ -561,6 +591,7 @@ impl ActionsRows {
             }
             AuthzEvent::ActionsSubstitution(p) => self.more.substitution = *p,
             AuthzEvent::CodeMode { on } => self.more.more.code_mode = *on,
+            AuthzEvent::TwoFactorRequired { on } => self.more.more.more.two_factor_required = *on,
             _ => {}
         }
     }
@@ -618,8 +649,13 @@ impl OrgRows {
             }
             // The agent fields are `OrgAgents`'s, never a `Policy` entry's (`OrgPolicy`'s note).
             AuthzEvent::Policy(p) => {
-                self.policy =
-                    OrgPolicy { agents_enabled: false, agents_workspace: WorkspaceMode::Fork, code_mode: false, ..*p }
+                self.policy = OrgPolicy {
+                    agents_enabled: false,
+                    agents_workspace: WorkspaceMode::Fork,
+                    code_mode: false,
+                    two_factor_required: false,
+                    ..*p
+                }
             }
             AuthzEvent::Invitation(InvitationEvent::Sent { id, invitee, grant, inviter, expires }) => {
                 let row =
@@ -845,6 +881,7 @@ impl AuthzRead for AuthzFold {
             agents_enabled: self.more.more.agents_enabled,
             agents_workspace: self.more.more.agents_workspace,
             code_mode: self.more.more.more.more.more.more.code_mode,
+            two_factor_required: self.more.more.more.more.more.more.more.two_factor_required,
             ..self.more.org.policy
         }
     }
@@ -945,7 +982,8 @@ where
         | AuthzEvent::OrgSecret { .. }
         | AuthzEvent::OrgVariable { .. }
         | AuthzEvent::ActionsSubstitution(_)
-        | AuthzEvent::CodeMode { .. } => {}
+        | AuthzEvent::CodeMode { .. }
+        | AuthzEvent::TwoFactorRequired { .. } => {}
         AuthzEvent::Team(TeamEvent::Created { team, .. }) => t.ids.apply_assigned(team.0),
         AuthzEvent::Invitation(InvitationEvent::Sent { id, .. }) => t.ids.apply_assigned(id.0),
         // `OrgRows::write`'s.
@@ -1028,6 +1066,7 @@ impl AuthzRead for AuthzScratch<'_> {
             agents_enabled: self.agents.0,
             agents_workspace: self.agents.1,
             code_mode: self.actions.more.more.code_mode,
+            two_factor_required: self.actions.more.more.more.two_factor_required,
             ..self.org.policy
         }
     }
@@ -1073,6 +1112,7 @@ impl Scratch for AuthzScratch<'_> {
                 | AuthzEvent::OrgVariable { .. }
                 | AuthzEvent::ActionsSubstitution(_)
                 | AuthzEvent::CodeMode { .. }
+                | AuthzEvent::TwoFactorRequired { .. }
         ) {
             self.actions.to_mut().write(ev);
         }
@@ -1444,6 +1484,12 @@ pub enum AuthzOp {
     SetCodeMode {
         on: bool,
     },
+    // ---- M7-WP10, format 19 ----
+    /// An org admin requires two factors of every member and outside collaborator, or stops requiring them. The edge
+    /// refuses to turn it on for an admin without a factor of their own and writes their `HoldForOrg` first (GHES).
+    SetTwoFactorRequired {
+        on: bool,
+    },
 }
 
 /// `SetActionsSubstitution.pin_map` in a text format: `null` keeps, a digest approves, and `"withdraw"` withdraws.
@@ -1714,6 +1760,10 @@ impl Record for AuthzCmd {
             AuthzOp::SetCodeMode { on } => {
                 // 41 to 43 are M7-WP13's (the lead's coordination rule for Authz changes).
                 e.u8(44);
+                e.u8(u8::from(*on));
+            }
+            AuthzOp::SetTwoFactorRequired { on } => {
+                e.u8(45);
                 e.u8(u8::from(*on));
             }
         }
@@ -2221,6 +2271,13 @@ impl AuthzCmd {
                 }
                 Ok((smallvec![AuthzEvent::CodeMode { on: *on }], AuthzOut::Done))
             }
+            AuthzOp::SetTwoFactorRequired { on } => {
+                org_only(s)?;
+                if s.policy().two_factor_required == *on {
+                    return Ok((SmallVec::new(), AuthzOut::Done));
+                }
+                Ok((smallvec![AuthzEvent::TwoFactorRequired { on: *on }], AuthzOut::Done))
+            }
             AuthzOp::SetAppHook { app, webhook, secret } => {
                 let Some(have) = s.app(*app) else { return Err(AuthzErr::NoApp) };
                 let record = AppRecord { webhook: webhook.clone(), webhook_secret: secret.clone(), ..have.clone() };
@@ -2337,6 +2394,7 @@ impl Command for AuthzCmd {
             AuthzOp::SetActionsSubstitution { .. } => AUTHZ_FORMAT_V15,
             AuthzOp::CreateFork { .. } => AUTHZ_FORMAT_V16,
             AuthzOp::SetCodeMode { .. } => AUTHZ_FORMAT_V17,
+            AuthzOp::SetTwoFactorRequired { .. } => AUTHZ_FORMAT_V19,
             AuthzOp::Install { ref row, .. } if row.app == crate::stateless::ACTIONS_APP => AUTHZ_FORMAT_V14,
             AuthzOp::PutAgentApp(_) | AuthzOp::DeleteAgentApp { .. } | AuthzOp::SetOrgAgents { .. } => AUTHZ_FORMAT_V3,
             AuthzOp::PutApp { .. }
