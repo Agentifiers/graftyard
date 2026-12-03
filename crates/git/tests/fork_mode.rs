@@ -230,6 +230,18 @@ fn a_fork_push_reads_the_base_s_chain() {
     assert_eq!(with.iter().filter(|c| **c == ChainId::Authz(AccountId(DbId(OWNER)))).count(), 1, "listed once");
 }
 
+/// F203: the base's `dep` read answers from its core tier, so every table it names is a core table; a metadata table
+/// there panics the base's leader on a site member, and every fork-mode push is refused `NotRead`.
+#[test]
+fn the_base_s_dep_read_names_only_core_tables() {
+    for t in graftyard_git::repo::BASE_TABLES {
+        assert!(tiers::CORE.tables.iter().any(|d| d.name == t), "{t} is not a core table");
+    }
+    let mut w = fork_world();
+    let rows = graftyard_git::repo::base_rows(&w.fold()).expect("the base names its repository");
+    assert!(rows.rows.contains_key("settings"), "the base's rows hold its settings: {:?}", rows.rows.keys());
+}
+
 /// 32.39's wire: `base_owner` survives the round trip, and a 32.39 tag without it, or a 32.14 tag with one, is
 /// malformed.
 #[test]

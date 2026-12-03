@@ -942,3 +942,81 @@ fn a_root_chain_s_state_is_written_as_before_forks() {
     );
     assert_eq!(VaultState::decode(json.as_bytes()).unwrap(), st);
 }
+
+/// M7-WP7, the restore planner (`graftyard_vault::restore::plan`): from the vault's own bucket, each chain's rows to the
+/// cutoff by `at`, from entry 1 or from the newest snapshot at or below it when the rows below were archived and
+/// dropped, every stored pack those rows name and none after, the source's `Release` group left out, a chain created
+/// after the cutoff left out, and a chain with a gap below the cutoff stuck, not opened.
+#[test]
+fn a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds() {
+    let inst = RefCell::new(Install::default());
+    let v = Vault::new(&inst);
+    let (r1, r6) = (repo(1), repo(6));
+    let net1 = NetworkId(DbId(1));
+    let pack = |n: u128| PackId(Ulid((u128::from(T0) << 80) | n));
+    let bytes = |n: u128| format!("PACK pack {n} of repo 1").into_bytes();
+    let snap = R2Key::Snapshot { chain: r6, tier: Tier::Core, from: Index(0), to: Index(15), digest: Digest([4; 32]) };
+    let ids = ChainId::Identity(AccountId(DbId(7100002)));
+    {
+        let mut i = inst.borrow_mut();
+        for n in 1..=3 {
+            i.packs.insert(pack(n), (net1, bytes(n)));
+        }
+        // repo:6 was archived below 21 and dropped, with a snapshot at 15 standing in.
+        i.first.insert(r6, (21, false));
+        i.snapshots.insert(snap.clone(), b"repo 6 at 15".to_vec());
+    }
+    // Minute by minute: entry k of each chain is written at minute k.
+    let minute = |k: u64| T0 + k * 60_000;
+    for k in 1..=6u64 {
+        {
+            let mut i = inst.borrow_mut();
+            let p = match k {
+                2 => Some(stored(pack(1), &bytes(1))),
+                4 => Some(stored(pack(2), &bytes(2))),
+                6 => Some(stored(pack(3), &bytes(3))),
+                _ => None,
+            };
+            i.add(r1, entry(k, minute(k), vec![push(k, p)]));
+            i.add(ids, entry(k, minute(k), Vec::new()));
+            i.add(ChainId::Release, entry(k, minute(k), Vec::new()));
+            if k == 1 {
+                for j in 1..=26u64 {
+                    i.add(r6, entry(j, minute(1), Vec::new()));
+                }
+            }
+            if k == 5 {
+                i.add(repo(9), entry(1, minute(5), Vec::new()));
+            }
+        }
+        inst.borrow_mut().feed(minute(k));
+        v.now.set(minute(k) + 1_000);
+        v.drain();
+    }
+    let objects: BTreeMap<String, Vec<u8>> =
+        v.bucket.borrow().iter().map(|(k, (b, ..))| (k.clone(), b.clone())).collect();
+
+    // The cutoff is entry 4's minute exactly: entry 4 is taken, entry 5 is not.
+    let cutoff = Timestamp(minute(4));
+    let p = graftyard_vault::restore::plan(&objects, &v.state().networks, cutoff).unwrap();
+    assert!(!p.chains.contains_key(&ChainId::Release), "the source's Release group is never restored");
+    assert!(!p.chains.contains_key(&repo(9)), "a chain created after the cutoff is not restored");
+    assert_eq!(p.newest, Some(Timestamp(minute(4))));
+
+    let one = &p.chains[&r1];
+    assert_eq!((one.first, one.index(), one.stuck.as_deref()), (Index(1), Index(4), None));
+    assert_eq!(one.rows, inst.borrow().logs[&r1][..4].to_vec());
+    let want = |n| graftyard_vault::restore::PackNeed {
+        network: net1,
+        id: pack(n),
+        checksum: sum(&bytes(n)),
+        bytes: bytes(n).len() as u64,
+    };
+    assert_eq!(one.packs, vec![want(1), want(2)], "pack 3 is named after the cutoff");
+    assert_eq!(p.chains[&ids].index(), Index(4));
+
+    // repo:6 starts from its snapshot: the vault holds its rows from 21, and 16..20 nowhere.
+    let six = &p.chains[&r6];
+    assert_eq!((six.snapshot.clone(), six.first), (vec![snap], Index(16)));
+    assert_eq!(six.stuck.as_deref(), Some("entry 16 is not in the vault"));
+}

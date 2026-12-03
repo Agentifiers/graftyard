@@ -591,8 +591,8 @@ impl Default for RepoFold {
         RepoFold {
             repo: None,
             owner: None,
-            core: Box::new(MemStore::default()),
-            meta: Box::new(MemStore::default()),
+            core: Box::new(MemStore::of(crate::tiers::CORE)),
+            meta: Box::new(MemStore::of(crate::tiers::METADATA)),
             child: false,
         }
     }
@@ -1257,12 +1257,12 @@ pub(crate) fn authz_chains(owner: Option<AccountId>, enterprise: Option<AccountI
 }
 
 /// The core tables a workspace fork's `decide` reads on its base (`fork-mode`): the settings, the agent policy, the
-/// tasks, and the leases.
-pub const BASE_TABLES: [&str; 13] = [
+/// tasks, and the leases. Core only: `base_rows` reads them from the core tier, where a metadata table panics on a
+/// site member (F203: `agent_task_meta` here made every base's `dep` read panic hosted).
+pub const BASE_TABLES: [&str; 12] = [
     "settings",
     "agent_policy",
     "agent_task",
-    "agent_task_meta",
     "agent_task_open",
     "lease",
     "lease_by_app",
