@@ -875,6 +875,7 @@ impl Family for Repo {
             git::repo::REPO_FORMAT_SITE_ADMIN,
             // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
             git::merge::REPO_FORMAT_RULES,
+            git::insights::REPO_FORMAT_INSIGHTS,
             git::repo::REPO_FORMAT_AUDIT,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
@@ -1053,6 +1054,8 @@ impl Family for Repo {
         steps.mark("activity").await;
         crate::email::on_alarm(host).await;
         steps.mark("email").await;
+        crate::insights::on_alarm(host).await;
+        steps.mark("insights").await;
         crate::repo_audit::on_alarm(host).await;
         steps.mark("repo_audit").await;
         crate::actions_trigger::on_alarm(host).await;

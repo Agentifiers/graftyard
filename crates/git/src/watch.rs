@@ -317,13 +317,14 @@ impl Record for ConsumerCursorCmd {
 }
 
 impl ConsumerCursorCmd {
-    /// Only forward, and only for `Notify`, `Search`, `Email`, `ActionsTrigger` (BF-37, which commits its cursor
-    /// after the runs it created), and `Audit` (AM3-WP6, after its stream rows were sent); anything else commits
-    /// nothing.
+    /// Only forward, and only for `Notify`, `Search`, `Email`, `ActionsTrigger` (BF-37, which commits its cursor after
+    /// the runs it created), `Insights` (AM4-WP2), and `Audit` (AM3-WP6, after its stream rows were sent); anything
+    /// else commits nothing.
     pub fn decide(&self, s: &RepoScratch<'_>) -> (SmallVec<[RepoEvent; 4]>, CountsOut) {
-        use crate::issues::Consumer::{ActionsTrigger, Audit, Email, Notify, Search};
+        use crate::issues::Consumer::{ActionsTrigger, Audit, Email, Insights, Notify, Search};
         let cur = crate::tiers::consumer_cursor(s.core(), self.consumer);
-        if !matches!(self.consumer, Notify | Search | Email | ActionsTrigger | Audit) || self.through <= cur {
+        let ours = matches!(self.consumer, Notify | Search | Email | ActionsTrigger | Insights | Audit);
+        if !ours || self.through <= cur {
             return (SmallVec::new(), CountsOut { applied: 0 });
         }
         let ev = RepoEvent::ConsumerCursor { consumer: self.consumer, through: self.through };
@@ -337,6 +338,7 @@ impl ConsumerCursorCmd {
     pub fn format(&self) -> Format {
         match self.consumer {
             crate::issues::Consumer::Email => REPO_FORMAT_EMAIL,
+            crate::issues::Consumer::Insights => crate::insights::REPO_FORMAT_INSIGHTS,
             _ => REPO_FORMAT_WATCH,
         }
     }

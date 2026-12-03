@@ -589,6 +589,11 @@ pub enum What {
     LabelCreated,
     /// `PUT /api/graftyard/v1/repos/{o}/{r}/agents/policy`.
     AgentPolicy,
+    /// `POST /api/graftyard/v1/repos/{o}/{r}/insights` (AM4-WP2): 201 when the entry wrote the row, 200 when it was
+    /// unchanged, 409 for a moved head. The put rides here so the leader renders the reply without the request.
+    Insight {
+        put: Box<graftyard_git::insights::InsightPut>,
+    },
     /// A task command under `/api/graftyard/v1/repos/{o}/{r}/tasks` (`crate::tasks`): 201 for a create, else 200. The
     /// caller's `contents: read` says whether the reply carries `prompt`.
     Task {
@@ -638,6 +643,10 @@ pub enum What {
     /// `protected-branch` object, or 204 for a delete.
     Protection {
         branch: String,
+        /// `POST` (`Some(true)`) or `DELETE` (`Some(false)`) `/protection/required_signatures` (M7-WP11): 200 with
+        /// `protected-branch-admin-enforced`, or 204. Absent from every other protection write, which keeps its bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signatures: Option<bool>,
     },
     /// `POST /repos/{o}/{r}/issues`: 201 with the pinned `issue` object and `Location` (`bf77-routes`).
     IssueCreated,
@@ -824,7 +833,10 @@ pub fn render_ok(render: &Render, acked: &Acked<IssueOut>, core: &dyn Read, meta
         What::CheckRunCreated { id } => WireReply::of(&crate::rest::check_run_created(acked, &r, *id)),
         // GitHub's 201 carries `{}`, and go-gh decodes every non-204 body, so an empty one fails `gh secret set`
         // [measured: gh 2.102.1, "unexpected end of JSON input"].
-        What::Protection { branch } => WireReply::of(&crate::protection::saved(acked, &r, branch)),
+        What::Protection { branch, signatures: Some(on) } => {
+            WireReply::of(&crate::protection::signatures_saved(&r, branch, *on))
+        }
+        What::Protection { branch, signatures: None } => WireReply::of(&crate::protection::saved(acked, &r, branch)),
         What::IssueCreated => WireReply::of(&crate::rest::issue_created(acked, &r)),
         What::IssueAssigned { n, created } => WireReply::of(&crate::rest::issue_assigned(&r, *n, *created)),
         What::IssueCommentCreated { n } => WireReply::of(&crate::rest::issue_comment_created(acked, &r, *n)),
@@ -835,6 +847,7 @@ pub fn render_ok(render: &Render, acked: &Acked<IssueOut>, core: &dyn Read, meta
             IssueOut::Created => Reply::json(201, serde_json::json!({})),
             _ => Reply::empty(204),
         }),
+        What::Insight { put } => WireReply::of(&crate::agents::insight_ok(put, acked.out == IssueOut::Created)),
     }
 }
 
@@ -856,6 +869,7 @@ pub fn render_err(render: &Render, e: &IssueErr) -> WireReply {
         What::LabelUpdated { .. } => WireReply::of(&crate::rest::label_update_refused(e)),
         What::MilestoneSaved { created } => WireReply::of(&crate::rest::milestone_refused(e, *created)),
         What::AgentPolicy => WireReply::of(&crate::release::refused(e)),
+        What::Insight { .. } => WireReply::of(&crate::agents::insight_refused(e)),
         What::Task { .. } => WireReply::of(&crate::tasks::refused(e)),
         What::RepoSaved { .. } => WireReply::of(&crate::repos::refused(e)),
         What::RepoCreatedGraphql { .. } => graphql(crate::graphql::refused_field("createRepository", e)),

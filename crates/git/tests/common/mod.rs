@@ -254,7 +254,14 @@ impl<C: Command> Group<C> {
         loop {
             self.inbox.extend(out.early.drain(..).chain(out.messages.drain(..)));
             self.resolutions.append(&mut out.resolutions);
-            // A follower's refusal (`OwnDefect`, `Refused`) means an entry `decide` built does not verify.
+            // A follower's refusal (`OwnDefect`, `Refused`) means an entry `decide` built does not verify. A transfer's
+            // start or abandonment is a log line, not a refusal.
+            out.alarms.retain(|a| {
+                !matches!(
+                    a,
+                    graftyard_raft::Alarm::TransferStarted { .. } | graftyard_raft::Alarm::TransferAbandoned { .. }
+                )
+            });
             assert!(out.alarms.is_empty(), "alarm on {s:?}: {:?}", out.alarms);
             self.deps.extend(out.deps.drain(..).map(|d| (s, d)));
             let Some(ack) = out.self_ack.take() else { break };
@@ -352,6 +359,7 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::watch::REPO_FORMAT_EMAIL,
         graftyard_git::repo::REPO_FORMAT_OBJECTS,
         graftyard_git::merge::REPO_FORMAT_RULES,
+        graftyard_git::insights::REPO_FORMAT_INSIGHTS,
         graftyard_git::repo::REPO_FORMAT_AUDIT,
     ]
 }

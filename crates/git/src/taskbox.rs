@@ -126,6 +126,62 @@ pub struct TaskBox {
     /// How many tries at the first start's inputs failed, at most `START_TRIES` (F156).
     #[serde(default)]
     pub start_tries: u8,
+    /// `graftyard-insights` verdicts on the task's heads the harness has not read yet, oldest first, at most
+    /// `VERDICTS_MAX` (F146): `GET https://controller.graftyard.internal/verdicts` takes them.
+    #[serde(default)]
+    pub verdicts: Vec<Verdict>,
+    /// The verdicts the harness read, with when (ms), at most `DELIVERED_MAX`: the host adds each to the session log
+    /// as a step, so the log records what reached the harness whatever the harness reports.
+    #[serde(default)]
+    pub delivered: Vec<(u64, Verdict)>,
+}
+
+/// The most read verdicts a box keeps for the session log [guess: two checks for each of 128 pushes].
+pub const DELIVERED_MAX: usize = 256;
+
+/// The most unread verdicts a box keeps [guess]: one per check per push, and a harness that reads them between steps
+/// never comes near it. Past it the oldest is dropped.
+pub const VERDICTS_MAX: usize = 32;
+
+/// The session log step's `tool` for a verdict the harness read.
+pub const VERDICT_TOOL: &str = "graftyard/verdict";
+
+/// One `graftyard/overlap` or `graftyard/provenance` check run on a task's head (F146; `design/AGENT-LAYER.md`, A3 step
+/// 8), as a `check_run` delivery to `graftyard-agent` carries it. Its title and summary are the check run's output,
+/// which `crate::insights::output` already escaped and labeled untrusted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub name: String,
+    pub head_sha: String,
+    pub refname: String,
+    pub title: String,
+    pub summary: String,
+}
+
+/// The task a `check_run` delivery is about and its verdict: only `graftyard-insights`' two checks, on a ref under
+/// `RUN_PREFIX`, which `external_id` names because the payload's `pull_requests` is `[]` and `check_suite.head_branch`
+/// is null. `None` for any other delivery.
+pub fn verdict_of(payload: &serde_json::Value) -> Option<(graftyard_identity::SessionId, Verdict)> {
+    let c = &payload["check_run"];
+    let name = c["name"].as_str()?;
+    if ![crate::insights::CHECK_OVERLAP, crate::insights::CHECK_PROVENANCE].contains(&name) {
+        return None;
+    }
+    let refname = c["external_id"].as_str()?;
+    let session = refname.strip_prefix(crate::task::RUN_PREFIX)?.split('/').next()?;
+    let id = graftyard_identity::SessionId::parse(session, None)?;
+    if !matches!(id, graftyard_identity::SessionId::Run(_)) {
+        return None;
+    }
+    let text = |k: &str| c["output"][k].as_str().unwrap_or("").to_owned();
+    let v = Verdict {
+        name: name.to_owned(),
+        head_sha: c["head_sha"].as_str()?.to_owned(),
+        refname: refname.to_owned(),
+        title: text("title"),
+        summary: text("summary"),
+    };
+    Some((id, v))
 }
 
 /// Where a task's session log is.
@@ -204,6 +260,8 @@ impl TaskBox {
             draft: None,
             open_tries: 0,
             start_tries: 0,
+            verdicts: Vec::new(),
+            delivered: Vec::new(),
         }
     }
 
@@ -351,6 +409,44 @@ impl TaskBox {
             Some(state) => self.answered(state, if refused { status } else { 503 }),
             None => self.log_answered(if refused { Pushed::Refused } else { Pushed::Retry }),
         }
+    }
+
+    /// A verdict on one of the task's heads arrived: kept for the running harness, unless the task is final or the same
+    /// check on the same head is already waiting. `false` when it was not kept.
+    pub fn verdict(&mut self, v: Verdict) -> bool {
+        if self.task.state.is_final() || self.verdicts.iter().any(|w| w.name == v.name && w.head_sha == v.head_sha) {
+            return false;
+        }
+        if self.verdicts.len() == VERDICTS_MAX {
+            self.verdicts.remove(0);
+        }
+        self.verdicts.push(v);
+        true
+    }
+
+    /// The harness reads its verdicts at `now` (ms): every one waiting, and none after. Each is kept as delivered for
+    /// the session log.
+    pub fn take_verdicts(&mut self, now: u64) -> Vec<Verdict> {
+        let out = std::mem::take(&mut self.verdicts);
+        let room = DELIVERED_MAX.saturating_sub(self.delivered.len());
+        self.delivered.extend(out.iter().take(room).map(|v| (now, v.clone())));
+        out
+    }
+
+    /// The session log's steps for the verdicts the harness read: one `Tool` step each, `tool` `graftyard/verdict`,
+    /// its input the check and head and its output the check run's title and summary.
+    pub fn verdict_steps(&self) -> Vec<crate::session_log::Step> {
+        self.delivered
+            .iter()
+            .map(|(at, v)| crate::session_log::Step {
+                at: *at,
+                kind: crate::session_log::StepKind::Tool,
+                tool: Some(VERDICT_TOOL.into()),
+                input: format!("{} on {} at {}", v.name, v.refname, v.head_sha),
+                output: format!("{}\n{}", v.title, v.summary),
+                truncated: false,
+            })
+            .collect()
     }
 
     /// Whether the host should take the task's Shared lease or open its draft now (A3 step 6): a running task that

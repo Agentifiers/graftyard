@@ -58,8 +58,10 @@ git::repo::RepoEvent 52 Gc 3400
 git::repo::RepoEvent 53 SiteAdmin 350200016100
 # M7-WP11 (32.47): tag 54, the next after main's last when it merges.
 git::repo::RepoEvent 54 LastPush 3601010101010101010101010101010101010101010100
-# AM3-WP6 (32.51): tag 55, the next after main's last when it merges.
-git::repo::RepoEvent 55 Audit 371a30303030303030303030303030303030303030303030303030310000000000
+# AM4-WP2 (REPO_FORMAT_INSIGHTS, 32.48): tag 55, the next after main's last when it merges.
+git::repo::RepoEvent 55 InsightVerdict 370001010101010101010101010101010101010101010000000000000000
+# AM3-WP6 (32.51): tag 56, the next after main's last when it merges.
+git::repo::RepoEvent 56 Audit 381a30303030303030303030303030303030303030303030303030310000000000
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -113,6 +115,7 @@ git::issue_ops::IssueOp<git::blob::BlobRef> 49 DeleteMilestone 3101
 git::issue_ops::IssueOp<git::blob::BlobRef> 50 SetMilestone 320100
 git::issue_ops::IssueOp<git::blob::BlobRef> 51 EditWithMilestone 330100000000
 git::issue_ops::IssueOp<git::blob::BlobRef> 52 OpenIssueWithMilestone 3401610161000001
+git::issue_ops::IssueOp<git::blob::BlobRef> 53 PutInsight 35000101010101010101010101010101010101010101000000000000000000
 id::AuthzEvent 0 Opened 000000
 id::AuthzEvent 1 Member 010200
 id::AuthzEvent 2 Grant 02020200
@@ -554,6 +557,7 @@ git::feed::ActivityEvent 0 Lease 001a3030303030303030303030303030303030303030303
 git::feed::ActivityEvent 1 Task 01000100
 git::feed::ActivityEvent 2 AgentPush 0200010101010101010101010101010101010101010100
 git::feed::ActivityEvent 3 AgentPr 030100016100
+git::feed::ActivityEvent 4 Verdict 040000
 git::group::ClassWire 0 human 00
 git::group::ClassWire 1 merge_queue 01
 git::group::ClassWire 2 bot 02
@@ -963,6 +967,13 @@ git::site_admin::SiteAdminErr 0 Unauthorized 000002
 git::site_admin::SiteAdminErr 1 Forbidden 01
 git::site_admin::SiteAdminErr 2 Invalid 02
 git::site_admin::SiteAdminErr 3 Gone 03
+# AM4-WP2: inside RepoEvent::InsightVerdict and ActivityEvent::Verdict.
+git::insights::InsightCheck 0 Overlap 000000
+git::insights::InsightCheck 1 Provenance 0100
+git::predict::Verdict 0 Clean 00
+git::predict::Verdict 1 PathOverlap 01
+git::predict::Verdict 2 Conflict 0200
+git::predict::Verdict 3 Stale 03
 # AM3-WP6 (32.51): inside RepoEvent::Audit.
 git::audit::AccessType 0 UserToServer 00
 git::audit::AccessType 1 ServerToServer 01

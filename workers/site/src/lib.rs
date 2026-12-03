@@ -35,6 +35,7 @@ mod heapcount;
 mod hookseq;
 mod host;
 mod inbox;
+mod insights;
 mod lifeboat;
 mod live;
 mod load;

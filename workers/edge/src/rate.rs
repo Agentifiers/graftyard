@@ -31,6 +31,13 @@ thread_local! {
     static ISOLATE: RefCell<Isolate> = RefCell::new(Isolate::new(isolate_id()));
 }
 
+/// Test installs: this isolate's id, sent back as `x-graft-rate-isolate`, so a hosted BF-66 run counts the isolates
+/// that served a key (its bound is `RATE_FLUSH` per isolate).
+#[cfg(feature = "test-faults")]
+pub(crate) fn isolate() -> String {
+    ISOLATE.with(|i| i.borrow().id().to_owned())
+}
+
 fn isolate_id() -> String {
     crate::rand10().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -169,7 +176,10 @@ async fn admit(c: &Ctx<'_>, key: &RateKey, r: Resource) -> Admit {
             }
             Admit::Ask => {
                 let f = ISOLATE.with(|i| i.borrow_mut().flush(key, &[r], now));
+                let since = js_sys::Date::now();
                 ask(c.env, c.sites, key, f).await;
+                // The wait a key's first request (or a full `RATE_FLUSH`) adds, as stage `rate` (`rate-counter`'s Flip).
+                c.timing.add("rate", since);
             }
             other => return other,
         }
@@ -192,7 +202,10 @@ pub(crate) async fn windows(c: &Ctx<'_>, who: Option<&Principal>, req: &Request)
     let Some(key) = key(who, req) else { return RateLimits::Off };
     let now = crate::now().0;
     let f = ISOLATE.with(|i| i.borrow_mut().flush(&key, &Resource::ALL, now));
+    let since = js_sys::Date::now();
     ask(c.env, c.sites, &key, f).await;
+    // The same one counter round trip a key's first request waits on, without spending the window.
+    c.timing.add("rate", since);
     let now = crate::now().0;
     RateLimits::On(ISOLATE.with(|i| i.borrow_mut().windows(&key, now)))
 }

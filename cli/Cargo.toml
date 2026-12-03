@@ -29,3 +29,7 @@ sha2.workspace = true
 smallvec.workspace = true
 toml = "1"
 ureq = { version = "2.12", features = ["json"] }
+
+[dev-dependencies]
+# LF-11: the insights key `apps init` stores parses as the site scripts parse it (`workers/site/src/insights.rs`).
+graftyard-actions = { path = "../crates/actions" }

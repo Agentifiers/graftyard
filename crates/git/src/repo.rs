@@ -84,10 +84,11 @@ pub const REPO_FORMAT_FORK_MODE: Format = Format { family: 0x20, version: 39 };
 /// AM3-WP6's audit mark (`Push::audit`): a wrapper around any other push form, laid out as this format, then the
 /// inner form's own format (family, version), then one flags byte (bit 0: the request sent
 /// `X-Graftyard-Agent-Session`), then the inner form's bytes unchanged. A marked push's entry carries
-/// `RepoEvent::Audit` (tag 55) after its `Refs`, which the repository `Audit` consumer streams with GHES 3.22's agent
-/// fields (`crate::audit`). The lead's number (`format-order`): main's highest is 32.51
-/// (`crate::merge::REPO_FORMAT_RULES`, `LastPush` tag 54), and 32.48 to 32.50 are held by AM4-WP2, M7-WP12 and
-/// M7-WP6. An edge sends it only once `FormatsEnable` has enabled it, so every push without the mark keeps its bytes.
+/// `RepoEvent::Audit` (tag 56, main's last plus one: 55 is AM4-WP2's `InsightVerdict`) after its `Refs`, which the
+/// repository `Audit` consumer streams with GHES 3.22's agent fields (`crate::audit`). The lead's number
+/// (`format-order`): 32.47 is `crate::merge::REPO_FORMAT_RULES`, and 32.48 to 32.50 are held by AM4-WP2
+/// (`crate::insights::REPO_FORMAT_INSIGHTS`), M7-WP12 and M7-WP6. An edge sends it only once `FormatsEnable` has
+/// enabled it, so every push without the mark keeps its bytes.
 pub const REPO_FORMAT_AUDIT: Format = Format { family: 0x20, version: 51 };
 /// `fanout` (`design/DESIGN.md`, Shape, `NetworkLoad` and `fanout`): `RepoEvent::Fanout`, tag 39, which a network
 /// group's leader records itself when k changes. No client command carries it, so every earlier form keeps its bytes.
@@ -518,7 +519,10 @@ pub enum RepoEvent {
         head: crate::refs::ObjectId,
         pusher: Option<AccountId>,
     },
-    // AM3-WP6, format 32.51 (`REPO_FORMAT_AUDIT`): tag 55, in merge order.
+    // AM4-WP2, format `crate::insights::REPO_FORMAT_INSIGHTS`: tag `crate::insights::INSIGHT_TAG`.
+    /// Core. One ref's `InsightVerdict` row; its check runs and labels ride the same entry as their own events.
+    InsightVerdict(crate::insights::InsightVerdict),
+    // AM3-WP6, format 32.51 (`REPO_FORMAT_AUDIT`): tag 56, in merge order.
     /// Core, log-only: the fold writes no row. Who a marked push's `Refs` was, as GHES 3.22's audit log names it
     /// (`crate::audit`), right after that `Refs` in the same entry.
     Audit(crate::audit::AuditActor),
@@ -2335,8 +2339,10 @@ impl Record for RepoEvent {
             }
             // M7-WP11, `crate::merge::REPO_FORMAT_RULES`: tag 54.
             RepoEvent::LastPush { n, head, pusher } => return tagged(out, 54, &(n, head, pusher)),
-            // AM3-WP6, 32.51: tag 55.
-            RepoEvent::Audit(a) => return tagged(out, 55, a),
+            // AM4-WP2.
+            RepoEvent::InsightVerdict(v) => return tagged(out, crate::insights::INSIGHT_TAG, v),
+            // AM3-WP6, 32.51: tag 56.
+            RepoEvent::Audit(a) => return tagged(out, 56, a),
         };
         e.u8(0);
         e.u128(push.0.0);

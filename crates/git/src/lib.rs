@@ -24,6 +24,7 @@ pub mod hooks;
 pub mod inbox;
 pub mod ingest;
 pub mod init;
+pub mod insights;
 pub mod issue_ops;
 pub mod issues;
 pub mod key;
