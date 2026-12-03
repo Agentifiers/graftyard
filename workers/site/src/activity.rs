@@ -235,16 +235,18 @@ async fn round(h: &Rc<Host<Repo>>, info: RepoInfo, notify: Index, search_at: Ind
     Ok(more)
 }
 
-/// An entry holding only `Notify`'s, `Search`'s and `Email`'s own cursor events (`crate::email`): passing it alone
-/// commits nothing, or each cursor commit would owe the next one, each consumer's the other's [inference: the
-/// in-memory gates commit cursors once per pass, so they never met it].
+/// An entry holding only the cursor events of the consumers that skip such entries, `Notify`, `Search`, `Email`
+/// (`crate::email`) and `Insights` (`crate::insights`): passing it alone commits nothing, or each cursor commit would
+/// owe the next one, each consumer's the other's. All of them read this one list: with `Insights` in its own list and
+/// not here, `Notify`'s cursor and `Insights`' woke each other on graft-m4a's A5 row (2026-12-03, about 5 entries a
+/// second until the consumer was turned off; `decisions/OPEN-QUESTIONS.md`, F206).
 pub(crate) fn own(e: &LogEntry<git::repo::RepoEvent>) -> bool {
     match &e.body {
         EntryBody::Events(evs) => evs.iter().all(|ev| {
             matches!(
                 ev,
                 git::repo::RepoEvent::ConsumerCursor {
-                    consumer: Consumer::Notify | Consumer::Search | Consumer::Email,
+                    consumer: Consumer::Notify | Consumer::Search | Consumer::Email | Consumer::Insights,
                     ..
                 }
             )
@@ -600,4 +602,42 @@ async fn counts_round(h: &Rc<Host<Identity>>, account: AccountId, applied: Index
         op: id::IdentityOp::CountsCursor { through: applied },
     };
     commit_here(h, request, cmd).await
+}
+
+#[cfg(test)]
+mod tests {
+    use graftyard_raft::{Digest, Format, Term, TierSet};
+    use graftyard_types::Timestamp;
+    use smallvec::SmallVec;
+
+    use super::*;
+
+    fn entry(evs: Vec<git::repo::RepoEvent>) -> LogEntry<git::repo::RepoEvent> {
+        LogEntry {
+            term: Term(1),
+            index: Index(1),
+            prev: Digest([0; 32]),
+            format: Format { family: 0x20, version: 48 },
+            tiers: TierSet::CORE,
+            at: Timestamp(1),
+            requests: SmallVec::new(),
+            extend: None,
+            body: EntryBody::Events(evs),
+        }
+    }
+
+    fn cursor(consumer: Consumer) -> git::repo::RepoEvent {
+        git::repo::RepoEvent::ConsumerCursor { consumer, through: Index(1) }
+    }
+
+    /// F206: every consumer that skips cursor-only entries skips the others' too. graft-m4a's A5 row had `Insights`
+    /// skip only its own, so `Notify` and `Insights` each owed a cursor for the other's, about 5 entries a second.
+    #[test]
+    fn a_cursor_only_entry_is_own_for_every_skipping_consumer() {
+        for c in [Consumer::Notify, Consumer::Search, Consumer::Email, Consumer::Insights] {
+            assert!(own(&entry(vec![cursor(c)])), "{c:?}");
+        }
+        assert!(own(&entry(vec![cursor(Consumer::Insights), cursor(Consumer::Notify)])));
+        assert!(!own(&entry(vec![cursor(Consumer::Insights), cursor(Consumer::Webhooks)])));
+    }
 }

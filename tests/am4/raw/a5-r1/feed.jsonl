@@ -1,0 +1,5 @@
+{"t":1796320197564,"feed_start":200}
+{"t":1796320204353,"y_push2":true,"head":"e3a43926e4e5fc7f9875bc6eefddc8518b4783a3"}
+{"t":1796320338655,"ms":null,"overlaps_verdict":"conflict","last_push":"bdd62484145914b9534d0ab7fd89342c40534576"}
+{"t":1796320338655,"check":"the feed carries Y's verdict, conflict, the same as /overlaps'","ok":false}
+{"t":1796320338656,"check":"the feed's verdict names the conflicting file under contents: read","ok":false}

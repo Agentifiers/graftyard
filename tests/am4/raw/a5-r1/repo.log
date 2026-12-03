@@ -1,0 +1,9 @@
+2026-12-03T16:40:35Z
+2d1aa76a
+graft-m4a today $3.83 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0; the row $0.01 (stop $4)
+2026-12-03T16:41:04.536Z {"create":"m3org/a5-r1","status":201,"id":65649}
+2026-12-03T16:41:10.783Z {"check":"the base holds pkg/auth/session.go","ok":true}
+VERDICT repo PASS 
+repo exit 0
+agents-account secrets named MCP or INSIGHTS: []
+graft-m4a today $3.83 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0; the row $0.01 (stop $4)

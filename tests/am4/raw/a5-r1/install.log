@@ -1,0 +1,7 @@
+2026-12-03T16:41:14Z
+2d1aa76a
+graft-m4a today $3.83 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0; the row $0.01 (stop $4)
+2026-12-03T16:41:21.530Z {"installed":3735552,"installation":7190006,"repo":65649,"permissions":{"checks":"Write","issues":"Write","metadata":"Read","pull_requests":"Read"}}
+install exit 0
+agents-account secrets named MCP or INSIGHTS: []
+graft-m4a today $3.83 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0; the row $0.01 (stop $4)

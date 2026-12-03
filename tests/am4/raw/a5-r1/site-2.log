@@ -1,0 +1,29 @@
+2026-12-03T16:55:28Z
+2d1aa76a
+graft-m4a today $4.14 (row start $3.82); graft-agents-m4a- since 2026-12-03T16:31:18Z $0; the row $0.32 (stop $4)
+kept as live: GRAFTYARD_ACTIONS_CACHE GRAFTYARD_ACTIVITY GRAFTYARD_AGENT_CI GRAFTYARD_APP_HOOKS GRAFTYARD_ARTIFACTS_V4 GRAFTYARD_AUDIT GRAFTYARD_HOST GRAFTYARD_JOB_TOKENS GRAFTYARD_OIDC_CLAIMS GRAFTYARD_OIDC_HEAD_REF GRAFTYARD_PR_TRIGGER GRAFTYARD_REUSABLE GRAFTYARD_SECRETS_BRANCH GRAFTYARD_SECRETS_WAIT SHARD_INSTANCE 
+image kept: sha256:6f644c54a3d233d8c76bcafccb16f1b5da8f8fbd6e856ac6c700c7d5f7b5330b
+insights: 0
+before {"script":"graft-m4a-site-a","created_on":"2026-12-03T16:33:52.82742Z","versions":["c5197d3a 100"]}
+before {"script":"graft-m4a-site-b","created_on":"2026-12-03T16:34:02.573274Z","versions":["5aaa1e45 100"]}
+before {"script":"graft-m4a-site-c","created_on":"2026-12-03T16:34:12.749911Z","versions":["d484f912 100"]}
+deploy exit 0
+Current Version ID: 51a4a05d-3e69-40f2-97ff-26b54c24d365
+Current Version ID: 72a6d2ff-b1d4-4531-a723-aec5c4914bb2
+Current Version ID: eaf770e8-c644-4c56-9412-63926ec78d21
+Current Version ID: aea32603-2f10-4947-b65d-812a0aa83cf4
+Current Version ID: e6dd3795-7a41-43fa-b765-9d89dfd6c3a7
+Current Version ID: adaee688-b0ff-4a63-bbdf-93cbbebe39cf
+recorded 2d1aa76a7 for graft-m4a-site-a, graft-m4a-site-b, graft-m4a-site-c
+{"graft-m4a-site-a":[]}
+after {"script":"graft-m4a-site-a","created_on":"2026-12-03T16:56:21.605184Z","versions":["aea32603 100"]}
+  vars changed: <   "GRAFTYARD_EDGE_ORIGIN": "https://graft-m4a-edge.<sub> <   "GRAFTYARD_INSIGHTS": "1", 
+  INSIGHTS_APP_KEY_A: []
+{"graft-m4a-site-b":[]}
+after {"script":"graft-m4a-site-b","created_on":"2026-12-03T16:56:31.594548Z","versions":["e6dd3795 100"]}
+  vars changed: <   "GRAFTYARD_EDGE_ORIGIN": "https://graft-m4a-edge.<sub> <   "GRAFTYARD_INSIGHTS": "1", 
+  INSIGHTS_APP_KEY_A: []
+{"graft-m4a-site-c":[]}
+after {"script":"graft-m4a-site-c","created_on":"2026-12-03T16:56:41.115587Z","versions":["adaee688 100"]}
+  vars changed: <   "GRAFTYARD_EDGE_ORIGIN": "https://graft-m4a-edge.<sub> <   "GRAFTYARD_INSIGHTS": "1", 
+  INSIGHTS_APP_KEY_A: []
