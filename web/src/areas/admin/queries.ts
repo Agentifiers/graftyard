@@ -1,6 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { api, unwrap } from "@/api/client";
 import { gy } from "@/areas/agents/api";
+import { gyAdmin } from "./graftyard-admin-api";
 import { stafftools } from "./stafftools-api";
 
 // One factory per page region of the site admin console. Keys start with the REST path
@@ -271,4 +272,31 @@ export const releaseEntriesQuery = () =>
     queryKey: ["graftyard", "release", "entries"],
     queryFn: ({ signal }) =>
       unwrap(gy.GET("/release/entries", { params: { query: { per_page: 100 } }, signal })),
+  });
+
+// ---- Undelete and the SiteAdmin bypass (M7-WP13) ----
+
+export const adminAccountQuery = (login: string) =>
+  queryOptions({
+    queryKey: ["graftyard", "admin", "accounts", login],
+    queryFn: ({ signal }) =>
+      unwrap(gyAdmin.GET("/accounts/{login}", { params: { path: { login } }, signal })),
+  });
+
+export const deletedReposQuery = (owner: string) =>
+  queryOptions({
+    queryKey: ["graftyard", "admin", "owners", owner, "deleted"],
+    queryFn: ({ signal }) =>
+      unwrap(
+        gyAdmin.GET("/owners/{login}/deleted", { params: { path: { login: owner } }, signal }),
+      ),
+  });
+
+export const repoAuditQuery = (owner: string, repo: string) =>
+  queryOptions({
+    queryKey: ["graftyard", "admin", "repos", owner, repo, "audit"],
+    queryFn: ({ signal }) =>
+      unwrap(
+        gyAdmin.GET("/repos/{owner}/{repo}/audit", { params: { path: { owner, repo } }, signal }),
+      ),
   });

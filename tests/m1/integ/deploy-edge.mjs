@@ -5,6 +5,11 @@
 //                                       [--ops <graft-ops name>] [--var K=V ...] [--web <web/dist/client>]
 //                                       [--upload-only] [--ssh <hostkeys public JSON>] [--ssh-off]
 //                                       [--export-bucket <bucket>]
+// M7-WP12: `--pages <dataset>` binds the Analytics Engine dataset every `PAGE` writes a point to as `PAGES`
+// (graft-ops' pager reads it), `--traffic <dataset>` the per-request counters and SLO points as `TRAFFIC`
+// (`place_learners` reads it), and `--slo-stream <Basin Pipelines stream id>` the per-minute SLO rows as `SLO_STREAM`.
+// `--log-sample <rate>` sets Workers Logs' `head_sampling_rate` (`logs-sample`): with the points beside them no page or
+// failure is known only from a log line, and the 5xx why-logs and error lines are counted in the points in full.
 // `--export-bucket <bucket>` binds the install's export bucket as `EXPORT`, which `GET export/batches` lists
 // (workers/edge/src/export.rs); the site deploy's flag of the same name creates it.
 // `--genesis` (test-faults only) is the test install's stand-in for the Release view; `--anchor` sets the trust anchor
@@ -27,6 +32,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { refuseSshOff } from "../../../workers/site/sshguard.mjs";
+import { refuseSealed } from "../../../workers/site/installguard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
@@ -39,6 +45,7 @@ const noShard = flags.includes("--no-shard");
 const genesis = flag("--genesis") ? JSON.parse(readFileSync(flag("--genesis"), "utf8")).placements : null;
 if (genesis && !tf) throw new Error("--genesis is a test-faults shortcut");
 const anchorFile = flag("--anchor");
+if (anchorFile) refuseSealed(readFileSync(anchorFile, "utf8"), "deploy-edge.mjs");
 const anchor = anchorFile ? Object.fromEntries(readFileSync(anchorFile, "utf8").split("\n")
   .map((l) => l.match(/^(install|customer_key)\s*=\s*"([^"]*)"/)).filter(Boolean).map((m) => [m[1], m[2]])) : null;
 // The committed genesis: install.toml's `genesis` is the SHA-256 of the signed bytes `graftyard install` sent and the
@@ -56,6 +63,13 @@ if (signedFile) {
 }
 // Without `--ssh`, refuse while a Spectrum app points at this edge, unless `--ssh-off` (workers/site/sshguard.mjs).
 await refuseSshOff(flags, { edge: name, siteScripts: sites.map((s) => s.script) });
+// `logs-sample`: a rate in (0, 1]. Head sampling keeps or drops all of a request's logs together, so the floor is a
+// guess that leaves enough ok lines to read a request's stages (`decisions/DECISIONS.md`, "`logs-sample`").
+function logSample(v) {
+  const r = Number(v);
+  if (!(r > 0 && r <= 1)) throw new Error(`--log-sample ${v}: a rate in (0, 1]`);
+  return r;
+}
 const extra = Object.fromEntries(flags.flatMap((f, i) => flags[i - 1] === "--var" ? [f.split(/=(.*)/s).slice(0, 2)] : []));
 
 const edge = join(root, "workers/edge");
@@ -82,6 +96,11 @@ const cfg = {
   ...(flag("--web") ? { assets: { directory: resolve(flag("--web")), binding: "ASSETS", run_worker_first: true } } : {}),
   // `--ops <name>`: the `fetch()` binding to `graft-ops` that mints installation tokens (M3-WP4).
   ...(flag("--ops") ? { services: [{ binding: "OPS", service: flag("--ops") }] } : {}),
+  ...((flag("--pages") || flag("--traffic")) ? { analytics_engine_datasets: [
+    ...(flag("--pages") ? [{ binding: "PAGES", dataset: flag("--pages") }] : []),
+    ...(flag("--traffic") ? [{ binding: "TRAFFIC", dataset: flag("--traffic") }] : []),
+  ] } : {}),
+  ...(flag("--slo-stream") ? { pipelines: [{ binding: "SLO_STREAM", stream: flag("--slo-stream") }] } : {}),
   // The version that ran, which the edge reports to `graft-front` (M5-WP2).
   version_metadata: { binding: "VERSION" },
   vars: {
@@ -96,7 +115,7 @@ const cfg = {
     ...extra,
   },
   limits: { cpu_ms: 300000 },
-  observability: { enabled: true },
+  observability: { enabled: true, ...(flag("--log-sample") ? { head_sampling_rate: logSample(flag("--log-sample")) } : {}) },
 };
 writeFileSync(join(gen, `${name}.jsonc`), JSON.stringify(cfg, null, 2));
 const cmd = flags.includes("--upload-only") ? ["versions", "upload"] : ["deploy"];

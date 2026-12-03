@@ -32,6 +32,9 @@ use crate::repo::{RepoEvent, RepoScratch};
 use crate::tiers::{get_rec, int, n_key, put_rec};
 
 pub const REPO_FORMAT_WATCH: Format = Format { family: 0x20, version: 19 };
+/// M7-WP9: `ConsumerCursorCmd { consumer: Email }`, which a release that reads only 32.40 would commit nothing for and
+/// a follower of it could not verify. The `Email` consumer sends it only once `FormatsEnable` enabled 32.41.
+pub const REPO_FORMAT_EMAIL: Format = Format { family: 0x20, version: 41 };
 
 /// `Counts` commits at most one entry a second per repository, in the Bot class (DESIGN, Shape, `UserRecord`).
 pub const COUNTS_EVERY_MS: u64 = 1_000;
@@ -313,12 +316,12 @@ impl Record for ConsumerCursorCmd {
 }
 
 impl ConsumerCursorCmd {
-    /// Only forward, and only for `Notify`, `Search`, and `ActionsTrigger` (BF-37, which commits its cursor after the
-    /// runs it created); anything else commits nothing.
+    /// Only forward, and only for `Notify`, `Search`, `Email`, and `ActionsTrigger` (BF-37, which commits its cursor
+    /// after the runs it created); anything else commits nothing.
     pub fn decide(&self, s: &RepoScratch<'_>) -> (SmallVec<[RepoEvent; 4]>, CountsOut) {
-        use crate::issues::Consumer::{ActionsTrigger, Notify, Search};
+        use crate::issues::Consumer::{ActionsTrigger, Email, Notify, Search};
         let cur = crate::tiers::consumer_cursor(s.core(), self.consumer);
-        if !matches!(self.consumer, Notify | Search | ActionsTrigger) || self.through <= cur {
+        if !matches!(self.consumer, Notify | Search | Email | ActionsTrigger) || self.through <= cur {
             return (SmallVec::new(), CountsOut { applied: 0 });
         }
         let ev = RepoEvent::ConsumerCursor { consumer: self.consumer, through: self.through };
@@ -327,5 +330,12 @@ impl ConsumerCursorCmd {
 
     pub fn replay(&self, events: &[RepoEvent]) -> CountsOut {
         CountsOut { applied: events.iter().filter(|e| matches!(e, RepoEvent::ConsumerCursor { .. })).count() as u32 }
+    }
+
+    pub fn format(&self) -> Format {
+        match self.consumer {
+            crate::issues::Consumer::Email => REPO_FORMAT_EMAIL,
+            _ => REPO_FORMAT_WATCH,
+        }
     }
 }

@@ -1,0 +1,167 @@
+{
+ "cpu": {
+  "gitCpuS": 4533.484189999997,
+  "shareOfSite": 0.3740676176305666,
+  "siteVcpu": 4.0,
+  "wallS": 3029.856085055,
+  "worstMinuteShare": 0.5732457083333331
+ },
+ "errors": 0,
+ "falseConflicts": 0,
+ "firstErrors": [],
+ "found": 43,
+ "jobsSent": 1282,
+ "leading": {
+  "pairsSent": 0,
+  "pushes": 62,
+  "truthConflictsStale": 9
+ },
+ "missed": [
+  {
+   "i": 1439,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1443,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1541,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 1541,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 1541,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 1541,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 1542,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 1542,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 1542,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 1542,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 1543,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 1543,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 1543,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 1543,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 1576,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1909,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 1910,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2202,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2203,
+   "ref": "refs/heads/agent/526",
+   "verdict": "stale"
+  },
+  {
+   "i": 2243,
+   "ref": "refs/heads/agent/554",
+   "verdict": "stale"
+  },
+  {
+   "i": 2243,
+   "ref": "refs/heads/agent/551",
+   "verdict": "stale"
+  },
+  {
+   "i": 2243,
+   "ref": "refs/heads/agent/552",
+   "verdict": "stale"
+  },
+  {
+   "i": 2243,
+   "ref": "refs/heads/agent/550",
+   "verdict": "stale"
+  },
+  {
+   "i": 2642,
+   "ref": "refs/heads/agent/501",
+   "verdict": "stale"
+  },
+  {
+   "i": 2642,
+   "ref": "refs/heads/agent/446",
+   "verdict": "stale"
+  }
+ ],
+ "overlapMismatch": 0,
+ "overlapMismatchFirst": [],
+ "pairsRun": 6352,
+ "pushToVerdictMs": {
+  "max": 31160.225841,
+  "p50": 24685.379684,
+  "p95": 30956.003299
+ },
+ "pushes": 3134,
+ "rate": 1.0425,
+ "samples": 29683,
+ "slots": [
+  {
+   "maxAtOnce": 2,
+   "meanShare": 0.36768520702085367,
+   "worst60sShare": 0.49666666666666665
+  }
+ ],
+ "stalePastCap": 8663,
+ "truthConflicts": 68,
+ "verdictsNotTruth": 1842
+}

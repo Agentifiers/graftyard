@@ -1,0 +1,19 @@
+Account · {{login}}
+
+Reset your password
+
+We received a request to reset the password for {{login}}. Choose a new one with the button below.
+
+Choose a new password {{link}}
+
+This link works once and expires in {{expires}}. Resetting signs you out of every other session.
+
+If the button does not work, paste this address into your browser: {{link}}
+
+----------------------------------------
+
+You are receiving this because someone asked to reset the password for {{login}}. If it was not you, ignore this message: your password stays as it is.
+
+Security settings https://{{host}}/settings/security
+
+Graftyard · Git hosting compatible with GHES 3.22 · {{host}}

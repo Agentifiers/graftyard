@@ -246,3 +246,96 @@ test("the kills alone allow 1 - kills·d / (3 fronts · span): d = 1.8 s at one 
   assert.ok(Math.abs(r.ceilingFromKills - (1 - (144 * 1.8 * S) / (3 * span))) < 1e-12);
   assert.ok(Math.abs(r.ceilingFromKills - 0.999) < 1e-5, String(r.ceilingFromKills));
 });
+
+// d6b's watcher read a port it could not bind (errno 98, still held on the orb) as dead and shaped 9 failures f177.
+// A held port is "busy", not dead; a bound port that gets no banner from github.com:22 is dead.
+test("the port watcher reads a port it cannot bind as busy, not dead", async () => {
+  const { createServer } = await import("node:net");
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  // The watcher imports the driver, whose `lib.mjs` reads token files at import: stand-ins, as above.
+  const d = mkdtempSync(`${tmpdir()}/b024a-pw-`);
+  for (const [f, v] of [["tools.token", "t0000000"], ["bed.token", "b0000000"], ["m3.json", "{}"], ["m3-tokens.txt", "member m0000000"], ["app.pem", ""]]) {
+    writeFileSync(`${d}/${f}`, v);
+  }
+  process.env.TOOLS_TOKEN_FILE ??= `${d}/tools.token`;
+  process.env.BED_TOKEN_FILE ??= `${d}/bed.token`;
+  process.env.M3_STATE ??= d;
+  const { probe, deadAnswer } = await import("./b024a-portwatch.mjs");
+  const held = createServer();
+  await new Promise((r) => held.listen(0, "0.0.0.0", r));
+  try {
+    const a = probe(held.address().port);
+    assert.match(a, /^busy:/);
+    assert.equal(deadAnswer(a), false);
+  } finally {
+    held.close();
+  }
+  for (const [a, dead] of [["ok", false], ["eof", false], ["timeout", true], ["err:[Errno 111] Connection refused", true], ["busy:[Errno 98] Address already in use", false]]) {
+    assert.equal(deadAnswer(a), dead, a);
+  }
+});
+
+// F182's row: `--kill-every-min 0` kills nothing (before it, a 0 period killed a front on every pass of the killer),
+// and `--ops` gives each worker its own op. The driver runs against a stand-in tools edge that counts `/ssh_kill`
+// calls; the same driver at a 0.01 min period must call it, so a stand-in that never hears a kill cannot pass.
+test("a load with no kill period kills nothing, and one with a period does", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  const kills = [];
+  const srv = createServer((q, r) => {
+    if (q.url === "/ssh_kill") kills.push(Date.now());
+    r.setHeader("content-type", "application/json");
+    r.end(JSON.stringify({ at: Date.now(), running: false, open: 0 }));
+  });
+  await new Promise((done) => srv.listen(0, "127.0.0.1", done));
+  const toolsEdge = `http://127.0.0.1:${srv.address().port}`;
+  const home = mkdtempSync(`${tmpdir()}/b024a-nokill-`);
+  for (const [f, v] of [["tools.token", "t0000000"], ["bed.token", "b0000000"], ["m3.json", "{}"], ["m3-tokens.txt", "member m0000000"], ["app.pem", ""]]) {
+    writeFileSync(`${home}/${f}`, v);
+  }
+  const stand = { TOOLS_TOKEN_FILE: `${home}/tools.token`, BED_TOKEN_FILE: `${home}/bed.token`, M3_STATE: home };
+  const run = async (name, args) => {
+    const d = `${home}/${name}`;
+    // Work trees already cloned, so the workers and the killer start at once.
+    for (let w = 0; w < 3; w++) mkdirSync(`${d}/work-${w}/.git`, { recursive: true });
+    writeFileSync(`${d}/setup.json`, JSON.stringify({ tag: "t", key: `${home}/none`, known: `${home}/none`, repo: "o/r", chain: "repo:1" }));
+    const p = spawn(process.execPath, [new URL("./b024a.mjs", import.meta.url).pathname, "load", d, "--hours", "1", "--workers", "3", "--ops", "clone,clone,push", ...args], {
+      cwd: home, stdio: ["ignore", "pipe", "pipe"],
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLOUDFLARE|CF)_/.test(k))), LOG_SITE: "0", ...stand,
+        GRAFT_EDGE: "http://127.0.0.1:9", GRAFT_TOOLS_EDGE: toolsEdge, HOST: "127.0.0.1" },
+    });
+    let out = "";
+    p.stdout.on("data", (b) => { out += b; });
+    p.stderr.on("data", (b) => { out += b; });
+    try {
+      for (let i = 0; i < 100 && !/b024a workers:/.test(out); i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 3_000));
+    } finally {
+      p.kill("SIGKILL");
+    }
+    return out;
+  };
+  try {
+    const none = await run("none", ["--kill-every-min", "0"]);
+    assert.match(none, /b024a workers: clone,clone,push; kills none/, none.slice(-600));
+    assert.equal(kills.length, 0, "a load with --kill-every-min 0 called /ssh_kill");
+    const some = await run("some", ["--kill-every-min", "0.01"]);
+    assert.match(some, /kills every 0\.01 min/);
+    assert.ok(kills.length >= 2, `a 0.6 s period over 3 s made ${kills.length} kills`);
+  } finally {
+    srv.close();
+  }
+});
+
+test("each worker runs its own op, mix cycles all three, and a bad list is refused", async () => {
+  const { plan } = await import("./b024a.mjs");
+  assert.deepEqual(plan({}), { ops: ["mix", "mix"], killEveryMs: 600_000 });
+  assert.deepEqual(plan({ workers: "7", ops: "clone,clone,clone,clone,clone,clone,push", "kill-every-min": "0" }),
+    { ops: ["clone", "clone", "clone", "clone", "clone", "clone", "push"], killEveryMs: null });
+  assert.throws(() => plan({ workers: "7", ops: "clone,push" }), /each of 7 workers/);
+  assert.throws(() => plan({ workers: "1", ops: "ls-remote" }), /--ops/);
+  assert.throws(() => plan({ "kill-every-min": "-1" }), /not a period/);
+});

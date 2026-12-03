@@ -1,0 +1,3 @@
+progress t=71s push 296/3134 jobs back 71 errors 71 late 0 conflicts 0 p95 17 ms
+progress t=120s push 502/3134 jobs back 135 errors 135 late 0 conflicts 0 p95 17 ms
+progress t=185s push 772/3134 jobs back 215 errors 215 late 0 conflicts 0 p95 17 ms

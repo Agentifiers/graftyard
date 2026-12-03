@@ -27,7 +27,9 @@ use crate::compat::tail_serde;
 use crate::credential::{
     CredentialRefusal, IdentityDep, OrgId, Own, WebSessionId, check_credential, credential_chains, encode_cred,
 };
+use crate::email::{CodeFor, EmailCode, EmailEvent, EmailOp, EmailRows, MAX_ADDRESSES, MAX_CODES};
 use crate::enc;
+use crate::gpg::{GpgEvent, GpgOp, GpgRows, MAX_GPG_KEYS};
 use crate::names::{Login, NamesRead, account_shard};
 use crate::org::{SignInMethod, is_install_account};
 use crate::tokens::{
@@ -45,6 +47,12 @@ pub const IDENTITY_FORMAT_V3: Format = Format { family: 0x14, version: 3 };
 /// AM2-WP1: the account's `McpGrant` rows (`PutMcpGrant`, `McpGeneration`, `RevokeMcpGrant`, and their
 /// `IdentityEvent::McpGrant`). Sent only once `FormatsEnable` enabled it.
 pub const IDENTITY_FORMAT_V4: Format = Format { family: 0x14, version: 4 };
+/// M7-WP9: the account's email rows (`crate::email`): `EmailOp` and its `IdentityEvent::Email`. Sent only once
+/// `FormatsEnable` enabled it.
+pub const IDENTITY_FORMAT_V5: Format = Format { family: 0x14, version: 5 };
+/// M7-WP11's GPG keys (`crate::gpg`): `IdentityEvent::Gpg` and `IdentityOp::Gpg`, tags 11 and 15, and the trailing
+/// `GpgRows`. The edge sends it only once `FormatsEnable` enabled it.
+pub const IDENTITY_FORMAT_V6: Format = Format { family: 0x14, version: 6 };
 
 /// The audit log keeps this many entries in the fold; the archive keeps them all [guess].
 pub const AUDIT_KEEP: usize = 1_000;
@@ -154,6 +162,10 @@ pub enum IdentityEvent {
         unscoped: [u8; 32],
         expires: Timestamp,
     },
+    /// Format 0x14.5: an address, a verification or reset code, or the delivery setting (`crate::email`).
+    Email(EmailEvent),
+    /// Format 0x14.6: a GPG key added or removed (`crate::gpg`).
+    Gpg(GpgEvent),
 }
 
 /// `design/AGENT-LAYER.md`, Shape, "graft-mcp": one approved MCP client in the user's `Identity` group. `id` is drawn
@@ -189,11 +201,17 @@ impl GrantRow {
     }
 }
 
-/// Format 0x14.4's rows: the account's MCP grants by id.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Format 0x14.4's rows: the account's MCP grants by id. Then 0x14.5's `EmailRows` as a trailing part of its own, so
+/// a fold with no address keeps 0x14.4's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct McpRows {
     pub grants: BTreeMap<GrantId, GrantRow>,
+    pub more: EmailRows,
 }
+
+tail_serde!(McpRows {
+    grants: BTreeMap<GrantId, GrantRow>,
+} more: EmailRows);
 
 /// A notification thread: one issue or pull request of one repository, as GitHub's thread is [inference: DESIGN names
 /// `ThreadId` without fields]. Its REST id is `thread_id`'s decimal form.
@@ -397,6 +415,14 @@ impl Record for IdentityEvent {
                 e.0.extend_from_slice(unscoped);
                 enc::at(&mut e, *expires);
             }
+            IdentityEvent::Email(ev) => {
+                e.u8(10);
+                crate::email::encode_event(&mut e, ev);
+            }
+            IdentityEvent::Gpg(ev) => {
+                e.u8(11);
+                crate::gpg::encode_event(&mut e, ev);
+            }
             IdentityEvent::Session(s) => {
                 e.u8(5);
                 match s {
@@ -554,6 +580,16 @@ impl IdentityFold {
         &self.more.more.more.grants
     }
 
+    /// The account's email rows (format 0x14.5).
+    pub fn email(&self) -> &EmailRows {
+        &self.more.more.more.more
+    }
+
+    /// The account's GPG keys (format 0x14.6).
+    pub fn gpg(&self) -> &GpgRows {
+        &self.more.more.more.more.more
+    }
+
     /// A live grant of this account.
     pub fn live_grant(&self, id: GrantId) -> Option<&McpGrant> {
         self.grants().get(&id).filter(|r| r.live()).map(|r| &r.grant)
@@ -588,6 +624,8 @@ impl IdentityFold {
                 }
             }
             IdentityEvent::Record(r) => self.more.more.write(r, set),
+            IdentityEvent::Email(ev) => self.more.more.more.more.write(ev, set.at),
+            IdentityEvent::Gpg(ev) => self.more.more.more.more.more.write(ev),
             // `decide` emits it only forward.
             IdentityEvent::CountsCursor(i) => self.more.more.counts_cursor = *i,
             IdentityEvent::Created(c) => self.created = Some(c.clone()),
@@ -636,6 +674,8 @@ impl IdentityFold {
 /// entry's first write.
 pub struct IdentityScratch<'a> {
     fold: Cow<'a, IdentityFold>,
+    /// The entry's time: what `decide` and `verify` compare an email code's `expires` with (`crate::email`).
+    at: Timestamp,
 }
 
 impl IdentityScratch<'_> {
@@ -646,8 +686,14 @@ impl IdentityScratch<'_> {
 
 impl Scratch for IdentityScratch<'_> {
     type Event = IdentityEvent;
+    /// Email rows take the entry's time, which a later `Use` in the same entry compares; every other row keeps the
+    /// default stamp a scratch always gave it.
     fn apply(&mut self, ev: &IdentityEvent) {
-        self.fold.to_mut().write(ev, RecordAt::default());
+        let set = match ev {
+            IdentityEvent::Email(_) => RecordAt { at: self.at, index: Index(0) },
+            _ => RecordAt::default(),
+        };
+        self.fold.to_mut().write(ev, set);
     }
     /// A follower refuses a second `Created`, a credential listed twice, and a session started twice.
     fn check(&self, ev: &IdentityEvent) -> Result<(), Box<str>> {
@@ -677,6 +723,8 @@ impl Scratch for IdentityScratch<'_> {
             IdentityEvent::McpScoped { grant, .. } if !f.grants().get(grant).is_some_and(GrantRow::live) => {
                 Err(format!("a scoped token under {grant:?}, which is not live").into())
             }
+            IdentityEvent::Email(ev) => f.email().check(ev, self.at),
+            IdentityEvent::Gpg(ev) => f.gpg().check(ev),
             _ => Ok(()),
         }
     }
@@ -685,8 +733,12 @@ impl Scratch for IdentityScratch<'_> {
 impl Fold for IdentityFold {
     type Event = IdentityEvent;
     type Scratch<'a> = IdentityScratch<'a>;
+    /// A scratch with no entry time sees every email code as lapsed; the leader and `verify` use `scratch_at`.
     fn scratch(&self) -> IdentityScratch<'_> {
-        IdentityScratch { fold: Cow::Borrowed(self) }
+        IdentityScratch { fold: Cow::Borrowed(self), at: Timestamp(0) }
+    }
+    fn scratch_at(&self, at: Timestamp, _tiers: TierSet) -> IdentityScratch<'_> {
+        IdentityScratch { fold: Cow::Borrowed(self), at }
     }
     fn apply(&mut self, ev: &IdentityEvent) {
         self.write(ev, RecordAt::default());
@@ -788,6 +840,12 @@ pub enum IdentityOp {
         token: [u8; 32],
         expires: Timestamp,
     },
+    // ---- format 0x14.5 ----
+    /// The account's email rows (`crate::email::EmailOp`).
+    Email(EmailOp),
+    // ---- format 0x14.6 ----
+    /// The account's GPG keys (`crate::gpg::GpgOp`), by the account itself.
+    Gpg(GpgOp),
 }
 
 /// What a committed `IdentityCmd` answers: a grant's row after the entry for the 0x14.4 ops, `Done` for the rest.
@@ -828,6 +886,17 @@ pub enum IdentityErr {
     BadGrant,
     /// `graftyard_write` above the grant's write scope.
     WriteAbove,
+    /// Format 0x14.5: the address is not the account's, is already verified, or the account has `MAX_ADDRESSES`.
+    BadAddress,
+    /// Format 0x14.5: no live code has that hash: never issued, spent, or lapsed.
+    NoCode,
+    /// Format 0x14.5: a reset code used with no password, or a verify code with one, or too many unspent codes.
+    BadCode,
+    /// Format 0x14.6: the text is not an armored OpenPGP v4 public key, the key is already listed, or the account has
+    /// `MAX_GPG_KEYS`.
+    BadGpgKey,
+    /// Format 0x14.6: no GPG key of this account has that id.
+    NoGpgKey,
 }
 
 impl Record for IdentityCmd {
@@ -902,6 +971,14 @@ impl Record for IdentityCmd {
                 e.u8(*write as u8);
                 e.0.extend_from_slice(token);
                 enc::at(&mut e, *expires);
+            }
+            IdentityOp::Email(op) => {
+                e.u8(14);
+                crate::email::encode_op(&mut e, op);
+            }
+            IdentityOp::Gpg(op) => {
+                e.u8(15);
+                crate::gpg::encode_op(&mut e, op);
             }
         }
     }
@@ -997,6 +1074,8 @@ impl Command for IdentityCmd {
             | IdentityOp::McpGeneration { .. }
             | IdentityOp::RevokeMcpGrant { .. }
             | IdentityOp::McpScoped { .. } => IDENTITY_FORMAT_V4,
+            IdentityOp::Email(_) => IDENTITY_FORMAT_V5,
+            IdentityOp::Gpg(_) => IDENTITY_FORMAT_V6,
             _ => IDENTITY_FORMAT,
         }
     }
@@ -1194,6 +1273,33 @@ impl Command for IdentityCmd {
                 };
                 one(IdentityEvent::McpScoped { grant: *grant, token: *token, unscoped, expires: *expires })
             }
+            IdentityOp::Email(op) => decide_email(self, op, s.fold(), s.at),
+            IdentityOp::Gpg(op) => {
+                if self.cred.account != Some(account) {
+                    return Err(IdentityErr::Forbidden);
+                }
+                let rows = f.gpg();
+                match op {
+                    GpgOp::Add { name, armored } => {
+                        let key = crate::gpg::parse(armored).ok_or(IdentityErr::BadGpgKey)?;
+                        let key_id = key.primary.key_id;
+                        if rows.keys.contains_key(&key_id) || rows.keys.len() >= MAX_GPG_KEYS {
+                            return Err(IdentityErr::BadGpgKey);
+                        }
+                        one(IdentityEvent::Gpg(GpgEvent::Added {
+                            key_id,
+                            name: name.clone(),
+                            armored: armored.clone(),
+                        }))
+                    }
+                    GpgOp::Remove { key_id } => {
+                        if !rows.keys.contains_key(key_id) {
+                            return Err(IdentityErr::NoGpgKey);
+                        }
+                        one(IdentityEvent::Gpg(GpgEvent::Removed { key_id: *key_id }))
+                    }
+                }
+            }
         }
     }
     fn replay(&self, events: &[IdentityEvent]) -> IdentityOut {
@@ -1202,6 +1308,103 @@ impl Command for IdentityCmd {
                 IdentityOut::Grant { grant: grant.clone(), revoked: *revoked, created: None }
             }
             _ => IdentityOut::Done,
+        }
+    }
+}
+
+/// `IdentityOp::Email`'s `decide`. The account itself adds and removes addresses and sets delivery; the operator (the
+/// edge) adds the signup's address, issues codes, and spends them when a link is opened.
+fn decide_email(
+    cmd: &IdentityCmd,
+    op: &EmailOp,
+    f: &IdentityFold,
+    at: Timestamp,
+) -> Result<(SmallVec<[IdentityEvent; 4]>, IdentityOut), IdentityErr> {
+    let account = f.account.ok_or(IdentityErr::NotCreated)?;
+    let own = cmd.cred.account == Some(account);
+    let ops = cmd.cred.is_operator();
+    let rows = f.email();
+    let ev = |e| IdentityEvent::Email(e);
+    let done = |evs: SmallVec<[IdentityEvent; 4]>| Ok((evs, IdentityOut::Done));
+    match op {
+        EmailOp::Add(a) => {
+            if !(own || ops) {
+                return Err(IdentityErr::Forbidden);
+            }
+            if rows.addresses.contains_key(a) {
+                return done(SmallVec::new());
+            }
+            if rows.addresses.len() >= MAX_ADDRESSES {
+                return Err(IdentityErr::BadAddress);
+            }
+            done(smallvec![ev(EmailEvent::Added(a.clone()))])
+        }
+        EmailOp::Remove(a) => {
+            if !own {
+                return Err(IdentityErr::Forbidden);
+            }
+            if !rows.addresses.contains_key(a) {
+                return done(SmallVec::new());
+            }
+            done(smallvec![ev(EmailEvent::Removed(a.clone()))])
+        }
+        EmailOp::SetDelivery(d) => {
+            if !own {
+                return Err(IdentityErr::Forbidden);
+            }
+            if rows.delivery == *d {
+                return done(SmallVec::new());
+            }
+            done(smallvec![ev(EmailEvent::Delivery(*d))])
+        }
+        EmailOp::Issue { hash, code } => {
+            if !ops {
+                return Err(IdentityErr::Forbidden);
+            }
+            if rows.codes.get(hash) == Some(code) {
+                return done(SmallVec::new());
+            }
+            if code.expires <= at || rows.codes.contains_key(hash) {
+                return Err(IdentityErr::BadCode);
+            }
+            if rows.codes.values().filter(|c| c.expires > at).count() >= MAX_CODES {
+                return Err(IdentityErr::BadCode);
+            }
+            if let CodeFor::Verify(a) = &code.code
+                && !rows.addresses.get(a).is_some_and(|r| r.verified.is_none())
+            {
+                return Err(IdentityErr::BadAddress);
+            }
+            done(smallvec![ev(EmailEvent::CodeIssued { hash: *hash, code: code.clone() })])
+        }
+        EmailOp::Unsubscribe(thread) => {
+            if !ops {
+                return Err(IdentityErr::Forbidden);
+            }
+            let r = UserRecord::Subscription { thread: *thread, subscribed: false };
+            if f.user().holds(&r) {
+                return done(SmallVec::new());
+            }
+            done(smallvec![IdentityEvent::Record(r)])
+        }
+        EmailOp::Use { hash, password } => {
+            if !ops {
+                return Err(IdentityErr::Forbidden);
+            }
+            let Some(EmailCode { code, .. }) = rows.code(hash, at) else { return Err(IdentityErr::NoCode) };
+            match (code, password) {
+                (CodeFor::Verify(a), None) => {
+                    if !rows.addresses.contains_key(a) {
+                        return Err(IdentityErr::BadAddress);
+                    }
+                    done(smallvec![ev(EmailEvent::CodeUsed { hash: *hash })])
+                }
+                (CodeFor::Reset, Some(p)) => done(smallvec![
+                    ev(EmailEvent::CodeUsed { hash: *hash }),
+                    IdentityEvent::Credential(CredentialEvent::Password { hash: p.clone() }),
+                ]),
+                _ => Err(IdentityErr::BadCode),
+            }
         }
     }
 }

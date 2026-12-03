@@ -27,6 +27,6 @@ export class SshFront extends DurableObject {
 
 export class SshOutbound extends WorkerEntrypoint {
   async fetch(request) {
-    return ssh.outbound(this.ctx.props, this.env, request);
+    return ssh.outbound(this.ctx.props, this.env, request, this.ctx);
   }
 }

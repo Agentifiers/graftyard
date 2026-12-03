@@ -1,8 +1,10 @@
 import { HttpResponse } from "msw";
 import type { Schemas } from "@/api/client";
 import type { HookDelivery, StaffOrg, StaffUser } from "@/areas/admin/stafftools-api";
+import type { AdminAccount, Tombstone } from "@/areas/admin/graftyard-admin-api";
 import { API, HOST, avatar, id, org, orgMembers, repositories, sha, user, users } from "../world";
 import { db as core } from "./core-db";
+import { DAY_MS, daysAgo, iso } from "./admin-time";
 
 // The site admin console's store: users and orgs as stafftools sees them, keys, tokens,
 // global webhooks, pre-receive hooks and environments, and the announcement. Records are
@@ -34,6 +36,7 @@ function staff(
     ldap_synced_at: null,
     two_factor: true,
     public_repos: 0,
+    deleted: null,
     ...extra,
   };
 }
@@ -84,9 +87,50 @@ const people: StaffUser[] = [
     created_at: "2025-03-10T00:00:00Z",
     two_factor: false,
   }),
+  // Tombstoned 12 days ago and still restorable.
+  staff(user("noor", "Noor Haddad"), {
+    email: "noor@graftyard.test",
+    created_at: "2025-08-11T09:30:00Z",
+    public_repos: 1,
+    deleted: tombstone(daysAgo(12), "devi"),
+  }),
 ];
 
 export const viewer = "mira";
+
+// ---- Tombstones (M7-WP13): a deleted user or org is kept 90 days, then purged ----
+
+export function tombstone(deletedAt: string, by: string): Tombstone {
+  return {
+    deleted_at: deletedAt,
+    retain_until: iso(Date.parse(deletedAt) + 90 * DAY_MS),
+    deleted_by: by,
+  };
+}
+
+export const findAccount = (login: string) => findUser(login) ?? findOrg(login);
+
+export function accountView(a: StaffUser | StaffOrg): AdminAccount {
+  const user = "suspended_at" in a;
+  return {
+    id: a.id,
+    login: a.login,
+    kind: user ? "user" : "organization",
+    suspended: user ? !!a.suspended_at : false,
+    deleted: a.deleted,
+  };
+}
+
+// A deleted user's sessions and tokens are refused while the tombstone holds (the account row is suspended), and work
+// again after an undelete.
+export function deleteAccount(a: StaffUser | StaffOrg, by: string) {
+  a.deleted = tombstone(new Date().toISOString(), by);
+}
+
+export const undeleteAccount = (a: StaffUser | StaffOrg) => void (a.deleted = null);
+
+// An owner whose account is tombstoned hides its repositories.
+export const ownerHidden = (login: string) => !!findAccount(login)?.deleted;
 
 export function findUser(login: string) {
   return people.find((u) => u.login.toLowerCase() === login.toLowerCase());
@@ -127,8 +171,8 @@ export function simple(u: StaffUser): SimpleUser {
   const { suspended_at, suspension_reason, ldap_dn, ldap_sync, ldap_synced_at, two_factor, ...s } =
     u;
   void [suspended_at, suspension_reason, ldap_dn, ldap_sync, ldap_synced_at, two_factor];
-  const { created_at, public_repos, ...rest } = s;
-  void [created_at, public_repos];
+  const { created_at, public_repos, deleted, ...rest } = s;
+  void [created_at, public_repos, deleted];
   return rest;
 }
 
@@ -351,6 +395,7 @@ const orgs: StaffOrg[] = [
     admins: ["mira", "devi"],
     members: orgMembers.length,
     repositories: repositories.length,
+    deleted: null,
   },
   {
     ...orgSimple("graftyard-agents", "Workspace forks for Graftyard-run agents."),
@@ -359,6 +404,7 @@ const orgs: StaffOrg[] = [
     admins: ["mira"],
     members: 1,
     repositories: 0,
+    deleted: null,
   },
   {
     ...orgSimple("field-ops", null),
@@ -367,6 +413,17 @@ const orgs: StaffOrg[] = [
     admins: ["devi"],
     members: 2,
     repositories: 0,
+    deleted: null,
+  },
+  // Tombstoned 20 days ago and still restorable.
+  {
+    ...orgSimple("legacy-tools", "Build tooling from before the move to Graftyard."),
+    name: "Legacy tools",
+    created_at: "2025-04-01T09:00:00Z",
+    admins: ["tomas"],
+    members: 3,
+    repositories: 2,
+    deleted: tombstone(daysAgo(20), "mira"),
   },
 ];
 
@@ -382,11 +439,12 @@ export function createOrg(login: string, admin: string, profileName: string | un
     admins: [admin],
     members: 1,
     repositories: 0,
+    deleted: null,
   };
   orgs.push(o);
   deliver("organization", "created", { organization: orgSimple(login, null) });
-  const { name, created_at, admins, members, repositories: r, ...wire } = o;
-  void [name, created_at, admins, members, r];
+  const { name, created_at, admins, members, repositories: r, deleted, ...wire } = o;
+  void [name, created_at, admins, members, r, deleted];
   return wire;
 }
 

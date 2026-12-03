@@ -257,15 +257,28 @@ async fn mint(mut req: Request, env: &Env, ctx: &Context) -> Result<Response> {
 }
 
 #[event(scheduled)]
-async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    let every =
+        env.var("OPS_EXEC_EVERY_MIN").ok().and_then(|v| v.to_string().parse().ok()).unwrap_or(crate::EXEC_EVERY_MIN);
+    let jobs = crate::jobs(&event.cron(), event.schedule() as u64, every);
+    // The pager first, so a slow executor run never holds a page back.
+    if jobs.pager {
+        crate::crons::pager(&env).await;
+    }
     // The agents account's `graft-ops` reads the install over HTTPS (`GRAFTYARD_HOST`); the install's has no such
     // variable and reads its own members.
     if env.var("OPS_SCRIPTS").is_err() {
         return;
     }
-    if env.var("GRAFTYARD_HOST").is_ok() {
-        crate::agents::run(&env).await;
-    } else {
-        crate::exec::run(&env).await;
+    let agents = env.var("GRAFTYARD_HOST").is_ok();
+    if jobs.exec {
+        if agents {
+            crate::agents::run(&env).await;
+        } else {
+            crate::exec::run(&env).await;
+        }
+    }
+    if jobs.daily && !agents {
+        crate::crons::daily(&env).await;
     }
 }

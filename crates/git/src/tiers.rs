@@ -94,6 +94,8 @@ pub fn tier_of(e: &RepoEvent) -> TierSet {
         RepoEvent::Split(x) => crate::split::tiers(x),
         RepoEvent::ActionsSecret { .. } | RepoEvent::ActionsVariable { .. } => TierSet::CORE,
         RepoEvent::WorkflowJob(_) | RepoEvent::Assigned { .. } | RepoEvent::Milestones(_) => TierSet::METADATA,
+        RepoEvent::Gc(_) => TierSet::CORE,
+        RepoEvent::SiteAdmin { .. } => TierSet::CORE,
     }
 }
 
@@ -171,6 +173,23 @@ pub const CORE: Schema = Schema {
         t("compacted", &["from"]),
         // AM3-WP2a, 32.34: a fork's network and where it was cut (`RepoEvent::Genesis`); a root has no row.
         t("fork", &[]),
+        // M7-WP12, `REPO_FORMAT_GC`: object GC (`crate::gc`). Written only after a chain's `GcEvent::Start`, so a chain without one
+        // has none of these rows.
+        t("gc_start", &[]),
+        t("gc_moves", &[]),
+        t("ref_log", &["name", "index"]),
+        t("ref_log_at", &["at", "index", "name"]),
+        t("ref_log_pruned", &["name"]),
+        t("gc_cruft", &["index"]),
+        t("gc_gone", &["pack"]),
+        t("gc_live", &[]),
+        t("gc_last", &[]),
+        t("gc_expired", &[]),
+        t("gc_index", &[]),
+        // M7-WP13, 32.46: each site admin's unlock (`SiteUnlock`), and every site-admin action by time, admin and action
+        // (`RepoEvent::SiteAdmin`).
+        t("site_unlock", &["admin"]),
+        t("site_admin_log", &["at", "admin", "action"]),
     ],
 };
 
@@ -280,6 +299,39 @@ pub fn fork(core: &(impl Read + ?Sized)) -> Option<ForkRow> {
 /// The repository's `Deleted` tombstone: kept until this time, and who deleted it.
 pub fn deleted(core: &(impl Read + ?Sized)) -> Option<(Timestamp, Option<AccountId>)> {
     get_rec(core, "deleted", &[])
+}
+
+/// A site admin's unlock of the repository (`IssueOp::UnlockRepo`, format 32.46): until when, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteUnlock {
+    pub until: Timestamp,
+    pub reason: Box<str>,
+}
+
+/// `admin`'s unlock of the repository, at any age; `until` says whether it still holds.
+pub fn site_unlock(core: &(impl Read + ?Sized), admin: AccountId) -> Option<SiteUnlock> {
+    get_rec(core, "site_unlock", &[int(admin.0.0)])
+}
+
+/// One row of a repository's site-admin audit (`site_admin_log`), oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteAdminRow {
+    pub at: Timestamp,
+    pub admin: AccountId,
+    pub action: crate::issues::SiteAdminAction,
+    pub reason: Box<str>,
+    pub until: Option<Timestamp>,
+}
+
+/// Every site-admin action on the repository, oldest first.
+pub fn site_admin_log(core: &(impl Read + ?Sized)) -> Vec<SiteAdminRow> {
+    core.prefix("site_admin_log", &[])
+        .into_iter()
+        .filter_map(|(_, cols)| match cols.first() {
+            Some(Val::Blob(b)) => postcard::from_bytes(b).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The repository's default branch: the `settings` row's, else `refs/heads/main`, which is how every read of a
@@ -756,13 +808,23 @@ fn pull_ref(name: &RefName) -> Option<IssueNumber> {
     n.parse().ok().filter(|v: &u32| *v > 0 && n == v.to_string()).map(IssueNumber)
 }
 
+/// One ref's new value in the core `ref` table, and, once GC started on the chain, the value it replaced in `ref_log`
+/// (`crate::gc::log_move`). A write that leaves the value unchanged logs nothing.
+fn set_ref(w: &mut dyn Rows, at: Timestamp, name: &RefName, new: Option<ObjectId>) {
+    let old: Option<ObjectId> = get_rec(w, "ref", &[ref_key(name)]);
+    match new {
+        Some(o) => put_rec(w, "ref", vec![ref_key(name)], &o),
+        None => w.delete("ref", &[ref_key(name)]),
+    }
+    if old != new {
+        crate::gc::log_move(w, at, name, old);
+    }
+}
+
 impl RepoTiers {
     /// One ref update, and every open pull request whose head is that ref follows it.
-    fn write_ref(&self, w: &mut dyn Rows, u: &crate::refs::RefUpdate) {
-        match u.new {
-            Some(o) => put_rec(w, "ref", vec![ref_key(&u.name)], &o),
-            None => w.delete("ref", &[ref_key(&u.name)]),
-        }
+    fn write_ref(&self, w: &mut dyn Rows, at: Timestamp, u: &crate::refs::RefUpdate) {
+        set_ref(w, at, &u.name, u.new);
         let Some(new) = u.new else { return };
         if let Some(n) = pull_ref(&u.name) {
             move_head(w, n, new);
@@ -776,19 +838,19 @@ impl RepoTiers {
         match ev {
             RepoEvent::Refs { updates, .. } => {
                 for u in updates {
-                    self.write_ref(w, u);
+                    self.write_ref(w, at, u);
                 }
             }
             RepoEvent::Merged { n, head, base, by, .. } => {
                 for u in ev.updates() {
-                    self.write_ref(w, u);
+                    self.write_ref(w, at, u);
                 }
                 let merge_commit = base.new.expect("a merge moves its base");
                 close_core(w, *n, PrState::Merged { at, by: *by, merge_commit, final_head: *head });
             }
             RepoEvent::Queue(q) => {
                 for u in q.refs() {
-                    self.write_ref(w, u);
+                    self.write_ref(w, at, u);
                     // A deleted queue ref's required checks go with it, so the core tier stays small.
                     if u.new.is_none()
                         && let Some(old) = u.expect
@@ -808,6 +870,7 @@ impl RepoTiers {
                 }
             }
             RepoEvent::Compacted(c) => put_rec(w, "compacted", vec![Val::Int(c.from.0 as i64)], c),
+            RepoEvent::Gc(g) => crate::gc::write(w, g, at),
             RepoEvent::Archived(a) => match &a.key {
                 crate::key::R2Key::Snapshot { tier, to, .. } => snapshot_committed(w, *tier, *to, a),
                 _ => put_rec(w, "archived", Vec::new(), a),
@@ -952,10 +1015,7 @@ impl RepoTiers {
             RepoEvent::Release { id, tag, .. } => {
                 assigned(w, ev, Tier::Core, id.0);
                 if let Some(u) = tag {
-                    match u.new {
-                        Some(o) => put_rec(w, "ref", vec![ref_key(&u.name)], &o),
-                        None => w.delete("ref", &[ref_key(&u.name)]),
-                    }
+                    set_ref(w, at, &u.name, u.new);
                 }
             }
             RepoEvent::ReleaseAsset { .. } | RepoEvent::LfsObject { .. } | RepoEvent::LfsLock(_) => {}
@@ -964,10 +1024,11 @@ impl RepoTiers {
                 let m = Mergeability { base: *base, head: *head, result: result.clone() };
                 put_rec(w, "mergeability", vec![n_key(*n)], &m);
                 let merge_ref = merge_ref(*n);
-                match result {
-                    MergeabilityResult::Clean { merge } => put_rec(w, "ref", vec![ref_key(&merge_ref)], merge),
-                    MergeabilityResult::Conflict { .. } => w.delete("ref", &[ref_key(&merge_ref)]),
-                }
+                let new = match result {
+                    MergeabilityResult::Clean { merge } => Some(*merge),
+                    MergeabilityResult::Conflict { .. } => None,
+                };
+                set_ref(w, at, &merge_ref, new);
             }
             RepoEvent::ConsumerCursor { consumer, through } => {
                 let key = vec![int(consumer.tag())];
@@ -1015,6 +1076,21 @@ impl RepoTiers {
             RepoEvent::Split(x) => crate::split::write_core(w, x, at),
             RepoEvent::ActionsSecret { .. } | RepoEvent::ActionsVariable { .. } => crate::secrets::write_core(w, ev),
             RepoEvent::WorkflowJob(_) | RepoEvent::Assigned { .. } | RepoEvent::Milestones(_) => {}
+            RepoEvent::SiteAdmin { admin, action, reason, until } => {
+                use crate::issues::SiteAdminAction as A;
+                match (action, until) {
+                    (A::Unlock, Some(u)) => put_rec(
+                        w,
+                        "site_unlock",
+                        vec![int(admin.0.0)],
+                        &SiteUnlock { until: *u, reason: reason.clone() },
+                    ),
+                    (A::Undelete, _) => w.delete("deleted", &[]),
+                    _ => {}
+                }
+                let row = SiteAdminRow { at, admin: *admin, action: *action, reason: reason.clone(), until: *until };
+                put_rec(w, "site_admin_log", vec![int(at.0 as i64), int(admin.0.0), int(*action as i64)], &row);
+            }
         }
     }
 
@@ -1511,6 +1587,7 @@ impl Tiered for RepoTiers {
     fn on_entry(&self, tier: Tier, at: Timestamp, w: &mut dyn Rows) {
         if tier != Tier::Metadata {
             crate::lease::prune(w, at);
+            crate::gc::prune(w, at);
             return;
         }
         // Metadata: deletes every check run, suite, and status whose time plus the retention is before `at`.

@@ -53,10 +53,7 @@ impl PrincipalWire {
             app: matches!(p.actor, Actor::App { .. })
                 .then(|| crate::pack::b64::encode(&crate::repo::principal_bytes(p))),
             session,
-            account: match p.actor {
-                Actor::User(u) => Some(u.0.0.0),
-                Actor::App { .. } | Actor::Anonymous => None,
-            },
+            account: p.actor.user().map(|u| u.0.0.0),
             scopes: p.scopes.0,
             token: Digest(token),
             sso: p.sso_orgs.iter().map(|o| o.0.0.0).collect(),

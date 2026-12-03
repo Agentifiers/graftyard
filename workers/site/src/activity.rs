@@ -61,7 +61,7 @@ thread_local! {
 }
 
 /// `member::owner_record`, cached for RECORD_FOR_MS.
-async fn record_of(env: &Env, a: AccountId) -> std::result::Result<PlacementRecord, String> {
+pub(crate) async fn record_of(env: &Env, a: AccountId) -> std::result::Result<PlacementRecord, String> {
     let now = crate::now_ms();
     if let Some(r) =
         RECORDS.with(|m| m.borrow().get(&a).filter(|(at, _)| now < at + RECORD_FOR_MS).map(|(_, r)| r.clone()))
@@ -90,7 +90,7 @@ pub fn enabled(env: &Env) -> bool {
 }
 
 /// One round at a time per member and leadership.
-fn start(key: &str, leadership: (u64, u64)) -> bool {
+pub(crate) fn start(key: &str, leadership: (u64, u64)) -> bool {
     BUSY.with(|b| {
         let mut b = b.borrow_mut();
         if b.get(key) == Some(&leadership) {
@@ -101,13 +101,13 @@ fn start(key: &str, leadership: (u64, u64)) -> bool {
     })
 }
 
-fn done(key: &str) {
+pub(crate) fn done(key: &str) {
     BUSY.with(|b| b.borrow_mut().remove(key));
 }
 
 /// A request id derived from the chain, the consumer, and the batch's end, so a round run twice (a reset leader, a
 /// timeout) commits once: the tag `0x4143` ("AC") in the top 16 bits, then 112 bits of SHA-256.
-fn rid(parts: &str) -> RequestId {
+pub(crate) fn rid(parts: &str) -> RequestId {
     use sha2::Digest as _;
     let h = sha2::Sha256::new().chain_update(parts).finalize();
     let low = u128::from_be_bytes(h[..16].try_into().expect("16 bytes")) & ((1u128 << 112) - 1);
@@ -182,7 +182,7 @@ pub async fn on_alarm(h: &Rc<Host<Repo>>) {
 }
 
 /// The committed entries `from + 1 ..= through` of this member's log.
-fn entries(h: &Rc<Host<Repo>>, from: Index, through: Index) -> Result<Vec<LogEntry<git::repo::RepoEvent>>> {
+pub(crate) fn entries(h: &Rc<Host<Repo>>, from: Index, through: Index) -> Result<Vec<LogEntry<git::repo::RepoEvent>>> {
     let core = h.core.borrow();
     let c = core.as_ref().ok_or("not joined")?;
     let sql = h.state.storage().sql();
@@ -235,13 +235,19 @@ async fn round(h: &Rc<Host<Repo>>, info: RepoInfo, notify: Index, search_at: Ind
     Ok(more)
 }
 
-/// An entry holding only `Notify`'s and `Search`'s own cursor events: passing it alone commits nothing, or each
-/// cursor commit would owe the next one [inference: the in-memory gates commit cursors once per pass, so they never
-/// met it].
-fn own(e: &LogEntry<git::repo::RepoEvent>) -> bool {
+/// An entry holding only `Notify`'s, `Search`'s and `Email`'s own cursor events (`crate::email`): passing it alone
+/// commits nothing, or each cursor commit would owe the next one, each consumer's the other's [inference: the
+/// in-memory gates commit cursors once per pass, so they never met it].
+pub(crate) fn own(e: &LogEntry<git::repo::RepoEvent>) -> bool {
     match &e.body {
         EntryBody::Events(evs) => evs.iter().all(|ev| {
-            matches!(ev, git::repo::RepoEvent::ConsumerCursor { consumer: Consumer::Notify | Consumer::Search, .. })
+            matches!(
+                ev,
+                git::repo::RepoEvent::ConsumerCursor {
+                    consumer: Consumer::Notify | Consumer::Search | Consumer::Email,
+                    ..
+                }
+            )
         }),
         _ => false,
     }
@@ -249,7 +255,7 @@ fn own(e: &LogEntry<git::repo::RepoEvent>) -> bool {
 
 /// Each account's notices from `es`, by entry, read against the leader's metadata tier now. A mention resolves through
 /// the login's `Names` shard.
-async fn notices_of(
+pub(crate) async fn notices_of(
     h: &Rc<Host<Repo>>,
     repo: RepoId,
     es: &[LogEntry<git::repo::RepoEvent>],
