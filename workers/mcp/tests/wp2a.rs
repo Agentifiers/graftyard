@@ -552,3 +552,40 @@ fn overlaps_and_provenance_are_one_get_each_with_the_ref_in_the_query() {
     let got = names(&token(WriteScope::Read, &defaults));
     assert!(!got.contains(&"provenance.why".into()), "{got:?}");
 }
+
+// ---- Code Mode (AM4-WP3) ----
+
+/// `/codemode` stays off for every token while Code Mode cannot serve 2026-07-28 (OPEN-QUESTIONS A7), even when the
+/// org's policy reads `code_mode: true`: refused with no edge call, behind the same door as `/`.
+#[test]
+fn codemode_is_refused_for_every_token_with_no_edge_call() {
+    let b = Bed::new();
+    *b.rest.borrow_mut() = Some(Box::new(|_: &str, path: &str, _: &[(&str, String)], _: &[u8]| {
+        (path == "/api/graftyard/v1/orgs/acme/agents").then(|| Answer {
+            status: 200,
+            headers: Vec::new(),
+            body: json!({ "agents_enabled": true, "code_mode": true }).to_string().into_bytes(),
+        })
+    }));
+    let code = json!({ "code": "return await codemode.request(\"GET\", \"/api/v3/repos/acme/mono\")" });
+    for write in [WriteScope::Read, WriteScope::Write, WriteScope::WriteApproveMerge] {
+        let r = rpc_at(&b, "/codemode", &token(write, &all()), &code);
+        assert_eq!((r.status, body(&r)["error"].as_str()), (403, Some("code_mode_off")), "{write:?}");
+    }
+    let r = rpc_at(&b, "/codemode", "gymcp_forged", &code);
+    assert_eq!(r.status, 401);
+    assert!(r.header("www-authenticate").is_some_and(|h| h.contains("oauth-protected-resource")));
+    assert!(b.calls.borrow().is_empty(), "{:?}", b.calls.borrow());
+}
+
+fn rpc_at(b: &Bed, path: &str, bearer: &str, body: &Value) -> Resp {
+    let h =
+        vec![("authorization".into(), format!("Bearer {bearer}")), ("content-type".into(), "application/json".into())];
+    b.serve(Req {
+        method: "POST".into(),
+        path: path.into(),
+        headers: h,
+        body: body.to_string().into_bytes(),
+        ..Req::default()
+    })
+}

@@ -1942,7 +1942,9 @@ It also carries LM-4's "A5 and A6 pass on a seeded repository".
 
 LM-4 enables it only if it serves 2026-07-28.
 
-**Flip condition.** Code Mode stays off unless it serves MCP spec 2026-07-28 (LM-4). Whether `openApiMcpServer()` does is open (`decisions/OPEN-QUESTIONS.md`, A7).
+**Flip condition.** Code Mode stays off unless it serves MCP spec 2026-07-28 (LM-4). `openApiMcpServer()` does not: `@cloudflare/codemode` 0.5.6 returns an SDK v1 server, whose newest protocol is 2025-11-25 [doc, read 2026-12-03] (`decisions/OPEN-QUESTIONS.md`, A7). Whether Code Mode may come from `graft-mcp`'s own 2026-07-28 lane instead is A69, for the lead.
+
+**Built so far (branch `am4-codemode`, code only, $0).** `/codemode` behind the same token door as `/`, refusing every call with 403 `code_mode_off` and making no edge call, for any org (`workers/mcp/src/flow.rs`, `code_mode`; `workers/mcp/tests/wp2a.rs`). `org_agents.code_mode` stays `false` and its `PATCH` stays refused (`crates/api/src/agents.rs`). LF-18's "refused while off" and "refused for the user repository" hold; its "served while on" waits for A69.
 
 ### AM4-WP4. AM4 gate
 

@@ -12,6 +12,7 @@
 //! GET  /settings, POST /settings/revoke          the user's grants, signed in through the host's OAuth
 //! POST /             MCP: the sealed McpToken, audience https://mcp.<host>/, or 401 naming the RFC 9728 metadata;
 //!                    then `rpc` (both protocol lanes) and `tools`. GET and DELETE / answer 405
+//! *    /codemode     the same door, then 403 for every token: Code Mode stays off until it serves 2026-07-28
 //! ```
 //!
 //! - **No state of its own.** "Once" is the host's: the callback spends the host's code, so a replayed callback gets no
@@ -280,6 +281,7 @@ pub async fn serve<E: Env>(e: &E, req: &Req) -> Resp {
         ("GET", "/settings") => settings(e, req).await,
         ("POST", "/settings/revoke") => revoke(e, req).await,
         (_, "/") => mcp(e, req).await,
+        (_, "/codemode") => code_mode(e, req),
         _ => Resp::text(404, "Not Found"),
     }
 }
@@ -682,9 +684,9 @@ async fn token<E: Env>(e: &E, req: &Req) -> Resp {
     }
 }
 
-/// The MCP endpoint's door: a sealed `McpToken` whose audience is this server and which has not lapsed. Behind it,
-/// `rpc` answers the JSON-RPC and `tools` runs each call through the edge with the token's `upstream`.
-async fn mcp<E: Env>(e: &E, req: &Req) -> Resp {
+/// The door to `/` and `/codemode`: a sealed `McpToken` whose audience is this server and which has not lapsed, or
+/// the 401 that names the RFC 9728 metadata.
+fn door<E: Env>(e: &E, req: &Req) -> Result<McpToken, Resp> {
     let prm = format!("{}/.well-known/oauth-protected-resource", e.origin());
     let unauth = |desc: &str| {
         Resp::json(401, &json!({ "error": "invalid_token", "error_description": desc })).with(
@@ -695,18 +697,40 @@ async fn mcp<E: Env>(e: &E, req: &Req) -> Resp {
     let bearer =
         req.header("authorization").and_then(|a| a.strip_prefix("Bearer ").or_else(|| a.strip_prefix("bearer ")));
     let Some(bearer) = bearer else {
-        return Resp { status: 401, ..Resp::default() }
-            .with("www-authenticate", format!("Bearer resource_metadata=\"{prm}\""));
+        return Err(Resp { status: 401, ..Resp::default() }
+            .with("www-authenticate", format!("Bearer resource_metadata=\"{prm}\"")));
     };
     let Some(t) = e.sealer().open::<McpToken>(Sealed::Access, bearer) else {
-        return unauth("not a token this server issued");
+        return Err(unauth("not a token this server issued"));
     };
     if t.aud.0.as_ref() != format!("{}/", e.origin()) {
-        return unauth("the token's audience is not this server");
+        return Err(unauth("the token's audience is not this server"));
     }
     if t.exp <= e.now() {
-        return unauth("the token expired");
+        return Err(unauth("the token expired"));
     }
+    Ok(t)
+}
+
+/// `/codemode` (`build/BUILD-PLAN.md`, AM4-WP3) refuses every call, for every org and every token. LM-4 enables Code
+/// Mode only if it serves MCP 2026-07-28, and Cloudflare's `openApiMcpServer()` returns an SDK v1 server, whose
+/// newest protocol is 2025-11-25 (`decisions/OPEN-QUESTIONS.md`, A7). So no Dynamic Worker runs, no edge call is
+/// made, and `code_mode` stays refused at the edge, until the lead rules on the flip condition.
+fn code_mode<E: Env>(e: &E, req: &Req) -> Resp {
+    if let Err(r) = door(e, req) {
+        return r;
+    }
+    let desc = "Code Mode is off on this install: it is enabled only once it serves MCP 2026-07-28";
+    Resp::json(403, &json!({ "error": "code_mode_off", "error_description": desc }))
+}
+
+/// The MCP endpoint, behind `door`: `rpc` answers the JSON-RPC and `tools` runs each call through the edge with the
+/// token's `upstream`.
+async fn mcp<E: Env>(e: &E, req: &Req) -> Resp {
+    let t = match door(e, req) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
     let o = if req.method == "POST" {
         let header = |k: &str| req.header(k).map(str::to_owned);
         crate::rpc::post(&t, req.header("content-type"), header, &req.body, &Through(e)).await
