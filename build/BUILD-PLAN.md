@@ -2199,6 +2199,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 - GCM 3.0.2 detected the host as GitHub and cloned (F226 answered).
 - Not yet: S/MIME, which has no certificate storage (F227); the lead set it aside for its own package.
 
+**F264 (2026-12-03), at $0:** REST `POST /repos/{o}/{r}/pulls`, GraphQL `createPullRequest`'s command (`graphql::open_pr`, shared), with Renovate's `owner:branch` head, GHES's `pull-request` 201 and `Location`, and the 422 "A pull request already exists" Renovate reads. Repository format 32.52 (`REPO_FORMAT_PULL_CREATE`), served only once enabled (404 before). GraphQL `defaultBranchRef` falls back to REST's default branch for a repository with no settings row. Not yet: the Renovate-only hosted row.
+
 ### M7-WP12. Operations: GC, crons, metrics, paging, and the readiness probe
 
 Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). `design/DESIGN.md`, "Stack" and "Failure modes", names each of these. The plan credited object GC to M1-WP1 without building it, and M3 and M5 closed with `graft-ops`'s Cloudflare API crons unbuilt (`workers/ops/src/lib.rs`).

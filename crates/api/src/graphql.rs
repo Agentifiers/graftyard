@@ -251,6 +251,47 @@ pub fn fork_head(req: &Request<'_>, home: graftyard_types::RepoId) -> Option<For
     (!owner.is_empty() && !branch.is_empty()).then(|| ForkHead::Owner { owner: owner.into(), branch: branch.into() })
 }
 
+/// A pull request to open, as GraphQL `createPullRequest` and REST `POST /repos/{o}/{r}/pulls` both name it: the head's
+/// repository (the addressed one, or a fork the edge read into `HostedDir::heads`), and bare branch names.
+pub(crate) struct OpenPr<'a> {
+    pub head_repo: &'a crate::view::RepoRef,
+    pub head: &'a str,
+    pub base: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub draft: bool,
+}
+
+/// What `open_pr` refuses before any commit; each surface renders it in its own shape.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OpenPrRefusal {
+    /// A head or base that is not a valid branch name.
+    NotBranch,
+    /// The base branch does not exist.
+    NoBase,
+    /// The head branch does not exist.
+    NoHead,
+}
+
+/// The one `OpenPr` both surfaces commit: the base's and the head's tips read from the view, which `decide` checks
+/// again.
+pub(crate) fn open_pr(r: &Repo<'_>, pr: &OpenPr<'_>) -> Result<IssueOp, OpenPrRefusal> {
+    let branch = |b: &str| RefName::parse(format!("refs/heads/{b}").as_bytes()).ok();
+    let (Some(base), Some(head)) = (branch(pr.base), branch(pr.head)) else { return Err(OpenPrRefusal::NotBranch) };
+    let base_sha = r.ref_value(&base).ok_or(OpenPrRefusal::NoBase)?;
+    let head_sha = if pr.head_repo.id == r.at.id { r.ref_value(&head) } else { r.dir.ref_of(pr.head_repo.id, &head) };
+    let head_sha = head_sha.ok_or(OpenPrRefusal::NoHead)?;
+    Ok(IssueOp::OpenPr {
+        head: graftyard_git::issues::HeadSpec { repo: pr.head_repo.id, branch: head },
+        base,
+        title: pr.title.into(),
+        body: pr.body.into(),
+        draft: pr.draft,
+        head_sha,
+        base_sha,
+    })
+}
+
 /// Turns a mutation into the command the edge commits, reading the fresh view `r` for the ids and refs it names. The
 /// error is the whole GraphQL reply.
 pub fn plan(req: &Request<'_>, r: &Repo<'_>) -> Result<Planned, Value> {
@@ -335,26 +376,21 @@ pub fn plan(req: &Request<'_>, r: &Repo<'_>) -> Result<Planned, Value> {
                     _ => return Err(unresolved()),
                 },
             };
-            let base_name = s("baseRefName").unwrap_or("");
-            let branch = |b: &str| RefName::parse(format!("refs/heads/{b}").as_bytes()).ok();
-            let (Some(base), Some(head)) = (branch(base_name), branch(head_name)) else {
-                return Err(unprocessable(field, "Head ref must be a branch"));
-            };
-            let base_sha = r.ref_value(&base);
-            let head_sha = if head_repo.id == r.at.id { r.ref_value(&head) } else { r.dir.ref_of(head_repo.id, &head) };
-            let (Some(base_sha), Some(head_sha)) = (base_sha, head_sha) else {
-                return Err(unprocessable(field, "Head sha can't be blank, Base sha can't be blank"));
-            };
-            let op = IssueOp::OpenPr {
-                head: graftyard_git::issues::HeadSpec { repo: head_repo.id, branch: head },
-                base,
-                title: s("title").unwrap_or("").into(),
-                body: s("body").unwrap_or("").into(),
+            let pr = OpenPr {
+                head_repo: &head_repo,
+                head: head_name,
+                base: s("baseRefName").unwrap_or(""),
+                title: s("title").unwrap_or(""),
+                body: s("body").unwrap_or(""),
                 draft: input.get("draft").and_then(Value::as_bool).unwrap_or(false),
-                head_sha,
-                base_sha,
             };
-            planned(Plan::Issue(Box::new(op)), None)
+            match open_pr(r, &pr) {
+                Ok(op) => planned(Plan::Issue(Box::new(op)), None),
+                Err(OpenPrRefusal::NotBranch) => Err(unprocessable(field, "Head ref must be a branch")),
+                Err(OpenPrRefusal::NoBase | OpenPrRefusal::NoHead) => {
+                    Err(unprocessable(field, "Head sha can't be blank, Base sha can't be blank"))
+                }
+            }
         }
         "addComment" => {
             let n = s("subjectId")

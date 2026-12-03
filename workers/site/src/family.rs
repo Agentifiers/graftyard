@@ -877,6 +877,8 @@ impl Family for Repo {
             // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
             git::merge::REPO_FORMAT_RULES,
             git::insights::REPO_FORMAT_INSIGHTS,
+            // F264: REST `POST /repos/{o}/{r}/pulls`, whose 201 only a member of this release renders.
+            git::issue_ops::call::REPO_FORMAT_PULL_CREATE,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]

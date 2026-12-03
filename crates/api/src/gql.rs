@@ -274,10 +274,16 @@ impl Obj for Repository<'_> {
             "description" => leaf(s.as_ref().and_then(|s| s.description.as_deref().map(str::to_owned))),
             "hasIssuesEnabled" => leaf(s.as_ref().is_none_or(|s| s.has_issues)),
             "hasWikiEnabled" => leaf(s.as_ref().is_some_and(|s| s.has_wiki)),
-            "defaultBranchRef" => match &s {
-                Some(s) => obj(Branch { r, name: s.default_branch.clone() }),
-                None => Out::Null,
-            },
+            // A repository with no `RepoSettings` row reads REST's defaults (`crate::repos::defaults`), so both surfaces
+            // name the same default branch (F264's note); another repository of the network reads none.
+            "defaultBranchRef" if self.home() => {
+                let name = s.as_ref().map_or_else(
+                    || crate::repos::defaults(at.owner_id, None).default_branch,
+                    |s| s.default_branch.clone(),
+                );
+                obj(Branch { r, name })
+            }
+            "defaultBranchRef" => Out::Null,
             "parent" => Out::Null,
             "viewerPermission" => leaf(r.dir.viewer().and_then(|v| r.dir.permission(v)).map(permission)),
             "mergeCommitAllowed" | "squashMergeAllowed" | "rebaseMergeAllowed" => {
