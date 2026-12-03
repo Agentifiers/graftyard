@@ -3,6 +3,10 @@
 //! the commands the edge commits, and rows render to the reference's shapes. Nothing here is under `/api/v3`.
 
 use graftyard_git::agent::{AgentPolicy, CiMode, LeaseEnforce};
+use graftyard_git::insights::{InsightCheck, InsightPut, InsightVerdict};
+use graftyard_git::issue_ops::IssueErr;
+use graftyard_git::issues::IssueNumber;
+use graftyard_git::refs::{ObjectId, RefName};
 use graftyard_identity::glob::{PathGlob, RefPattern};
 use graftyard_identity::{AgentApp, AgentKind, AppId, AuthzFold, AuthzRead, OrgPolicy, WorkspaceMode};
 use graftyard_types::DbId;
@@ -33,6 +37,8 @@ pub enum Route<'p> {
     Provenance { owner: &'p str, repo: &'p str },
     /// `/repos/{owner}/{repo}/workspace` (AM3-WP3, `fork-mode`): the host creates the base's workspace fork.
     Workspace { owner: &'p str, repo: &'p str },
+    /// `/repos/{owner}/{repo}/insights` (AM4-WP2): `graftyard-insights` commits one ref's `InsightVerdict`.
+    Insights { owner: &'p str, repo: &'p str },
 }
 
 pub fn route(rest: &str) -> Option<Route<'_>> {
@@ -45,6 +51,7 @@ pub fn route(rest: &str) -> Option<Route<'_>> {
         ["repos", owner, repo, "overlaps"] => Some(Route::Overlaps { owner, repo }),
         ["repos", owner, repo, "provenance"] => Some(Route::Provenance { owner, repo }),
         ["repos", owner, repo, "workspace"] => Some(Route::Workspace { owner, repo }),
+        ["repos", owner, repo, "insights"] => Some(Route::Insights { owner, repo }),
         _ => crate::tasks::route(rest).map(Route::Tasks).or_else(|| crate::leases::route(rest).map(Route::Leases)),
     }
 }
@@ -188,6 +195,69 @@ pub fn policy_json(p: &AgentPolicy) -> Value {
     })
 }
 
+// ---- insights ----
+
+/// `POST /repos/{o}/{r}/insights`'s body: `{ref, head_sha, checks: [overlap, provenance], cluster?, agent?}`, each
+/// check in `InsightCheck`'s JSON. `agent` is the slug for `agent:<app>`, which the consumer resolved from the pull
+/// request's `AgentMeta`. The pull request is the host's to set, so the body names none.
+pub fn parse_insight(body: &Value) -> Result<InsightPut, Reply> {
+    let bad = |f: &'static str| invalid("InsightVerdict", f, "invalid");
+    let missing = |f: &'static str| invalid("InsightVerdict", f, "missing_field");
+    let refname = match body.get("ref").and_then(Value::as_str) {
+        Some(r) => RefName::parse(r.as_bytes()).map_err(|_| bad("ref"))?,
+        None => return Err(missing("ref")),
+    };
+    let head = match body.get("head_sha").and_then(Value::as_str) {
+        Some(h) => ObjectId::parse_hex(h.as_bytes()).ok_or_else(|| bad("head_sha"))?,
+        None => return Err(missing("head_sha")),
+    };
+    let checks: [InsightCheck; 2] = match body.get("checks") {
+        Some(c) => serde_json::from_value(c.clone()).map_err(|_| bad("checks"))?,
+        None => return Err(missing("checks")),
+    };
+    let cluster = match body.get("cluster") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(IssueNumber(v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("cluster"))?)),
+    };
+    let agent = match body.get("agent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(a)) => Some(a.as_str().into()),
+        Some(_) => return Err(bad("agent")),
+    };
+    Ok(InsightPut { row: InsightVerdict { refname, head, pr: None, checks, cluster }, agent })
+}
+
+/// The body `graftyard-insights` sends for `put`: `parse_insight`'s inverse.
+pub fn insight_body(put: &InsightPut) -> Value {
+    let r = &put.row;
+    json!({
+        "ref": r.refname.display(),
+        "head_sha": r.head.hex(),
+        "checks": r.checks,
+        "cluster": r.cluster.map(|n| n.0),
+        "agent": put.agent,
+    })
+}
+
+/// `POST .../insights` committed: 201 when it wrote the row, 200 when the row already said this.
+pub fn insight_ok(put: &InsightPut, written: bool) -> Reply {
+    let body = json!({ "ref": put.row.refname.display(), "head_sha": put.row.head.hex(), "written": written });
+    Reply::json(if written { 201 } else { 200 }, body)
+}
+
+/// `POST .../insights` refused: 409 for a head that is no longer the ref's tip, 403 for any caller but the install's
+/// `graftyard-insights` installation.
+pub fn insight_refused(e: &IssueErr) -> Reply {
+    match e {
+        IssueErr::HeadMoved => Reply::error(409, "The ref's head moved; a newer push has its own job", DOC),
+        IssueErr::Unauthorized(_) => Reply::error(401, "Bad credentials", "rest"),
+        IssueErr::Forbidden => Reply::error(403, "Only the install's graftyard-insights App may write insights", DOC),
+        IssueErr::NeedIdBlock | IssueErr::Unavailable => Reply::error(503, "Service Unavailable", "rest"),
+        IssueErr::Invalid(f) => Reply::error(422, f, DOC),
+        _ => Reply::error(422, "Unprocessable Entity", DOC),
+    }
+}
+
 /// The reply to a refused settings command: its leader's status and GitHub's error body.
 pub fn refused(status: u16, err: &str) -> Reply {
     match status {
@@ -217,6 +287,45 @@ mod tests {
         assert_eq!(route("/repos/o/r/tasks"), Some(Route::Tasks(t)));
         assert_eq!(route("/repos/o/r/agents"), None);
         assert_eq!(route("/repos/o/r/workspace"), Some(Route::Workspace { owner: "o", repo: "r" }));
+        assert_eq!(route("/repos/o/r/insights"), Some(Route::Insights { owner: "o", repo: "r" }));
+    }
+
+    #[test]
+    fn an_insight_body_round_trips_and_names_no_pull_request() {
+        use graftyard_git::predict::Verdict;
+        let row = InsightVerdict {
+            refname: RefName::parse(b"refs/heads/claude/x").unwrap(),
+            head: ObjectId([7; 20]),
+            pr: None,
+            checks: [
+                InsightCheck::Overlap {
+                    with: vec![(
+                        RefName::parse(b"refs/heads/codex/y").unwrap(),
+                        Some(IssueNumber(4)),
+                        Verdict::Conflict { files: ["a.rs".into()].into_iter().collect() },
+                    )],
+                    same_issue: [IssueNumber(9)].into_iter().collect(),
+                },
+                InsightCheck::Provenance { sessions: vec![] },
+            ],
+            cluster: Some(IssueNumber(4)),
+        };
+        let put = InsightPut { row, agent: Some("claude".into()) };
+        assert_eq!(parse_insight(&insight_body(&put)).unwrap(), put);
+        // A pull request in the body is ignored: `decide` sets it from the ref's open pull request.
+        let mut b = insight_body(&put);
+        b["pr"] = json!(77);
+        assert_eq!(parse_insight(&b).unwrap().row.pr, None);
+        for (field, bad) in
+            [("head_sha", json!("zz")), ("ref", json!("not a ref..")), ("checks", json!([])), ("cluster", json!(-1))]
+        {
+            let mut b = insight_body(&put);
+            b[field] = bad;
+            assert_eq!(parse_insight(&b).unwrap_err().status, 422, "{field}");
+        }
+        assert_eq!(insight_refused(&IssueErr::HeadMoved).status, 409);
+        assert_eq!(insight_ok(&put, true).status, 201);
+        assert_eq!(insight_ok(&put, false).status, 200);
     }
 
     #[test]

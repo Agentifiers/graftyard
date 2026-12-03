@@ -59,15 +59,15 @@ thread_local! {
 /// consumer only finishes, as before.
 const STREAM_BINDING: &str = "AUDIT_STREAM";
 /// Rows one `send` carries at most [guess: well under the stream's 5 MB request limit at a few hundred bytes a row].
-const STREAM_SEND_MAX: usize = 500;
+pub(crate) const STREAM_SEND_MAX: usize = 500;
 
-fn stream_on(env: &Env) -> bool {
+pub(crate) fn stream_on(env: &Env) -> bool {
     js_sys::Reflect::get(env.as_ref(), &wasm_bindgen::JsValue::from_str(STREAM_BINDING))
         .is_ok_and(|b| !b.is_undefined())
 }
 
 /// `send(records)` on the stream binding, which resolves once the stream confirmed the rows.
-async fn stream_send(env: &Env, rows: &[audit::StreamRow]) -> std::result::Result<(), String> {
+pub(crate) async fn stream_send(env: &Env, rows: &[audit::StreamRow]) -> std::result::Result<(), String> {
     use wasm_bindgen::JsCast;
     let b = js_sys::Reflect::get(env.as_ref(), &wasm_bindgen::JsValue::from_str(STREAM_BINDING))
         .map_err(|_| "no audit stream binding")?;

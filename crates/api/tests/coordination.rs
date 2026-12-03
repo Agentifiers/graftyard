@@ -179,7 +179,7 @@ fn overlaps_list_pushed_planned_and_truncated_paths_and_live_leases_but_not_the_
         (Some(u64::from(y)), Some(true), Some(CLAUDE.0.0))
     );
     assert_eq!(yv["last_push"], oid(500).hex());
-    assert_eq!(yv["verdict"], Value::Null, "no verdict before AM4-WP2");
+    assert_eq!(yv["verdict"], Value::Null, "no verdict before an InsightVerdict row names it");
     assert_eq!(all["leases"].as_array().unwrap().len(), 1, "the docs/** lease does not overlap: {all}");
     assert_eq!(all["leases"][0]["paths"], json!(["pkg/auth/tokens.go", "pkg/auth/session.go"]));
     assert_eq!(all["truncated"], false);
@@ -209,6 +209,70 @@ fn overlaps_list_pushed_planned_and_truncated_paths_and_live_leases_but_not_the_
         refs_of(&whole(&f, &|r| overlaps::overlaps_json(r, Some(&owner), w.now, &by_paths))),
         ["refs/heads/claude/t", "refs/heads/claude/z"]
     );
+    // AM4-WP2: once X's `InsightVerdict` row lists Y, X's overlaps carry its verdict, read from the row alone, through
+    // both the whole and the narrow read; T, which the row does not list, stays null.
+    use graftyard_git::insights::{InsightCheck, InsightVerdict, REPO_FORMAT_INSIGHTS};
+    use graftyard_git::predict::Verdict;
+    let x = name("refs/heads/claude/x");
+    let row = InsightVerdict {
+        refname: x.clone(),
+        head: oid(1),
+        pr: None,
+        checks: [
+            InsightCheck::Overlap {
+                with: vec![(name("refs/heads/claude/y"), Some(IssueNumber(y)), Verdict::PathOverlap)],
+                same_issue: Default::default(),
+            },
+            InsightCheck::Provenance { sessions: vec![] },
+        ],
+        cluster: Some(IssueNumber(y)),
+    };
+    let now = w.now;
+    w.record_in(REPO_FORMAT_INSIGHTS, vec![RepoEvent::InsightVerdict(row)]);
+    let f = w.fold();
+    let render = |r: &Repo<'_>| overlaps::overlaps_json(r, Some(&owner), now, &q);
+    let with_row = whole(&f, &render);
+    assert_eq!(refs_of(&with_row), ["refs/heads/claude/t", "refs/heads/claude/y"]);
+    assert_eq!(with_row["overlaps"][1]["verdict"], "path_overlap", "{with_row}");
+    assert_eq!(with_row["overlaps"][0]["verdict"], Value::Null);
+    assert_eq!(narrow(&f, Route::Overlaps(q.clone()), &render).0, with_row, "the narrow read carries the row");
+    // `graftyard_overlaps` on Y's pull request under the agent media type reads Y's own row: null while it has none,
+    // then that row's check, through both the whole and the narrow read. X's row lists Y but is not Y's.
+    let path = format!("/repos/o/r/pulls/{y}");
+    let tail = vec!["pulls".to_owned(), y.to_string()];
+    let pull = |r: &Repo<'_>| {
+        let reply = graftyard_api::narrow::rest_get(r, &["pulls", &y.to_string()], "", graftyard_types::Index(9));
+        let agent = Some(graftyard_api::trust::AGENT_MEDIA_TYPE);
+        graftyard_api::trust::layer(agent, &path, r, reply.expect("the pull request")).value().clone()
+    };
+    let route = || Route::Rest { tail: tail.clone(), query: String::new(), path: path.clone(), agent: true };
+    assert_eq!(whole(&f, &pull)["graftyard_overlaps"], Value::Null, "Y has no row yet");
+    let y_row = InsightVerdict {
+        refname: name("refs/heads/claude/y"),
+        head: oid(600),
+        pr: None,
+        checks: [
+            InsightCheck::Overlap {
+                with: vec![(
+                    x,
+                    None,
+                    Verdict::Conflict { files: ["pkg/auth/session.go".into()].into_iter().collect() },
+                )],
+                same_issue: [IssueNumber(7)].into_iter().collect(),
+            },
+            InsightCheck::Provenance { sessions: vec![] },
+        ],
+        cluster: Some(IssueNumber(y)),
+    };
+    w.record_in(REPO_FORMAT_INSIGHTS, vec![RepoEvent::InsightVerdict(y_row)]);
+    let f = w.fold();
+    let got = whole(&f, &pull);
+    assert_eq!(
+        got["graftyard_overlaps"],
+        json!({ "with": [{ "ref": "refs/heads/claude/x", "pr_number": null, "verdict": "conflict",
+                           "files": ["pkg/auth/session.go"] }], "same_issue": [7] })
+    );
+    assert_eq!(narrow(&f, route(), &pull).0, got, "the narrow read carries Y's row");
 }
 
 #[test]

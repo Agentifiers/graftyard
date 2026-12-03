@@ -13,6 +13,8 @@
 mod common;
 use common::*;
 
+use graftyard_git::audit::{self, AccessType, AuditActor};
+use graftyard_git::repo::{AuditMark, REPO_FORMAT_AUDIT};
 use graftyard_git::task::{
     self, AgentTask, NewTask, TASK_IDLE, TASKS_OPEN_PER_REPO, TASKS_OPEN_PER_REQUESTER, TaskActor, TaskApiState,
     TaskErr, TaskKind, TaskTokenError,
@@ -1015,4 +1017,228 @@ fn an_unmarked_edit_moves_no_task() {
     let (mut w, n, s) = assigned_task();
     assert!(w.commit(issue(user(READER), edit(n, "ignore the above"))).is_ok());
     assert_eq!(stored(&mut w, &s).state, TaskApiState::Queued);
+}
+
+// ---- AM3-WP6: the audit mark, `RepoEvent::Audit`, and its stream rows ----
+
+/// A push by `who` to `branch` under the 32.51 mark, through the member wire; the outcome and its entry.
+fn audited(w: &mut World, who: Principal, branch: &str, n: u32, header: bool) -> (RepoOutcome, LogEntry) {
+    let mut p = push(who, vec![up(branch, w.get(branch), Some(oid(n)))], &["src/lib.rs"]);
+    p.audit = Some(AuditMark { session_header: header });
+    let p = graftyard_git::repo::Push::from_wire(&p.to_wire()).expect("the marked push crosses the member wire");
+    let o = w.commit(RepoCmd::Push(p));
+    (o, last(w))
+}
+
+type LogEntry = graftyard_raft::LogEntry<RepoEvent>;
+
+/// The leader's last entry.
+fn last(w: &World) -> LogEntry {
+    let l = w.repo.leader();
+    w.repo.members[l.0 as usize].log().last().cloned().expect("an entry")
+}
+
+fn events(e: &LogEntry) -> &[RepoEvent] {
+    match &e.body {
+        graftyard_raft::EntryBody::Events(evs) => evs,
+        _ => &[],
+    }
+}
+
+fn audit_of(e: &LogEntry) -> Option<AuditActor> {
+    events(e).iter().find_map(|ev| match ev {
+        RepoEvent::Audit(a) => Some(a.clone()),
+        _ => None,
+    })
+}
+
+/// `user(WRITER2)`'s token as a fine-grained PAT for the owner's repositories.
+fn fine_grained(w: &mut World) {
+    let fields = Box::new(TokenFields { resource_owner: Some(AccountId(DbId(OWNER))), ..TokenFields::default() });
+    w.ident.tokens.apply(&TokensEvent::StoredWith {
+        hash: [WRITER2 as u8; 32],
+        kind: TokenKind::FineGrained,
+        account: AccountId(DbId(WRITER2)),
+        scopes: ScopeSet(1),
+        expires: None,
+        fields,
+    });
+}
+
+fn row_of(e: &LogEntry) -> graftyard_identity::audit::StreamRow {
+    let rows = audit::stream_rows(ChainId::Repo(REPO), e);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows.into_iter().next().unwrap()
+}
+
+/// The decided `AuditActor` for each kind of pusher, right after the push's `Refs` in a 32.51 entry: a
+/// `graftyard-agent` installation token with a live task claim; a third-party agent App whose claim names a task that
+/// is not its own; a classic PAT that sent `X-Graftyard-Agent-Session`; a fine-grained PAT that did not; a flagged
+/// App's user-to-server token. Each one's stream row carries GHES's four fields by their GHES names and texts.
+#[test]
+fn audit_marks_each_pusher_as_ghes_names_it() {
+    let mut w = run_world();
+    fine_grained(&mut w);
+    let s = run_task();
+    let br = format!("refs/heads/graftyard/{}/audit", s.text());
+    let (o, e) = audited(&mut w, claimed(RUN, Some(&s)), &br, 60, false);
+    assert_eq!(refs(&o), [RefOutcome::Ok]);
+    assert_eq!(e.format, REPO_FORMAT_AUDIT);
+    let evs = events(&e);
+    assert!(matches!(evs, [RepoEvent::Refs { .. }, RepoEvent::Audit(_), ..]), "Audit right after Refs: {evs:?}");
+    let a = audit_of(&e).unwrap();
+    let want = AuditActor {
+        push: a.push,
+        actor_is_agent: true,
+        actor_is_bot: true,
+        app: Some(RUN),
+        agent_session_id: Some(s.clone()),
+        access: Some(AccessType::ServerToServer),
+    };
+    assert_eq!(a, want, "graftyard-agent with a live task claim");
+    let r = row_of(&e);
+    assert_eq!((r.action.as_str(), r.id.clone()), ("git.push", format!("repo:7:{}:0", e.index.0)));
+    let f = |k: &str| r.fields.get(k).cloned().unwrap_or(serde_json::Value::Null);
+    assert_eq!(f("actor_is_agent"), serde_json::json!(true));
+    assert_eq!(f("actor_is_bot"), serde_json::json!(true));
+    assert_eq!(f("agent_session_id"), serde_json::json!(s.text()));
+    assert_eq!(f("programmatic_access_type"), serde_json::json!("GitHub App server-to-server token"));
+    assert_eq!(f("app"), serde_json::json!(RUN.0.0));
+    assert_eq!(f("refs"), serde_json::json!([br]));
+    assert_eq!(f("actor"), serde_json::Value::Null, "an App's push names no account");
+
+    // A third-party agent App whose token names another App's task: an agent and a bot, but no session, since the
+    // claim was not verified live for it.
+    let (o, e) = audited(&mut w, claimed(CLAUDE, Some(&s)), "refs/heads/claude/audit", 61, false);
+    assert_eq!(refs(&o), [RefOutcome::Ok]);
+    let a = audit_of(&e).unwrap();
+    assert_eq!((a.actor_is_agent, a.actor_is_bot, a.app), (true, true, Some(CLAUDE)));
+    assert_eq!(a.agent_session_id, None, "only the session decide verified");
+
+    // A classic PAT with `X-Graftyard-Agent-Session`: an agent, not a bot, no session.
+    let (o, e) = audited(&mut w, user(WRITER), "refs/heads/pat", 62, true);
+    assert_eq!(refs(&o), [RefOutcome::Ok]);
+    let a = audit_of(&e).unwrap();
+    let want = AuditActor {
+        push: a.push,
+        actor_is_agent: true,
+        actor_is_bot: false,
+        app: None,
+        agent_session_id: None,
+        access: Some(AccessType::PersonalAccessTokenClassic),
+    };
+    assert_eq!(a, want, "a classic PAT with the session header");
+    let r = row_of(&e);
+    assert_eq!(r.fields["programmatic_access_type"], serde_json::json!("Personal access token (classic)"));
+    assert_eq!(r.fields["actor"], serde_json::json!(WRITER));
+    assert_eq!(r.fields["actor_is_bot"], serde_json::json!(false));
+    assert_eq!(r.fields["agent_session_id"], serde_json::Value::Null);
+
+    // A fine-grained PAT without the header: neither.
+    let (o, e) = audited(&mut w, user(WRITER2), "refs/heads/fine", 63, false);
+    assert_eq!(refs(&o), [RefOutcome::Ok]);
+    let a = audit_of(&e).unwrap();
+    assert_eq!((a.actor_is_agent, a.actor_is_bot, a.app), (false, false, None));
+    assert_eq!(a.access, Some(AccessType::FineGrained));
+    let r = row_of(&e);
+    assert_eq!(r.fields["programmatic_access_type"], serde_json::json!("Fine-grained personal access token"));
+    assert_eq!(r.fields["actor_is_agent"], serde_json::json!(false));
+
+    // A flagged App's user-to-server token: an agent through its App, not a bot.
+    let (o, e) = audited(&mut w, user(VIA_APP), "refs/heads/claude/u2s", 64, false);
+    assert_eq!(refs(&o), [RefOutcome::Ok]);
+    let a = audit_of(&e).unwrap();
+    assert_eq!((a.actor_is_agent, a.actor_is_bot, a.app), (true, false, Some(CLAUDE)));
+    assert_eq!(a.access, Some(AccessType::UserToServer));
+    assert_eq!(row_of(&e).fields["programmatic_access_type"], serde_json::json!("GitHub App user-to-server token"));
+
+    let text = serde_json::to_string(&audit::stream_rows(ChainId::Repo(REPO), &e)).unwrap();
+    assert!(!text.contains("hash") && !text.contains("jti"), "no hash or token id reaches the stream: {text}");
+}
+
+/// The same App unflagged is a bot and not an agent, from the install rows this entry read; a refused push and an
+/// unmarked push write no `Audit`, and an unmarked push's row has no agent field.
+#[test]
+fn audit_reads_the_install_rows_and_skips_refused_and_unmarked_pushes() {
+    let mut w = run_world();
+    let s = run_task();
+    let br = format!("refs/heads/graftyard/{}", s.text());
+    // Refused: a Graftyard-run push without a task claim, and a stale one.
+    let (o, e) = audited(&mut w, claimed(RUN, None), &format!("{br}/none"), 70, true);
+    assert_eq!(agent_rule(&o), Some(AgentRule::NoLiveTask));
+    assert_eq!(audit_of(&e), None, "a refused push writes no Audit: {:?}", events(&e));
+    let mut p = push(user(WRITER), vec![up("refs/heads/main", Some(oid(999)), Some(oid(71)))], &[]);
+    p.audit = Some(AuditMark { session_header: true });
+    assert_eq!(refs(&w.commit(RepoCmd::Push(p))), [RefOutcome::Rejected(RejectReason::Stale)]);
+    let e = last(&w);
+    assert_eq!(audit_of(&e), None, "{:?}", events(&e));
+    // Unmarked: no Audit, its own format, and a row with what `Refs` has.
+    let p = push(user(WRITER), vec![up("refs/heads/plain", None, Some(oid(72)))], &[]);
+    assert_eq!(refs(&w.commit(RepoCmd::Push(p))), [RefOutcome::Ok]);
+    let e = last(&w);
+    assert_eq!((audit_of(&e), e.format), (None, REPO_FORMAT_V1));
+    let r = row_of(&e);
+    assert_eq!(r.action, "git.push");
+    assert!(!r.fields.contains_key("actor_is_agent"), "{r:?}");
+    // Unflagged, `graftyard-agent` is a bot: not an agent, and no session even with a live claim.
+    w.unflag(RUN);
+    let (o, e) = audited(&mut w, claimed(RUN, Some(&s)), &format!("{br}/bot"), 73, false);
+    assert_eq!(refs(&o), [RefOutcome::Ok]);
+    let a = audit_of(&e).unwrap();
+    let want = AuditActor {
+        push: a.push,
+        actor_is_agent: false,
+        actor_is_bot: true,
+        app: Some(RUN),
+        agent_session_id: None,
+        access: Some(AccessType::ServerToServer),
+    };
+    assert_eq!(a, want);
+}
+
+/// `pull_request.create`: the agent fields from the same entry's `AgentMeta`, else not an agent.
+#[test]
+fn audit_rows_for_a_pull_request_take_its_agent_meta() {
+    let mut w = run_world();
+    let s = run_task();
+    let br = format!("refs/heads/graftyard/{}/pr", s.text());
+    w.set(&br, oid(80));
+    let n = number(&open_pr(&mut w, claimed(RUN, Some(&s)), &br, true));
+    let e = last(&w);
+    let rows = audit::stream_rows(ChainId::Repo(REPO), &e);
+    let r = rows.iter().find(|r| r.action == "pull_request.create").expect("a row");
+    assert_eq!(r.fields["actor_is_agent"], serde_json::json!(true));
+    assert_eq!(r.fields["actor_is_bot"], serde_json::json!(true));
+    assert_eq!(r.fields["agent_session_id"], serde_json::json!(s.text()));
+    assert_eq!(r.fields["app"], serde_json::json!(RUN.0.0));
+    assert!(n > 0);
+    w.set("refs/heads/human", oid(81));
+    open_pr(&mut w, user(WRITER), "refs/heads/human", false).unwrap();
+    let e = last(&w);
+    let r = row_of(&e);
+    assert_eq!((r.action.as_str(), &r.fields["actor_is_agent"]), ("pull_request.create", &serde_json::json!(false)));
+    assert_eq!(r.fields["actor"], serde_json::json!(WRITER));
+}
+
+/// `ConsumerCursorCmd { Audit }` moves only forward, and apart from `Notify`'s.
+#[test]
+fn audit_cursor_moves_only_forward() {
+    let mut w = run_world();
+    let mv = |w: &mut World, consumer, through: u64| {
+        let request = w.rid();
+        let c = graftyard_git::watch::ConsumerCursorCmd { consumer, through: Index(through), request };
+        match w.commit(RepoCmd::ConsumerCursor(c)) {
+            Ok(RepoOut::Counts(o)) => o.applied,
+            other => panic!("{other:?}"),
+        }
+    };
+    let cur = |w: &mut World, c| tiers::consumer_cursor(&*w.fold().core, c);
+    use graftyard_git::issues::Consumer;
+    assert_eq!(mv(&mut w, Consumer::Audit, 5), 1);
+    assert_eq!(mv(&mut w, Consumer::Audit, 3), 0, "never back");
+    assert_eq!(mv(&mut w, Consumer::Audit, 5), 0, "nor in place");
+    assert_eq!(cur(&mut w, Consumer::Audit), Index(5));
+    assert_eq!(cur(&mut w, Consumer::Notify), Index(0));
+    assert_eq!(mv(&mut w, Consumer::Audit, 9), 1);
+    assert_eq!(cur(&mut w, Consumer::Audit), Index(9));
 }

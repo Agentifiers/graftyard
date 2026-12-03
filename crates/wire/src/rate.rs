@@ -279,6 +279,10 @@ impl Isolate {
         Isolate { id, keys: HashMap::new() }
     }
 
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     fn state(&mut self, key: &RateKey, r: Resource, now_ms: u64) -> &mut State {
         if self.keys.len() >= MAX_KEYS && !self.keys.contains_key(key) {
             let now_s = now_ms / 1_000;

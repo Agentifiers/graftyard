@@ -687,6 +687,7 @@ dependencies = [
  "base64",
  "clap",
  "getrandom 0.3.4",
+ "graftyard-actions",
  "graftyard-identity",
  "graftyard-lifeboat",
  "graftyard-ops",

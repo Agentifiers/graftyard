@@ -31,6 +31,10 @@
 //!   `redirect: "manual"`, and for a receive-pack reads the host's report (`acked_pushes`), so `last_push` moves only
 //!   on the host's `ok`. The Sandbox's own reports (usage, finished, failed, tested) go to `REPORT_HOST`, which the
 //!   router answers here and never forwards.
+//! - **Verdicts (F146).** `POST /verdict` (from `worker.rs`'s `check_run` intake) keeps a `graftyard-insights` check
+//!   run on the task's ref for the harness, which takes every one waiting with `GET
+//!   https://controller.graftyard.internal/verdicts`, admitted like any report from the current Sandbox. Each one read
+//!   is a `graftyard/verdict` step of the session log, so the log records what reached the harness.
 //! - **Session log.** `POST https://controller.graftyard.internal/log` from the current Sandbox, once, before its last
 //!   report: the host builds the `SessionLog` (`graftyard_git::session_log::build`, redacting the tokens this object
 //!   minted and the model key), stores the receive-pack request under `log`, and pushes it to the push target's
@@ -771,6 +775,14 @@ impl TaskBox {
             if req.path() == "/log" {
                 return self.log_report(req).await;
             }
+            // F146: the harness's inbound route. The verdicts `graftyard-insights` wrote on the task's heads since the
+            // last read, as messages, which the box keeps for the session log.
+            if req.path() == "/verdicts" && req.method() == Method::Get {
+                let mut s = self.load().await?.ok_or_else(|| err("the box went away"))?;
+                let verdicts = s.b.take_verdicts(now_ms());
+                self.save(&s).await?;
+                return reply(200, json!({ "verdicts": verdicts }));
+            }
             return self.report(req, props.sandbox).await;
         }
         let headers: Vec<(String, String)> =
@@ -909,6 +921,10 @@ impl TaskBox {
         }
         let known: Vec<&str> = known.iter().map(String::as_str).collect();
         let id = s.b.task.id.clone();
+        // F146: every verdict the harness read is a step of the log, in time order with the harness's own.
+        let mut report = report;
+        report.steps.extend(s.b.verdict_steps());
+        report.steps.sort_by_key(|st| st.at);
         let log = sl::build(id.clone(), &s.b.pushes, report, &known);
         let host = host(&s.start.route).ok_or_else(|| err("the route names no host"))?.to_owned();
         let email = format!("graftyard-workspace[bot]@users.noreply.{host}");
@@ -1328,6 +1344,14 @@ impl DurableObject for TaskBox {
                 self.arm(Duration::ZERO).await?;
                 console_log!("graft-controller: task {} cancelled", s.b.task.id.text());
                 reply(202, json!({ "state": s.b.task.state }))
+            }
+            // F146: a `graftyard-insights` check run on this task's head, from `worker.rs`'s `check_run` intake.
+            (Method::Post, "/verdict") => {
+                let Some(mut s) = self.load().await? else { return reply(404, json!({ "message": "no box" })) };
+                let v: tb::Verdict = req.json().await?;
+                let kept = s.b.verdict(v);
+                self.save(&s).await?;
+                reply(202, json!({ "kept": kept }))
             }
             (Method::Get, "/status") => {
                 let running = self.container().map(|c| c.running()).unwrap_or(false);

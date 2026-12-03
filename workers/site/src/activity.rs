@@ -235,16 +235,17 @@ async fn round(h: &Rc<Host<Repo>>, info: RepoInfo, notify: Index, search_at: Ind
     Ok(more)
 }
 
-/// An entry holding only `Notify`'s, `Search`'s and `Email`'s own cursor events (`crate::email`): passing it alone
-/// commits nothing, or each cursor commit would owe the next one, each consumer's the other's [inference: the
-/// in-memory gates commit cursors once per pass, so they never met it].
+/// An entry holding only `Notify`'s, `Search`'s, `Email`'s (`crate::email`) and the repository `Audit`'s
+/// (`crate::repo_audit`) own cursor events: passing it alone commits nothing, or each cursor commit would owe the next
+/// one, each consumer's the other's [inference: the in-memory gates commit cursors once per pass, so they never met
+/// it].
 pub(crate) fn own(e: &LogEntry<git::repo::RepoEvent>) -> bool {
     match &e.body {
         EntryBody::Events(evs) => evs.iter().all(|ev| {
             matches!(
                 ev,
                 git::repo::RepoEvent::ConsumerCursor {
-                    consumer: Consumer::Notify | Consumer::Search | Consumer::Email,
+                    consumer: Consumer::Notify | Consumer::Search | Consumer::Email | Consumer::Audit,
                     ..
                 }
             )

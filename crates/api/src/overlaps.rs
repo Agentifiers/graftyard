@@ -13,6 +13,7 @@
 
 use graftyard_fold::{Key, Val};
 use graftyard_git::agent::{PathSet, Source};
+use graftyard_git::insights::InsightCheck;
 use graftyard_git::issues::{IssueNumber, PrState, PullHead};
 use graftyard_git::lease::{LeaseRow, LeaseView};
 use graftyard_git::refs::{ObjectId, RefName};
@@ -156,7 +157,16 @@ fn run_session(refname: &RefName) -> Option<SessionId> {
     }
 }
 
-fn overlap_json(r: &Repo<'_>, p: &PathSet, shared: Vec<&str>) -> Value {
+/// The verdict the subject's `InsightVerdict` rows give `other`: the first subject ref whose overlap check lists it.
+/// `None` is "no verdict yet", never "no conflict".
+fn verdict_for(r: &Repo<'_>, subject: &[RefName], other: &RefName) -> Option<&'static str> {
+    subject.iter().filter_map(|s| graftyard_git::insights::insight(r.core, s)).find_map(|row| match &row.checks[0] {
+        InsightCheck::Overlap { with, .. } => with.iter().find(|(rf, _, _)| rf == other).map(|(_, _, v)| v.as_str()),
+        InsightCheck::Provenance { .. } => None,
+    })
+}
+
+fn overlap_json(r: &Repo<'_>, subject: &[RefName], p: &PathSet, shared: Vec<&str>) -> Value {
     let pr = pull_of(r, p);
     let head = pr.and_then(|n| pull_head(r.core, n));
     let draft = head.map(|h| matches!(h.state, PrState::Open { draft: true }));
@@ -178,8 +188,8 @@ fn overlap_json(r: &Repo<'_>, p: &PathSet, shared: Vec<&str>) -> Value {
         "last_push": p.head.hex(),
         "shared_paths": shared,
         "truncated": p.truncated,
-        // `InsightVerdict` is AM4-WP2's: null is "no verdict yet", never "no conflict".
-        "verdict": Value::Null,
+        // From the subject's `InsightVerdict` row: null is "no verdict yet", never "no conflict".
+        "verdict": verdict_for(r, subject, &p.refname),
     })
 }
 
@@ -206,7 +216,7 @@ pub fn overlaps_json(r: &Repo<'_>, owner: Option<&dyn AuthzRead>, at: Timestamp,
         .items
         .iter()
         .filter_map(|k| get_rec::<PathSet>(r.meta, "path_set", k))
-        .map(|p| overlap_json(r, &p, overlapping(&globs, globs_of(&p))))
+        .map(|p| overlap_json(r, &refs, &p, overlapping(&globs, globs_of(&p))))
         .collect();
     // The leases whose paths or refs overlap, in grant order, then those held at `at`.
     let mut select_leases = || {

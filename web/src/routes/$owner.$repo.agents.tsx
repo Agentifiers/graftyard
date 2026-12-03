@@ -6,11 +6,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { TASK_STATES, type TaskState } from "@/areas/agents/api";
 import { ActivityFeed } from "@/areas/agents/activity";
+import { ClustersPanel } from "@/areas/agents/clusters";
 import { AcquireLeaseButton, LeasesPanel } from "@/areas/agents/leases";
 import { NewTaskButton } from "@/areas/agents/new-task";
 import { agentAppsQuery, leasesQuery, tasksQuery, type TaskFilters } from "@/areas/agents/queries";
 import { TASK_STATE } from "@/areas/agents/task-state";
 import { TaskGrid } from "@/areas/agents/tasks";
+import { pullsQuery, pullSummariesQuery } from "@/areas/pulls/queries";
 import { PageHeader, Panel } from "@/components/panel";
 import { Region } from "@/components/region";
 import { Button } from "@/components/ui/button";
@@ -38,6 +40,8 @@ export const Route = createFileRoute("/$owner/$repo/agents")({
     void context.queryClient.prefetchQuery(tasksQuery(params, filtersOf(deps)));
     void context.queryClient.prefetchQuery(leasesQuery(params));
     void context.queryClient.prefetchQuery(agentAppsQuery());
+    void context.queryClient.prefetchQuery(pullsQuery(params));
+    void context.queryClient.prefetchQuery(pullSummariesQuery(params));
   },
   component: AgentsPage,
 });
@@ -56,12 +60,17 @@ function AgentsPage() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="Agents"
-        description="Agent tasks, who holds which paths, and what agents are doing now."
+        description="Agent tasks, overlapping pull requests, who holds which paths, and what agents are doing now."
         actions={<NewTaskButton {...params} />}
       />
       <Panel title="Tasks" actions={<Filters />} flush>
         <Region name="agent tasks" rows={6}>
           <TaskGrid {...params} filters={filtersOf(search)} />
+        </Region>
+      </Panel>
+      <Panel title="Overlaps" flush>
+        <Region name="overlap clusters" rows={4}>
+          <ClustersPanel {...params} />
         </Region>
       </Panel>
       <div className="grid items-start gap-4 lg:grid-cols-2">

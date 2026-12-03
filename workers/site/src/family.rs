@@ -825,10 +825,9 @@ impl Family for Repo {
     /// M7-WP11's `rest:git` object write and, as `REPO_FORMAT_RULES`, its merge rules' plan, sent once `FormatsEnable`
     /// enabled each, and `PrSync`'s `LastPush`, recorded only where a site day set `GRAFTYARD_LAST_PUSH`
     /// (`crate::prsync`). 32.45 is `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a
-    /// site day set `GRAFTYARD_GC`. `tests::the_site_reads_every_repository_format_on_main` fails for a format left out
-    /// here. A
-    /// `test-format` build also reads
-    /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
+    /// site day set `GRAFTYARD_GC`. 32.51 is a push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`,
+    /// sent once `FormatsEnable` enabled it. `tests::the_site_reads_every_repository_format_on_main` fails for a format
+    /// left out here. A `test-format` build also reads BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
         vec![
             git::repo::REPO_FORMAT_V1,
@@ -876,6 +875,8 @@ impl Family for Repo {
             git::repo::REPO_FORMAT_SITE_ADMIN,
             // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
             git::merge::REPO_FORMAT_RULES,
+            git::insights::REPO_FORMAT_INSIGHTS,
+            git::repo::REPO_FORMAT_AUDIT,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1053,6 +1054,10 @@ impl Family for Repo {
         steps.mark("activity").await;
         crate::email::on_alarm(host).await;
         steps.mark("email").await;
+        crate::insights::on_alarm(host).await;
+        steps.mark("insights").await;
+        crate::repo_audit::on_alarm(host).await;
+        steps.mark("repo_audit").await;
         crate::actions_trigger::on_alarm(host).await;
         steps.mark("actions_trigger").await;
         crate::snap::on_alarm(host).await;

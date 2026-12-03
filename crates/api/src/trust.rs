@@ -167,10 +167,12 @@ pub fn annotate(r: &Repo<'_>, kind: Resource, mut reply: Reply) -> Reply {
         if let Some(t) = view_of(r, kind, m) {
             m.insert("graftyard_trust".into(), serde_json::to_value(t).expect("a trust view serializes"));
         }
-        if kind == Resource::PullRequest
-            && let Some(n) = m.get("number").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
-        {
-            m.insert("graftyard_agent".into(), agent_field(r, IssueNumber(n)));
+        if kind == Resource::PullRequest {
+            let n = m.get("number").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+            m.insert("graftyard_overlaps".into(), n.map_or(Value::Null, |n| overlaps_of(r, IssueNumber(n))));
+            if let Some(n) = n {
+                m.insert("graftyard_agent".into(), agent_field(r, IssueNumber(n)));
+            }
         }
     };
     match v {
@@ -258,6 +260,27 @@ pub fn with_provenance(r: &Repo<'_>, sha: graftyard_git::refs::ObjectId, mut rep
         m.insert("graftyard_provenance".into(), p);
     }
     reply
+}
+
+/// Pull request `n`'s `graftyard_overlaps`: its head ref's `InsightVerdict` overlap check, the only row it reads
+/// (`design/AGENT-LAYER.md`, Shape, `InsightVerdict`), or null before `graftyard-insights` wrote one.
+fn overlaps_of(r: &Repo<'_>, n: IssueNumber) -> Value {
+    let row = graftyard_git::tiers::pull_head(r.core, n)
+        .filter(|ph| ph.head.repo == r.at.id)
+        .and_then(|ph| graftyard_git::insights::insight(r.core, &ph.head.branch));
+    match row.map(|v| v.checks[0].clone()) {
+        Some(graftyard_git::insights::InsightCheck::Overlap { with, same_issue }) => serde_json::json!({
+            "with": with.iter().map(|(rf, pr, v)| {
+                let mut o = serde_json::json!({ "ref": rf.display(), "pr_number": pr.map(|p| p.0), "verdict": v.as_str() });
+                if let graftyard_git::predict::Verdict::Conflict { files } = v {
+                    o["files"] = serde_json::json!(files);
+                }
+                o
+            }).collect::<Vec<_>>(),
+            "same_issue": same_issue.iter().map(|p| p.0).collect::<Vec<_>>(),
+        }),
+        _ => Value::Null,
+    }
 }
 
 /// Whether pull request `n` carries `AgentMeta`, which `OpenPr` writes when the creating credential is an `AgentApp`'s.

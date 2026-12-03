@@ -849,6 +849,43 @@ fn an_unserved_field_is_undefined_field_not_null() {
     assert!(reply.get("data").is_none());
 }
 
+/// Renovate 45.13.1's `repoInfoQuery` (`lib/modules/platform/github/graphql.ts`), which it sends before anything else
+/// and aborts on any error in: every field it selects resolves, and the default branch's tip is `target.oid`, which
+/// its fork mode branches from (M7-WP11, BF-83).
+#[test]
+fn renovate_s_repo_info_query_resolves_every_field() {
+    let mut c = seeded();
+    let (h, dir) = (host(), Dir::new(WRITER));
+    let q = r#"query($owner: String!, $name: String!, $user: String) {
+  repository(owner: $owner, name: $name) {
+    id sshUrl isFork parent { nameWithOwner } isArchived nameWithOwner hasIssuesEnabled hasVulnerabilityAlertsEnabled
+    autoMergeAllowed mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed mergeQueue { id }
+    defaultBranchRef { name target { oid } }
+    issues(orderBy: { field: UPDATED_AT, direction: DESC }, filterBy: { createdBy: $user }, first: 5) {
+      nodes { id number state title body updatedAt }
+    }
+  }
+}"#;
+    let vars = json!({ "owner": "o", "name": "r", "user": "writer" }).as_object().cloned();
+    let ask = |c: &Chain| query(&Request::parse(q, vars.clone(), None).unwrap(), Some(&c.repo(0, &h, &dir)));
+    let v = ask(&c);
+    assert!(v.get("errors").is_none(), "{v}");
+    let d = Doc { name: "renovate-repoInfoQuery".into(), query: q.into(), variables: vars.clone() };
+    keep("renovate-repoInfoQuery", &d, &vars, &v);
+    let repo = &v["data"]["repository"];
+    assert_eq!(
+        (&repo["isFork"], &repo["isArchived"], &repo["autoMergeAllowed"], &repo["mergeQueue"]),
+        (&json!(false), &json!(false), &json!(false), &Value::Null)
+    );
+    assert_eq!(repo["defaultBranchRef"], json!({ "name": "main", "target": { "oid": oid(1).hex() } }));
+    // The tip follows the branch, and an archived repository says so, which Renovate stops on.
+    c.push("refs/heads/main", oid(9));
+    c.commit(OWNER, IssueOp::Settings(RepoSettings { archived: true, allow_auto_merge: true, ..settings() })).unwrap();
+    let repo = ask(&c)["data"]["repository"].clone();
+    assert_eq!(repo["defaultBranchRef"]["target"]["oid"], json!(oid(9).hex()));
+    assert_eq!((&repo["isArchived"], &repo["autoMergeAllowed"]), (&json!(true), &json!(true)));
+}
+
 #[test]
 fn node_ids_in_either_format_reach_the_pull_request_but_a_legacy_one_cannot_route() {
     let c = seeded();
@@ -3416,6 +3453,35 @@ fn branch_protection_put_edits_the_branch_s_rule_and_delete_removes_it() {
     assert_eq!(reply.value()["required_status_checks"]["contexts"], json!(["build", "test"]));
     assert_eq!(reply.value()["enforce_admins"]["enabled"], json!(true));
     assert_eq!(get(&r, "main").value(), reply.value());
+    // M7-WP11: `required_signatures` turns the signature rule on and off without touching the rest of the rule, and
+    // a later protection `PUT` keeps it, as GHES's `PUT` takes no such key.
+    {
+        use graftyard_api::protection::{get_signatures, plan_signatures, signatures_saved};
+        let path = "/repos/{owner}/{repo}/branches/{branch}/protection/required_signatures";
+        keep_rest("protection_signatures_off", path, &get_signatures(&r, "main"));
+        assert_eq!(get_signatures(&r, "main").value()["enabled"], json!(false));
+        let (op, checks) =
+            (plan_signatures(&r, "main", true).unwrap(), r.rules()[0].protection.clone().unwrap().checks);
+        c.commit(OWNER, op).unwrap();
+        let on = c.repo(0, &h, &dir);
+        keep_rest_as("protection_signatures_post", "POST", path, &signatures_saved(&on, "main", true));
+        assert_eq!(get_signatures(&on, "main").value()["enabled"], json!(true));
+        assert!(on.rules()[0].protection.as_ref().unwrap().signatures);
+        assert_eq!(on.rules()[0].protection.as_ref().unwrap().checks, checks, "only signatures changed");
+        let op = plan_put(&on, "main", &body).unwrap();
+        c.commit(OWNER, op).unwrap();
+        let kept = c.repo(0, &h, &dir);
+        assert!(kept.rules()[0].protection.as_ref().unwrap().signatures, "a protection PUT keeps required_signatures");
+        assert_eq!(get(&kept, "main").value()["required_signatures"]["enabled"], json!(true));
+        let op = plan_signatures(&kept, "main", false).unwrap();
+        c.commit(OWNER, op).unwrap();
+        let off = c.repo(0, &h, &dir);
+        assert_eq!(signatures_saved(&off, "main", false).status, 204);
+        assert!(!off.rules()[0].protection.as_ref().unwrap().signatures);
+        assert_eq!(plan_signatures(&off, "f", true).unwrap_err().status, 404);
+        assert_eq!(get_signatures(&off, "f").status, 404);
+    }
+    let r = c.repo(0, &h, &dir);
     // A body missing one of GitHub's four required keys, or naming a wildcard branch, is 422 before any commit.
     assert_eq!(plan_put(&r, "main", &json!({ "required_status_checks": null })).unwrap_err().status, 422);
     assert_eq!(plan_put(&r, "rel*", &body).unwrap_err().status, 422);
@@ -3497,7 +3563,7 @@ fn a_revoked_tokens_write_is_refused_at_decide_with_the_fronts_401() {
         What::ReleaseUpdated,
         What::Deleted,
         What::StatusCreated { sha: oid(2), id: 1 },
-        What::Protection { branch: "main".into() },
+        What::Protection { branch: "main".into(), signatures: None },
         What::AgentPolicy,
         What::Task { created: true, contents: true },
         What::Lease { created: true },

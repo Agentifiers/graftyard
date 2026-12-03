@@ -70,6 +70,7 @@ fn push(actor: Principal, agent: Option<&str>) -> Push {
         leases: false,
         test_format: false,
         base_owner: None,
+        audit: None,
     }
 }
 
