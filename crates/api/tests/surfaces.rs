@@ -437,6 +437,58 @@ fn mutations_commit_then_render_from_acked() {
     assert_eq!(refused(&p, &err)["errors"][0]["type"], "UNPROCESSABLE");
 }
 
+/// A hosted `createPullRequest` from a fork (AM3-WP3's draft, `gh pr create` from a fork): the edge finds the head's
+/// repository and tip (`fork_head`, `HostedDir::heads`), and `plan` names that repository and tip in `HeadSpec`, for
+/// `headRepositoryId` and for gh's `owner:branch` alike. Without the edge's read, both stay refused as on main.
+#[test]
+fn a_hosted_fork_head_plans_the_forks_repository_and_tip() {
+    use graftyard_api::graphql::{ForkHead, fork_head};
+    use graftyard_api::hosted::HostedDir;
+    use graftyard_api::view::RepoRef;
+    use graftyard_git::refs::{ObjectId, RefName};
+    let c = seeded();
+    let h = host();
+    let dir = Dir::new(WRITER);
+    let fork = graftyard_types::RepoId(DbId(9));
+    let at = RepoRef { id: fork, owner: "o-agents".into(), owner_id: AccountId(DbId(77)), name: "r".into() };
+    // The fork's `f` is not the base's `f` (`oid(2)`), so a plan that read the base's branch would differ.
+    let tip = oid(9);
+    let d = doc("PullRequestCreate-1");
+    let r0 = c.repo(0, &h, &dir);
+    let mut by_id = with_ids(&d, &r0).unwrap();
+    drop(r0);
+    by_id["input"]["headRepositoryId"] = json!(NodeId::top(NodeType::Repository, fork.0.0).encode());
+    let mut by_owner = with_ids(&d, &c.repo(0, &h, &dir)).unwrap();
+    by_owner["input"]["headRefName"] = json!("o-agents:f");
+    let plan_with = |vars: &Map<String, Value>, heads: Vec<(RepoRef, RefName, ObjectId)>| {
+        let hosted = HostedDir { home: Some(dir.home()), heads, ..Default::default() };
+        let m = &c.members[0];
+        let r = Repo { host: &h, at: dir.home(), core: &m.core, meta: &m.meta, dir: &hosted };
+        let req = Request::parse(&d.query, Some(vars.clone()), None).unwrap();
+        plan(&req, &r).map(|p| p.plan)
+    };
+    let found = vec![(at.clone(), name("refs/heads/f"), tip)];
+    for vars in [&by_id, &by_owner] {
+        let Ok(Plan::Issue(op)) = plan_with(vars, found.clone()) else { panic!("{vars:?}") };
+        let IssueOp::OpenPr { head, head_sha, base, .. } = *op else { panic!() };
+        assert_eq!(
+            (head.repo, head.branch, head_sha, base),
+            (fork, name("refs/heads/f"), tip, name("refs/heads/main"))
+        );
+        // Nothing read: `headRepositoryId` is unresolved, and `o-agents:f` is no branch of the base.
+        let refused = plan_with(vars, Vec::new()).unwrap_err();
+        assert_eq!(refused["errors"][0]["path"][0], "createPullRequest", "{refused}");
+    }
+    // What the edge reads for each request: the fork by id or by owner, and nothing for a same-repository head.
+    let fh = |v: &Map<String, Value>| fork_head(&Request::parse(&d.query, Some(v.clone()), None).unwrap(), REPO);
+    assert_eq!(fh(&by_id), Some(ForkHead::Id { repo: fork, branch: "f".into() }));
+    assert_eq!(fh(&by_owner), Some(ForkHead::Owner { owner: "o-agents".into(), branch: "f".into() }));
+    assert_eq!(fh(&with_ids(&d, &c.repo(0, &h, &dir)).unwrap()), None);
+    let mut home = by_id.clone();
+    home["input"]["headRepositoryId"] = json!(NodeId::top(NodeType::Repository, REPO.0.0).encode());
+    assert_eq!(fh(&home), None, "the addressed repository is no fork head");
+}
+
 /// The merge inputs of a planned `mergePullRequest`.
 fn merge_of(p: &Planned) -> PlannedMerge {
     let Plan::Merge(m) = p.plan else { panic!("not a merge plan: {:?}", p.plan) };

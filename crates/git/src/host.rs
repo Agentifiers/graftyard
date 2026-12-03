@@ -1262,6 +1262,27 @@ impl ShardHost<'_> {
         Ok((Some(serde_json::from_value(v).map_err(|e| StoreError(format!("{path}: {e}")))?), cpu))
     }
 
+    /// `GitCacheShard::predict`: the container's `/predict`, `head` landed on `base` and each of `against` merged into
+    /// it as the queue would, under `PREDICT_CPU` (`crate::predict`). One verdict per ref of `against`, in order.
+    /// `None` when a commit, or the whole repository, is not on the disk (`crate::merge_cache::needs_catch_up`).
+    pub async fn predict(
+        &self,
+        network: NetworkId,
+        base: crate::refs::ObjectId,
+        head: crate::refs::ObjectId,
+        against: &[(crate::refs::RefName, crate::refs::ObjectId)],
+    ) -> Result<Option<crate::predict::PredictAnswer>, StoreError> {
+        let path = format!("/predict?net={}", network.0.0);
+        let body = serde_json::to_vec(&crate::predict::PredictRequest::new(base, head, against))
+            .map_err(|e| StoreError(e.to_string()))?;
+        let mut r = self.call(Method::Post, &path, Some(body), &[("content-type", "application/json")]).await?;
+        match r.status_code() {
+            c if crate::merge_cache::needs_catch_up(c) => Ok(None),
+            c if c >= 300 => Err(StoreError(format!("{path}: {c} {}", r.text().await.unwrap_or_default()))),
+            _ => r.json().await.map(Some).map_err(worker_err),
+        }
+    }
+
     /// `GitCacheShard::merge` for a real merge or a merge-queue group: each head in turn on the previous result, from
     /// `base`, by `method` (the container's `/merge` with `method`; `crate::merge_cache`).
     pub async fn merge_chain(

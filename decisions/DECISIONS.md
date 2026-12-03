@@ -12920,3 +12920,75 @@ restore that finds a config index past 0 on one of its members.
 - **Mail clients.** If BF-81's clients break the layout or lose the brand (OPEN-QUESTIONS F213), the frame changes. A client that drops the band for a light background is the likely case.
 - **The root id.** If Email Sending starts accepting a caller's `Message-ID`, the first message of a thread carries the root id itself.
 - **Bounces.** If a reply's `From` proves unreliable behind forwarding (DMARC fails at a mailing list), replies need a per-account sending token instead.
+
+### `predict-built`: the predictor runs the queue-order merge in the shard container under a slot cap, sheds a pair at 30 s, spreads jobs over the network's pool shards, and answers a planned-only overlap without a run, 2026-12-03
+
+**Status.** AM4-WP1 on branch `am4-predictor`, code and a local bed at $0 (`tests/am4/results/am4-wp1.md`). LM-4's hosted rerun of L0-05 and L0-06 on k = 7 `standard-4` shards waits for the lead's GO.
+
+**Decision.**
+- **The contract.** `POST /predict?net=N` on the shard container takes `{base, head, against: [oid, at most PREDICT_PAIRS], wait_ms?}` and answers one verdict per `against`, in order, with `cpuMs`, `pairs` and `late`. It answers 409 when a commit is missing, so the shard object catches up and asks again, as `/merge` does.
+- **The method.** The head is landed on base as a merge commit (`merge-tree`, then `commit-tree` at a fixed date), and each other ref is merged into that commit with git's own merge base. A side that conflicts with base itself is `stale`. Whether another ref lands on base is remembered per (base, ref). Every object goes to a quarantine directory removed with the request.
+- **The cap.** `PREDICT_CPU` is a semaphore of floor(0.5 × vCPU) `merge-tree` slots per container, at least one. vCPU comes from the cgroup's `cpu.max`. A pair still waiting 30 s after its job arrived answers `stale` and counts in `late`.
+- **The spread.** The site's `GitShard` forwards a job to the pool shard that rendezvous on the head picks, the way a push's validation is spread (`push_validator`). A forwarded job is marked `via` and never forwarded again, and a pool shard that does not answer leaves the job to the first one.
+- **Planned-only overlaps.** A ref whose overlap with the job is only through `planned` globs, its own or the job's, answers `PathOverlap` and takes none of the `PREDICT_PAIRS`.
+- **Where.** `predict::predictor_site` is the second warm site, or `None` on a one-site record. `predict::paused` holds while that site leads the network's group or there is none. Both are the caller's checks, made before it sends a job.
+
+**Why.** M0-WP16 measured that only the queue-order method matched queue truth (77 of 77, 0 false in 5,637 pairs), and that one shard at A1's rate queued without limit until it ran out of file descriptors (`tests/m0/results/m0-wp16.md`, L0-05). A slot cap with a deadline keeps the shard's CPU at `PREDICT_CPU` and turns overload into `Stale`, which the next push reruns, rather than into errors. Spreading over the pool is how the design's k = 7 was measured. A planned glob names work that is not pushed yet, so `merge-tree` has no change there to find, and running it would spend a slot to answer `Clean` about a clash it cannot see.
+
+**What it beat.**
+- **Tip against tip, and two landed trees with `--merge-base=base`.** They gave 32 of 33 and 8 of 9 false conflicts on the sample (M0-WP16).
+- **A per-job slot count.** It lets the number of jobs multiply the CPU, as M0-WP16's one shard did.
+- **Queueing past the deadline.** p95 364 s and file-descriptor exhaustion on one shard (M0-WP16).
+- **Running planned-only overlaps.** That spends a slot for a `Clean` that hides the overlap the lease already shows.
+
+**Evidence.**
+- `crates/git/tests/predict.rs` (5 tests) and `containers/git/server/predict_test.go` (`TestPredict`, real git). plant335 catches 10 of 10.
+- `tests/am4/predictbed` on M0-WP16's linux replay against its own oracle:
+  - 0 false conflicts, and every verdict that ran agreed with queue truth (5,608 of 5,608 at k = 4's rate);
+  - every missed conflict was a late `stale` from the 30 s shed, at rank 0 to 4 of 8, with none past the cap;
+  - at most 2 `merge-tree`s at once on a 4-vCPU shard, and its worst 60 s at 49.7%;
+  - 0 pairs while the site led.
+
+**Flip.**
+- **Latency on real shards.** If LM-4's hosted run on k = 7 misses the 30 s p95 with the cap holding, the 30 s shed becomes a shorter one per pair, or k for the predictor rises above the push path's.
+- **A planned glob that hides a conflict.** A textual conflict needs both sides to change one file, and a pushed `PathSet` lists every changed path or its directory. So a conflict on a ref that overlapped only through `planned` would mean a `PathSet` missed a changed path. If A5's replay or a hosted row shows one, the planned-only rule comes out until that is fixed.
+### `m7-byoc`: Terraform owns a customer install's zone, buckets, queues and WAF, `graftyard seal` ends the Wrangler phase, and `install.toml` records the mode and its three accounts, 2026-12-03
+
+**Status.** M7-WP1, built at $0 on branch `m7-byoc` for the lead (T-01a17bda). It has no gate row of its own. BM-7's self-hosted install runs it, and M7-WP5, WP6 and WP7 build on it. Nothing has been applied to a Cloudflare account. plant368.
+
+**Decision.**
+- **Terraform.** `deploy/install/` (cloudflare provider 5.x) creates the zone (imported when `zone_id` is set, `prevent_destroy`), and reads the plan from `cloudflare_zone_subscription`. It creates each site's bucket `<script>-packs[-n]` with its location, jurisdiction and 90-day `actions/artifacts/` rule, keeping R2's multipart abort rule. It creates the export bucket with `expire7` on `export/`, the release bucket, and one `PrSync` queue per site named as `workers/site/deploy.mjs` names it. Once `front_script` is set, it creates `graft-front`'s Workers Custom Domains for the host and `mcp.<host>`. It also creates the lifeboat's ACME CNAME, and the zone's whole `http_ratelimit` entrypoint, with preconditions on the plan and on the plan's rule count. This answers R36 for a customer install: the deploy tools still create what they find missing, which a test install relies on, and on a customer install they find Terraform's resources.
+- **Mode.** `graftyard init --mode byoc|self-hosted --vault-account A [--runner-account B]` writes `install.toml`'s `[mode]` table. It refuses a vault account equal to the install's, and a runner account equal to either. `vault init`, `vault upgrade`, `release roll`'s vault step, `runners init` and `runners upgrade` then refuse any `--account` other than the one recorded. A self-hosted `genesis` refuses `--vendor-key`, so its `Keys` has `vendor: None`. A BYOC `genesis` requires it. A test install has no `[mode]` table, and none of these checks applies to it.
+- **Buckets on a mode install.** `sites add` finds the first of `<script>-packs`, `-1` and `-2` that exists and checks its location. It never creates or deletes a bucket, and its rollback leaves buckets alone. A misplaced bucket is fixed in Terraform with `bucket_suffix`.
+- **Seal.** `graftyard seal --executor executor.json` sets `[mode] sealed = true`. It refuses on a test install, before the genesis has committed, and unless the executor file's `scripts` names every site in install.toml (`site/<id>`, with the same script name) plus `edge`, `front`, `ops` and `workflows`. From then `workers/site/installguard.mjs` makes `workers/{site,front,mcp,ops,workflows}/deploy.mjs` and `tests/m1/integ/deploy-edge.mjs` refuse that install's anchor, and `sites add` refuses too. So after install, only `graft-ops` creates versions.
+
+**Why.** `design/DESIGN.md`, "Install operations", Tools: "Terraform owns zone, DNS, buckets, queues, and WAF", and "At install, Wrangler creates the site scripts, `graft-front`, the edge, `graft-ops`, and the Workflows script with the customer's deploy token. After that only `graft-ops` creates versions." AGENTS.md's invariant says a new site-script version ships only through a site day. Before this change, any operator with the deploy token could still run `workers/site/deploy.mjs` against a customer install. "What each mode requires of the customer" names three accounts, and before this change nothing stopped a `vault init` under the install's token.
+
+**What it beat.**
+- A second deploy path in Terraform for scripts and containers: the provider has no container resource, and Wrangler already builds each script's bindings (`workers/*/deploy.mjs`), so Terraform would split one script's config across two tools.
+- Terraform owning the Spectrum app and the OIDC `http_config_settings` rule: `graftyard ssh spectrum` and `oidc bic-rule` already own them idempotently and read them back (M6-WP2, F130).
+- A seal enforced by removing the operator's deploy token: the customer creates that token and `graft-ops` stores it, so the tools must refuse on their own. A guard in each tool also covers an operator who still holds a copy.
+- `sites add` still creating buckets on a mode install: then the bucket would have two owners, and a `terraform apply` would plan to recreate it.
+
+**Evidence.** `terraform validate` on provider 5.x. `cargo test -p graftyard`: `a_mode_install_keys_its_vendor_by_mode_and_seals_once_complete` and `a_mode_install_keeps_its_three_accounts_apart`. `node --test workers/site/tests/installguard.test.mjs`. `tests/m0carried/plant368.py` catches 5 of 5 mutants. Rate rule limits per plan come from https://developers.cloudflare.com/waf/rate-limiting-rules/ (Availability). The default numbers are F238's guess.
+
+**Flip.** If BM-7's self-hosted install needs a Wrangler deploy after the seal that no signed intent can express, such as a binding `graft-ops` does not carry over, then that change becomes an intent before the seal can stay. If the provider gains a Workers Logs alert resource, then the `PAGE` alert moves from `graftyard alerts init` into this module.
+### `fork-mode-hosted`: a hosted fork head is read at the edge, the task's own App holds its Shared lease on the base without push, and the task delivery names the workspace mode, 2026-12-03
+
+**Status.** Built at $0 on branch `am3-fork-hosted` (the lead, T-01a17bda), from main `4d9a6c2a`. Native tests and plant329 (12 of 12 caught). Not hosted: BF-79's plan on graft-m4a is `tests/am3/results/fork-hosted-plan.md`, and no row runs before the lead's GO. Closes the three gaps OPEN-QUESTIONS A60 recorded; A60's `default_branch_only` half stays open for the lead.
+
+**Decision.**
+- **The fork head.** A hosted GraphQL `createPullRequest` whose `headRepositoryId` names another repository, or whose `headRefName` is gh's `owner:branch`, has its head read at the edge before `plan` (`graphql::fork_head`, `workers/edge/src/api.rs`, `fork_head_tip`): the head repository by id, or `owner/<base name>`, and the head branch's tip through the fork's refs page, into `HostedDir`'s heads. The head is read only when the read gate allows it, or when the token carries a task claim whose workspace base is this pull request's base, which is the controller's agent token, that cannot read the fork. `decide`'s `OpenPr` still checks the head's network (422 outside it).
+- **The lease.** `LeaseView::task_app` is an App installation whose live Graftyard-run task row names that App and installation. It may acquire a Shared lease for that task without push, and the lease stays held while the task is live. Exclusive still needs push. In fork mode the controller takes the task's lease with the agent token; in-repo it still uses the workspace token.
+- **The delivery.** The `graftyard_task` payload carries `workspace: fork | in_repo`, the owner's `agents_workspace` when the site rendered it. The controller reads it (`controller::delivery_mode`) and an `in_repo` delivery never asks for a workspace fork. A delivery without it falls back to the installation lookup as before. The site renders the payload, so this ships through a site day.
+
+**Why.** A60's gaps: a fork-mode task took no lease, since `graftyard-agent` reads contents on the base and `graftyard-workspace` is installed only on `<owner>-agents`; `HostedDir::repo` and `ref_of` answered only the home repository, so the controller's fork draft could not open hosted; and the controller guessed the workspace mode from installations.
+
+**What it beat.**
+- Resolving the fork head inside `decide`: `decide` is pure and reads only `deps` folds, and the base's `OpenPr` already checks the network. Reading the tip is a read, and the edge already reads the base's refs for the plan.
+- Giving `graftyard-agent` `contents: write` on the base, or installing `graftyard-workspace` there: it would widen every fork-mode token to push the base, which fork mode exists to avoid.
+- Gating the lease rule behind a new repository format: the rule only accepts a Shared acquire that was refused before, and a Shared lease refuses no command, so no other command decides differently on a member that reads it. The acquire itself is a lease command that already takes 32.12's leases format [inference, `crates/git/src/lease.rs`, `decide`].
+
+**Evidence.** `crates/api/tests/surfaces.rs`, `a_hosted_fork_head_plans_the_forks_repository_and_tip`; `crates/git/tests/fork_mode.rs`, `the_task_s_own_app_holds_its_shared_lease_on_the_base_without_push` (a read-only agent holds Shared; Exclusive refused; another App refused; a final task's lease lapses); `crates/api/tests/task_api.rs`, `the_graftyard_task_payload_is_what_the_controller_starts_from` (no Authz names no mode, both modes render and read back); `tests/m0carried/plant329.py`, 12 of 12 caught. The edge's `fork_head_tip` is wasm only and is covered by wasm32 clippy and both edgeboots, not by plants.
+
+**Flip.** If a mixed-version group shows a member that refuses the task App's Shared acquire after another member accepted it (a follower on a release without `task_app` replaying the entry): gate the rule behind a repository format. If an org needs the controller's draft to open from a fork the agent token's read gate denies for another reason than the fork: read the head under the workspace token instead.

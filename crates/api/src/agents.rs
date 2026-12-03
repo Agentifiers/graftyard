@@ -98,7 +98,7 @@ pub fn apps_json(install: &AuthzFold) -> Value {
 
 // ---- org agents ----
 
-fn workspace_str(w: WorkspaceMode) -> &'static str {
+pub fn workspace_str(w: WorkspaceMode) -> &'static str {
     match w {
         WorkspaceMode::Fork => "fork",
         WorkspaceMode::InRepo => "in_repo",

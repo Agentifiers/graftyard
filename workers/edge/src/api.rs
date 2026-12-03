@@ -1567,6 +1567,54 @@ async fn workspace_base(c: &Ctx<'_>, fork: graftyard_types::RepoId) -> Option<(R
     ok.then_some((base, a))
 }
 
+/// The repository a `createPullRequest` head names and the head branch's tip, read fresh on that repository's own
+/// group (`refs_page`): by id, or for gh's `owner:branch` as `owner`'s repository of the base's name, the name
+/// `gh repo fork` gives the fork [inference: a fork renamed at creation is not found this way]. `None` when the
+/// repository does not exist, the caller may not read it, or the branch is missing; the plan then answers as it did
+/// before. A token with a `task` claim on the base may also name the base's own workspace fork, which its
+/// `graftyard-agent` token cannot read (`token_task` gives it the base alone): that is the controller's draft
+/// (`fork-mode-hosted`). Another network's repository is returned too: its `decide` refuses it with GHES's 422
+/// (`IssueOp::OpenPr`).
+async fn fork_head_tip(
+    c: &Ctx<'_>,
+    who: &Principal,
+    head: graphql::ForkHead,
+    base: graftyard_types::RepoId,
+    base_name: &str,
+) -> Result<Option<(RepoRef, graftyard_git::refs::RefName, graftyard_git::refs::ObjectId)>> {
+    let (repo, branch) = match head {
+        graphql::ForkHead::Id { repo, branch } => match crate::repo_by_id(c, repo).await {
+            Ok(r) => (r, branch),
+            Err(_) => return Ok(None),
+        },
+        graphql::ForkHead::Owner { owner, branch } => match resolve(c, &owner, base_name).await? {
+            Ok(Some(r)) => (r, branch),
+            _ => return Ok(None),
+        },
+    };
+    let readable = matches!(
+        crate::read_gate(c, &repo, Some(who), None, crate::colo::OFF).await?,
+        Ok(graftyard_identity::Decision::Allow)
+    );
+    let own_workspace = || async {
+        graftyard_git::task::claim(who).is_some() && workspace_base(c, repo.id).await.is_some_and(|(b, _)| b.id == base)
+    };
+    if !readable && !own_workspace().await {
+        return Ok(None);
+    }
+    let Ok(name) = graftyard_git::refs::RefName::parse(format!("refs/heads/{branch}").as_bytes()) else {
+        return Ok(None);
+    };
+    let Some((login, repo_name, repo, _)) = repo_named(c, repo).await else { return Ok(None) };
+    let tip = match crate::refs_page(c, &repo, name.as_bytes(), None).await? {
+        Ok((_, page)) => page.refs.into_iter().find(|(n, _)| n.as_bytes() == name.as_bytes()).map(|(_, o)| o),
+        Err(_) => None,
+    };
+    let Some(tip) = tip.and_then(|o| graftyard_git::refs::ObjectId::parse_hex(o.as_bytes())) else { return Ok(None) };
+    let at = RepoRef { id: repo.id, owner: login, owner_id: repo.owner, name: repo_name };
+    Ok(Some((at, name, tip)))
+}
+
 /// A merge's conflict, as `mergePullRequest` reports it [unverified: GitHub's text for a conflicting merge].
 fn conflict() -> graftyard_git::merge::RuleViolation {
     graftyard_git::merge::RuleViolation::NotUpToDate
@@ -1960,6 +2008,14 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
         }
         Err(r) => return Ok(r),
     };
+    // A `createPullRequest` whose head is another repository: that repository and its head's tip, read for the plan
+    // (`graphql::fork_head`). Only once forks are enabled; before then every head is the addressed repository's.
+    if crate::forks::on(c)
+        && let Some(h) = graphql::fork_head(&gq, rd.repo.id)
+        && let Some(found) = fork_head_tip(c, &who, h, rd.repo.id, &rd.at.name).await?
+    {
+        rd.dir.heads.push(found);
+    }
     let r = rd.view(host);
     if !gq.is_mutation().unwrap_or(false) {
         let rendered = js_sys::Date::now();

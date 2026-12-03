@@ -1706,7 +1706,7 @@ Head 5 (DECISIONS, "`fork-merge-head`"; plant324):
 - **The lifeboat's fork chains.** A git turn catches up the root chain and each held fork chain onto one disk. A fork's fetch is judged on its own chain's index and halt, and served from its namespace (`Ready.view`); a root's beside forks hides them. A root-only network's puller state and URLs keep their bytes.
 - **F159.** A fork's re-join deletes each name its namespace held that no page lists (`ShardIo::ref_names`, the container's `GET /refs?prefix=`).
 
-Left: a required check on a fork's later tip (F195), a fork-head `createPullRequest` (F196), and slice 2.
+Left: a required check on a fork's later tip (F195), and slice 2. A fork-head `createPullRequest` came in with fork mode's hosted head (DECISIONS "`fork-mode-hosted`").
 
 **Acceptance.**
 
@@ -1916,6 +1916,19 @@ Built (`design/AGENT-LAYER.md`, "Milestones"): the insights consumer fed only by
 
 **Acceptance.** No gate row of its own. It carries LM-4's rerun of L0-05 and L0-06.
 
+**Built (branch `am4-predictor`, code and a local bed, $0)** (`tests/am4/results/am4-wp1.md`; `decisions/DECISIONS.md`, "`predict-built`").
+- The container's `POST /predict` (`containers/git/server/predict.go`) runs M0-WP16's queue-order method. It lands the head on base as a merge commit, merges each of up to `PREDICT_PAIRS` refs into it, answers `Stale` for a side that conflicts with base, and writes nothing to the repository. At most floor(`PREDICT_CPU` × vCPU) `merge-tree`s run at once, and a pair waiting past 30 s answers `Stale`.
+- `crates/git/src/predict.rs` holds the rest:
+  - the overlap rule and the order (class, then shared paths, then recency);
+  - `PathOverlap` without a run for a ref that overlaps only through `planned`;
+  - the second warm site, which is none on `Solo`, and the pause while that site leads.
+- `ShardHost::predict` is the call, and the site's `/predict` spreads jobs over the network's pool shards.
+- Checks: `crates/git/tests/predict.rs`, `TestPredict`, and plant335 (10 of 10).
+- `tests/am4/predictbed` reruns L0-05 and L0-06 locally on M0-WP16's linux replay with the product code, against an oracle of its own.
+  - It found 0 false conflicts, and every verdict that ran agreed with queue truth.
+  - It never ran more than 2 `merge-tree`s at once on a 4-vCPU shard, and sent 0 pairs while the site led.
+  - The orb's cores miss the 30 s p95, so the hosted rerun on k = 7 `standard-4` shards remains. Its plan (under $1 a run, $3 stop) waits for the lead's GO.
+
 ### AM4-WP2. The insights consumer and the agents page
 
 **Build.** `Consumer::Insights`, the only producer of `InsightJob`. Its cursor sends one job per entry that writes or deletes a `PathSet` row or opens a PR on its ref, and `apply` enqueues nothing. `InsightVerdict`, one core row per ref, which `graftyard-insights` commits through `POST .../insights` (`design/AGENT-LAYER.md`, "API reference"). `decide` refuses a `head` that is no longer the ref's tip and writes nothing for an unchanged result. Otherwise one entry holds the row plus, as metadata, the changed `InsightCheck` runs (`neutral`, on the head SHA) and the label changes. The feed's `Verdict` event, the PR and agents pages, and `graftyard_overlaps` read only that row. Clusters are connected components of overlapping `PathSet` rows, named by the lowest PR number, and a label is removed when its cluster dissolves. `graftyard-insights` uses the key that `graftyard apps init` stored in the install account (AM2-WP1), so a self-hoster without a controller gets insights. The labels `agent:<app>` and `overlap:<cluster>`. The agents page (`design/AGENT-LAYER.md`, Shape, "Overlaps and prediction" and "First-party Apps"; journeys A5 and A6).
@@ -1981,6 +1994,16 @@ Built: BYOC and self-hosted through Terraform and Wrangler, account-separated si
 **Build.** Terraform for the zone, DNS, buckets, queues, and WAF; the Spectrum app comes from `graftyard ssh spectrum` (M6-WP2). Wrangler for the first creation of `graft-front`, the edge, the site scripts, and `graft-ops`, after which only `graft-ops` creates versions. The install, vault, and runner accounts, and `Keys { vendor: None }` for self-hosted ("Install operations", Tools; "Deployment modes", "What each mode requires of the customer").
 
 **Depends on.** M6.
+
+**Status (2026-12-03).** Built at $0 on branch `m7-byoc` (`decisions/DECISIONS.md`, "`m7-byoc`").
+- `deploy/install/` is the Terraform module for the zone, buckets, queues, custom domains and rate rules.
+- `graftyard init --mode` records the vault and runner accounts, and the vault and runner commands refuse any other account.
+- A self-hosted `genesis` writes `Keys { vendor: None }` and refuses `--vendor-key`.
+- On a mode install, `sites add` finds Terraform's buckets and creates none.
+- `graftyard seal` ends the Wrangler phase, after which the deploy tools refuse the install (`workers/site/installguard.mjs`).
+- `deploy/install/README.md` is the runbook.
+
+Nothing has been applied to an account yet. BM-7's self-hosted install is the first apply, and it waits for the lead's GO and the operator's accounts. The rate rules' numbers are a guess (`decisions/OPEN-QUESTIONS.md`, F238).
 
 **Acceptance.** No gate row of its own. It carries BM-7's self-hosted install.
 

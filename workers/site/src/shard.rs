@@ -8,7 +8,8 @@
 //! `POST /promote` (a JSON list of ingested packs' SHA-256 hex: the home shard's half of `Promoted`), and
 //! `POST /merge?base=<oid>&head=<oid>` (the `PrSync` consumer's test merge, `graftyard_git::prsync::MergeAnswer`), and
 //! with `method=&heads=&ns=` `GitCacheShard::merge` for a real merge or a queue group
-//! (`graftyard_git::merge_cache::ChainAnswer`).
+//! (`graftyard_git::merge_cache::ChainAnswer`), and `POST /predict` (`GitCacheShard::predict`, a JSON body, the
+//! `Insights` consumer's; `graftyard_git::predict::PredictAnswer`).
 //!
 //! On a hot group a cold shard's rehydrate reads a log tail that can hold gigabytes of inline packs, which outlasts any
 //! caller (`tests/am1/results/b0-30.md`, "Blocked on", 9 to 11). So a catch-up runs inside the object, not inside the
@@ -1823,6 +1824,69 @@ impl DurableObject for GitShard {
                 let h = Headers::new();
                 h.set("x-graft-timing", &timing)?;
                 Ok(r.with_headers(h))
+            }
+            // `GitCacheShard::predict` for the `Insights` consumer (`graftyard_git::predict`): body
+            // `{"base","head","against":[[ref, oid]..]}`, answered with the container's `PredictAnswer`. It merges on
+            // the disk first and waits on this network's catch-ups only for a commit the disk lacks, as a real
+            // merge does, and answers `warming` past MERGE_WAIT. The caller has already checked that this site
+            // predicts for the network and does not lead it.
+            "/predict" => {
+                #[derive(serde::Deserialize)]
+                struct Ask {
+                    base: graftyard_git::refs::ObjectId,
+                    head: graftyard_git::refs::ObjectId,
+                    against: Vec<(graftyard_git::refs::RefName, graftyard_git::refs::ObjectId)>,
+                }
+                let text = req.text().await?;
+                let ask: Ask = serde_json::from_str(&text).map_err(|e| Error::RustError(e.to_string()))?;
+                if ask.against.len() > graftyard_git::predict::PREDICT_PAIRS {
+                    return Response::error("more than PREDICT_PAIRS refs", 400);
+                }
+                // Predictions spread over the network's k shards here, as pushes do (`design/DESIGN.md`, Shape,
+                // `fanout`): the first shard sends the job to the one rendezvous on the head picks among its pool
+                // slots (`via` marks a forwarded job, which is never forwarded again). A pool shard that does not
+                // answer leaves the job to this one.
+                let slots = pool_slots(net);
+                if !slots.is_empty() && q(&url, "via").is_none() {
+                    let pick = graftyard_git::push_validator(net, site.id, 1, &slots, &ask.head.0);
+                    if pick.shard != 0 {
+                        let name = graftyard_git::object_name(net, pick, 1);
+                        let mut fwd = url.clone();
+                        fwd.query_pairs_mut().append_pair("via", "0");
+                        if q(&url, "record").is_none() {
+                            fwd.query_pairs_mut().append_pair("record", &serde_json::to_string(&log.record)?);
+                        }
+                        let mut init = RequestInit::new();
+                        init.with_method(Method::Post).with_body(Some(wasm_bindgen::JsValue::from_str(&text)));
+                        if let Ok(st) = crate::fanout::stub(&self.env, &site.sites, site.id, &name)
+                            && let Ok(r) = st.fetch_with_request(Request::new_with_init(fwd.as_str(), &init)?).await
+                            && r.status_code() == 200
+                        {
+                            return Ok(r);
+                        }
+                    }
+                }
+                let from = std::cell::Cell::new(None);
+                let a = graftyard_git::merge_cache::merge_then_catch_up(
+                    worker::Delay::from(graftyard_git::merge_cache::MERGE_WAIT),
+                    || async { host.up().await.map(|_| ()) },
+                    || host.predict(net, ask.base, ask.head, &ask.against),
+                    || {
+                        let from = from.get().unwrap_or_else(|| {
+                            let f = jobs.start_from();
+                            from.set(Some(f));
+                            f
+                        });
+                        let jobs = &jobs;
+                        async move { jobs.turn(from).await.map_err(|_| graftyard_git::StoreError("warming".into())) }
+                    },
+                )
+                .await;
+                match a {
+                    Ok(a) => Response::from_json(&a),
+                    Err(e) if e.0 == graftyard_git::merge_cache::WARMING => warming(),
+                    Err(e) => Response::error(e.0, 422),
+                }
             }
             // The `PrSync` consumer's test merge (`/merge`, a head push's unless `cause` names another) and an
             // on-demand one (`/demand`, whose ask passed above), under TEST_MERGE_BUDGET. Shed, `{"shed": true}`, with
