@@ -22,6 +22,7 @@ mod b030;
 mod broker;
 mod callers;
 mod clock;
+mod email;
 mod export_feed;
 mod family;
 mod fanout;

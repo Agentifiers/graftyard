@@ -1032,6 +1032,8 @@ impl Family for Repo {
         steps.mark("hookseq").await;
         crate::activity::on_alarm(host).await;
         steps.mark("activity").await;
+        crate::email::on_alarm(host).await;
+        steps.mark("email").await;
         crate::actions_trigger::on_alarm(host).await;
         steps.mark("actions_trigger").await;
         crate::snap::on_alarm(host).await;
@@ -1794,6 +1796,10 @@ impl Family for Names {
         }
         if q.get("ids").is_some() {
             out.insert("ids".into(), cursor_json(&f.ids));
+        }
+        // M7-WP9: a verified address's holder by its digest (`email_digest`, hex), for the edge's signup and reset.
+        if let Some(d) = q.get("email").and_then(Value::as_str).and_then(graftyard_types::Digest::parse_hex) {
+            out.insert("email".into(), json!(f.email(&d)));
         }
         // M3's routes to an owner: an App by slug or id, a client id, an installation.
         if let Some(s) = q.get("slug").and_then(Value::as_str).and_then(|s| id::Slug::try_from(s.to_owned()).ok()) {
