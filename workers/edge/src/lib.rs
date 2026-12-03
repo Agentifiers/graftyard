@@ -2041,7 +2041,7 @@ async fn ensure_group(c: &Ctx<'_>, repo: &Repo) -> std::result::Result<(), Strin
 /// One page of the repository's refs whose names start with `prefix`, after `after` (`RefsPage::next`), from its
 /// leader through `fresh` (`graftyard_git::group::refs_read`). No read answers every ref at once, so neither the
 /// leader nor the edge holds a whole ref set of a large repository (`repo:65536`, 571,872 refs).
-async fn refs_page(
+pub(crate) async fn refs_page(
     c: &Ctx<'_>,
     repo: &Repo,
     prefix: &[u8],
