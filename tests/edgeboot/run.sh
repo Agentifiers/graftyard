@@ -66,7 +66,7 @@ for p in "/o/r/_graftyard/sessions/0e6a1b2c-0000-4000-8000-000000000001" \
   echo "GET $p: $c $(head -c 120 "$B/body" | tr -d '\n')"
   { [ "$c" = 503 ] && grep -q 'need[s]* record format 32.12' "$B/body"; } || { echo "  FAIL: want the route's 32.12 503"; ok=0; }
 done
-for p in "/api/v3/repos/o/r" "/api/v3/repos/o/r/pulls?state=all&per_page=5" "/api/v3/repos/o/r/issues/1" \
+reqs=("/api/v3/repos/o/r" "/api/v3/repos/o/r/pulls?state=all&per_page=5" "/api/v3/repos/o/r/issues/1" \
   "/api/v3/repos/o/r/issues/1/comments" "/api/v3/repos/o/r/issues/comments?sort=updated" \
   "/api/v3/repos/o/r/issues/events" "/api/v3/repos/o/r/issues/1/timeline" "/api/graftyard/v1/release/entries?after=0" "/o/r.git/info/refs?service=git-upload-pack" \
   "/o/r.git/git-upload-pack" "PATCH /api/v3/repos/o/r/issues/1" "PATCH /api/v3/repos/o/r/issues/comments/1" "DELETE /api/v3/repos/o/r/issues/comments/1" \
@@ -75,15 +75,26 @@ for p in "/api/v3/repos/o/r" "/api/v3/repos/o/r/pulls?state=all&per_page=5" "/ap
   "/api/v3/repos/o/r/assignees/o" "POST /api/v3/repos/o/r/forks" "/api/v3/repos/o/r/forks" \
   "/api/v3/repos/o/r/milestones" "/api/v3/repos/o/r/milestones/1" \
   "/api/v3/repos/o/r/milestones/1/labels" "POST /api/v3/repos/o/r/milestones" "PATCH /api/v3/repos/o/r/milestones/1" \
-  "DELETE /api/v3/repos/o/r/milestones/1"; do
+  "DELETE /api/v3/repos/o/r/milestones/1")
+# With no member bound, each lookup here waits out LOOKUP_FOR (20 s) before its 503, so the requests go out together and
+# are checked in order after: one after another they took about 10 minutes of the CI job. Together they queue on the
+# isolate's shared read wait (`rcwait`) and some answer after 30 s, so curl allows 90 s: a hang is still 000.
+pids=()
+for i in "${!reqs[@]}"; do
+  p=${reqs[$i]}
   m=GET; case "${p##*/}" in git-upload-pack|comments) m=POST;; esac
   # A request written "METHOD path" names its method: F141's issue PATCH, through its 32.33 gate, and F137's comment
   # edit and delete, the lock, through 32.35's (both off here: 404, never a trap); AM3-WP2a's forks, through the
   # repository's read gate (no member bound: 503, never a trap).
   case "$p" in *" "*) m=${p%% *}; p=${p#* };; esac
-  c=$(curl -s -m 30 -X $m -D "$B/h" -o "$B/body" -w '%{http_code}' "${hdr[@]}" "http://127.0.0.1:$P$p")
-  st=$(grep -i '^server-timing' "$B/h" | tr -d '\r')
-  echo "$m $p: $c $(head -c 100 "$B/body" | tr -d '\n') | ${st:0:220}"
+  curl -s -m 90 -X $m -D "$B/h$i" -o "$B/body$i" -w '%{http_code}' "${hdr[@]}" "http://127.0.0.1:$P$p" >"$B/code$i" & pids+=($!)
+done
+wait "${pids[@]}"
+for i in "${!reqs[@]}"; do
+  p=${reqs[$i]}; m=GET; case "${p##*/}" in git-upload-pack|comments) m=POST;; esac
+  case "$p" in *" "*) m=${p%% *}; p=${p#* };; esac
+  c=$(cat "$B/code$i"); st=$(grep -i '^server-timing' "$B/h$i" | tr -d '\r')
+  echo "$m $p: $c $(head -c 100 "$B/body$i" | tr -d '\n') | ${st:0:220}"
   { [ "$c" = 500 ] || [ "$c" = 000 ]; } && ok=0
   # A git request on test-faults must have taken the guess and started the rows beside the front.
   if [ -z "${PRODUCT:-}" ] && [ "${p#/o/r.git}" != "$p" ]; then
