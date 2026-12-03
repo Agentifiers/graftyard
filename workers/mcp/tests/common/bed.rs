@@ -39,6 +39,9 @@ pub const REPO: RepoId = RepoId(DbId(4_242));
 /// A test's answer for an edge route: method, path with query, request headers, and body.
 pub type RestHook = dyn Fn(&str, &str, &[(&str, String)], &[u8]) -> Option<graftyard_mcp::tools::Answer>;
 
+/// What a test's Dynamic Worker answers for a `Run`.
+pub type RunHook = dyn Fn(&graftyard_mcp::codemode::Run) -> Value;
+
 /// One install's members plus the edge's stand-ins. `now` moves only when a test moves it.
 pub struct Bed {
     pub w: RefCell<World>,
@@ -62,6 +65,11 @@ pub struct Bed {
     pub stale_identity: RefCell<Option<IdentityFold>>,
     /// The edge's repository routes, as a test answers them: `None` from the hook falls through to the OAuth routes.
     pub rest: RefCell<Option<Box<RestHook>>>,
+    /// Code Mode: each org's cached `code_mode` read, every `Run` handed to a Dynamic Worker, and what the Worker
+    /// answers (`{ok: true, result: null}` unless a test sets it).
+    pub policy: RefCell<BTreeMap<String, (graftyard_mcp::codemode::Policy, u64)>>,
+    pub runs: RefCell<Vec<graftyard_mcp::codemode::Run>>,
+    pub run_out: RefCell<Option<Box<RunHook>>>,
     rng: Cell<u64>,
     sealer: Sealer,
     deny: Vec<String>,
@@ -147,6 +155,9 @@ impl Bed {
             deleted: RefCell::new(Vec::new()),
             stale_identity: RefCell::new(None),
             rest: RefCell::new(None),
+            policy: RefCell::new(BTreeMap::new()),
+            runs: RefCell::new(Vec::new()),
+            run_out: RefCell::new(None),
             rng: Cell::new(0x9e37_79b9_7f4a_7c15),
             sealer: Sealer::new(vec![[0x5a; 32]]).unwrap(),
             deny: vec!["git.acme.test".into(), "acme.test".into()],
@@ -371,6 +382,19 @@ impl flow::Env for Bed {
         let mut f = self.cimd.borrow().clone();
         f.body.truncate(graftyard_mcp::CIMD_MAX_BYTES + 1);
         Ok(f)
+    }
+    fn policy_cached(&self, org: &str, now: u64) -> Option<graftyard_mcp::codemode::Policy> {
+        self.policy.borrow().get(org).filter(|(_, until)| *until > now).map(|(p, _)| *p)
+    }
+    fn policy_keep(&self, org: &str, p: graftyard_mcp::codemode::Policy, until: u64) {
+        self.policy.borrow_mut().insert(org.into(), (p, until));
+    }
+    async fn run_code(&self, run: &graftyard_mcp::codemode::Run) -> Result<Value, String> {
+        self.runs.borrow_mut().push(run.clone());
+        Ok(match self.run_out.borrow().as_ref() {
+            Some(f) => f(run),
+            None => json!({ "ok": true, "result": null }),
+        })
     }
     async fn edge_answer(
         &self,

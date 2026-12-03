@@ -1053,6 +1053,91 @@ export const handlers = [
     return response(200).json(db.notifications);
   }),
 
+  // ---- Signup, the verify and reset links, delivery (M7-WP9) ----
+
+  http.post("/signup", async ({ request, response }) => {
+    const fault = await gate("account-signup");
+    if (fault) return response.untyped(fault);
+    const { login, email, password } = await request.json();
+    const l = login.trim();
+    if (!LOGIN_RE.test(l))
+      return response.untyped(
+        invalid(
+          "User",
+          "login",
+          "invalid",
+          "Username may only contain letters, digits, and single hyphens",
+        ),
+      );
+    if (
+      RESERVED_LOGINS.has(l.toLowerCase()) ||
+      takenLogins().has(l.toLowerCase()) ||
+      l === me.login
+    )
+      return response.untyped(invalid("User", "login", "taken", "Username is already taken"));
+    const e = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+      return response.untyped(invalid("User", "email", "invalid", "Email is invalid"));
+    if (db.otherEmails.has(e) || db.emails.some((x) => x.email === e))
+      return response.untyped(invalid("User", "email", "taken", "Email is already in use"));
+    if (password.length < 8)
+      return response.untyped(
+        invalid("User", "password", "too_short", "Password must be at least 8 characters"),
+      );
+    return response(201).json({ login: l, email: e });
+  }),
+
+  http.post("/login/verify", async ({ request, response }) => {
+    const fault = await gate("account-verify-link");
+    if (fault) return response.untyped(fault);
+    const { code } = await request.json();
+    if (db.mail.codes.get(code) !== "verify")
+      return response.untyped(failed(410, "This link has expired or was already used."));
+    db.mail.codes.delete(code);
+    return response(200).json({ login: me.login, email: "m.okafor@lisbon.example" });
+  }),
+
+  http.post("/login/reset", async ({ response }) => {
+    const fault = await gate("account-reset-request");
+    if (fault) return response.untyped(fault);
+    return response(202).json({});
+  }),
+
+  http.put("/login/reset", async ({ request, response }) => {
+    const fault = await gate("account-reset");
+    if (fault) return response.untyped(fault);
+    const { code, password } = await request.json();
+    if (db.mail.codes.get(code) !== "reset")
+      return response.untyped(failed(410, "This link has expired or was already used."));
+    if (password.length < 8)
+      return response.untyped(
+        invalid("User", "password", "too_short", "Password must be at least 8 characters"),
+      );
+    db.mail.codes.delete(code);
+    audit("user.change_password", "Reset the password from an emailed link");
+    return response(204).empty();
+  }),
+
+  http.get("/settings/delivery", async ({ response }) => {
+    const fault = await gate("account-delivery");
+    if (fault) return response.untyped(fault);
+    const verified = db.emails.filter((e) => e.verified).map((e) => e.email);
+    return response(200).json({ delivery: db.mail.delivery, verified });
+  }),
+
+  http.put("/settings/delivery", async ({ request, response }) => {
+    const fault = await gate("account-delivery-save");
+    if (fault) return response.untyped(fault);
+    const { delivery } = await request.json();
+    const verified = db.emails.filter((e) => e.verified).map((e) => e.email);
+    if (delivery !== "Web" && verified.length === 0)
+      return response.untyped(
+        invalid("User", "delivery", "unverified", "Verify an email address to get email"),
+      );
+    db.mail.delivery = delivery;
+    return response(200).json({ delivery, verified });
+  }),
+
   // ---- Sign-in ----
 
   http.post("/login/session", async ({ request, response }) => {

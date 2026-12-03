@@ -424,7 +424,7 @@ impl Exec for AgentsLive<'_> {
     }
 
     fn page(&mut self, why: &str) {
-        console_error!("PAGE graft-agents-ops: {why}");
+        graftyard_lookup::page(self.env, "graft-agents-ops", &format!("PAGE graft-agents-ops: {why}"));
     }
 
     async fn bundle(&mut self, fold: &ReleaseFold) -> std::result::Result<Option<RawBundle>, String> {
@@ -476,7 +476,7 @@ pub async fn run(env: &Env) -> Vec<Ran> {
     let mut live = match AgentsLive::load(env).await {
         Ok(l) => l,
         Err(e) => {
-            console_error!("PAGE graft-agents-ops: cannot start: {e}");
+            graftyard_lookup::page(env, "graft-agents-ops", &format!("PAGE graft-agents-ops: cannot start: {e}"));
             return vec![Ran::Error(e.into())];
         }
     };

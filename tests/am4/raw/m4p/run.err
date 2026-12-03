@@ -1,0 +1,12 @@
+progress t=71s push 296/3134 jobs back 71 errors 0 late 0 conflicts 0 p95 4034 ms
+progress t=120s push 502/3134 jobs back 119 errors 0 late 0 conflicts 0 p95 4834 ms
+progress t=185s push 772/3134 jobs back 214 errors 0 late 0 conflicts 13 p95 10344 ms
+progress t=240s push 1002/3134 jobs back 262 errors 0 late 0 conflicts 13 p95 9299 ms
+progress t=301s push 1254/3134 jobs back 328 errors 0 late 0 conflicts 16 p95 9715 ms
+progress t=360s push 1502/3134 jobs back 446 errors 0 late 0 conflicts 20 p95 12060 ms
+progress t=420s push 1777/3134 jobs back 543 errors 0 late 2 conflicts 35 p95 19818 ms
+progress t=481s push 2006/3134 jobs back 646 errors 0 late 2 conflicts 43 p95 20558 ms
+progress t=540s push 2228/3134 jobs back 771 errors 0 late 21 conflicts 54 p95 25513 ms
+progress t=600s push 2496/3134 jobs back 924 errors 0 late 21 conflicts 65 p95 25513 ms
+progress t=661s push 2758/3134 jobs back 952 errors 0 late 21 conflicts 65 p95 25485 ms
+progress t=720s push 3001/3134 jobs back 1062 errors 0 late 21 conflicts 65 p95 24970 ms

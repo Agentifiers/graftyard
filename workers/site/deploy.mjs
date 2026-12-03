@@ -54,6 +54,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { refuseSshOff } from "./sshguard.mjs";
+import { refuseSealed } from "./installguard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const [sitesPath, ...flags] = process.argv.slice(2);
@@ -92,6 +93,7 @@ const feedSite = Math.min(...sites.map((s) => s.id));
 const oi = flags.indexOf("--ops");
 const ops = oi >= 0 ? flags[oi + 1] : null;
 const ai = flags.indexOf("--anchor");
+if (ai >= 0) refuseSealed(readFileSync(flags[ai + 1], "utf8"), "workers/site/deploy.mjs");
 const anchor = ai >= 0 ? Object.fromEntries(
   readFileSync(flags[ai + 1], "utf8").split("\n").map((l) => l.match(/^(install|customer_key)\s*=\s*"([^"]*)"/)).filter(Boolean).map((m) => [m[1], m[2]]),
 ) : null;

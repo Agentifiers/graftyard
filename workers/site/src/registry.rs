@@ -213,6 +213,16 @@ impl DurableObject for Registry {
                 }
                 Response::from_json(&out)
             }
+            // The bucket readiness probe (`graftyard_git::probe`), in this site's object `bucket_probe`: the verdict on
+            // its own bucket, which the edge reads over its `REGISTRY_<n>` bindings. A read starts the probe's alarm if
+            // none is set, and so does the site's cron (`crate::scheduled`), so a probe that stopped starts again.
+            (Method::Get, "/bucket_probe") => {
+                let r = bucket_probe_row(&sql)?;
+                if self.state.storage().get_alarm().await?.is_none() {
+                    self.state.storage().set_alarm(graftyard_git::probe::PROBE_EVERY_MS as i64).await?;
+                }
+                Response::from_json(&r)
+            }
             // Test installs only: BM-1's site fault plan (`crate::faults::SiteFault`), in the object `faults`.
             #[cfg(feature = "test-faults")]
             (Method::Get, "/site_fault") | (Method::Put, "/site_fault") => {
@@ -605,6 +615,10 @@ impl DurableObject for Registry {
             return Response::empty();
         }
         let sql = self.state.storage().sql();
+        // The bucket probe's object holds a `bucket_probe` row and no drained-site probe; every other object, none.
+        if has_table(&sql, "bucket_probe")? {
+            return self.bucket_probe(&sql).await;
+        }
         let Some((sites, until)) = probe_row(&sql)? else { return Response::empty() };
         if sites.is_empty() || crate::now_ms() >= until {
             return Response::empty();
@@ -617,6 +631,40 @@ impl DurableObject for Registry {
 }
 
 impl Registry {
+    /// One bucket probe round on this site's own bucket, bounded by `PROBE_CALL_MS`, then the next in
+    /// `PROBE_EVERY_MS`. A flip writes one log line and pages nothing: placement fails over to the other two buckets,
+    /// and a whole-provider outage pages through the commit path's own errors.
+    async fn bucket_probe(&self, sql: &SqlStorage) -> Result<Response> {
+        use graftyard_git::probe;
+        let site = crate::SiteEnv::read(&self.env)?.id;
+        let now = crate::now_ms();
+        let round = match self.env.bucket(&format!("BUCKET_{}", site.0)) {
+            Ok(b) => {
+                let b = graftyard_git::host::R2(b);
+                let call = std::time::Duration::from_millis(probe::PROBE_CALL_MS);
+                graftyard_lookup::within(call, probe::round(&b, site, now))
+                    .await
+                    .unwrap_or_else(|| Err(format!("no answer in {} ms", probe::PROBE_CALL_MS)))
+            }
+            Err(e) => Err(format!("no BUCKET_{} binding: {e}", site.0)),
+        };
+        let before = bucket_probe_row(sql)?;
+        let after = before.step(round, now);
+        if after.failed != before.failed {
+            if after.failed {
+                console_error!("bucket probe: site {} bucket red: {}", site.0, after.why.as_deref().unwrap_or(""));
+            } else {
+                console_log!("bucket probe: site {} bucket ready", site.0);
+            }
+        }
+        sql.exec(
+            "INSERT OR REPLACE INTO bucket_probe (k, row) VALUES (0, ?)",
+            vec![serde_json::to_string(&after)?.into()],
+        )?;
+        self.state.storage().set_alarm(probe::PROBE_EVERY_MS as i64).await?;
+        Response::empty()
+    }
+
     /// Stores the sites `graft-ops` named and how long to probe them, and starts the alarm if none is set.
     async fn probe_until(&self, sql: &SqlStorage, q: &str) -> Result<()> {
         let me = crate::SiteEnv::read(&self.env)?.id;
@@ -648,6 +696,22 @@ fn probe_row(sql: &SqlStorage) -> Result<Option<(Vec<u8>, u64)>> {
     let Some(r) = rows.first() else { return Ok(None) };
     let sites = crate::host::text(&r[0])?.split(',').filter_map(|x| x.parse().ok()).collect();
     Ok(Some((sites, crate::host::int(&r[1])? as u64)))
+}
+
+/// The bucket probe's stored verdict, the table created on first use; a new one is ready.
+fn bucket_probe_row(sql: &SqlStorage) -> Result<graftyard_git::probe::Readiness> {
+    sql.exec("CREATE TABLE IF NOT EXISTS bucket_probe (k INTEGER PRIMARY KEY CHECK (k = 0), row TEXT NOT NULL)", None)?;
+    let rows = crate::host::rows(sql, "SELECT row FROM bucket_probe WHERE k = 0", vec![])?;
+    match rows.first() {
+        Some(r) => Ok(serde_json::from_str(crate::host::text(&r[0])?)?),
+        None => Ok(Default::default()),
+    }
+}
+
+fn has_table(sql: &SqlStorage, name: &str) -> Result<bool> {
+    let rows =
+        crate::host::rows(sql, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", vec![name.into()])?;
+    Ok(!rows.is_empty())
 }
 
 /// The sweeper's home cache table, created on first use.

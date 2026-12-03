@@ -570,6 +570,10 @@ fn authz_batch(
                         false
                     }
                     RepoStep::Fork { .. } => unreachable!("this harness has no fork chain"),
+                    RepoStep::Undelete { .. } => {
+                        repo.read.life = RepoLife::Created;
+                        false
+                    }
                 };
                 if !refused {
                     repo.steps.push(s);

@@ -21,7 +21,10 @@ use graftyard_types::{ChainId, MemberRegistry, PlacementRecord, RegistryRow, Sit
 use serde_json::{Value, json};
 use worker::*;
 
+mod page;
 pub mod view;
+
+pub use page::page;
 
 /// How long one lookup-and-call keeps trying.
 pub const LOOKUP_FOR: Duration = Duration::from_secs(20);

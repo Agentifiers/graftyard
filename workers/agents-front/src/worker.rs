@@ -227,9 +227,25 @@ async fn refresh(env: Env, anchor: AgentsAnchor, start: u64) {
             }
         }
         if r.paged() > paged {
-            console_error!("PAGE graft-agents-front: release/entries refused, {}", r.last_error().unwrap_or_default());
+            page_line(
+                &env,
+                &format!("PAGE graft-agents-front: release/entries refused, {}", r.last_error().unwrap_or_default()),
+            );
         }
     });
+}
+
+/// A `PAGE` line and its point to the agents account's `PAGES` dataset, which that account's `graft-ops` pager sends
+/// (`graftyard_release::pager`; the install's writers use `graftyard_lookup::page`, which this script does not link).
+fn page_line(env: &Env, line: &str) {
+    console_error!("{line}");
+    let Ok(ds) = env.analytics_engine(graftyard_release::pager::PAGES_BINDING) else { return };
+    let id = format!("{:016x}", (worker::js_sys::Math::random() * 18_446_744_073_709_551_615.0) as u64);
+    let (i, b, d) = graftyard_release::pager::point("graft-agents-front", &id, line, now_ms());
+    let p = AnalyticsEngineDataPointBuilder::new().indexes([i[0].as_str()]).blobs(b).doubles(d).build();
+    if let Err(e) = ds.write_data_point(&p) {
+        console_error!("page point not written: {e}");
+    }
 }
 
 /// One flush of the controller's counts to the install's edge, beside a request, within `VIEW_CALL_MS`. The edge stores

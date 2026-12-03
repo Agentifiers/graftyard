@@ -173,7 +173,7 @@ pub fn chain_of(ask: &CacheAsk) -> (ObjectId, Vec<(IssueNumber, ObjectId)>, Merg
     }
 }
 
-/// `GitCacheShard::merge`'s order: merge, and only if the container answers that a commit is not there (`merge`
+/// `GitCacheShard::merge`'s order, and `predict`'s (any answer `A`): merge, and only if the container answers that a commit is not there (`merge`
 /// answers `None`) wait on the shard's catch-ups, a piece at a time, merging again after each piece. A merge names its
 /// commits by id, so a shard that holds them answers the same before or after a catch-up; `PrSync`'s test merge has
 /// usually caught it up already. Catching up first cost two to three leader reads, 300 to 600 ms of every merge once
@@ -191,18 +191,18 @@ pub fn chain_of(ask: &CacheAsk) -> (ObjectId, Vec<(IssueNumber, ObjectId)>, Merg
 /// so the caller answers a 503 its client retries while the catch-up goes on: unbounded, a merge on a shard behind a
 /// hot group's log waited out the edge's 180 s on catch-ups of 172 to 581 s and the client got no answer (B0-31,
 /// `tests/am1/results/lm1-rows-m3f.md`).
-pub async fn merge_then_catch_up<D, U, Fu, M, Fm, T, Ft>(
+pub async fn merge_then_catch_up<A, D, U, Fu, M, Fm, T, Ft>(
     deadline: D,
     up: U,
     mut merge: M,
     mut turn: T,
-) -> Result<ChainAnswer, StoreError>
+) -> Result<A, StoreError>
 where
     D: std::future::Future<Output = ()>,
     U: FnOnce() -> Fu,
     Fu: std::future::Future<Output = Result<(), StoreError>>,
     M: FnMut() -> Fm,
-    Fm: std::future::Future<Output = Result<Option<ChainAnswer>, StoreError>>,
+    Fm: std::future::Future<Output = Result<Option<A>, StoreError>>,
     T: FnMut() -> Ft,
     Ft: std::future::Future<Output = Result<bool, StoreError>>,
 {
@@ -452,7 +452,7 @@ mod tests {
         let still_missing = futures_executor::block_on(merge_then_catch_up(
             std::future::pending(),
             || async { Ok(()) },
-            || async { Ok(None) },
+            || async { Ok(None::<ChainAnswer>) },
             || async { Ok(true) },
         ));
         assert!(still_missing.is_err(), "missing after a catch-up that started after the miss");
@@ -484,7 +484,7 @@ mod tests {
         let failed = futures_executor::block_on(merge_then_catch_up(
             std::future::pending(),
             || async { Ok(()) },
-            || async { Ok(None) },
+            || async { Ok(None::<ChainAnswer>) },
             || async { Err(StoreError(WARMING.into())) },
         ));
         assert_eq!(failed, Err(StoreError(WARMING.into())));
@@ -501,7 +501,7 @@ mod tests {
                 let _ = rx.await;
             },
             || async { Ok(()) },
-            || async { Ok(None) },
+            || async { Ok(None::<ChainAnswer>) },
             std::future::pending,
         ));
         assert_eq!(f.as_mut().now_or_never(), None, "waiting on the catch-up in flight");
@@ -644,6 +644,7 @@ mod tests {
             base_old: ObjectId([1; 20]),
             head: ObjectId([4; 20]),
             method: MergeMethod::Merge,
+            fork: None,
         };
         let c = ChainAnswer {
             steps: vec![],

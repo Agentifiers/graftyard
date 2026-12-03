@@ -1,0 +1,23 @@
+Security · {{login}}
+
+A new SSH key was added
+
+The key {{key_title}} can now push and pull as {{login}}.
+
+Fingerprint
+{{fingerprint}}
+
+Added
+{{when}}
+
+If you did not add it, delete it and reset your password.
+
+Review your keys https://{{host}}/settings/keys
+
+----------------------------------------
+
+You are receiving this because a key was added to {{login}}. Graftyard sends this for every new key.
+
+Security settings https://{{host}}/settings/security
+
+Graftyard · Git hosting compatible with GHES 3.22 · {{host}}

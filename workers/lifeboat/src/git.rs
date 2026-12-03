@@ -8,7 +8,9 @@
 //! - `Store` is the `Saved`: the cursor and a rehydrate's place in the puller's own storage, written as `catch_up`
 //!   saves them, so a puller reset mid-run resumes where it stopped.
 //! - `Copy` is the `Learner`: the network's chain from its member copy, `/entries?local=1` and `/read`.
-//! - `ready` answers the front's `GET /git?net=`: whether the network serves, from the facts as they are now.
+//! - `ready` answers the front's `GET /git?net=&repo=`: whether the repository serves, from the facts as they are now,
+//!   and the view (`lgit::view`) the front passes to `graft-git`.
+//! - A network's fork chains the copy holds are caught up beside its root's (`held`, `Held::chains`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,9 +18,9 @@ use graftyard_git::catchup::{Fetched, IdxRange, Ingested, Rehydrating, Saved, Sh
 use graftyard_git::group::RefsPage;
 use graftyard_git::pack::{Compacted, Marker, PackId};
 use graftyard_git::{IngestCursor, LogPacks, StoreError};
-use graftyard_lifeboat::git::{self as lgit, Facts, GIT_PIECES_PER_PASS, Learner, LearnerLog, Ready};
+use graftyard_lifeboat::git::{self as lgit, Facts, GIT_PIECES_PER_PASS, Held, Learner, LearnerLog, Ready};
 use graftyard_lifeboat::pass::{self, State};
-use graftyard_types::{ChainId, Digest, Index, NetworkId};
+use graftyard_types::{ChainId, Digest, Index, NetworkId, RepoId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use worker::*;
@@ -36,12 +38,12 @@ async fn call(url: &str, method: Method, body: Option<Vec<u8>>) -> std::result::
     Fetch::Request(Request::new_with_init(url, &init).map_err(se)?).send().await.map_err(se)
 }
 
-/// `graft-git` for one network, and `graft-blob` for its stored packs.
+/// `graft-git` for one network, and `graft-blob` for its stored packs. `rolls` holds each caught-up chain's rolls.
 pub struct Graft<'a> {
     pub git: &'a str,
     pub blob: &'a str,
     pub network: NetworkId,
-    pub rolls: &'a [Compacted],
+    pub rolls: &'a [(ChainId, Vec<Compacted>)],
 }
 
 impl Graft<'_> {
@@ -193,6 +195,11 @@ impl ShardIo for Graft<'_> {
         );
         self.ok(Method::Put, "/refs", &q, Some(body.into_bytes())).await.map(|_| ())
     }
+    async fn ref_names(&self, prefix: &str) -> std::result::Result<BTreeSet<String>, StoreError> {
+        let q = format!("&prefix={}", js_sys::encode_uri_component(prefix));
+        let text = self.ok(Method::Get, "/refs", &q, None).await?.text().await.map_err(se)?;
+        Ok(text.lines().filter_map(|l| l.split_once(' ').map(|(_, n)| n.to_owned())).collect())
+    }
     async fn apply_refs(
         &self,
         changes: &[(String, Option<String>)],
@@ -212,7 +219,7 @@ impl ShardIo for Graft<'_> {
         Ok(Vec::new())
     }
     async fn markers(&self) -> std::result::Result<Vec<(PackId, Marker)>, StoreError> {
-        Ok(lgit::roll_markers(lgit::chain_of(self.network), self.rolls))
+        Ok(self.rolls.iter().flat_map(|(chain, rolls)| lgit::roll_markers(*chain, rolls)).collect())
     }
 }
 
@@ -304,18 +311,19 @@ impl Learner for Copy<'_> {
     }
 }
 
-/// The networks the copy holds, each at a repository chain's index: a fork's chain counts under its network
-/// (`pass::network_of`). Where the network's root chain is held too, its index is the network's: the git copy is per
-/// network and catches up the root chain alone (`lgit::chain_of`), and the multi-chain catch-up is a later head.
-fn held(st: &State) -> BTreeMap<NetworkId, Index> {
-    let mut out = BTreeMap::new();
+/// The networks the copy holds, each with its root chain's index and every fork chain's it holds (`pass::network_of`)
+/// that is neither halted nor gone: those the git copy catches up beside the root (`Held::chains`). A network only a
+/// fork's chain is held of is listed at root index 0.
+fn held(st: &State) -> BTreeMap<NetworkId, Held> {
+    let mut out: BTreeMap<NetworkId, Held> = BTreeMap::new();
     for (c, i) in &st.puller.held.0 {
         let ChainId::Repo(r) = c else { continue };
         let net = pass::network_of(&st.networks, *c).expect("a repository chain");
+        let h = out.entry(net).or_default();
         if net.root() == *r {
-            out.insert(net, *i);
-        } else {
-            out.entry(net).or_insert(*i);
+            h.root = *i;
+        } else if !st.puller.halted.contains(c) && !st.puller.gone.contains(c) {
+            h.forks.insert(*r, *i);
         }
     }
     out
@@ -335,15 +343,25 @@ fn waiting(st: &State) -> BTreeSet<NetworkId> {
 /// One git turn: up to `GIT_PIECES_PER_PASS` `catch_up` pieces round the due networks. The line for the pass log.
 pub async fn turn(env: &Env, storage: &worker::Storage, git: &str, blob: &str, st: &mut State, now: u64) -> Value {
     let Some((_, boot)) = health(git).await else { return json!({ "down": true }) };
-    let due = st.git.due(&held(st), &waiting(st), &boot, now);
+    let held = held(st);
+    let due = st.git.due(&held, &waiting(st), &boot, now);
     let copy = Copy { env };
     let mut out = Vec::new();
     for net in due.into_iter().take(GIT_PIECES_PER_PASS) {
         st.git.turn = Some(net);
         let chain = lgit::chain_of(net);
+        let chains = held.get(&net).map_or_else(|| vec![chain], |h| h.chains(net));
         let entry = st.git.nets.entry(net).or_default();
         let r = async {
-            let (_, _, rolls) = copy.ranges(chain).await?;
+            let mut rolls = Vec::with_capacity(chains.len());
+            for c in &chains {
+                match copy.ranges(*c).await {
+                    Ok((_, _, r)) => rolls.push((*c, r)),
+                    // A fork's copy that does not answer is left to `catch_up`, which leaves it out and goes on.
+                    Err(e) if *c == chain => return Err(e),
+                    Err(_) => {}
+                }
+            }
             let io = Graft { git, blob, network: net, rolls: &rolls };
             let saved = Store { storage, network: net };
             // A run the puller has not seen started without it: the repository is checked before it is trusted, and
@@ -363,7 +381,7 @@ pub async fn turn(env: &Env, storage: &worker::Storage, git: &str, blob: &str, s
                 &saved,
                 &log,
                 net,
-                &[chain],
+                &chains,
                 graftyard_git::catchup::PIECE,
                 &mut run,
                 &|| Date::now().as_millis(),
@@ -377,6 +395,15 @@ pub async fn turn(env: &Env, storage: &worker::Storage, git: &str, blob: &str, s
                 entry.error = None;
                 if !rep.behind {
                     entry.served = Some((rep.cursor.at(chain), now));
+                    entry.forks = rep
+                        .cursor
+                        .chains
+                        .iter()
+                        .filter_map(|(c, i)| match c {
+                            ChainId::Repo(r) if *c != chain => Some((*r, *i)),
+                            _ => None,
+                        })
+                        .collect();
                 }
                 out.push(json!({ "net": net.0.0, "at": rep.cursor.at(chain).0, "behind": rep.behind,
                     "rehydrated": rep.rehydrated.is_some(), "packs": rep.packs }));
@@ -391,9 +418,14 @@ pub async fn turn(env: &Env, storage: &worker::Storage, git: &str, blob: &str, s
     json!(out)
 }
 
-/// The front's `GET /git?net=N`.
-pub async fn ready(storage: &worker::Storage, git: &str, st: &State, net: NetworkId, now: u64) -> Ready {
-    let chain = lgit::chain_of(net);
+/// The forks of `net` the copy learned (`st.networks`), in id order: those a root's fetch hides.
+fn forks_of(st: &State, net: NetworkId) -> Vec<RepoId> {
+    st.networks.iter().filter(|(_, n)| **n == net).map(|(r, _)| *r).collect()
+}
+
+/// The front's `GET /git?net=N&repo=R`: `repo` is the network's root when the front names none.
+pub async fn ready(storage: &worker::Storage, git: &str, st: &State, net: NetworkId, repo: RepoId, now: u64) -> Ready {
+    let chain = ChainId::Repo(repo);
     let cursor: Option<(String, Value)> = storage.get(&cursor_key(net)).await.ok().flatten();
     let rehydrating: Option<Value> = storage.get(&rehydrating_key(net)).await.ok().flatten();
     let f = Facts {
@@ -401,8 +433,9 @@ pub async fn ready(storage: &worker::Storage, git: &str, st: &State, net: Networ
         cursor_disk: cursor.map(|(d, _)| d),
         rehydrating: rehydrating.is_some(),
         halted: st.puller.halted.contains(&chain),
+        forks: forks_of(st, net),
     };
-    lgit::ready(st.git.nets.get(&net), &f, st.puller.held.get(chain), now)
+    lgit::ready(st.git.nets.get(&net), &f, net, repo, st.puller.held.get(chain), now)
 }
 
 #[cfg(test)]
@@ -411,7 +444,7 @@ mod tests {
     use graftyard_lifeboat::pass::Owed;
     use graftyard_types::{DbId, RepoId};
 
-    /// A fork's chain counts under its network (AM3-WP2a): alone it gives the network its index, beside its root the
+    /// A fork's chain counts under its network (AM3-WP2a): alone it is the network's only fork, beside its root the
     /// root chain's index stands, and a halted fork holds its network back.
     #[test]
     fn a_fork_s_chain_is_held_and_waits_under_its_network() {
@@ -421,9 +454,20 @@ mod tests {
         st.networks.insert(fork, net);
         st.puller.held.0.insert(ChainId::Repo(fork), Index(4));
         st.puller.held.0.insert(ChainId::Repo(other), Index(2));
-        assert_eq!(held(&st), BTreeMap::from([(net, Index(4)), (NetworkId::of_root(other), Index(2))]));
+        let fork_at = |i: u64| BTreeMap::from([(fork, Index(i))]);
+        assert_eq!(
+            held(&st),
+            BTreeMap::from([
+                (net, Held { root: Index(0), forks: fork_at(4) }),
+                (NetworkId::of_root(other), Held { root: Index(2), forks: BTreeMap::new() })
+            ])
+        );
         st.puller.held.0.insert(ChainId::Repo(root), Index(8));
-        assert_eq!(held(&st)[&net], Index(8), "the root chain's index is the network's");
+        assert_eq!(
+            held(&st)[&net],
+            Held { root: Index(8), forks: fork_at(4) },
+            "the root chain's index is the network's"
+        );
         assert!(!held(&st).contains_key(&NetworkId::of_root(fork)));
 
         assert!(waiting(&st).is_empty());
@@ -436,5 +480,30 @@ mod tests {
             bytes: 1,
         });
         assert_eq!(waiting(&st), BTreeSet::from([net, NetworkId::of_root(other)]));
+    }
+
+    /// The chains a git turn reads for each network (`held`, `Held::chains`): the root's alone for a network with no
+    /// fork, as before forks; else the root's first and each held fork's in id order, never a halted or gone fork's,
+    /// nor a fork of another network.
+    #[test]
+    fn a_turn_reads_the_root_and_its_held_forks_chains() {
+        let (root, f1, f2, f3, other) =
+            (RepoId(DbId(3)), RepoId(DbId(11)), RepoId(DbId(9)), RepoId(DbId(10)), RepoId(DbId(5)));
+        let net = NetworkId::of_root(root);
+        let mut st = State::default();
+        for (c, i) in [(root, 8), (f1, 2), (f2, 4), (f3, 1), (other, 6)] {
+            st.puller.held.0.insert(ChainId::Repo(c), Index(i));
+        }
+        for f in [f1, f2, f3] {
+            st.networks.insert(f, net);
+        }
+        st.networks.insert(RepoId(DbId(20)), NetworkId::of_root(other));
+        let chains = |st: &State, n: NetworkId| held(st)[&n].chains(n);
+        assert_eq!(chains(&st, NetworkId::of_root(other)), [ChainId::Repo(other)], "a network with no fork");
+        assert_eq!(chains(&st, net), [ChainId::Repo(root), ChainId::Repo(f2), ChainId::Repo(f3), ChainId::Repo(f1)]);
+        st.puller.halted.insert(ChainId::Repo(f2));
+        st.puller.gone.insert(ChainId::Repo(f3));
+        assert_eq!(chains(&st, net), [ChainId::Repo(root), ChainId::Repo(f1)]);
+        assert_eq!(forks_of(&st, net), [f2, f3, f1]);
     }
 }

@@ -35,6 +35,8 @@ const OTHER_OWNER: AccountId = AccountId(DbId(200));
 const ENTERPRISE: AccountId = AccountId(DbId(300));
 const OTHER_ENTERPRISE: AccountId = AccountId(DbId(301));
 const ADMIN: i64 = 10;
+/// An admin of the install's own org, and no member of `OWNER`: a site admin (M7-WP13).
+const SITE: i64 = 11;
 const DAY: u64 = 86_400_000;
 
 fn placement() -> PlacementRecord {
@@ -110,28 +112,37 @@ impl Deps {
         match chain {
             ChainId::Names(_) => {
                 let mut names = NamesFold::new(NameShard(0));
-                names.apply(&NamesEvent::Account {
-                    id: AccountId(DbId(ADMIN)),
-                    suspended: false,
-                    sessions_not_before: Timestamp(0),
-                });
+                for id in [ADMIN, SITE] {
+                    names.apply(&NamesEvent::Account {
+                        id: AccountId(DbId(id)),
+                        suspended: false,
+                        sessions_not_before: Timestamp(0),
+                    });
+                }
                 Some(IdentityDep::Names(names))
             }
             ChainId::Tokens(shard) => {
                 let mut tokens = TokensFold::new(TokenShard(0));
-                tokens.apply(&TokensEvent::Stored {
-                    hash: [ADMIN as u8; 32],
-                    kind: TokenKind::Pat,
-                    account: AccountId(DbId(ADMIN)),
-                    scopes: ScopeSet(1),
-                    expires: None,
-                });
+                for id in [ADMIN, SITE] {
+                    tokens.apply(&TokensEvent::Stored {
+                        hash: [id as u8; 32],
+                        kind: TokenKind::Pat,
+                        account: AccountId(DbId(id)),
+                        scopes: ScopeSet(1),
+                        expires: None,
+                    });
+                }
                 tokens.shard = Some(shard);
                 Some(IdentityDep::Tokens(tokens))
             }
             ChainId::Authz(OWNER) if self.read_authz => Some(IdentityDep::Authz(self.owner.clone())),
             ChainId::Authz(OWNER) => None,
             ChainId::Authz(OTHER_OWNER) => Some(IdentityDep::Authz(self.other_owner.clone())),
+            ChainId::Authz(owner) if owner == graftyard_identity::install_account() => {
+                let mut f = org(owner, None);
+                f.apply(&AuthzEvent::Member { user: UserId(AccountId(DbId(SITE))), role: Some(OrgRole::Admin) });
+                Some(IdentityDep::Authz(f))
+            }
             ChainId::Authz(owner) => Some(IdentityDep::Authz(org(owner, None))),
             other => panic!("no dep {other}"),
         }
@@ -690,4 +701,189 @@ fn a_voter_a_replacement_removed_does_not_block_the_purge() {
     };
     let r = gate(&Facts { deleted: Some(retain_until), now: g.now, early: true, members: &behind }).map(|_| ());
     assert_eq!(r, Err(Refused::NoTombstone { chain, member: "repo:7#4#f1".into() }));
+}
+
+// ---- M7-WP13: the site admin's unlock, bypass and undelete (BF-85's repository half) ----
+
+/// A group that reads 32.46 and holds an id block, so issues open.
+fn site_group() -> G {
+    let mut g = G::with_reads(site_reads());
+    g.on(SITES[0], |m, now| m.id_block(now, graftyard_identity::IdBlock::whole(0, 77).unwrap())).unwrap();
+    g.pass(2_000);
+    g
+}
+
+fn site_reads() -> Vec<Format> {
+    let mut r = formats();
+    r.push(graftyard_git::repo::REPO_FORMAT_SITE_ADMIN);
+    r
+}
+
+fn as_site_admin(account: i64) -> Principal {
+    Principal { actor: Actor::SiteAdmin(UserId(AccountId(DbId(account)))), ..who(account) }
+}
+
+fn open_issue(title: &str) -> IssueOp<graftyard_git::blob::BlobRef> {
+    IssueOp::OpenIssue { title: title.into(), body: "".into(), labels: SmallVec::new(), assignees: SmallVec::new() }
+}
+
+impl G {
+    fn issue_as(&mut self, p: Principal, op: IssueOp<graftyard_git::blob::BlobRef>) -> Result<RepoOut, RepoErr> {
+        let request = self.rid();
+        // Through the wire, as the edge sends it.
+        let cmd = RepoCmd::Issue(Box::new(IssueCall::new(op, p, request, serde_json::Value::Null)));
+        let cmd = serde_json::from_value::<RepoCmd>(serde_json::to_value(&cmd).unwrap()).unwrap();
+        self.commit(cmd)
+    }
+
+    fn unlock(&mut self, account: i64, minutes: u64) -> Result<RepoOut, RepoErr> {
+        let request = self.rid();
+        let cmd = graftyard_git::site_admin::SiteAdminCmd {
+            cred: who(account).credential_shard(),
+            until: Timestamp(self.now.0 + minutes * 60_000),
+            reason: "INC-318: raft learner stuck; owners unavailable".into(),
+            request,
+        };
+        self.commit(RepoCmd::SiteAdmin(cmd))
+    }
+
+    fn log(&self) -> Vec<graftyard_git::tiers::SiteAdminRow> {
+        graftyard_git::tiers::site_admin_log(self.m(SITES[0]).group_fold().fold.scratch().core())
+    }
+
+    /// The events of every committed entry, in order.
+    fn events(&self) -> Vec<graftyard_git::repo::RepoEvent> {
+        let m = self.m(SITES[0]);
+        m.log()[..m.state().commit.0 as usize]
+            .iter()
+            .flat_map(|e| match &e.body {
+                graftyard_raft::EntryBody::Events(evs) => evs.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+}
+
+/// BF-85: a site admin reads and repairs a private repository they are not a member of, only under an unlock they
+/// took with a reason, and each write's own entry carries the bypass naming them; the plain user, a site admin with no
+/// unlock or a lapsed one, and a non-admin are refused, and nothing commits for them.
+#[test]
+fn a_site_admin_writes_a_private_repository_only_under_an_audited_unlock() {
+    use graftyard_git::issues::SiteAdminAction as A;
+    use graftyard_git::repo::RepoEvent;
+    use graftyard_git::site_admin::SiteAdminErr;
+    let mut g = site_group();
+    assert_eq!(init(&mut g, settings("private")), Ok(LifecycleOut { changed: true }));
+    let site = AccountId(DbId(SITE));
+    // Not a member: as the plain user, and as a site admin with no unlock, the write is refused.
+    assert!(matches!(g.issue_as(who(SITE), open_issue("plain")), Err(RepoErr::Issue { .. })));
+    assert!(matches!(g.issue_as(as_site_admin(SITE), open_issue("no unlock")), Err(RepoErr::Issue { .. })));
+    // A non-admin cannot unlock.
+    assert_eq!(
+        g.unlock(ADMIN, 60),
+        Err(RepoErr::SiteAdmin(SiteAdminErr::Forbidden)),
+        "the owner's admin is no site admin"
+    );
+    assert_eq!(g.unlock(SITE, 121), Err(RepoErr::SiteAdmin(SiteAdminErr::Invalid)), "past two hours");
+    assert!(g.log().is_empty(), "a refused unlock writes nothing");
+    // The unlock, then a repair under it.
+    assert_eq!(g.unlock(SITE, 60), Ok(RepoOut::SiteAdmin));
+    assert!(
+        matches!(g.issue_as(who(SITE), open_issue("plain after")), Err(RepoErr::Issue { .. })),
+        "a user token is no bypass"
+    );
+    let r = g.issue_as(as_site_admin(SITE), open_issue("repair"));
+    assert!(r.is_ok(), "{r:?}");
+    let evs = g.events();
+    let at = evs.iter().position(|e| matches!(e, RepoEvent::IssueOpened { .. })).expect("the repair committed");
+    assert!(
+        matches!(&evs[at + 1], RepoEvent::SiteAdmin { admin, action: A::Bypass, reason, until: Some(_) } if *admin == site && reason.starts_with("INC-318")),
+        "the bypass is audited in the write's own entry: {:?}",
+        &evs[at..]
+    );
+    let log = g.log();
+    assert_eq!(log.iter().map(|r| (r.admin, r.action)).collect::<Vec<_>>(), vec![(site, A::Unlock), (site, A::Bypass)]);
+    // The unlock lapses on its own.
+    g.pass(61 * 60_000);
+    assert!(matches!(g.issue_as(as_site_admin(SITE), open_issue("lapsed")), Err(RepoErr::Issue { .. })));
+    assert_eq!(g.log().len(), 2, "nothing after the unlock lapsed");
+    // A site admin rides only in 32.46: the flag in another format is refused before it reaches a member.
+    let call = IssueCall::new(open_issue("x"), as_site_admin(SITE), g.rid(), serde_json::Value::Null);
+    let mut v = serde_json::to_value(RepoCmd::Issue(Box::new(call))).unwrap();
+    assert_eq!(v["issue"]["format"], serde_json::json!([32, 46]));
+    v["issue"]["format"] = serde_json::json!([32, 1]);
+    assert!(serde_json::from_value::<RepoCmd>(v).is_err());
+}
+
+/// BF-85's undelete: a deleted repository comes back with its history once the owner's chain names it `Live` again,
+/// the tombstone cleared by an event naming the site admin; before that the step is refused, and a second step
+/// commits nothing.
+#[test]
+fn an_undelete_clears_the_tombstone_and_keeps_the_history() {
+    use graftyard_git::issues::SiteAdminAction as A;
+    let mut g = site_group();
+    assert_eq!(init(&mut g, settings("kept")), Ok(LifecycleOut { changed: true }));
+    let r = g.issue(open_issue("before the delete"));
+    assert!(r.is_ok(), "{r:?}");
+    let retain_until = Timestamp(g.now.0 + 90 * DAY);
+    g.deps.name(Some(RepoEntry::Deleted { repo: REPO, retain_until }));
+    assert_eq!(delete(&mut g, retain_until), Ok(LifecycleOut { changed: true }));
+    let site = AccountId(DbId(SITE));
+    let undelete = LifecycleOp::Undelete { admin: site, reason: "deleted by mistake".into() };
+    assert_eq!(g.lifecycle(undelete.clone()), Err(LifecycleErr::NotLive), "the commit point has not committed");
+    g.deps.name(Some(RepoEntry::Live { repo: REPO, epoch: NameEpoch(2) }));
+    assert_eq!(g.lifecycle(undelete.clone()), Ok(LifecycleOut { changed: true }));
+    assert_eq!(g.lifecycle(undelete), Ok(LifecycleOut { changed: false }));
+    g.pass(4_000);
+    for s in SITES {
+        assert_eq!(g.deleted(s), None, "{s:?} holds no tombstone");
+    }
+    assert_eq!(g.log().iter().map(|r| (r.admin, r.action)).collect::<Vec<_>>(), vec![(site, A::Undelete)]);
+    // The history is all there: the issue opened before the delete keeps number 1, and the next is 2.
+    match g.issue(open_issue("after the undelete")) {
+        Ok(RepoOut::Issue(o)) => {
+            assert_eq!(o.out, graftyard_git::issue_ops::IssueOut::Number(graftyard_git::issues::IssueNumber(2)))
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// AGENTS.md, Conventions: every entry this group committed, its 32.46 entries included, passes a fresh follower's
+/// `verify` in order. The rules 32.46 adds live in `decide` for a site admin's commands alone (`Repo::check` refuses
+/// nothing a `SiteAdmin` event carries), so committed history verifies unchanged and needs no activation point.
+#[test]
+fn committed_history_with_site_admin_entries_verifies_on_a_fresh_follower() {
+    let mut g = site_group();
+    assert_eq!(init(&mut g, settings("verify")), Ok(LifecycleOut { changed: true }));
+    let r = g.issue(open_issue("one"));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(g.unlock(SITE, 30), Ok(RepoOut::SiteAdmin));
+    assert!(g.issue_as(as_site_admin(SITE), open_issue("two")).is_ok());
+    let retain_until = Timestamp(g.now.0 + 90 * DAY);
+    g.deps.name(Some(RepoEntry::Deleted { repo: REPO, retain_until }));
+    assert_eq!(delete(&mut g, retain_until), Ok(LifecycleOut { changed: true }));
+    g.deps.name(Some(RepoEntry::Live { repo: REPO, epoch: NameEpoch(2) }));
+    let undelete = LifecycleOp::Undelete { admin: AccountId(DbId(SITE)), reason: "r".into() };
+    assert_eq!(g.lifecycle(undelete), Ok(LifecycleOut { changed: true }));
+    let m = g.m(SITES[0]);
+    let reads = site_reads();
+    let mut fold = graftyard_raft::GroupFold::new(RepoFold::new(REPO, OWNER));
+    assert_eq!(m.log_base().index.0, 0, "the whole log is in memory");
+    let mut site_admin = 0;
+    for (i, e) in m.log().iter().enumerate() {
+        let view = graftyard_raft::FoldView {
+            fold: &fold.fold,
+            id_block: fold.id_block(),
+            unapplied: &[],
+            index: e.index,
+            prev: if i == 0 { graftyard_raft::PREV_ZERO } else { m.digests()[i - 1] },
+            boot: m.digests()[0],
+            reads: &reads,
+            release: config(SITES[1], &reads).release,
+        };
+        graftyard_raft::verify(e, &view).unwrap_or_else(|r| panic!("entry {:?}: {r:?}", e.index));
+        site_admin += usize::from(e.format == graftyard_git::repo::REPO_FORMAT_SITE_ADMIN);
+        fold.apply(e);
+    }
+    assert_eq!(site_admin, 3, "the unlock, the bypassed write and the undelete");
 }

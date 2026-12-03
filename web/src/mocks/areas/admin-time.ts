@@ -36,3 +36,7 @@ export function resume(c: Clock, now = Date.now()) {
 }
 
 export const iso = (ms: number) => new Date(ms).toISOString();
+
+// Seeds dated from the page load, so "N days ago" stays N days ago whenever the mock runs.
+export const DAY_MS = 86_400_000;
+export const daysAgo = (days: number, now = Date.now()) => iso(now - days * DAY_MS);

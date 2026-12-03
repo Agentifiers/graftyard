@@ -36,6 +36,11 @@
 // slots of each as `<NAME>_0` and `<NAME>_1`, as the install's `slots` does, and the view names the active one
 // (`graftyard_release::agents::key_bindings`); without them `AGENT_APP_KEY` (`app_key`) stands for slot 0. Both slots
 // must be bound by the deploy before the first `Rotate`: a switch to a slot this version does not bind fails its probe.
+// M7-WP12's crons (`src/crons.rs`): either file may hold `"pages": "<Analytics Engine dataset>"`, bound as `PAGES` and
+// read by the pager, and `"pager_dest": <secret name>` (`graftyard alerts init` writes `PAGER_DEST`); the executor file
+// also `"traffic": "<dataset>"`, the edge's `TRAFFIC` dataset that `place_learners` reads, and `"read_token": <secret
+// name>` for an install without `"slots"`. The trigger is then every minute: the pager runs each time and the
+// executor every `"exec_every_min"` (default 5) minutes, so one Cron Trigger serves both.
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. The secret itself is written by `wrangler secrets-store secret
 // create` with its value on stdin, never here.
 
@@ -43,6 +48,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { refuseSealed } from "../site/installguard.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -78,7 +84,16 @@ const cfg = {
   // The version that answers each mint, which the edge counts mint errors by (`MINT_ERROR_RATIO`).
   version_metadata: { binding: "VERSION" },
 };
+// The pager's bindings (`src/crons.rs`): the `pages` dataset as `PAGES` and its name, and the destination secret.
+function ops(f) {
+  if (!f.pages) return;
+  if (!/^[A-Za-z0-9_]{1,64}$/.test(f.pages)) throw new Error(`pages: ${f.pages} is not a dataset name`);
+  cfg.analytics_engine_datasets = [{ binding: "PAGES", dataset: f.pages }];
+  cfg.vars.PAGES_DATASET = f.pages;
+  if (f.pager_dest) cfg.secrets_store_secrets.push({ binding: "PAGER_DEST", store_id: storeId, secret_name: f.pager_dest });
+}
 if (executor) {
+  refuseSealed(readFileSync(executor.anchor, "utf8"), "workers/ops/deploy.mjs");
   const sites = JSON.parse(readFileSync(executor.sites, "utf8"));
   const anchor = Object.fromEntries(readFileSync(executor.anchor, "utf8").split("\n")
     .map((l) => l.match(/^(install|customer_key)\s*=\s*"([^"]*)"/)).filter(Boolean).map((m) => [m[1], m[2]]));
@@ -86,6 +101,7 @@ if (executor) {
     { binding: "DEPLOY_TOKEN", store_id: storeId, secret_name: executor.deploy_token },
     { binding: "EXECUTOR_KEY", store_id: storeId, secret_name: executor.executor_key },
     ...(executor.drain_key ? [{ binding: "DRAIN_KEY", store_id: storeId, secret_name: executor.drain_key }] : []),
+    ...(executor.read_token ? [{ binding: "READ_TOKEN", store_id: storeId, secret_name: executor.read_token }] : []),
   );
   for (const [base, names] of Object.entries(executor.slots ?? {})) {
     const bases = ["DEPLOY_TOKEN", "READ_TOKEN", "MINT_WRAP_KEY", "MCP_APP_KEY", "MCP_CLIENT_SECRET", "INSIGHTS_APP_KEY"];
@@ -118,8 +134,17 @@ if (executor) {
     ...(faults && executor.ssh_announce_ms != null ? { OPS_SSH_ANNOUNCE_MS: String(executor.ssh_announce_ms) } : {}),
     ...(faults && executor.oidc_published_ms != null ? { OPS_OIDC_PUBLISHED_MS: String(executor.oidc_published_ms) } : {}),
   };
-  // `"cron": "* * * * *"` for BF-39's kills on a test install; the design's cadence otherwise.
-  cfg.triggers = { crons: [faults && executor.cron ? executor.cron : "*/5 * * * *"] };
+  if (executor.traffic) cfg.vars.TRAFFIC_DATASET = executor.traffic;
+  ops(executor);
+  // `"cron": "* * * * *"` for BF-39's kills on a test install; the design's cadence otherwise. With a pager the trigger
+  // is every minute and the executor keeps its own cadence (`OPS_EXEC_EVERY_MIN`, 1 for BF-39's `* * * * *`).
+  const cron = faults && executor.cron ? executor.cron : "*/5 * * * *";
+  if (executor.pages) {
+    cfg.vars.OPS_EXEC_EVERY_MIN = String(executor.exec_every_min ?? (cron === "* * * * *" ? 1 : 5));
+    cfg.triggers = { crons: ["* * * * *"] };
+  } else {
+    cfg.triggers = { crons: [cron] };
+  }
 }
 if (agents) {
   const anchor = Object.fromEntries(readFileSync(agents.anchor, "utf8").split("\n")
@@ -154,7 +179,13 @@ if (agents) {
     ...(agents.step_dwell_ms != null ? { STEP_DWELL_MS: String(agents.step_dwell_ms) } : {}),
     ...(agents.first_day_ms != null ? { FIRST_DAY_MS: String(agents.first_day_ms) } : {}),
   };
-  cfg.triggers = { crons: [agents.cron ?? "*/5 * * * *"] };
+  ops(agents);
+  if (agents.pages) {
+    cfg.vars.OPS_EXEC_EVERY_MIN = String(agents.exec_every_min ?? (agents.cron === "* * * * *" ? 1 : 5));
+    cfg.triggers = { crons: ["* * * * *"] };
+  } else {
+    cfg.triggers = { crons: [agents.cron ?? "*/5 * * * *"] };
+  }
 }
 writeFileSync(join(gen, `${name}.jsonc`), JSON.stringify(cfg, null, 2));
 execFileSync("npx", ["--prefix", resolve(here, "../../tests/m0"), "wrangler", "deploy", "-c", `${name}.jsonc`], { cwd: gen, stdio: "inherit" });

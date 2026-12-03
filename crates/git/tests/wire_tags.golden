@@ -53,6 +53,9 @@ git::repo::RepoEvent 48 Assigned 3001000000
 git::repo::RepoEvent 49 TaskResumed 31000101
 git::repo::RepoEvent 50 Genesis 320202016100
 git::repo::RepoEvent 51 Milestones 33000102016100000000
+git::repo::RepoEvent 52 Gc 3400
+# M7-WP13 (32.46): tag 53, the next after main's last when it merges.
+git::repo::RepoEvent 53 SiteAdmin 350200016100
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -130,6 +133,11 @@ id::AuthzEvent 19 OrgVariable 13016100
 # BF-76: an org's Actions substitution policy (0x12.15).
 id::AuthzEvent 20 ActionsSubstitution 140000
 id::AuthzEvent 21 ForkCreate 15016101610201610202
+# AM4-WP3: an org's Code Mode switch (0x12.17).
+id::AuthzEvent 22 CodeMode 1600
+# M7-WP13: an account tombstone and its undelete, site admins only (0x12.18).
+id::AuthzEvent 23 Deleted 170102000161
+id::AuthzEvent 24 Undeleted 180200000161
 id::AuthzOp 0 Open 000000
 id::AuthzOp 1 SetMember 010200
 id::AuthzOp 2 SetGrant 02020200
@@ -171,6 +179,10 @@ id::AuthzOp 37 DeleteOrgVariable 250161
 id::AuthzOp 38 SetAppHook 26020000
 id::AuthzOp 39 SetActionsSubstitution 270000
 id::AuthzOp 40 CreateFork 28016101610202
+id::AuthzOp 41 SetCodeMode 2900
+id::AuthzOp 42 DeleteAccount 2a01000161
+id::AuthzOp 43 UndeleteAccount 2b0161
+id::AuthzOp 44 UndeleteRepo 2c0161020161
 id::IdentityEvent 0 Created 0001610001
 id::IdentityEvent 1 Credential 0100000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityEvent 2 Sso 0200020101010101010101010101010101010101010101010101010101010101010101
@@ -181,6 +193,8 @@ id::IdentityEvent 6 Record 06000200
 id::IdentityEvent 7 CountsCursor 0701
 id::IdentityEvent 8 McpGrant 0802016100010000
 id::IdentityEvent 9 McpScoped 09020101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101
+id::IdentityEvent 10 Email 0a000161
+id::IdentityEvent 11 Gpg 0b000101610161
 id::IdentityOp 0 Create 0001610001
 id::IdentityOp 1 AddCredential 01000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityOp 2 RemoveCredential 0200010101010101010101010101010101010101010101010101010101010101010100
@@ -195,6 +209,8 @@ id::IdentityOp 10 PutMcpGrant 0a01610000
 id::IdentityOp 11 McpGeneration 0b0201
 id::IdentityOp 12 RevokeMcpGrant 0c02
 id::IdentityOp 13 McpScoped 0d0200010101010101010101010101010101010101010101010101010101010101010101
+id::IdentityOp 14 Email 0e000161
+id::IdentityOp 15 Gpg 0f0001610161
 id::NamesEvent 0 LoginClaimed 0001610200
 id::NamesEvent 1 Account 01020001
 id::NamesEvent 2 FormerName 02016102
@@ -346,6 +362,8 @@ id::audit::Owed 4 Enterprise 0402
 id::audit::Owed 5 Create 0502016102016101
 id::audit::Owed 6 Delete 06020201
 id::audit::Owed 7 Fork 070201610161020161020201
+id::audit::Owed 8 Undelete 080202020161
+id::audit::Owed 9 Account 09020000
 id::AccountKind 0 User 00
 id::AccountKind 1 Org 01
 id::AccountKind 2 Enterprise 02
@@ -386,6 +404,9 @@ id::AuthzErr 17 NotInstall 11
 id::AuthzErr 18 NoInstallation 12
 id::AuthzErr 19 NotOwnApp 13
 id::AuthzErr 20 NoRecord 14
+id::AuthzErr 21 RetentionEnded 1501
+id::AuthzErr 22 NotDeleted 16
+id::AuthzErr 23 AlreadyDeleted 17
 id::IdentityOut 0 Done 00
 id::IdentityOut 1 Grant 010201610001000000
 id::IdentityDep 0 Names 00000000000000010100000000000000000101
@@ -423,6 +444,11 @@ id::IdentityErr 9 NoGrant 09
 id::IdentityErr 10 GrantRevoked 0a
 id::IdentityErr 11 BadGrant 0b
 id::IdentityErr 12 WriteAbove 0c
+id::IdentityErr 13 BadAddress 0d
+id::IdentityErr 14 NoCode 0e
+id::IdentityErr 15 BadCode 0f
+id::IdentityErr 16 BadGpgKey 10
+id::IdentityErr 17 NoGpgKey 11
 id::LoginRow 0 Claimed 000200
 id::LoginRow 1 Former 0102
 id::NamesOut 0 Account 0002
@@ -560,6 +586,7 @@ git::issues::Consumer 6 Search 06
 git::issues::Consumer 7 Audit 07
 git::issues::Consumer 8 Counts 08
 git::issues::Consumer 9 Insights 09
+git::issues::Consumer 10 Email 0a
 git::issues::MergeMethod 0 Merge 00
 git::issues::MergeMethod 1 Squash 01
 git::issues::MergeMethod 2 Rebase 02
@@ -743,6 +770,7 @@ git::sequencer::Outcome 2 TimedOut 02
 git::lifecycle::LifecycleOp 0 Init 0002000000000000000000000000000001
 git::lifecycle::LifecycleOp 1 Delete 0101
 git::lifecycle::LifecycleOp 2 Fork 0202000000000000000000000000000001016102020100
+git::lifecycle::LifecycleOp 3 Undelete 03020161
 git::lifecycle::LifecycleErr 0 NotLive 00
 git::lifecycle::LifecycleErr 1 NotDeleted 01
 git::lifecycle::LifecycleErr 2 WrongOwner 02
@@ -774,6 +802,26 @@ git::search::Domain 0 Default 00
 git::search::Domain 1 Us 01
 git::search::Domain 2 Eu 02
 git::search::Domain 3 Apac 03
+id::email::EmailEvent 0 Added 000161
+id::email::EmailEvent 1 Removed 010161
+id::email::EmailEvent 2 CodeIssued 02010101010101010101010101010101010101010101010101010101010101010100016101
+id::email::EmailEvent 3 CodeUsed 030101010101010101010101010101010101010101010101010101010101010101
+id::email::EmailEvent 4 Delivery 0400
+id::email::EmailOp 0 Add 000161
+id::email::EmailOp 1 Remove 010161
+id::email::EmailOp 2 Issue 02010101010101010101010101010101010101010101010101010101010101010100016101
+id::email::EmailOp 3 Use 03010101010101010101010101010101010101010101010101010101010101010100
+id::email::EmailOp 4 SetDelivery 0400
+id::email::EmailOp 5 Unsubscribe 050201
+id::email::CodeFor 0 Verify 000161
+id::email::CodeFor 1 Reset 01
+id::email::Delivery 0 Web 00
+id::email::Delivery 1 Email 01
+id::email::Delivery 2 Both 02
+id::gpg::GpgEvent 0 Added 000101610161
+id::gpg::GpgEvent 1 Removed 0101
+id::gpg::GpgOp 0 Add 0001610161
+id::gpg::GpgOp 1 Remove 0101
 git::split::SplitEntry 0 MetaSplit 00067265706f3a31
 git::split::SplitEntry 1 MetaSeed 0101267061636b2f312f30303030303030303030303030303030303030303030303030312e7061636b
 git::split::SplitEntry 2 MetaDropped 0201
@@ -901,3 +949,13 @@ git::workflow_job::JobAction 2 Completed 02
 git::issues::MilestoneEvent 0 Defined 000102016100000000
 git::issues::MilestoneEvent 1 Deleted 0101
 git::issues::MilestoneEvent 2 Set 02010000
+git::gc::GcEvent 0 Start 00
+git::gc::GcEvent 1 Collect 01010100000c726566732f68656164732f610000
+# M7-WP13 (32.46): inside `RepoEvent::SiteAdmin`, and the unlock command's refusal.
+git::issues::SiteAdminAction 0 Unlock 00
+git::issues::SiteAdminAction 1 Bypass 01
+git::issues::SiteAdminAction 2 Undelete 02
+git::site_admin::SiteAdminErr 0 Unauthorized 000002
+git::site_admin::SiteAdminErr 1 Forbidden 01
+git::site_admin::SiteAdminErr 2 Invalid 02
+git::site_admin::SiteAdminErr 3 Gone 03

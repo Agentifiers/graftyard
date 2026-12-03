@@ -19,6 +19,7 @@ pub struct MemBucket {
     now: Cell<u64>,
     fail_puts: Cell<bool>,
     fail_gets: Cell<bool>,
+    wrong_gets: Cell<bool>,
     fail_prefix: RefCell<Option<String>>,
     /// Bytes `get` has handed to callers: on a Workers host, bytes in the isolate's memory.
     read: Cell<u64>,
@@ -36,6 +37,11 @@ impl MemBucket {
     /// Makes every `get`, `head`, and `list` fail, as an unreadable bucket does.
     pub fn fail_gets(&self, on: bool) {
         self.fail_gets.set(on);
+    }
+
+    /// Makes every `get` return other bytes than were put, as a bucket serving a wrong body does.
+    pub fn wrong_gets(&self, on: bool) {
+        self.wrong_gets.set(on);
     }
 
     fn readable(&self) -> Result<(), StoreError> {
@@ -103,7 +109,10 @@ impl Bucket for MemBucket {
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
         self.readable()?;
-        let b = self.objects.borrow().get(key).map(|(b, _)| b.clone());
+        let mut b = self.objects.borrow().get(key).map(|(b, _)| b.clone());
+        if self.wrong_gets.get() {
+            b = b.map(|b| b.iter().map(|x| !x).collect());
+        }
         self.read.set(self.read.get() + b.as_ref().map_or(0, |b| b.len() as u64));
         Ok(b)
     }
