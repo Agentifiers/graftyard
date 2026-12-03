@@ -349,6 +349,7 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::issue_ops::call::REPO_FORMAT_MILESTONES,
         graftyard_git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
         graftyard_git::repo::REPO_FORMAT_FORK_MODE,
+        graftyard_git::watch::REPO_FORMAT_EMAIL,
     ]
 }
 

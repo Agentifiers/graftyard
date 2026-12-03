@@ -856,6 +856,7 @@ impl Family for Repo {
             git::issue_ops::call::REPO_FORMAT_MILESTONES,
             git::issue_ops::call::REPO_FORMAT_APP_AUTHOR,
             git::repo::REPO_FORMAT_FORK_MODE,
+            git::watch::REPO_FORMAT_EMAIL,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -2049,9 +2050,15 @@ impl Family for Identity {
     /// once `FormatsEnable` enabled it. 0x14.3 is M4-WP2's `SetRecord` and the `Counts` consumer's `CountsCursor`, on
     /// the same terms: the edge sends `SetRecord` only once 0x14.3 is enabled, and the consumer runs only under
     /// `GRAFTYARD_ACTIVITY` (`crate::activity`). 0x14.4 is AM2-WP1's `McpGrant` rows, sent by the edge only once
-    /// 0x14.4 is enabled.
+    /// 0x14.4 is enabled. 0x14.5 is M7-WP9's email rows (`graftyard_identity::email`), on the same terms.
     fn reads() -> Vec<Format> {
-        vec![id::IDENTITY_FORMAT, id::IDENTITY_FORMAT_V2, id::IDENTITY_FORMAT_V3, id::IDENTITY_FORMAT_V4]
+        vec![
+            id::IDENTITY_FORMAT,
+            id::IDENTITY_FORMAT_V2,
+            id::IDENTITY_FORMAT_V3,
+            id::IDENTITY_FORMAT_V4,
+            id::IDENTITY_FORMAT_V5,
+        ]
     }
     /// A leader's alarm right after it applies entries runs the `Counts` consumer (`crate::activity`).
     fn fold_alarm_ms(leading: bool) -> Option<i64> {
@@ -2104,6 +2111,13 @@ impl Family for Identity {
         // `/notifications` and `/subscription` replies.
         if q.get("user").is_some() {
             return json!({ "user": crate::host::hex(&codec::to_bytes(f.user())) });
+        }
+        // `{"email": true}` (format 0x14.5): the delivery setting and the verified addresses, for the `Email`
+        // consumer (`crate::email`). Codes and unverified addresses never leave the member.
+        if q.get("email").is_some() {
+            let e = f.email();
+            let verified: Vec<&str> = e.verified().map(|a| a.as_str()).collect();
+            return json!({ "delivery": e.delivery, "verified": verified });
         }
         let credentials: Vec<Value> = f
             .credentials

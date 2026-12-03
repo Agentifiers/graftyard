@@ -2534,7 +2534,8 @@ impl Command for RepoCmd {
             RepoCmd::Transfer(c) => c.format(),
             RepoCmd::HookCursor(_) => crate::hooks::REPO_FORMAT_HOOKS,
             RepoCmd::Lifecycle(c) => c.format(),
-            RepoCmd::Counts(_) | RepoCmd::ConsumerCursor(_) => crate::watch::REPO_FORMAT_WATCH,
+            RepoCmd::Counts(_) => crate::watch::REPO_FORMAT_WATCH,
+            RepoCmd::ConsumerCursor(c) => c.format(),
             RepoCmd::RunChecks(c) => c.format(),
         }
     }
