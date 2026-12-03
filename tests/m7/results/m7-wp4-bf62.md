@@ -64,7 +64,11 @@ indexes within 2 of each other, `sqliteFull` 0 on all three, and no split state.
   alarms, mostly site a's member. They also logged "Cannot invoke closure from previous WASM instance". No invocation
   ended `exceededMemory`.
   - The groups stayed leaderless: every `/status` read `role: follower` with `leader: null`.
-  - The reason is not measured. These are the symptoms of F65's member memory bound [inference].
+  - The reason is not measured; F65's member memory bound is a candidate, not shown by any trace (F276).
+
+Recorded as F275 (the whole-tier 503s, fixed by F107) and F276 (the traps and the leaderless group) in
+`decisions/OPEN-QUESTIONS.md`. The lead's ruling (2026-12-03): BF-62 waits for F107, owned by this package's thread, and
+reruns on a fresh graft-m7w4 with the same $10 stop; no partial that skips the comment-delivery line.
 
 **What it means for BF-62.**
 - **The pass line can't hold on these routes.** "No metadata write gets 503" can't hold on any repository whose
