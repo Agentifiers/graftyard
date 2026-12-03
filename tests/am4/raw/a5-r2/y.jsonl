@@ -1,0 +1,12 @@
+{"t":1796327682866,"y_ghs":201}
+{"t":1796327687783,"y_lease":201,"overlaps":[{"paths":["**"],"mode":"shared","session":"01a23d71-c7c6-8936-9b39-917bf05fc784"},{"paths":["pkg/auth/**"],"mode":"shared","session":"131072.a5-y-a5-r2"}]}
+{"t":1796327687784,"check":"Y's Shared acquire answer lists X's lease","ok":true}
+{"t":1796327689205,"feed":410,"cursor0":"AQAAAAAAAQB0AAAAAAAAAKg","y_verdicts":[]}
+{"t":1796327689205,"incomplete":"the feed's ring no longer holds a5's verdict (410)"}
+{"t":1796327692521,"y_pr":200,"errors":[{"message":"A pull request already exists for this head and base.","path":["createPullRequest"],"type":"UNPROCESSABLE"}]}
+{"t":1796327874186,"timeout":"Y's labels","ms":180000}
+{"t":1796327874525,"labels":null,"x_pr":1,"x_labels":["agent:graftyard-agent","overlap:1"]}
+{"t":1796327874526,"check":"Y's pull request carries agent:<app> and null, the cluster's lowest pull request","ok":false,"labels":null}
+{"t":1796327874527,"check":"X's draft carries the same overlap: label","ok":false}
+{"t":1796327875523}
+{"t":1796327875523,"check":"graftyard_overlaps under the agent media type lists X with conflict","ok":false}

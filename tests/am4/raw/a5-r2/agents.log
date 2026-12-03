@@ -1,0 +1,16 @@
+2026-12-03T19:43:28Z
+a8361460
+graft-m4a today $5.44 (row start $5.4); graft-agents-m4a- since 2026-12-03T19:18:21Z $0; the row $0.04 (stop $3)
+kill-row init exit 0
+kill-row register exit 0
+kill-row keys exit 0
+kill-row infra exit 0
+kill-row taskbox exit 0
+kill-row controller exit 0
+kill-row front exit 0
+kill-row FRONTB taskbox exit 0
+kill-row controller exit 0
+kill-row probe-deploy exit 0
+kill-row install exit 0
+kill-row hook exit 0
+["python3","/harness.py","graft-m4a-edge.<sub>.workers.dev","m3org/a5-r2","2","180","pkg/auth/session.go"]

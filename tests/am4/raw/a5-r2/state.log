@@ -1,0 +1,11 @@
+2026-12-03T19:18:06Z
+a8361460
+{"script":"graft-m4a-site-a","created_on":"2026-12-03T18:19:33.35932Z","versions":["aa178d72 100"]}
+{"script":"graft-m4a-site-b","created_on":"2026-12-03T18:19:43.360872Z","versions":["212797d1 100"]}
+{"script":"graft-m4a-site-c","created_on":"2026-12-03T18:19:53.063362Z","versions":["6404679a 100"]}
+{"script":"graft-m4a-edge","created_on":"2026-12-03T18:26:16.582491Z","versions":["68507d95 100"]}
+edge FORMATS_ENABLED: {"formats":56,"32.48":true}
+site a: {"GRAFTYARD_INSIGHTS":null,"GRAFTYARD_EDGE_ORIGIN":false}
+{"script":"graft-m4a-mcp","created_on":null,"versions":[]}
+{"script":"graft-m4a-mcp-aux","created_on":null,"versions":[]}
+graft-m4a today $5.4

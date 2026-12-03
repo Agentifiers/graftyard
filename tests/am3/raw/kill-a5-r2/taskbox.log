@@ -1,0 +1,9 @@
+2026-12-03T19:44:08Z
+a8361460
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            BuildKit is currently disabled; enable it by removing the DOCKER_BUILDKIT=0
+            environment-variable.
+
+kill-a5-r2: digest: sha256:97b87e6955ce3980d3c3312091664b0c07ec7daf49257d5f61dd58cccb7e0d33 size: 1184
+Pushed image: registry.cloudflare.com/<runner-account>/graft-agents-m4a-sandbox:kill-a5-r2
+{"agent_app_id":3801088,"workspace_app_id":3866624,"store":"<runner-store>","image":"registry.cloudflare.com/<runner-account>/graft-agents-m4a-sandbox@sha256:97b87e6955ce3980d3c3312091664b0c07ec7daf49257d5f61dd58cccb7e0d33","host":"graft-m4a-edge.<sub>.workers.dev","harness":["python3","/harness.py","graft-m4a-edge.<sub>.workers.dev","m3org/a5-r2","2","180","pkg/auth/session.go"],"secrets":{"AGENT_APP_KEY":"graft-agents-m4a-AGENTS_APP_KEY_A","WORKSPACE_APP_KEY":"graft-agents-m4a-WORKSPACE_APP_KEY_A","MODEL_KEY":null}}
