@@ -1974,7 +1974,7 @@ LM-4 enables it only if it serves 2026-07-28.
 - `org_agents.code_mode`: `AuthzOp::SetCodeMode` and `AuthzEvent::CodeMode` in Authz format 0x12.17, org admin only, and the `PATCH` that commits it.
 - Checks: LF-18's rows natively (`workers/mcp/tests/wp2a.rs`), the switch on real members (`crates/identity/tests/agents.rs`), and `bash tests/codemodebed/run.sh` (graft-mcp's own build in local workerd, 14 checks, about 4 minutes). Plant 340 (`tests/m0carried/plant340.py`).
 - The host's own `WriteScope` check (FX-24), which nothing enforced before: the edge's `authenticate` refuses an MCP-scoped token outside its scope on every route, 403 (`graftyard_identity::scope_allows`; `decisions/DECISIONS.md`, "`mcp-scope-at-edge`"). Checks: `crates/identity/tests/access.rs`, `an_mcp_scoped_token_acts_only_within_its_write_scope`; `workers/mcp/tests/wp2a.rs`, `the_hosts_write_scope_check_passes_every_call_a_tool_makes_within_its_scope`; both edgeboot builds. Plant 341 (`tests/m0carried/plant341.py`).
-- Left: LF-18 hosted on graft-m4a (the lead's GO, $3 stop), once this check is on main and in an edge day there. Step 7b sends step 7's 100 approve and merge calls straight to the edge with the `Write`-scoped token; pass is 0 of 100 served.
+- LF-18 hosted on graft-m4a, 2026-12-03: **PASS, 8 of 8**, including step 7b (0 of 400 approve and merge calls served straight to the edge with a `Write`-scoped token), $0.11 (`tests/am4/results/lf18.md`).
 
 ### AM4-WP4. AM4 gate
 

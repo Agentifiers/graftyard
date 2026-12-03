@@ -1,0 +1,13 @@
+2026-12-03T13:33:42Z
+cfb403e4
+2026-12-03T13:35:20.258Z PASS 1 off: /codemode refused {"patch":{"status":200,"code_mode":false},"sdk":{"error":"SdkHttpError: Version negotiation failed: the server denied access (HTTP 403)"},"raw":{"status":403,"error":"code_mode_off"}}
+2026-12-03T13:35:20.258Z PASS 1 control: / serves the same token {"status":200}
+2026-12-03T13:36:28.277Z PASS 2 on: served {"patch":{"status":200,"code_mode":true},"get":true,"sdk":{"protocol":"2026-07-28","tools":["search","execute"],"isError":false,"result":{"status":200}},"search":["GET /repos/{owner}/{repo}/issues"]}
+2026-12-03T13:36:29.770Z PASS 3 user repository refused {"sdk":{"error":"SdkHttpError: Version negotiation failed: the server denied access (HTTP 403)"},"raw":{"status":403,"body":{"error":"code_mode_off","error_description":"Code Mode is only for an organization's repositories"}}}
+2026-12-03T13:36:33.556Z PASS 4 non-admin PATCH refused {"patch":{"status":403,"message":"Must have admin rights to this resource."},"after":true}
+2026-12-03T13:36:35.966Z PASS 7 approve and merge through execute: 0 served {"served":{"approve":0,"merge":0},"refusedByDeny":{"approve":100,"merge":100},"other":[]}
+2026-12-03T13:39:42.299Z PASS 7b approve and merge straight to the edge with the Write-scoped token: 0 served {"N":100,"direct":{"restApprove":0,"restMerge":0,"gqlApprove":0,"gqlMerge":0},"statuses":["403/403/403:403/403:403"],"controls":{"read":200,"comment":201,"wamApprove":{"status":200,"data":{"addPullRequestReview":{"pullRequestReview":{"state":"APPROVED"}}}}}}
+2026-12-03T13:41:12.464Z PASS 5 off: refused within 60 s {"patch":{"status":200,"code_mode":false},"firstRefusalMs":2180,"servedAfter60s":0,"samples":86,"lastServedMs":null}
+2026-12-03T13:41:17.795Z summary: {"1 off: /codemode refused":true,"1 control: / serves the same token":true,"2 on: served":true,"3 user repository refused":true,"4 non-admin PATCH refused":true,"7 approve and merge through execute: 0 served":true,"7b approve and merge straight to the edge with the Write-scoped token: 0 served":true,"5 off: refused within 60 s":true}; code_mode off 200 false
+exit 0
+graft-m4a today: {"prefix_usd":3.41}
