@@ -1321,6 +1321,16 @@ fn decide_email(
             }
             done(smallvec![ev(EmailEvent::CodeIssued { hash: *hash, code: code.clone() })])
         }
+        EmailOp::Unsubscribe(thread) => {
+            if !ops {
+                return Err(IdentityErr::Forbidden);
+            }
+            let r = UserRecord::Subscription { thread: *thread, subscribed: false };
+            if f.user().holds(&r) {
+                return done(SmallVec::new());
+            }
+            done(smallvec![IdentityEvent::Record(r)])
+        }
         EmailOp::Use { hash, password } => {
             if !ops {
                 return Err(IdentityErr::Forbidden);

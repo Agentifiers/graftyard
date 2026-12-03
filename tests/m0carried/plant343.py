@@ -2,7 +2,8 @@
 """M7-WP9's email gates (`crates/identity/src/email.rs`, `crates/identity/src/identity.rs`'s `decide_email`,
 `crates/git/src/email.rs`): a lapsed code still spent, a verify code that verifies nothing, a code spent by the account
 itself instead of the edge, a reply token whose tag is not checked, a comment body that reaches the HTML unescaped, and a
-reply whose DMARC pass Cloudflare's MX did not write. Run from the repository root:
+reply whose DMARC pass Cloudflare's MX did not write, and a
+reply from an address that is not one of the token account's verified addresses. Run from the repository root:
 
     python3 tests/m0carried/plant343.py          # every mutant
     python3 tests/m0carried/plant343.py 0 2      # by number
@@ -36,6 +37,9 @@ MUTANTS = [
      'ar.trim_start().starts_with("mx.cloudflare.net") && ', '', GIT),
     ("the last Authentication-Results is read, so a pass the sender put under Cloudflare's fail counts", MAIL,
      'let first_ar = msg.headers().iter().find(', 'let first_ar = msg.headers().iter().rev().find(', GIT),
+    ("the reply's From is not checked against the account's verified addresses, so a forwarded notice posts as its "
+     "account", MAIL,
+     'if verified.any(|a| a.eq_ignore_ascii_case(&self.from)) {', 'if { let _ = verified.next(); true } {', GIT),
 ]
 
 if __name__ == '__main__':

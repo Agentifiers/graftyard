@@ -134,6 +134,15 @@ fn delivery_and_addresses_are_the_account_s_own() {
     email(&mut w, a, OPS, EmailOp::Issue { hash: h, code }).unwrap();
     email(&mut w, a, own(a), EmailOp::Remove(x.clone())).unwrap();
     assert_eq!(email(&mut w, a, OPS, EmailOp::Use { hash: h, password: None }), Err(IdentityErr::NoCode));
+    // A one-click unsubscribe: only the edge, after it checked the signed link, turns the thread's subscription off,
+    // and once off it commits nothing more.
+    let t = graftyard_identity::ThreadId { repo: graftyard_types::RepoId(graftyard_types::DbId(9)), number: 4 };
+    assert_eq!(email(&mut w, a, own(a), EmailOp::Unsubscribe(t)), Err(IdentityErr::Forbidden));
+    email(&mut w, a, OPS, EmailOp::Unsubscribe(t)).unwrap();
+    assert_eq!(w.identity(a).fresh_leader().user().subscriptions.get(&t).map(|(s, _)| *s), Some(false));
+    let before = w.identity(a).fresh_leader().clone();
+    email(&mut w, a, OPS, EmailOp::Unsubscribe(t)).unwrap();
+    assert_eq!(w.identity(a).fresh_leader().user(), before.user());
     assert!(
         Address::parse("no-at-sign").is_none()
             && Address::parse("a@b").is_none()
