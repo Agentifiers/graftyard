@@ -26,6 +26,10 @@ pub struct Head {
     pub applied: Index,
     #[serde(default)]
     pub default_branch: Option<String>,
+    /// The chain's GC from the same read (`crate::gc::read`): `None` before its first `Collect`, and from a member
+    /// whose release does not answer it.
+    #[serde(default)]
+    pub gc: Option<crate::gc::GcRead>,
 }
 
 /// What one committed entry of a member chain says about packs and refs.
@@ -243,7 +247,7 @@ mod tests {
     impl ChainLog for Gate {
         async fn head(&self, _: ChainId) -> Result<Head, StoreError> {
             self.wait().await;
-            Ok(Head { first: Index(1), applied: Index(7), default_branch: None })
+            Ok(Head { first: Index(1), applied: Index(7), default_branch: None, gc: None })
         }
         async fn refs_page(&self, _: ChainId, _: Option<String>) -> Result<(RefsPage, Index), StoreError> {
             unreachable!()
@@ -276,10 +280,9 @@ mod tests {
             }
         }
         let out = out.expect("both reads were in flight together");
-        assert!(
-            out.iter()
-                .all(|h| *h.as_ref().unwrap() == Head { first: Index(1), applied: Index(7), default_branch: None })
-        );
+        assert!(out.iter().all(
+            |h| *h.as_ref().unwrap() == Head { first: Index(1), applied: Index(7), default_branch: None, gc: None }
+        ));
     }
 
     #[test]

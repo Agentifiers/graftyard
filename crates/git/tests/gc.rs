@@ -241,6 +241,33 @@ fn a_blob_goes_only_after_the_window_unreferenced() {
     assert!(!blob_deletable(first, Timestamp(DAY + REF_LOG_KEEP_MS - 1), false, keep));
     assert!(blob_deletable(first, Timestamp(DAY + REF_LOG_KEEP_MS), false, keep));
     assert!(!blob_deletable(first, Timestamp(DAY + 2 * REF_LOG_KEEP_MS), true, keep), "named again, kept");
+
+    // The sweep: a marked blob no row names is dated on the first run, deleted with its markers from every bucket
+    // only `keep` later, and an unmarked one (an upload that never committed) is never dated.
+    use graftyard_git::gc::blob_sweep;
+    use graftyard_types::SiteId;
+    use std::collections::{BTreeMap, BTreeSet};
+    let (gone, named, unmarked) = (Digest([1; 32]), Digest([2; 32]), Digest([3; 32]));
+    let at = |o: Digest, marked: bool| {
+        (0..2u8)
+            .map(|s| (SiteId(s), Some(format!("blob/7/{}", o.hex())), marked.then(|| format!("m{s}/{}", o.hex()))))
+            .collect::<Vec<_>>()
+    };
+    let held = BTreeMap::from([(gone, at(gone, true)), (named, at(named, true)), (unmarked, at(unmarked, false))]);
+    let refs = BTreeSet::from([named]);
+    let r = blob_sweep(&held, &refs, &BTreeMap::new(), first, keep);
+    assert_eq!(r.first, vec![(gone, first)], "only the unreferenced marked blob is dated");
+    assert!(r.deletes.is_empty());
+    let dated = BTreeMap::from([(gone, first)]);
+    assert!(blob_sweep(&held, &refs, &dated, Timestamp(DAY + keep - 1), keep).deletes.is_empty());
+    let r = blob_sweep(&held, &refs, &dated, Timestamp(DAY + keep), keep);
+    let keys: BTreeSet<(SiteId, &str)> = r.deletes.iter().map(|(s, k)| (*s, k.as_str())).collect();
+    assert_eq!(keys.len(), 4, "the blob and its marker in both buckets: {keys:?}");
+    assert!(keys.iter().all(|(_, k)| k.ends_with(&gone.hex())));
+    assert_eq!(r.drop, vec![gone]);
+    // Named again before its window ended: its date goes, so a later unreference starts the window over.
+    let r = blob_sweep(&held, &BTreeSet::from([gone, named]), &dated, Timestamp(DAY + keep), keep);
+    assert!(r.deletes.is_empty() && r.drop == vec![gone], "{r:?}");
 }
 
 /// The test-faults window hook (`GcEvent::Windows`): refused below the GC guard format and for a window of 0 or over its constant;

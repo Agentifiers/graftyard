@@ -29,19 +29,23 @@ struct Rows<'a> {
     records: std::cell::RefCell<BTreeMap<ChainId, graftyard_types::PlacementRecord>>,
 }
 
+impl Rows<'_> {
+    /// The chain's owner record, read once per run.
+    async fn record(&self, chain: ChainId) -> Result<graftyard_types::PlacementRecord, StoreError> {
+        let ChainId::Repo(repo) = chain else { return Err(StoreError(format!("{chain} is not a repository chain"))) };
+        if let Some(r) = self.records.borrow().get(&chain).cloned() {
+            return Ok(r);
+        }
+        let owner = crate::member::repo_owner(self.env, repo).await.map_err(StoreError)?;
+        let r = crate::member::owner_record(self.env, owner).await.map_err(StoreError)?;
+        self.records.borrow_mut().insert(chain, r.clone());
+        Ok(r)
+    }
+}
+
 impl RequestSource for Rows<'_> {
     async fn request(&self, chain: ChainId, id: graftyard_types::RequestId) -> Result<Option<RequestRow>, StoreError> {
-        let ChainId::Repo(repo) = chain else { return Err(StoreError(format!("{chain} is not a repository chain"))) };
-        let cached = self.records.borrow().get(&chain).cloned();
-        let record = match cached {
-            Some(r) => r,
-            None => {
-                let owner = crate::member::repo_owner(self.env, repo).await.map_err(StoreError)?;
-                let r = crate::member::owner_record(self.env, owner).await.map_err(StoreError)?;
-                self.records.borrow_mut().insert(chain, r.clone());
-                r
-            }
-        };
+        let record = self.record(chain).await?;
         let q = json!({ "q": { "request": id.to_string() } });
         let (v, _) = crate::lookup::call(self.env, chain, &record, "/read", &q).await.map_err(StoreError)?;
         row_of(chain, &v)
@@ -50,20 +54,19 @@ impl RequestSource for Rows<'_> {
     /// A probe read through the lookup: gone only when it ends no group, every member it reached not joined
     /// (`graftyard_lookup::is_no_group`). A chain whose record cannot be read, or any other failure, is not gone.
     async fn gone(&self, chain: ChainId) -> bool {
-        let ChainId::Repo(repo) = chain else { return false };
-        let cached = self.records.borrow().get(&chain).cloned();
-        let record = match cached {
-            Some(r) => r,
-            None => {
-                let Ok(owner) = crate::member::repo_owner(self.env, repo).await else { return false };
-                let Ok(r) = crate::member::owner_record(self.env, owner).await else { return false };
-                self.records.borrow_mut().insert(chain, r.clone());
-                r
-            }
-        };
+        let Ok(record) = self.record(chain).await else { return false };
         let probe = json!({ "q": { "probe": true } });
         matches!(crate::lookup::call(self.env, chain, &record, "/read", &probe).await,
             Err(e) if graftyard_lookup::is_no_group(&e))
+    }
+
+    /// The leader's `ranges` read, whose `gc` names the chain's kept runs (`graftyard_git::gc::read`). Any failure, or
+    /// an older member's answer without it, is no GC: nothing of the chain is deleted this run.
+    async fn gc(&self, chain: ChainId) -> Option<graftyard_git::gc::GcRead> {
+        let record = self.record(chain).await.ok()?;
+        let q = json!({ "q": { "ranges": true } });
+        let (v, _) = crate::lookup::call(self.env, chain, &record, "/read", &q).await.ok()?;
+        serde_json::from_value(v["value"]["gc"].clone()).ok().flatten()
     }
 }
 
@@ -254,8 +257,115 @@ pub async fn run_at(env: &Env, now: Timestamp) -> Result<Value> {
         "homesRead": fresh.len() + unresolved.len(),
         "at": now_ms(),
     });
+    let mut report = report;
+    report["blobs"] = match blob_gc(env, &site, &buckets, &home, me, now).await {
+        Ok(v) => v,
+        Err(e) => json!({ "error": e.to_string() }),
+    };
     cursor(env, &site, Some((r.next, &report))).await?;
     Ok(report)
+}
+
+/// The most repositories one run's blob GC asks a leader about [guess]: one `/read` each.
+const BLOB_REPOS_PER_RUN: usize = 16;
+
+/// Blob GC (`graftyard_git::gc::blob_sweep`) for the repositories whose network's home is this site, after the pack
+/// sweep: every bucket's blobs and blob markers, the leader's answer of which oids its metadata still names, and the
+/// first-unreferenced times kept in the `sweep` Registry object. A repository whose GC has not started, or whose
+/// leader did not answer, is left as it is.
+async fn blob_gc(
+    env: &Env,
+    site: &SiteEnv,
+    buckets: &[(SiteId, &R2)],
+    home: &BTreeMap<NetworkId, SiteId>,
+    me: SiteId,
+    now: Timestamp,
+) -> Result<Value> {
+    use graftyard_git::{Bucket, R2Key};
+    use std::collections::BTreeSet;
+    let mut per: BTreeMap<i64, graftyard_git::gc::BlobsHeld> = BTreeMap::new();
+    for (s, b) in buckets {
+        for (prefix, marker) in [("blob/", false), ("committed/blob/", true)] {
+            for o in b.list(prefix).await.map_err(|e| Error::RustError(e.0))? {
+                let (repo, oid) = match o.key.parse::<R2Key>() {
+                    Ok(R2Key::Blob { repo, oid }) if !marker => (repo, oid),
+                    Ok(R2Key::Committed { of }) if marker => match *of {
+                        R2Key::Blob { repo, oid } => (repo, oid),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                if home.get(&NetworkId::of_root(repo)) != Some(&me) {
+                    continue;
+                }
+                let at = per.entry(repo.0.0).or_default().entry(oid).or_default();
+                let i = match at.iter().position(|(x, _, _)| x == s) {
+                    Some(i) => i,
+                    None => {
+                        at.push((*s, None, None));
+                        at.len() - 1
+                    }
+                };
+                if marker { at[i].2 = Some(o.key) } else { at[i].1 = Some(o.key) }
+            }
+        }
+    }
+    let stub = site.registry(env, site.id, CURSOR)?;
+    let mut res = stub.fetch_with_str("https://registry/blob_gc").await?;
+    let stored: Vec<(i64, String, u64)> = res.json().await?;
+    let rows = Rows { env, records: Default::default() };
+    let (mut first, mut drop, mut deleted, mut asked) = (Vec::new(), Vec::new(), 0usize, 0usize);
+    for (repo, held) in per.into_iter().take(BLOB_REPOS_PER_RUN) {
+        let chain = ChainId::Repo(graftyard_types::RepoId(DbId(repo)));
+        let Ok(record) = rows.record(chain).await else { continue };
+        let oids: Vec<String> = held.keys().map(|o| o.hex()).collect();
+        let q = json!({ "q": { "blobsNamed": oids } });
+        asked += 1;
+        let Ok((v, _)) = crate::lookup::call(env, chain, &record, "/read", &q).await else { continue };
+        let v = &v["value"];
+        if v.get("error").is_some() || v["started"] != Value::Bool(true) {
+            continue;
+        }
+        let Some(keep_ms) = v["keepMs"].as_u64() else { continue };
+        let named: BTreeSet<graftyard_types::Digest> = v["named"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| o.as_str().and_then(graftyard_types::Digest::parse_hex))
+            .collect();
+        let since: BTreeMap<graftyard_types::Digest, Timestamp> = stored
+            .iter()
+            .filter(|(r, _, _)| *r == repo)
+            .filter_map(|(_, o, at)| Some((graftyard_types::Digest::parse_hex(o)?, Timestamp(*at))))
+            .collect();
+        let plan = graftyard_git::gc::blob_sweep(&held, &named, &since, now, keep_ms);
+        let mut keys: BTreeMap<SiteId, Vec<String>> = BTreeMap::new();
+        for (s, k) in plan.deletes {
+            keys.entry(s).or_default().push(k);
+        }
+        let mut ok = true;
+        for (s, ks) in keys {
+            let Some((_, b)) = buckets.iter().find(|(x, _)| *x == s) else { continue };
+            match b.delete(&ks).await {
+                Ok(()) => deleted += ks.len(),
+                Err(e) => {
+                    ok = false;
+                    console_error!("blob gc: repo {repo} site {}: {}", s.0, e.0);
+                }
+            }
+        }
+        first.extend(plan.first.into_iter().map(|(o, at)| json!([repo, o.hex(), at.0])));
+        // A failed delete keeps the row, so the next run deletes again rather than date the blob afresh.
+        if ok {
+            drop.extend(plan.drop.into_iter().map(|o| json!([repo, o.hex()])));
+        }
+    }
+    if !first.is_empty() || !drop.is_empty() {
+        let mut init = RequestInit::new();
+        init.with_method(Method::Put).with_body(Some(json!({ "first": first, "drop": drop }).to_string().into()));
+        stub.fetch_with_request(Request::new_with_init("https://registry/blob_gc", &init)?).await?;
+    }
+    Ok(json!({ "asked": asked, "dated": first.len(), "dropped": drop.len(), "deleted": deleted }))
 }
 
 #[cfg(test)]

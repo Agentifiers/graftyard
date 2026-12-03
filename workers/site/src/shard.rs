@@ -464,6 +464,8 @@ impl ChainLog for GroupLog<'_> {
             first: Index(v["first"].as_u64().unwrap_or(1)),
             applied: Index(v["index"].as_u64().unwrap_or(0)),
             default_branch: v["default_branch"].as_str().map(str::to_owned),
+            // An older member's answer has none, read as no GC.
+            gc: serde_json::from_value(v["gc"].clone()).ok().flatten(),
         })
     }
     async fn refs_page(

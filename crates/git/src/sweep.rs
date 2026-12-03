@@ -19,6 +19,8 @@
 //!   and alarmed. An unmarked pack without readable metadata, or whose lookup failed, is kept.
 //! - A marker whose pack no bucket holds is kept and alarmed.
 //! - An upload journal older than `ORPHAN_AFTER` has its multipart upload aborted and is deleted.
+//! - A committed pack a GC run replaced is deleted, with its `.idx` and its markers, once that run is
+//!   `consumed_keep_ms` old and every pack the chain's set keeps has a marker (`crate::gc::GcRead::deletable`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,8 +29,9 @@ use futures_util::{StreamExt, stream};
 use graftyard_types::{ChainId, Index, NetworkId, RequestId, SiteId, Timestamp};
 
 use crate::bucket::{Bucket, ObjectInfo, StoreError};
+use crate::gc::GcRead;
 use crate::key::R2Key;
-use crate::pack::{Marker, ORPHAN_AFTER, ObjectMeta, PackId, REQUEST_RETENTION};
+use crate::pack::{Marker, ORPHAN_AFTER, ObjectMeta, PackId, PackRef, REQUEST_RETENTION};
 use crate::store::{marker_from_meta, put_marker};
 
 /// What the chain's `request` table says about one `RequestId`: the entry's index and the stored packs its events
@@ -57,6 +60,11 @@ pub trait RequestSource {
     /// included, is `false`, and the sweep goes on as before.
     async fn gone(&self, _chain: ChainId) -> bool {
         false
+    }
+    /// The chain's GC (`crate::gc::read`), which says which of its committed packs a run replaced. `None` before its
+    /// first `Collect`, or when the read failed: then nothing of the chain is deleted this run.
+    async fn gc(&self, _chain: ChainId) -> Option<GcRead> {
+        None
     }
 }
 
@@ -116,6 +124,11 @@ pub enum Alarm {
     },
     /// The chain's group is gone (retired or purged): its markers and fills were dropped from the plan.
     Gone {
+        chain: ChainId,
+    },
+    /// Packs a GC run replaced are due, but a pack the chain's set keeps is not yet marked and held in every bucket:
+    /// they are kept until the leader's marker lands and the filler copies it.
+    GcUnmarked {
         chain: ChainId,
     },
 }
@@ -214,14 +227,34 @@ pub fn lookups_needed(network: NetworkId, views: &[BucketView]) -> BTreeSet<(Cha
     out
 }
 
+/// The chains whose markers name a pack of `network`: those whose GC a sweep reads (`RequestSource::gc`).
+pub fn marked_chains(network: NetworkId, views: &[BucketView]) -> BTreeSet<ChainId> {
+    index(network, views).markers.values().flat_map(|ms| ms.values().flatten().map(|m| m.chain)).collect()
+}
+
+/// `gc` holds the GC of each chain whose committed packs a run may have replaced (`RequestSource::gc`).
 pub fn decide(
     network: NetworkId,
     views: &[BucketView],
     lookups: &BTreeMap<(ChainId, RequestId), Lookup>,
+    gc: &BTreeMap<ChainId, GcRead>,
     now: Timestamp,
 ) -> Plan {
     let ix = index(network, views);
     let mut plan = Plan::default();
+    // A replaced pack goes only while every pack its chain keeps is marked and held, at its marker's size, in every
+    // bucket of the placement: a rehydrate loads those in its place, and a fill still due would be their only copy
+    // left once one bucket is lost.
+    let ready = |g: &GcRead| {
+        g.keep.iter().filter_map(PackRef::stored_id).all(|id| {
+            let Some(m) = ix.markers.get(&id).and_then(|ms| ms.values().flatten().next()) else { return false };
+            let held = ix.held.get(&id);
+            views
+                .iter()
+                .all(|v| held.and_then(|h| h.get(&v.site)).and_then(|h| h.pack).is_some_and(|o| o.size == m.bytes))
+        })
+    };
+    let mut unmarked = BTreeSet::new();
     for (site, key) in &ix.stray {
         plan.alarms.push(Alarm::Stray { site: *site, key: key.clone() });
     }
@@ -242,7 +275,17 @@ pub fn decide(
                 Some(ms.values().flatten().next().cloned())
             }
         };
+        let mut replaced = false;
+        if let Some(Some(m)) = &marker
+            && let Some(g) = gc.get(&m.chain).filter(|g| g.deletable(id, m.index, now))
+        {
+            replaced = ready(g);
+            if !replaced {
+                unmarked.insert(m.chain);
+            }
+        }
         match marker {
+            Some(_) if replaced => gc_delete(&mut plan, network, id, held, ix.markers.get(&id).unwrap()),
             Some(body) => committed(&mut plan, id, body, held, ix.markers.get(&id).unwrap(), &sites),
             None => uncommitted(&mut plan, id, held, lookups, now),
         }
@@ -266,8 +309,30 @@ pub fn decide(
             }
         }
     }
+    plan.alarms.extend(unmarked.into_iter().map(|chain| Alarm::GcUnmarked { chain }));
     plan.actions.sort_by_key(phase);
     plan
+}
+
+/// A pack a GC run replaced: its `.pack`, `.idx` and markers in every bucket, in one delete phase. A run cut off midway
+/// leaves a marker without its pack, which a later run deletes, or a pack without its marker, which the `request` row
+/// marks again and a later run deletes: never a pack the orphan rule must judge alone.
+fn gc_delete(
+    plan: &mut Plan,
+    network: NetworkId,
+    id: PackId,
+    held: &BTreeMap<SiteId, Held<'_>>,
+    marked: &BTreeMap<SiteId, Option<Marker>>,
+) {
+    for (site, h) in held {
+        for o in [h.pack, h.idx].into_iter().flatten() {
+            plan.actions.push(Action::Delete { site: *site, key: o.key.clone() });
+        }
+    }
+    let key = R2Key::committed(R2Key::Pack { network, id }).expect("pack marker").to_string();
+    for site in marked.keys() {
+        plan.actions.push(Action::Delete { site: *site, key: key.clone() });
+    }
 }
 
 /// `ReplaceMember`'s fill of the spare's bucket (`design/DESIGN.md`, Failure modes, pack buckets): every committed pack
@@ -302,7 +367,7 @@ pub fn refill_parts(
             let key = R2Key::Pack { network: *network, id }.to_string();
             views.iter().filter(|v| v.site != spare && v.packs.iter().any(|o| o.key == key)).count()
         };
-        for a in decide(*network, &views, &BTreeMap::new(), now).actions {
+        for a in decide(*network, &views, &BTreeMap::new(), &BTreeMap::new(), now).actions {
             if let Action::Fill { to, id, .. } = &a
                 && *to == spare
             {
@@ -524,7 +589,13 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
         .buffer_unordered(CONCURRENCY)
         .collect()
         .await;
-    let mut plan = decide(network, &views, &lookups, now);
+    let mut gc = BTreeMap::new();
+    for chain in marked_chains(network, &views) {
+        if let Some(g) = requests.gc(chain).await {
+            gc.insert(chain, g);
+        }
+    }
+    let mut plan = decide(network, &views, &lookups, &gc, now);
     // A retired or purged group's chain gets no marker and no copy: a purge that missed one bucket (graft-m1's site d,
     // 2026-11-20) had its packs copied back into the others, 1048577's at 08:15:37Z and 3473415's at 13:47Z.
     let mut gone: BTreeSet<ChainId> = BTreeSet::new();
@@ -646,6 +717,14 @@ impl<R: RequestSource, C: Fn() -> u64> RequestSource for RunRows<'_, R, C> {
             return false;
         }
         self.inner.gone(chain).await
+    }
+
+    /// Past the run's wall: no GC, so nothing of the chain is deleted this run.
+    async fn gc(&self, chain: ChainId) -> Option<GcRead> {
+        if (self.clock)() >= self.deadline {
+            return None;
+        }
+        self.inner.gc(chain).await
     }
 }
 
@@ -796,7 +875,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Rows(BTreeMap<RequestId, RequestRow>, bool, BTreeSet<ChainId>);
+    struct Rows(BTreeMap<RequestId, RequestRow>, bool, BTreeSet<ChainId>, Option<GcRead>);
 
     impl RequestSource for Rows {
         async fn request(&self, _chain: ChainId, id: RequestId) -> Result<Option<RequestRow>, StoreError> {
@@ -807,6 +886,9 @@ mod tests {
         }
         async fn gone(&self, chain: ChainId) -> bool {
             self.2.contains(&chain)
+        }
+        async fn gc(&self, _chain: ChainId) -> Option<GcRead> {
+            self.3.clone()
         }
     }
 
@@ -960,6 +1042,74 @@ mod tests {
         assert!(consumed_deletable(rolled, Timestamp(T0 + CONSUMED_KEEP), CONSUMED_KEEP, &[Some(Index(u64::MAX))], at));
     }
 
+    /// M7-WP12 step 2b: a GC run consumed a promotion and covered a pushed pack below it, and kept its live pack. Both
+    /// go with their `.idx` and markers once the run is `consumed_keep_ms` old, not a millisecond sooner; the live pack,
+    /// and a pushed pack marked above the run's `covered`, stay. While the live pack is unmarked, or missing from one
+    /// bucket, nothing goes.
+    #[test]
+    fn packs_a_gc_run_replaced_go_after_the_keep_while_its_kept_packs_are_marked() {
+        use crate::gc::{GcRun, Windows};
+        let bed = Bed::new();
+        let (promoted, pushed, later, live) = (pid(1, T0), pid(2, T0), pid(3, T0), pid(4, T0));
+        let marks = [(promoted, 1, 20), (pushed, 2, 7), (later, 3, 31), (live, 4, 30)];
+        for (id, n, index) in marks {
+            for b in &bed.b {
+                put_pack(b, id, n, rid(n), T0);
+                put_mark(b, id, &marker(n, index));
+            }
+        }
+        let idx = R2Key::Idx { network: NET, id: promoted }.to_string();
+        bed.b[0].plant(&idx, b"the idx", Timestamp(T0), &[]);
+        let keep_ms = 2 * H;
+        let run = GcRun {
+            index: Index(30),
+            at: Timestamp(T0),
+            read_at: Index(29),
+            moves: 0,
+            pruned: Index(0),
+            covered: Index(20),
+            keep: vec![live],
+            consumed: vec![promoted],
+        };
+        let live_ref = crate::PackRef::Stored {
+            id: live,
+            checksum: marker(4, 30).checksum,
+            bytes: marker(4, 30).bytes,
+            sites: graftyard_types::SiteSet(7),
+        };
+        let g = GcRead {
+            runs: vec![run],
+            keep: vec![live_ref],
+            windows: Windows { consumed_keep_ms: keep_ms, ..Windows::DEFAULT },
+            expired: None,
+        };
+        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(g));
+        let gone = |id: PackId| (0..3).all(|s| !bed.has(s, &pack_key(id)) && !bed.has(s, &mark_key(id)));
+        let kept = |id: PackId| (0..3).all(|s| bed.has(s, &pack_key(id)) && bed.has(s, &mark_key(id)));
+        bed.run(&rows, T0 + keep_ms - 1);
+        assert!(kept(promoted) && kept(pushed), "inside the keep");
+        // The live pack's marker is missing everywhere: the replaced packs wait, and the sweep alarms.
+        for b in &bed.b {
+            block_on(b.delete(&[mark_key(live).to_string()])).unwrap();
+        }
+        let r = bed.run(&rows, T0 + keep_ms);
+        assert!(r.plan.alarms.contains(&Alarm::GcUnmarked { chain: CHAIN }), "{:?}", r.plan.alarms);
+        assert!(kept(promoted) && kept(pushed), "a kept pack unmarked holds every deletion");
+        for b in &bed.b {
+            put_mark(b, live, &marker(4, 30));
+        }
+        // Marked, but one bucket lost its copy: this run fills it and deletes nothing; the next deletes.
+        block_on(bed.b[2].delete(&[pack_key(live).to_string()])).unwrap();
+        bed.run(&rows, T0 + keep_ms);
+        assert!(kept(promoted) && kept(pushed), "a kept pack one bucket lacks holds every deletion");
+        bed.run(&rows, T0 + keep_ms);
+        assert!(gone(promoted) && gone(pushed), "the consumed promotion and the covered push go");
+        assert!(!bed.has(0, &R2Key::Idx { network: NET, id: promoted }), "with its idx");
+        assert!(kept(live) && kept(later), "the kept pack and a push above the run's cover stay");
+        // Nothing is left to do, and no orphan rule brings anything back.
+        assert!(bed.run(&rows, T0 + 100 * H).plan.actions.is_empty());
+    }
+
     #[test]
     fn failed_placement_is_deleted_after_a_day_and_not_before() {
         let bed = Bed::new();
@@ -1022,7 +1172,7 @@ mod tests {
         let after: Vec<Vec<String>> = bed.b.iter().map(MemBucket::keys).collect();
         assert_eq!(before, after, "a gone chain's buckets changed");
         // The same buckets with the group alive: filled and marked, as before.
-        let r = bed.run(&Rows(rows.0.clone(), false, BTreeSet::new()), T0 + 100 * H);
+        let r = bed.run(&Rows(rows.0.clone(), false, BTreeSet::new(), None), T0 + 100 * H);
         assert!(r.failed.is_empty() && r.done > 0, "{r:?}");
         assert!((0..3).all(|s| bed.has(s, &pack_key(id)) && bed.has(s, &mark_key(id))));
         assert!(bed.has(0, &mark_key(unmarked)));
@@ -1130,7 +1280,7 @@ mod tests {
         assert!(r.plan.alarms.contains(&Alarm::PastRetention { site: SiteId(0), id: old }));
         assert!(r.plan.alarms.iter().any(|a| matches!(a, Alarm::NoMetadata { .. })));
         assert!(bed.has(0, &pack_key(old)) && bed.has(0, &pack_key(bare)));
-        let down = Rows(BTreeMap::new(), true, BTreeSet::new());
+        let down = Rows(BTreeMap::new(), true, BTreeSet::new(), None);
         let fresh = pid(9, T0);
         put_pack(&bed.b[1], fresh, 9, rid(9), T0);
         let r = bed.run(&down, T0 + 25 * H);
