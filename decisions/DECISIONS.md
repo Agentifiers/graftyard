@@ -13180,8 +13180,9 @@ at p99 and 17,635 at most [measured], so every ls-refs answer, where 4 of the 5 
 - **Streaming as before with a framing check in graft-sshd that drops the session.** It turns a refused clone into
   another refused clone; the answer would still arrive reordered.
 - **Waiting for a workerd or Containers fix.** The local workerd bed did not reorder 20,000 answers, and the real
-  intercept does not run on the orb (`proxy-everything` needs `xt_socket`), so there is no repro to file yet. A hosted
-  repro is held until after the fix's row (the lead, 2026-12-03).
+  intercept does not run on the orb (`proxy-everything` needs `xt_socket`), so there is no repro to file yet. After the fix's
+  row the lead chose not to run the repro or file it: we file only if Cloudflare asks or the 16 MiB bound bites
+  (the lead, 2026-12-03; `decisions/OPEN-QUESTIONS.md`, F182).
 
 **Cost.** Up to 16 MiB of isolate memory per answer in flight on a front or a task box, and the answer's first byte
 waits for its last up to the bound: under 20 KB for every answer row f182 saw.
