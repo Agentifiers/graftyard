@@ -1777,8 +1777,8 @@ That clause is carried to BM-7 (M7-WP8) by the lead's ruling of 2026-11-26 (`dec
 Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). Each is in `design/AGENT-LAYER.md`, and no package built it.
 
 **Build.**
-- GraphQL `suggestedActors(capabilities: [CAN_BE_ASSIGNED])` and `replaceActorsForAssignable` with `agentAssignment` (Journeys, A3.1). `crates/api/src/graphql.rs` refuses the field today.
-- `Rotate` for `AgentsAppKey` and `WorkspaceAppKey` (A8), added to BF-46's rotation list. `workers/ops/src/agents.rs` refuses it today.
+- GraphQL `suggestedActors(capabilities: [CAN_BE_ASSIGNED])` and `replaceActorsForAssignable` with `agentAssignment` (Journeys, A3.1).
+- `Rotate` for `AgentsAppKey` and `WorkspaceAppKey` (A8), added to BF-46's rotation list.
 - The agent audit fields `actor_is_agent`, `agent_session_id`, `actor_is_bot`, and `programmatic_access_type` ("GHES compatibility").
 - The controller running the repository's test command inside the Sandbox before each push (A3.7), and per-org concurrency caps in the controller ("Failure modes", noisy-tenant).
 - The agent ruleset template with the last-pusher approval rule ("Enable agents", step 7).
@@ -1789,6 +1789,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 Managed mode's agents account per cell with per-tenant App keys ("Deployment modes") rides with M7-WP3, and the evaluation install's agent parts with M7-WP5.
 
 **Depends on.** AM3-WP1, AM3-WP3.
+
+**Progress (2026-12-03, branch `am3-wp6`, $0, `tests/am3/results/am3-wp6.md`).** Every build item but the N+1 measurement is built natively, with plants 319 to 323 and 393; nothing is hosted. GraphQL serves `suggestedActors`, `Issue.assignedActors`, a `Bot` object, and `replaceActorsForAssignable`, and `agentAssignment` is accepted only for what Graftyard honours. `Rotate` of both agent App keys is a probe and a switch on the agents `graft-ops` (`graftyard agents rotate` stages slot B). An agent push carries the four audit fields in repository format 32.55 and the repository `Audit` consumer. The controller gates pushes on a reported test run and caps tasks per org through `OrgSlots`. `graftyard_agent` and `graftyard_provenance` are served under the media type. `graftyard agents template` applies the template as branch protection, which refuses every merge until BF-83 (F192). The manifest flow (`/settings/apps/new`, `/app-manifests/{code}/conversions`) is Authz format 0x12.21. Found: F190 (stock `gh` cannot assign a Bot on an enterprise host), F191 (the N+1 clause's `POINTER_TTL` against the box's `HEARTBEAT`), F193, F194.
 
 **Acceptance.**
 

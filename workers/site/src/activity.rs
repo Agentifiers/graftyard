@@ -236,17 +236,22 @@ async fn round(h: &Rc<Host<Repo>>, info: RepoInfo, notify: Index, search_at: Ind
 }
 
 /// An entry holding only the cursor events of the consumers that skip such entries, `Notify`, `Search`, `Email`
-/// (`crate::email`) and `Insights` (`crate::insights`): passing it alone commits nothing, or each cursor commit would
-/// owe the next one, each consumer's the other's. All of them read this one list: with `Insights` in its own list and
-/// not here, `Notify`'s cursor and `Insights`' woke each other on graft-m4a's A5 row (2026-12-03, about 5 entries a
-/// second until the consumer was turned off; `decisions/OPEN-QUESTIONS.md`, F206).
+/// (`crate::email`), `Insights` (`crate::insights`) and the repository `Audit` (`crate::repo_audit`): passing it alone
+/// commits nothing, or each cursor commit would owe the next one, each consumer's the other's. All of them read this
+/// one list: with `Insights` in its own list and not here, `Notify`'s cursor and `Insights`' woke each other on
+/// graft-m4a's A5 row (2026-12-03, about 5 entries a second until the consumer was turned off;
+/// `decisions/OPEN-QUESTIONS.md`, F206).
 pub(crate) fn own(e: &LogEntry<git::repo::RepoEvent>) -> bool {
     match &e.body {
         EntryBody::Events(evs) => evs.iter().all(|ev| {
             matches!(
                 ev,
                 git::repo::RepoEvent::ConsumerCursor {
-                    consumer: Consumer::Notify | Consumer::Search | Consumer::Email | Consumer::Insights,
+                    consumer: Consumer::Notify
+                        | Consumer::Search
+                        | Consumer::Email
+                        | Consumer::Insights
+                        | Consumer::Audit,
                     ..
                 }
             )

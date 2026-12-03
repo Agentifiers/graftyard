@@ -15,16 +15,17 @@ use graftyard_raft::{EntryBody, Fold, Format, LogEntry, PREV_ZERO, Term, digest}
 use graftyard_types::{AccountId, DbId, Index, RepoId, Tier, Timestamp};
 use serde_json::Value;
 
-/// The newest repository format: F264's REST pull request create (`graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE`,
-/// 32.52, no new event), after AM4-WP2's `InsightVerdict` (`graftyard_git::insights::REPO_FORMAT_INSIGHTS`), tag 55,
-/// M7-WP11's merge rules (`graftyard_git::merge::REPO_FORMAT_RULES`, `LastPush` tag 54), M7-WP13's site admin
-/// (`graftyard_git::repo::REPO_FORMAT_SITE_ADMIN`, tag 53) and M7-WP12's object GC (`graftyard_git::gc::REPO_FORMAT_GC`,
-/// tag 52). Each takes main's newest plus one when it merges, so this, `first_version` and the golden rows move with it.
-/// 32.40 and 32.42 were retired unused.
-/// M7-WP12's GC guard (`graftyard_git::gc::REPO_FORMAT_GC_GUARD`, 32.53) adds no tag, only `GcEvent::Windows`
-/// (`fold_corpus.json`'s `variants`), after F264's 32.52. M7-WP4's slim that keeps `provenance` and `path_set`
-/// (`graftyard_git::split::REPO_FORMAT_SPLIT_KEEP`, 32.54) adds no tag either.
-const NEWEST: u16 = graftyard_git::split::REPO_FORMAT_SPLIT_KEEP.version;
+/// The newest repository format: AM3-WP6's audit mark (`graftyard_git::repo::REPO_FORMAT_AUDIT`, 32.55, `Audit`
+/// tag 56), after M7-WP4's slim that keeps `provenance` and `path_set`
+/// (`graftyard_git::split::REPO_FORMAT_SPLIT_KEEP`, 32.54), which adds no tag, M7-WP12's GC guard
+/// (`graftyard_git::gc::REPO_FORMAT_GC_GUARD`, 32.53), which adds no tag, only `GcEvent::Windows` (`fold_corpus.json`'s
+/// `variants`), F264's REST pull request create (`graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE`, 32.52, no
+/// new event), AM4-WP2's `InsightVerdict` (`graftyard_git::insights::REPO_FORMAT_INSIGHTS`, tag 55), M7-WP11's merge
+/// rules (`graftyard_git::merge::REPO_FORMAT_RULES`, `LastPush` tag 54), M7-WP13's site admin
+/// (`graftyard_git::repo::REPO_FORMAT_SITE_ADMIN`, tag 53) and M7-WP12's object GC
+/// (`graftyard_git::gc::REPO_FORMAT_GC`, tag 52). Each takes main's newest plus one when it merges, so this,
+/// `first_version` and the golden rows move with it. 32.40 and 32.42 were retired unused.
+const NEWEST: u16 = graftyard_git::repo::REPO_FORMAT_AUDIT.version;
 
 /// The first format version a kind can be committed at, by wire tag: the version that introduced it
 /// (`crate::repo::RepoEvent`'s comments). Tags 0 to 26, Milestones 1 and 2, from version 1.
@@ -50,6 +51,7 @@ fn first_version(tag: usize) -> u16 {
         53 => 46,
         54 => 47,
         55 => graftyard_git::insights::REPO_FORMAT_INSIGHTS.version,
+        56 => graftyard_git::repo::REPO_FORMAT_AUDIT.version,
         _ => panic!("RepoEvent tag {tag}: name the format version that introduced it in first_version"),
     }
 }

@@ -69,6 +69,7 @@ mod ident;
 mod keys;
 mod lifeboat;
 mod mail;
+mod manifest;
 mod mcp;
 mod oidc;
 mod precreate;
@@ -1441,6 +1442,14 @@ pub(crate) async fn admission(
     let class = graftyard_git::agent::admit_class(who, read, app, provenance, c.agent_session);
     graftyard_git::group::AdmitWire::of(class, who, push, inline)
         .map(|a| graftyard_git::group::AdmitWire { placement_ok: !placement_failing(c), ..a })
+}
+
+/// AM3-WP6's audit mark (format 32.55, `graftyard_git::repo::REPO_FORMAT_AUDIT`), once `FormatsEnable` enabled it, with
+/// whether the request sent `X-Graftyard-Agent-Session`: the push's entry then carries `RepoEvent::Audit`. Until then
+/// `None`, so every push keeps its bytes.
+pub(crate) fn audit_mark(c: &Ctx<'_>) -> Option<graftyard_git::repo::AuditMark> {
+    let on = c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_AUDIT);
+    on.then_some(graftyard_git::repo::AuditMark { session_header: c.agent_session })
 }
 
 /// Whether a push by `who` is held to AGENT_PUSH_BOUND: one `admission` may class Agent without reading anything, an
@@ -2844,6 +2853,7 @@ async fn receive_pack(
         leases: false,
         test_format: false,
         base_owner: None,
+        audit: None,
     };
     // A push under a `ghs_` token is format 32.7, sent only once `FormatsEnable` enabled it (M3-WP4); one whose token
     // carries a `task` claim is 32.12 (AM1-WP3), on the same terms; one over SSH is 32.26 (M6-WP2).
@@ -2988,6 +2998,10 @@ async fn receive_pack(
     let f = graftyard_raft::Command::format(&push);
     if push.validated() && !c.cfg.enabled.contains(&f) {
         return unsupported(c.rid, f.family, f.version);
+    }
+    // BM-5's test format stays as it is, unwrapped.
+    if !push.test_format {
+        push.audit = audit_mark(c);
     }
     let len = push.encoded_len();
     if len > COMMAND_MAX {
@@ -3767,6 +3781,8 @@ pub(crate) async fn commit_objects(
         leases: false,
         test_format: false,
         base_owner: None,
+        // An object write applies no ref, so its entry would carry no `Audit`.
+        audit: None,
     };
     let mut body = serde_json::to_value(CommitReq { rid: c.rid.to_string(), cmd: push }).map_err(|e| e.to_string())?;
     if let Some(a) = admission(c, who, &[], true, pack.len()).await {
@@ -3824,6 +3840,7 @@ pub(crate) async fn push_init(
         leases: false,
         test_format: false,
         base_owner: None,
+        audit: None,
     };
     let body = serde_json::to_value(CommitReq { rid: rid.to_string(), cmd: push }).map_err(|e| e.to_string())?;
     match commit(c, repo, &body, None, None, None).await.map_err(|e| e.to_string())? {
@@ -4718,6 +4735,7 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
                 leases: false,
                 test_format: false,
                 base_owner: None,
+                audit: None,
             };
             let t0 = now().0;
             // lifeboatbed's check 8: a real git pack (`pack`, base64), inline or placed as a stored pack.
@@ -5346,6 +5364,13 @@ async fn serve(
     if let Some(host) = &host {
         if let Some(rest) = path.strip_prefix(ui::PREFIX) {
             return ui::serve(&c, &mut req, host, rest).await;
+        }
+        // The App manifest flow's confirm page (`manifest`), a form post the shell never answers.
+        if req.method() == Method::Post
+            && manifest::on(&c)
+            && let Some(org) = manifest::page_route(&path)
+        {
+            return manifest::page_post(&c, &mut req, org).await;
         }
         if (path.starts_with("/assets/") || path == "/favicon.ico") && req.method() == Method::Get {
             return match ui::asset(&c, req.clone()?).await? {
@@ -5991,6 +6016,7 @@ mod tests {
             leases: false,
             test_format: false,
             base_owner: None,
+            audit: None,
         };
         let body = super::lookup_body(rid, &push);
         assert!(body.len() < 4 << 10, "{} bytes: the pack went with it", body.len());

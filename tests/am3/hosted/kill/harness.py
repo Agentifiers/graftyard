@@ -7,8 +7,13 @@ reports `Finished` to the box. A held task (below) reads `/verdicts` while held 
 (`/log`) before `Finished`. Each commit's message names the Sandbox and its wall time, so the row reads from the
 branch which Sandbox made each push and when.
 
-Environment, from the box (`GRAFTYARD_SANDBOX`, `GRAFTYARD_START`) and the image's entrypoint arguments:
+Environment, from the box (`GRAFTYARD_SANDBOX`, `GRAFTYARD_START`, and `GRAFTYARD_TEST` when the base's
+`.github/agents/graftyard.yml` names a test command) and the image's entrypoint arguments:
     python3 /harness.py <host> <owner>/<repo> [pushes] [interval s] [path every push rewrites]
+With `GRAFTYARD_TEST` set, each commit is tested before its push: the command runs in the checkout with `sh -c`, and
+the result goes to the box as `{"tested": {"commit", "ok", "exit"}}`, which the box's push gate reads (AM3-WP6). A
+failing commit is still pushed once, so the log shows the gate's refusal, and then the harness reports `Failed`.
+Without it the harness runs as before.
 The container's CA is per container (`tests/m0/results/m0-wp14.md`, item 6), so git and curl are pointed at it. No
 credential is held here: the router attaches the task's tokens.
 """
@@ -27,6 +32,7 @@ interval = float(sys.argv[4]) if len(sys.argv) > 4 else 15
 touch = sys.argv[5] if len(sys.argv) > 5 else None
 sandbox = os.environ["GRAFTYARD_SANDBOX"]
 start = os.environ.get("GRAFTYARD_START", "")
+test = os.environ.get("GRAFTYARD_TEST", "")
 task = sandbox.rsplit("-", 1)[0]
 ref = f"refs/heads/graftyard/{task}/work"
 CA = "/etc/cloudflare/certs/cloudflare-containers-ca.crt"
@@ -59,6 +65,17 @@ def controller(path, body=None):
 def report(event):
     status, _ = controller("/report", event)
     print(f"report {event}: {status}", flush=True)
+
+
+def tested():
+    """Runs the test command on HEAD and reports the result. True when it passed, or with no `GRAFTYARD_TEST`."""
+    if not test:
+        return True
+    commit = git("rev-parse", "HEAD")
+    r = subprocess.run(["sh", "-c", test], cwd="/work/r", env=env, capture_output=True, text=True)
+    print(f"test {commit} exit {r.returncode}: {(r.stdout + r.stderr).strip()[-200:]}", flush=True)
+    report({"tested": {"commit": commit, "ok": r.returncode == 0, "exit": r.returncode}})
+    return r.returncode == 0
 
 
 for attempt in range(30):
@@ -99,6 +116,14 @@ while done < pushes:
         open(f"/work/r/{touch}", "w").write(f"package auth // {sandbox} push {done}\n")
         git("add", touch)
     git("commit", "-q", "-m", f"push {done} by {sandbox} at {time.time():.3f}")
+    if not tested():
+        # The push is sent once so the row reads the gate's refusal; then the task ends failed.
+        r = subprocess.run(["git", "push", "origin", f"+HEAD:{ref}"], cwd="/work/r", env=env, capture_output=True,
+                           text=True)
+        print(f"push {done} with failing tests: exit {r.returncode}: {r.stderr.strip()[-400:]}", flush=True)
+        report({"Failed": {"reason": f"tests failed on push {done}"}})
+        time.sleep(3600)
+        raise SystemExit(1)
     for t in range(5):
         r = subprocess.run(["git", "push", "-q", "origin", f"+HEAD:{ref}"], cwd="/work/r", env=env,
                            capture_output=True, text=True)

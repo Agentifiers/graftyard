@@ -17,6 +17,7 @@ use common::*;
 use graftyard_api::hosted::TierRows;
 use graftyard_api::narrow::{Picks, Route, Spec, answer};
 use graftyard_api::overlaps::{self, OverlapQuery};
+use graftyard_api::trust;
 use graftyard_api::view::{Compare, Directory, Pick, Repo, RepoRef};
 use graftyard_api::wire::Host;
 use graftyard_fold::{MemStore, Read};
@@ -24,6 +25,7 @@ use graftyard_git::agent::{PathSet, Provenance, Source, TrailerKey};
 use graftyard_git::lease::{LeaseMode, NewLease};
 use graftyard_git::task::NewTask;
 use graftyard_identity::SessionId;
+use graftyard_wire::Reply;
 use serde_json::{Value, json};
 
 struct Dir<'a>(Option<&'a Picks>);
@@ -387,6 +389,37 @@ fn provenance_maps_squash_and_branch_commits_to_the_pull_request_and_its_session
         (none["sources"].clone(), none["pr"].clone(), none["sessions"].clone()),
         (json!([]), Value::Null, json!([]))
     );
+    // AM3-WP6: `GET /commits/{sha}` under the media type carries the same body as `graftyard_provenance`, from the
+    // member's narrow rows, and the pull request's `graftyard_agent` names its App and session.
+    let commit_reply = |r: &Repo<'_>, sha, agent: bool| {
+        let reply = Reply::json(200, json!({ "sha": "x", "commit": { "message": "m" } }));
+        if agent { trust::with_provenance(r, sha, reply) } else { reply }.value().clone()
+    };
+    for agent in [true, false] {
+        let route = Route::Rest {
+            tail: vec!["commits".into(), c1.hex()],
+            query: String::new(),
+            path: format!("/repos/o/r/commits/{}", c1.hex()),
+            agent,
+        };
+        let (got, meta) = narrow(&f, route, &|r| commit_reply(r, c1, agent));
+        if agent {
+            let p = &got["graftyard_provenance"];
+            assert_eq!((p["pr"].clone(), p["sessions"].clone()), (first["pr"].clone(), first["sessions"].clone()));
+            assert_eq!(p["sources"], first["sources"]);
+            assert!(p.get("commit").is_none() && p.get("lines").is_none(), "{p}");
+        } else {
+            assert!(meta.prefix("provenance", &[]).is_empty(), "a plain commit read records no provenance rows");
+        }
+    }
+    let pull = Reply::json(200, json!({ "number": n, "body": "b", "user": { "id": OWNER, "type": "User" } }));
+    let a = whole(&f, &|r| {
+        trust::layer(Some(trust::AGENT_MEDIA_TYPE), "/repos/o/r/pulls/1", r, pull.clone()).value().clone()
+    });
+    assert_eq!(a["graftyard_agent"]["app_id"], CLAUDE.0.0);
+    assert_eq!(a["graftyard_agent"]["session"], session("a").text());
+    let plain = whole(&f, &|r| trust::layer(None, "/repos/o/r/pulls/1", r, pull.clone()).value().clone());
+    assert!(plain.get("graftyard_agent").is_none(), "no field without the media type");
 }
 
 #[test]

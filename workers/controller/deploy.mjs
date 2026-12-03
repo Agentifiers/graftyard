@@ -11,11 +11,18 @@
 //   "store", "image", "host", "harness", "route_others", "agents_front", "secrets"}) the `sandbox` image (a registry image, or a Dockerfile path relative to the
 //   repository root, which wrangler builds), the two App ids, the Secrets Store bindings
 //   `AGENT_APP_KEY`, `WORKSPACE_APP_KEY`, and `MODEL_KEY` in `store`, and `AGENTS_FRONT`, the `fetch()` binding to
-//   `graft-agents-front` with `props` `{"pointer": true}`. `agents_front` is optional: the two scripts bind each other,
-//   so the first deploy of an install omits it, and the one after `graft-agents-front` exists adds it. A
+//   `graft-agents-front` with `props` `{"pointer": true}`. AM3-WP6: `"slots": {"AGENT_APP_KEY": [<slot 0 secret name>,
+//   <slot 1 secret name>], "WORKSPACE_APP_KEY": [...]}` also binds both slots of each App key as `<NAME>_0` and
+//   `<NAME>_1`; the slots `graft-agents-front`'s view names pick the one each App JWT is signed with, so a `Rotate`
+//   ships no version, and a deploy with both slots must precede the first one. `agents_front` is optional: the two
+//   scripts bind each other, so the first deploy of an install omits it, and the one after `graft-agents-front`
+//   exists adds it. A
 //   `graftyard_task` delivery starts a box from `host` (`GRAFTYARD_HOST`, the install's host), `harness` (`HARNESS`,
 //   the Sandbox's command as an array), and the optional `route_others` (`ROUTE_OTHERS`, the route's model and
 //   registry arms, `[]` without).
+// - `--taskbox` also adds `OrgSlots` (`ORGSLOTS`, migration `v2`), one Durable Object per org holding its live task
+//   leases, and from `<taskbox.json>`'s optional `org_concurrency` ({"default": n, "<org login>": n}) the variable
+//   `ORG_CONCURRENCY`, the per-org caps; without it no org is capped.
 // `STATUS_TOKEN` (the `/_controller/status` secret) is set separately with `wrangler secret put STATUS_TOKEN`, its
 // value on stdin; no secret value passes through this script. `--bad` builds with the `test-bad` feature, LF-7's bad
 // N+1, for test installs only. `--test-faults` builds with LM-3's kill-row routes (`Cargo.toml`), test installs only. `--upload-only` uploads a version without deploying it (`wrangler versions upload`), for
@@ -64,15 +71,24 @@ const cfg = {
     ...(tb ? ["AGENT_APP_KEY", "WORKSPACE_APP_KEY", "MODEL_KEY"]
       .map((n) => [n, tb.secrets && n in tb.secrets ? tb.secrets[n] : n]).filter(([, s]) => s)
       .map(([n, s]) => ({ binding: n, store_id: tb.store, secret_name: s })) : []),
+    ...Object.entries(tb?.slots ?? {}).flatMap(([base, names]) => {
+      if (!["AGENT_APP_KEY", "WORKSPACE_APP_KEY"].includes(base) || !Array.isArray(names) || names.length !== 2) {
+        throw new Error(`${tbPath}: slots.${base} takes two secret names`);
+      }
+      return names.map((n, i) => ({ binding: `${base}_${i}`, store_id: tb.store, secret_name: n }));
+    }),
   ],
   ...(tb ? {
     vars: { AGENT_APP_ID: String(tb.agent_app_id), WORKSPACE_APP_ID: String(tb.workspace_app_id),
-      GRAFTYARD_HOST: tb.host, HARNESS: JSON.stringify(tb.harness), ROUTE_OTHERS: JSON.stringify(tb.route_others ?? []) },
+      GRAFTYARD_HOST: tb.host, HARNESS: JSON.stringify(tb.harness),
+      ROUTE_OTHERS: JSON.stringify(tb.route_others ?? []),
+      ...(tb.org_concurrency ? { ORG_CONCURRENCY: JSON.stringify(tb.org_concurrency) } : {}) },
     ...(tb.agents_front ? { services: [{ binding: "AGENTS_FRONT", service: tb.agents_front, props: { pointer: true } }] } : {}),
-    durable_objects: { bindings: [{ name: "TASKBOX", class_name: "TaskBox" }] },
+    durable_objects: { bindings: [{ name: "TASKBOX", class_name: "TaskBox" },
+      { name: "ORGSLOTS", class_name: "OrgSlots" }] },
     containers: [{ class_name: "TaskBox", scheduling_policy: "durable_object",
       images: { sandbox: sandboxImage } }],
-    migrations: [{ tag: "v1", new_sqlite_classes: ["TaskBox"] }],
+    migrations: [{ tag: "v1", new_sqlite_classes: ["TaskBox"] }, { tag: "v2", new_sqlite_classes: ["OrgSlots"] }],
   } : {}),
   observability: { enabled: true },
 };

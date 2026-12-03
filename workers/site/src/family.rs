@@ -825,10 +825,9 @@ impl Family for Repo {
     /// M7-WP11's `rest:git` object write and, as `REPO_FORMAT_RULES`, its merge rules' plan, sent once `FormatsEnable`
     /// enabled each, and `PrSync`'s `LastPush`, recorded only where a site day set `GRAFTYARD_LAST_PUSH`
     /// (`crate::prsync`). 32.45 is `RepoEvent::Gc` (M7-WP12), which only a leader of this release records itself, once a
-    /// site day set `GRAFTYARD_GC`. `tests::the_site_reads_every_repository_format_on_main` fails for a format left out
-    /// here. A
-    /// `test-format` build also reads
-    /// BM-5's `REPO_FORMAT_TEST`, which no other release reads.
+    /// site day set `GRAFTYARD_GC`. 32.55 is a push with AM3-WP6's audit mark, whose entry carries `RepoEvent::Audit`,
+    /// sent once `FormatsEnable` enabled it. `tests::the_site_reads_every_repository_format_on_main` fails for a format
+    /// left out here. A `test-format` build also reads BM-5's `REPO_FORMAT_TEST`, which no other release reads.
     fn reads() -> Vec<Format> {
         vec![
             git::repo::REPO_FORMAT_V1,
@@ -883,6 +882,7 @@ impl Family for Repo {
             // M7-WP11: a plan's `RuleFacts` and `PrSync`'s `LastPush` (the code-owner, last-push and signature rules).
             git::merge::REPO_FORMAT_RULES,
             git::insights::REPO_FORMAT_INSIGHTS,
+            git::repo::REPO_FORMAT_AUDIT,
             // F264: REST `POST /repos/{o}/{r}/pulls`, whose 201 only a member of this release renders.
             git::issue_ops::call::REPO_FORMAT_PULL_CREATE,
             #[cfg(feature = "test-format")]
@@ -1064,6 +1064,8 @@ impl Family for Repo {
         steps.mark("email").await;
         crate::insights::on_alarm(host).await;
         steps.mark("insights").await;
+        crate::repo_audit::on_alarm(host).await;
+        steps.mark("repo_audit").await;
         crate::actions_trigger::on_alarm(host).await;
         steps.mark("actions_trigger").await;
         crate::snap::on_alarm(host).await;
@@ -1999,7 +2001,7 @@ impl Family for Authz {
         // App's installation, which `acquirejob` commits only once `FormatsEnable` enabled it (`gh-token`); 0x12.15
         // BF-76's substitution policy, which the edge sends only once `FormatsEnable` enabled it (`pin-map`); 0x12.16
         // AM3-WP2a's `CreateFork`, likewise; 0x12.17 AM4-WP3's `SetCodeMode`, likewise; 0x12.19 M7-WP10's
-        // `SetTwoFactorRequired`, likewise.
+        // `SetTwoFactorRequired`, likewise; 0x12.21 AM3-WP6's App manifest flow, likewise.
         vec![
             id::AUTHZ_FORMAT,
             id::AUTHZ_FORMAT_V2,
@@ -2017,6 +2019,7 @@ impl Family for Authz {
             id::AUTHZ_FORMAT_V18,
             // M7-WP10's `SetTwoFactorRequired`, likewise.
             id::AUTHZ_FORMAT_V19,
+            id::AUTHZ_FORMAT_V21,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's

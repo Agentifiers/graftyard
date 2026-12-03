@@ -5,12 +5,12 @@
 //! behind the view moving nothing.
 
 use base64::Engine as _;
-use graftyard_agents_front::{Page, Reader, Tally, next_after, plan};
+use graftyard_agents_front::{Page, Reader, Tally, key_slots_header, next_after, plan, pointer_answer};
 use graftyard_release::agents::{AgentsAnchor, ENTRIES_PER_PAGE, feed, parse_page};
 use graftyard_release::view::{Need, POINTER_TTL_MS, RETRY_MS};
 use graftyard_release::{
     Anchor, Bound, Format, FormatSet, Genesis, Intent, IntentId, Keys, ReleaseEntry, ReleaseFold, ReleaseUploaded,
-    Script, SignedEntry, SignedIntent, VersionId, presign_undo, public_key, sign_record, undo_entry,
+    Script, SecretName, SignedEntry, SignedIntent, VersionId, presign_undo, public_key, sign_record, undo_entry,
 };
 use graftyard_types::{
     AccountId, ChainId, DbId, Index, PlacementName, PlacementRecord, Region, ReleaseId, Site, SiteId, SiteLink,
@@ -555,4 +555,44 @@ fn a56_a_reader_stopped_mid_history_under_a_running_roll_pins_the_default_and_a_
     r.start(POINTER_TTL_MS, false);
     r.apply(&a, Ok(vec![behind]), POINTER_TTL_MS, POINTER_TTL_MS + 10);
     assert_eq!((r.view().caught_up(), plan(r.view(), Some(vid(4)), SCRIPT).0), (true, Some(vid(3))));
+}
+
+/// AM3-WP6: once a `Rotate` of an agents App key switches, a caught-up view names the new slot to
+/// `graft-controller`, in the pointer answer its `TaskBox` alarms read and on each forwarded request. A view that is a
+/// prefix of the history from before the switch puts no slots on a request, and its pointer answer is not caught up,
+/// which the controller reads as no answer and keeps the slots it held.
+#[test]
+fn am3_the_front_names_the_switched_key_slots_to_the_controller_only_from_a_caught_up_view() {
+    use serde_json::json;
+    let a = agents_anchor();
+    let mut g = Group::new();
+    let r = read(&g, 0);
+    assert_eq!(pointer_answer(r.view())["keySlots"], json!({ "agent": 0, "workspace": 0 }));
+    let held = g.log.len();
+    let body = ReleaseEntry::Intent(Box::new(SignedIntent {
+        id: id(9),
+        issued_at: g.at,
+        not_after: Timestamp(g.at.0 + 4 * HOUR),
+        intent: Intent::Rotate { secret: SecretName::WorkspaceAppKey, slot: 1 },
+        undo: Vec::new(),
+    }));
+    let b = g.entry(body, &CUSTOMER);
+    g.ok(b);
+    g.step(9, 0);
+    g.step(9, 1);
+    g.done(9);
+    assert_eq!(g.fold.slot(SecretName::WorkspaceAppKey), 1);
+    let mut r2 = r.clone();
+    r2.apply(&a, Ok(vec![g.get(held, 100)]), 10, 20);
+    let p = pointer_answer(r2.view());
+    assert_eq!((p["caughtUp"].clone(), p["keySlots"].clone()), (json!(true), json!({ "agent": 0, "workspace": 1 })));
+    assert_eq!(key_slots_header(r2.view()).as_deref(), Some(r#"{"agent":0,"workspace":1}"#));
+    // A cold refresh that stopped after one full page is a prefix of the history: no slots go out.
+    filler(&mut g, 10, 110);
+    let prefix = cut_short(&g, 1);
+    assert!(!prefix.view().caught_up());
+    assert_eq!(
+        (pointer_answer(prefix.view())["caughtUp"].clone(), key_slots_header(prefix.view())),
+        (json!(false), None)
+    );
 }

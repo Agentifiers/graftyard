@@ -53,10 +53,10 @@ fn web_request(header: Option<&str>, upgrade: Option<&str>, origin: Option<&str>
             && origin.and_then(|o| o.strip_prefix("https://")) == Some(host))
 }
 
-/// The cookie's caller without the header check, for the shell's own document `GET` only: the seed it renders is
-/// read-only and lands in HTML a cross-origin page cannot read, and `SameSite=Strict` keeps the cookie off a
-/// cross-site navigation.
-async fn cookie_session(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
+/// The cookie's caller without the header check, for the shell's own document `GET`, whose seed is read-only and
+/// lands in HTML a cross-origin page cannot read, and for the App manifest flow's page (`crate::manifest`), which
+/// writes only on a post with this host's `Origin`. `SameSite=Strict` keeps the cookie off a cross-site request.
+pub(crate) async fn cookie_session(c: &Ctx<'_>, req: &Request) -> Result<Option<Principal>> {
     let Some((account, id)) = cookie(req)? else { return Ok(None) };
     let Ok(Some(rec)) = crate::placement(c, account).await else { return Ok(None) };
     let fold = graftyard_lookup::read_spread(
@@ -244,6 +244,10 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, rest: &str) -> R
     match (&method, segs.as_slice()) {
         (Method::Post, ["login", "session"]) => return sign_in(c, req).await,
         (Method::Put, ["settings", "password"]) => return set_password(c, req).await,
+        (Method::Post, ["settings", "apps"]) if crate::manifest::on(c) => {
+            let r = crate::manifest::ui_create(c, req).await?;
+            respond(c, r)
+        }
         (
             _,
             ["login", "two-factor"]

@@ -362,6 +362,7 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::repo::REPO_FORMAT_OBJECTS,
         graftyard_git::merge::REPO_FORMAT_RULES,
         graftyard_git::insights::REPO_FORMAT_INSIGHTS,
+        graftyard_git::repo::REPO_FORMAT_AUDIT,
         graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE,
         graftyard_git::gc::REPO_FORMAT_GC,
         graftyard_git::gc::REPO_FORMAT_GC_GUARD,
@@ -696,6 +697,7 @@ pub fn push(who: Principal, updates: Vec<RefUpdate>, paths: &[&str]) -> graftyar
         leases: false,
         test_format: false,
         base_owner: None,
+        audit: None,
     }
 }
 

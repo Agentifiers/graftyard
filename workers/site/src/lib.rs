@@ -54,6 +54,7 @@ mod register;
 mod registry;
 mod release;
 mod replace;
+mod repo_audit;
 mod retire;
 mod ring;
 mod search;

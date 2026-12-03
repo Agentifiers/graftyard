@@ -8523,7 +8523,7 @@ install deleted it.
 - A `Rotate` of a secret `graft-ops` switches no slot of, or to the active slot, pages by name and steps nothing until
   the customer's `Abort`, which ends it with the slot unchanged (R45; since "`rotate-holders`" only
   `HostedRunnersAppKey`, `TunnelToken` and the agents account's secrets). The agents account's `AgentsAppKey` and
-  `WorkspaceAppKey` page in the install's `graft-ops` and are its own `graft-ops`'s to step.
+  `WorkspaceAppKey` are refused by name in the install's `graft-ops` and stepped by its own (`am3-wp6-items`).
 - `rotate_steps` is a stored format up to each list's switch: `apply` moves the slot at that index, so a release may
   add steps only after it, and a refused secret may gain a list.
 
@@ -13659,3 +13659,54 @@ lower ANSWER_WHOLE toward row f182's measured sizes.
 - **Concurrent pings skew the medians.** If hosted rows measured concurrently differ from sequential ones on the same pair by more than placement's margin (`NEAR_RTT` against `NEAR_RECHECK`), peers go back to one at a time.
 - **Idle `Names` groups cost.** The flip of "Install creates every `Tokens` shard": idle groups measured billing duration or storage the cost scripts do not carry, or install time with 4,096 creations measured over an hour.
 - **Signup still over 15 s hosted** with `Names` precreated: the next wait is named from the trace before another change, as F215's was.
+
+### `am3-wp6-items`: how AM3-WP6 builds the agent-layer items left without a package, 2026-12-03
+
+**Decision.**
+- **GraphQL assignment.** `suggestedActors(CAN_BE_ASSIGNED)` lists `graftyard-agent`'s bot only where `decide` would
+  keep it (`graftyard_git::task::assignable_bot`, which `decide` now calls too), then the writers `GET /assignees`
+  lists. `CAN_BE_AUTHOR` alone answers an empty connection. `replaceActorsForAssignable` commits the existing `Assign`
+  (32.30). `agentAssignment` is accepted on it and on `addAssigneesToAssignable` only with no `customAgent`, empty
+  `customInstructions`, this repository as target and the default branch as base; any other value is UNPROCESSABLE
+  naming the field. `createIssue` keeps refusing it: an issue opened with assignees has no `Assigned` entry, so no task
+  would start. The GraphQL `Bot.login` has no `[bot]`, as GitHub's documented GraphQL answers show.
+- **Agent App key rotation.** `rotate_steps` gives both keys `[Probe, Switch]`. The probe signs an App JWT with the new
+  slot's key and calls the install's `GET /api/v3/app/hook/config`; only a 200 passes. Holders bind
+  `AGENT_APP_KEY_0`/`_1` and `WORKSPACE_APP_KEY_0`/`_1`: the agents `graft-ops` and `graft-agents-front` take the slot
+  from their views and drop a cached key on a change, and `graft-controller` takes it from the front's pointer answer
+  (`keySlots`), kept per `TaskBox`. Minted installation tokens are signed by the install's `MintWrapKey`, so a running
+  task keeps its token across the switch.
+- **Audit fields.** Repository format 32.55 wraps any push form with a flags byte; its `decide` writes
+  `RepoEvent::Audit` (tag 56) after `Refs` from the install's rows, the session header, the token's kind, and the
+  verified task. The repository `Audit` consumer streams `git.push` and `pull_request.create` rows from its own cursor,
+  gated by `GRAFTYARD_REPO_AUDIT`.
+- **Test gate and caps.** The test command is the `test:` line of `.github/agents/graftyard.yml` (a protected path) on
+  the base's default branch, read through `raw-content` once per task. The Sandbox reports each run; the router refuses
+  a receive-pack whose new tips the current Sandbox did not report passing. Per-org caps are a new `graft-controller`
+  class, `OrgSlots`, one object per org, with leases renewed each `HEARTBEAT` and lapsing after three.
+- **Media fields and template.** `graftyard_agent` is a pull request's `AgentMeta`; `graftyard_provenance` on `GET
+  /commits/{sha}` is `GET /provenance`'s body from the member's narrow rows. The template is classic branch protection
+  with `require_last_push_approval`, since rulesets are not served.
+- **Manifest flow.** Authz format 0x12.21: a one-hour, single-use code row on the App owner's chain; the key pair,
+  client secret and webhook secret are made at conversion, so no private key or plaintext secret is ever on a chain.
+
+**Why.** Each item reuses a mechanism already built: `Assign`, BF-46's slots and probes, the identity chains' audit
+stream, the router, the narrow read, protection, and the App registration commands. Only the per-org cap needs shared
+state across tasks, so it is the only new failure domain.
+
+**What it beat.**
+- **A `TaskBox` count read across objects for caps**: no list of boxes exists, and a scan per start costs per task.
+- **Listing the bot in `assignableUsers`** for stock `gh` (F190): GHES lists Users there, and a Bot node would break
+  clients that expect one.
+- **Storing the manifest App's private key wrapped at creation**: the vendor sees it only in the conversion reply, so
+  generating it then is the same from outside and keeps it off every chain.
+- **Running the test command from the host**: the host has no Sandbox; only the agent's own Sandbox has the workspace.
+
+**Evidence.** Native only: plants 319 (GraphQL, 6 of 6), 320 (rotation, 6 of 6), 321 (test gate and caps, 7 of 7), 322
+(audit fields), 323 (media fields, 6 of 6) and 393 (manifest flow, 6 of 6); `tests/am3/results/am3-wp6.md`.
+
+**Flip.**
+- **Test gate.** If a hostile-Sandbox claim is needed (F193), the gate must move to CI.
+- **Caps.** If `OrgSlots`' fail-closed start blocks capped orgs in an outage the operator will not accept, a box may
+  start without a slot after a bound.
+- **gh.** If F190's `gh` half must run with stock `gh issue edit`, the bot must appear in `assignableUsers`.

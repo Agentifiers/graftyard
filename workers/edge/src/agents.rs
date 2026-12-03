@@ -785,6 +785,7 @@ pub(crate) async fn write_ref(
         leases: false,
         test_format: false,
         base_owner: None,
+        audit: None,
     };
     let mut agent = push_context(c, &rd.repo, &push).await;
     let lines = graftyard_git::agent::detail_lines(&push.updates, true);
@@ -808,6 +809,7 @@ pub(crate) async fn write_ref(
             f.family, f.version
         )));
     }
+    push.audit = crate::audit_mark(c);
     let admit = crate::admission(c, who, &push.provenance, true, 0).await;
     let mut body = serde_json::to_value(CommitReq { rid: c.rid.to_string(), cmd: push })?;
     if let Some(a) = admit {
@@ -1134,6 +1136,7 @@ mod tests {
             leases: false,
             test_format: false,
             base_owner: None,
+            audit: None,
         }
     }
 

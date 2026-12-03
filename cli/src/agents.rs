@@ -268,6 +268,88 @@ fn init_with(cf: &Cf, t: &InstallToml, host: &str, opts: &InitOpts, out: &Path) 
     Ok(())
 }
 
+/// Slot B's Secrets Store name of an App key whose slot A is `slot_a` (`AGENTS_APP_KEY_A` -> `AGENTS_APP_KEY_B`).
+fn slot_b(slot_a: &str) -> String {
+    format!("{}_B", slot_a.strip_suffix("_A").expect("slot A names end in _A"))
+}
+
+/// The request file `rotate` writes for `slug`.
+fn rotate_requests(slug: &str) -> String {
+    format!("agents-rotate-{slug}.request.json")
+}
+
+/// Pure: `slug`'s record listing both keys, slot A's from `agents.json` (`AppKey` id 1) and `public_b` (id 2), as
+/// BF-46's `McpAppKey` row staged its second key: the `PutApp` that makes the install take JWTs of either.
+pub fn rotate_record(saved: &Saved, slug: &str, id: AppId, public_b: &[u8], created: Timestamp) -> Res<AppRecord> {
+    check_host(&saved.host)?;
+    let spec = APPS
+        .iter()
+        .find(|a| a.slug == slug)
+        .ok_or_else(|| format!("--app {slug:?}: graftyard-agent or graftyard-workspace"))?;
+    let s = saved.apps.iter().find(|a| a.slug == slug).ok_or_else(|| format!("{STATE}: no {slug}"))?;
+    let mut rec = record(spec, id, saved.webhook_url.as_deref(), s)?;
+    rec.keys.push(AppKey { id: DbId(2), public: RsaPublic(public_b.into()), created });
+    Ok(rec)
+}
+
+/// `graftyard agents rotate` (AM3-WP6, DESIGN's Rotation runbook row for `AgentsAppKey` and `WorkspaceAppKey`), step
+/// one of a rotation: draws slot B's RSA-2048 key for `slug`, writes it to the agents account's store under
+/// `<prefix>AGENTS_APP_KEY_B` or `<prefix>WORKSPACE_APP_KEY_B` and nowhere else, and writes the `PutApp` request whose
+/// record lists slot A's key and the new one. The agents account cannot commit it: `PutApp` goes on the install
+/// account's `Authz` chain as the operator, which no agents-account credential reaches, so the customer commits it.
+/// Refuses when slot B is already in the store, so a rerun never replaces a key the App may list.
+pub fn rotate(config: &Path, account: Option<&str>, out: &Path, slug: &str, id: i64) -> Res<()> {
+    let t = InstallToml::load(config)?;
+    rotate_with(&Cf::from_env(account.unwrap_or(&t.account))?, out, slug, id)
+}
+
+fn rotate_with(cf: &Cf, out: &Path, slug: &str, id: i64) -> Res<()> {
+    let state = out.join(STATE);
+    let text = std::fs::read_to_string(&state)
+        .map_err(|e| format!("{}: {e} (run `graftyard agents init --host <host>` first)", state.display()))?;
+    let saved: Saved = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", state.display()))?;
+    let spec = APPS
+        .iter()
+        .find(|a| a.slug == slug)
+        .ok_or_else(|| format!("--app {slug:?}: graftyard-agent or graftyard-workspace"))?;
+    let name = format!("{}{}", saved.secret_prefix, slot_b(spec.key_secret));
+    let path = out.join(rotate_requests(slug));
+    if path.exists() || cf.has_secret(&saved.store, &name)? {
+        return Err(format!("{name} or {} exists: slot B is drawn once", path.display()));
+    }
+    let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).map_err(|e| format!("RSA keygen: {e}"))?;
+    let pem = key.to_pkcs8_pem(LineEnding::LF).map_err(|e| format!("PKCS#8: {e}"))?;
+    let der = key.to_public_key().to_public_key_der().map_err(|e| format!("SPKI: {e}"))?;
+    let rec = rotate_record(&saved, slug, AppId(DbId(id)), der.as_bytes(), now())?;
+    let comment = format!("graftyard agents rotate: the {slug} App's slot B RS256 key, PKCS#8 PEM");
+    cf.put_secret(&saved.store, &name, &pem, &comment)?;
+    println!("  {name}: written to Secrets Store {}; no copy kept", saved.store);
+    let note = "Commit as the operator on `chain` before the Rotate: the record lists both slots' keys.";
+    let req = Planned::authz(AuthzOp::PutApp { record: Box::new(rec) }).request(&format!("PutApp ({slug})"), note);
+    write_new(&path, &(serde_json::to_string_pretty(&[req]).expect("json") + "\n"), 0o644)?;
+    let base = if slug == "graftyard-agent" { "AGENT_APP_KEY" } else { "WORKSPACE_APP_KEY" };
+    let a = format!("{}{}", saved.secret_prefix, spec.key_secret);
+    println!("wrote {}: the PutApp the agents account cannot commit; commit it as the operator", path.display());
+    let slots = format!("\"slots\": {{\"{base}\": [\"{a}\", \"{name}\"]}}");
+    println!(
+        "bind both slots before the Rotate, with no version after it: {slots} in the agents graft-ops' and \
+         graft-controller's deploy files{}",
+        if slug == "graftyard-agent" {
+            format!(", and graft-agents-front's --slots {a},{name}")
+        } else {
+            String::new()
+        }
+    );
+    if spec.hook {
+        println!(
+            "the PutApp carries no webhook secret: once it commits, set it again with PATCH /app/hook/config, as after \
+             `--app-ids`"
+        );
+    }
+    println!("then sign Rotate {{secret: {}, slot: 1}}", if spec.hook { "AgentsAppKey" } else { "WorkspaceAppKey" });
+    Ok(())
+}
+
 pub fn register(out: &Path, ids: &[i64]) -> Res<()> {
     let [agent, workspace] = ids else {
         return Err("--app-ids takes two ids: graftyard-agent's, then graftyard-workspace's".into());
@@ -523,6 +605,89 @@ mod tests {
             let private = RsaPrivateKey::from_pkcs8_pem(&posted[secret].1).unwrap();
             assert_eq!(public, private.to_public_key(), "{} signs with the key {secret} holds", rec.slug.as_str());
         }
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// AM3-WP6, `agents rotate`: slot B's key goes to the agents store under the prefixed `_B` name and nowhere else,
+    /// and the one `PutApp` written commits on the install's chain with a record that lists slot A's key and slot B's,
+    /// so a JWT of either verifies, as the agents `graft-ops`' probe needs. A rerun refuses before it draws anything.
+    #[test]
+    fn rotate_stores_slot_b_and_writes_a_put_app_that_lists_both_keys() {
+        use graftyard_identity::appauth::{sign_app_jwt, verify_app_jwt};
+        let opts = InitOpts { secret_prefix: "p-".into(), ..InitOpts::default() };
+        let (out, posted) = step_one(&opts);
+        let mut l = Leaders { names: BTreeMap::new(), authz: AuthzFold::new(install_account()) };
+        l.authz(&AuthzCmd {
+            cred: CredentialShard::NONE,
+            op: AuthzOp::Open { kind: AccountKind::Org, enterprise: None },
+        });
+        let claims: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(out.join(CLAIMS)).unwrap()).unwrap();
+        let ids: Vec<AppId> = claims
+            .iter()
+            .map(|r| match l.names(&serde_json::from_value(r["cmd"].clone()).unwrap()) {
+                NamesOut::App(id) => id,
+                o => panic!("{o:?}"),
+            })
+            .collect();
+        register(&out, &[ids[0].0.0, ids[1].0.0]).unwrap();
+        let reqs: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(out.join(REGISTER)).unwrap()).unwrap();
+        for r in &reqs {
+            match r["kind"].as_str().unwrap() {
+                "graftyard.authz.command" => l.authz(&serde_json::from_value(r["cmd"].clone()).unwrap()),
+                _ => {
+                    l.names(&serde_json::from_value(r["cmd"].clone()).unwrap());
+                }
+            }
+        }
+        // The Secrets Store stub: no slot B yet, then one POST of it.
+        let stored = Arc::new(Mutex::new(Vec::new()));
+        let log = stored.clone();
+        let (url, _rx) = serve(3, move |s| {
+            let (m, path) = (s.line.split(' ').next().unwrap(), s.line.split(' ').nth(1).unwrap());
+            let ok = |r: Value| (200, json!({ "success": true, "result": r }).to_string());
+            match m {
+                "GET" => ok(json!([])),
+                _ => {
+                    let v: Value = serde_json::from_slice(&s.body).unwrap();
+                    log.lock().unwrap().push((path.to_string(), v[0]["name"].as_str().unwrap().to_string(), v));
+                    ok(json!([{ "id": "x" }]))
+                }
+            }
+        });
+        let workspace = ids[1];
+        rotate_with(&Cf::with(&url, "g7", "t"), &out, "graftyard-workspace", workspace.0.0).unwrap();
+        let stored = stored.lock().unwrap().clone();
+        assert_eq!(stored.len(), 1);
+        let (path, name, body) = &stored[0];
+        assert_eq!(
+            (path.as_str(), name.as_str()),
+            ("/accounts/g7/secrets_store/stores/st1/secrets", "p-WORKSPACE_APP_KEY_B")
+        );
+        let b = RsaPrivateKey::from_pkcs8_pem(body[0]["value"].as_str().unwrap()).unwrap();
+        // The request file holds no line of the new key, and its PutApp commits on the install account's chain.
+        let file = std::fs::read_to_string(out.join(rotate_requests("graftyard-workspace"))).unwrap();
+        for line in body[0]["value"].as_str().unwrap().lines().filter(|l| !l.starts_with("-----")) {
+            assert!(!file.contains(line), "a line of slot B's key in the request file");
+        }
+        let reqs: Vec<Value> = serde_json::from_str(&file).unwrap();
+        assert_eq!((reqs.len(), reqs[0]["op"].as_str()), (1, Some("PutApp (graftyard-workspace)")));
+        let chain: ChainId = serde_json::from_value(reqs[0]["chain"].clone()).unwrap();
+        assert_eq!(chain, ChainId::Authz(install_account()));
+        l.authz(&serde_json::from_value(reqs[0]["cmd"].clone()).unwrap());
+        let rec = l.authz.app(workspace).unwrap().clone();
+        assert_eq!(rec.keys.len(), 2);
+        let a = RsaPrivateKey::from_pkcs8_pem(&posted["p-WORKSPACE_APP_KEY_A"].1).unwrap();
+        let at = graftyard_types::Timestamp(now().0);
+        for (k, which) in [(&a, "A"), (&b, "B")] {
+            assert!(verify_app_jwt(&sign_app_jwt(k, workspace, at), &rec, at).is_ok(), "slot {which}'s JWT");
+        }
+        let other = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap();
+        assert!(verify_app_jwt(&sign_app_jwt(&other, workspace, at), &rec, at).is_err());
+        // graftyard-agent's record is untouched; a rerun refuses at once (the stub is gone), and so does another App.
+        assert_eq!(l.authz.app(ids[0]).unwrap().keys.len(), 1);
+        let cf = Cf::with("http://127.0.0.1:9", "g7", "t");
+        assert!(rotate_with(&cf, &out, "graftyard-workspace", workspace.0.0).unwrap_err().contains("drawn once"));
+        assert!(rotate_with(&cf, &out, "graftyard-mcp", 1).unwrap_err().contains("--app"));
         std::fs::remove_dir_all(&out).unwrap();
     }
 

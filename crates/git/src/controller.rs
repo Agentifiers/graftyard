@@ -174,6 +174,10 @@ pub enum TaskEvent {
     },
     /// The first-party delivery's `cancelled`.
     Cancelled,
+    /// The Sandbox ran the repository's test command on a commit (`crate::testgate`). It moves no state; the box keeps
+    /// the commits it passed (`TaskBox::test_gate`). Last, so every earlier variant keeps its encoding.
+    #[serde(rename = "tested")]
+    Tested(crate::testgate::Tested),
 }
 
 /// The org's `agents_workspace` a `graftyard_task` delivery names (`workspace`: `fork` or `in_repo`); `None` for a
@@ -319,6 +323,7 @@ impl Task {
             }
             (S::Running { .. }, TaskEvent::Drafted { pr }) => S::Draft { pr },
             (S::Running { .. }, TaskEvent::Finished) => S::Done,
+            (S::Running { .. }, TaskEvent::Tested(_)) => return Ok(()),
             _ => return Err(StepErr::NotNow),
         };
         Ok(())

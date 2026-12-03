@@ -26,6 +26,8 @@ test-faults = []
 [dependencies]
 # `sealed::hmac_sha256`, the `X-Hub-Signature-256` MAC the install's event pipeline signs with.
 graftyard-identity = { path = "../../crates/identity" }
+# `agents::key_bindings`, the App keys' slot bindings `KeySlots` picks (AM3-WP6); `graftyard-git` links it already.
+graftyard-release = { path = "../../crates/release" }
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

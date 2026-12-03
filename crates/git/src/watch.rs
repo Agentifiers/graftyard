@@ -300,8 +300,9 @@ pub fn counts_plan(
 
 /// `Notify`'s or `Search`'s position on this chain, `{"consumerCursor": ..}`, format 32.19: the core
 /// `consumer_cursor` row (`RepoEvent::ConsumerCursor`, tag 22), committed after the batch's notices are in every
-/// `Inbox` or its documents in their shards, so a lost batch runs again and only rewrites what it wrote. Those two and
-/// `ActionsTrigger` send it: `PrSync` and `MergeQueue` commit theirs with their own work.
+/// `Inbox` or its documents in their shards, so a lost batch runs again and only rewrites what it wrote. Those two,
+/// `ActionsTrigger`, and the repository `Audit` consumer (after its rows reached `AUDIT_STREAM`, `crate::audit`) send
+/// it: `PrSync` and `MergeQueue` commit theirs with their own work.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsumerCursorCmd {
     pub consumer: crate::issues::Consumer,
@@ -317,11 +318,13 @@ impl Record for ConsumerCursorCmd {
 
 impl ConsumerCursorCmd {
     /// Only forward, and only for `Notify`, `Search`, `Email`, `ActionsTrigger` (BF-37, which commits its cursor after
-    /// the runs it created), and `Insights` (AM4-WP2); anything else commits nothing.
+    /// the runs it created), `Insights` (AM4-WP2), and `Audit` (AM3-WP6, after its stream rows were sent); anything
+    /// else commits nothing.
     pub fn decide(&self, s: &RepoScratch<'_>) -> (SmallVec<[RepoEvent; 4]>, CountsOut) {
-        use crate::issues::Consumer::{ActionsTrigger, Email, Insights, Notify, Search};
+        use crate::issues::Consumer::{ActionsTrigger, Audit, Email, Insights, Notify, Search};
         let cur = crate::tiers::consumer_cursor(s.core(), self.consumer);
-        if !matches!(self.consumer, Notify | Search | Email | ActionsTrigger | Insights) || self.through <= cur {
+        let ours = matches!(self.consumer, Notify | Search | Email | ActionsTrigger | Insights | Audit);
+        if !ours || self.through <= cur {
             return (SmallVec::new(), CountsOut { applied: 0 });
         }
         let ev = RepoEvent::ConsumerCursor { consumer: self.consumer, through: self.through };

@@ -116,7 +116,8 @@ pub enum Gate {
 
 /// The account a `graft-ops` runs in. The install's runs every intent but the agents account's, and drains, replaces,
 /// and pages for lifeboats. The agents account's (`design/AGENT-LAYER.md`, Shape, \"Controller\") reads the install's
-/// view over HTTPS, runs only `ControllerRoll` (`group::agents_intent`), deploys only `graft-agents-front` and
+/// view over HTTPS, runs only `ControllerRoll` and the `Rotate` of `AgentsAppKey` and `WorkspaceAppKey`
+/// (`group::agents_intent`), which the install's refuses by name, deploys only `graft-agents-front` and
 /// `graft-controller`, and signs with `Keys.agents_executor`; it holds no drain key and reads no site health.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Account {
@@ -266,6 +267,13 @@ fn rotate_next(fold: &ReleaseFold, c: &Current, secret: SecretName, slot: u8, w:
         Ok(s) => s,
         Err(why) => return Action::Page(format!("intent {}: graft-ops refuses Rotate {secret:?}: {why}", id.0).into()),
     };
+    // The agents account's secrets have a step list for the agents `graft-ops` only: the install's binds neither slot,
+    // so it refuses them by name, as `rotate-probe` has it page there.
+    if w.account == Account::Install && crate::group::agents_intent(&c.intent.intent) {
+        let why =
+            format!("intent {}: graft-ops refuses Rotate {secret:?}: the agents account's graft-ops rotates it", id.0);
+        return Action::Page(why.into());
+    }
     if c.next == 0 && active_slot(fold, secret, w) == slot {
         return Action::Page(
             format!("intent {}: graft-ops refuses Rotate {secret:?} to slot {slot}, the active slot", id.0).into(),
@@ -580,11 +588,6 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
     }
     if let IntentState::Halted { .. } = c.state {
         return Action::Idle;
-    }
-    if let (Account::Agents, Intent::Rotate { secret, .. }) = (w.account, &c.intent.intent) {
-        return Action::Page(
-            format!("intent {}: the agents graft-ops does not rotate {secret:?} yet", c.intent.id.0).into(),
-        );
     }
     if let Intent::Rotate { secret, slot } = c.intent.intent {
         return rotate_next(fold, c, secret, slot, w, &dwell);

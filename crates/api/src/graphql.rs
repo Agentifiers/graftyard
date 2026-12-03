@@ -468,36 +468,45 @@ pub fn plan(req: &Request<'_>, r: &Repo<'_>) -> Result<Planned, Value> {
         }
         // F20's assignment changes: `Assign`, whose `decide` drops an assignee without push access, as REST does.
         // `assigneeIds` are `User` node ids, or the `BOT_` id of `graftyard-agent`'s bot account (`AppId::bot`).
+        // `addAssigneesToAssignable` takes an `agentAssignment` Graftyard can honour (`agent_assignment`).
         "addAssigneesToAssignable" | "removeAssigneesFromAssignable" => {
-            if input.get("agentAssignment").is_some_and(|v| !v.is_null()) {
+            if field == "removeAssigneesFromAssignable" && input.get("agentAssignment").is_some_and(|v| !v.is_null()) {
                 return Err(unprocessable(field, "agentAssignment is not served"));
             }
             let n = s("assignableId")
                 .and_then(|id| item_of(r, id))
                 .ok_or_else(|| not_found(field, "Could not resolve to a node with that global id."))?;
-            let mut who: SmallVec<[AccountId; 2]> = SmallVec::new();
-            for v in input.get("assigneeIds").and_then(Value::as_array).into_iter().flatten() {
-                let id = v.as_str().unwrap_or("");
-                let a = match NodeId::parse(id) {
-                    Some(x) if x.ty == NodeType::User => AccountId(DbId(x.id())),
-                    Some(x) if x.ty == NodeType::Bot => graftyard_identity::AppId(DbId(x.id())).bot(),
-                    _ => {
-                        return Err(not_found(
-                            field,
-                            format!("Could not resolve to a node with the global id of '{id}'."),
-                        ));
-                    }
-                };
-                if !who.contains(&a) {
-                    who.push(a);
-                }
-            }
+            let who = actor_ids(&input, "assigneeIds").map_err(|m| not_found(field, m))?;
             if who.is_empty() {
                 return Err(unprocessable(field, "assigneeIds can't be blank"));
             }
+            agent_assignment(&input, r, &who).map_err(|m| unprocessable(field, m))?;
             let (add, remove) =
                 if field == "addAssigneesToAssignable" { (who, SmallVec::new()) } else { (SmallVec::new(), who) };
             planned(Plan::Issue(Box::new(IssueOp::Assign { n, add, remove })), Some(n))
+        }
+        // AM3-WP6 (`design/AGENT-LAYER.md`, journey A3 step 1): the issue's assignees become exactly `actorIds` and
+        // `actorLogins`, as one `Assign` that adds what is new and removes what is not named, so `decide` keeps or
+        // drops each as it does an add (GHES 3.22 ignores an assignee the caller may not set). A login is one the
+        // edge read into the directory: a user's, or `graftyard-agent[bot]` for the agent's bot account. An id or a
+        // login that names no actor is NOT_FOUND, before anything commits.
+        "replaceActorsForAssignable" => {
+            let n = s("assignableId")
+                .and_then(|id| item_of(r, id))
+                .ok_or_else(|| not_found(field, "Could not resolve to a node with that global id."))?;
+            let mut want = actor_ids(&input, "actorIds").map_err(|m| not_found(field, m))?;
+            for v in input.get("actorLogins").and_then(Value::as_array).into_iter().flatten() {
+                let login = v.as_str().unwrap_or("");
+                let a = r.dir.by_login(login).ok_or_else(|| {
+                    not_found(field, format!("Could not resolve to an actor with the login of '{login}'."))
+                })?;
+                if !want.contains(&a) {
+                    want.push(a);
+                }
+            }
+            agent_assignment(&input, r, &want).map_err(|m| unprocessable(field, m))?;
+            let remove = r.assignees_of(n).into_iter().filter(|a| !want.contains(a)).collect();
+            planned(Plan::Issue(Box::new(IssueOp::Assign { n, add: want, remove })), Some(n))
         }
         // `gh pr review`: `PullRequestReviewAdd` with `event` and `body`, a review at the pull request's head.
         "addPullRequestReview" => {
@@ -578,6 +587,67 @@ pub fn plan(req: &Request<'_>, r: &Repo<'_>) -> Result<Planned, Value> {
         }
         f => Err(json!({ "errors": [{ "type": "undefinedField", "path": [f],
             "message": format!("Field '{f}' doesn't exist on type 'Mutation'") }] })),
+    }
+}
+
+/// The accounts `input[key]` names, in order and once each: a `User` node id, or a `Bot` one for the App's bot account
+/// (`AppId::bot`). Any other id is the NOT_FOUND message.
+fn actor_ids(input: &Map<String, Value>, key: &str) -> Result<SmallVec<[AccountId; 2]>, String> {
+    let mut who: SmallVec<[AccountId; 2]> = SmallVec::new();
+    for v in input.get(key).and_then(Value::as_array).into_iter().flatten() {
+        let id = v.as_str().unwrap_or("");
+        let a = match NodeId::parse(id) {
+            Some(x) if x.ty == NodeType::User => AccountId(DbId(x.id())),
+            Some(x) if x.ty == NodeType::Bot => graftyard_identity::AppId(DbId(x.id())).bot(),
+            _ => return Err(format!("Could not resolve to a node with the global id of '{id}'.")),
+        };
+        if !who.contains(&a) {
+            who.push(a);
+        }
+    }
+    Ok(who)
+}
+
+/// Checks an `agentAssignment` (GHES 3.22's `AgentAssignmentInput`) against what Graftyard honours, before anything
+/// commits, so none is half applied (`design/AGENT-LAYER.md`, "GHES compatibility", "Assignment and discovery"): the
+/// agent is `graftyard-agent`, which works on this repository's default branch from the issue alone. So
+/// `targetRepositoryId` is absent, null or this repository's id; `baseRef` absent, null or the default branch (short or
+/// full); `customAgent` absent or null; `customInstructions` absent, null or empty; and `graftyard-agent`'s bot, where
+/// `Assign`'s `decide` keeps it (`crate::gql::assignable_bot`), is among the accounts `who` assigns. Any other value is
+/// the UNPROCESSABLE message naming its field. No `agentAssignment`, or a null one, passes.
+fn agent_assignment(input: &Map<String, Value>, r: &Repo<'_>, who: &[AccountId]) -> Result<(), String> {
+    let Some(a) = input.get("agentAssignment").filter(|v| !v.is_null()) else { return Ok(()) };
+    let Some(a) = a.as_object() else { return Err("agentAssignment is not served".into()) };
+    let given = |k: &str| a.get(k).filter(|v| !v.is_null());
+    let refuse = |k: &str| Err(format!("agentAssignment.{k} is not served"));
+    if let Some(k) = a
+        .keys()
+        .find(|k| !matches!(k.as_str(), "targetRepositoryId" | "baseRef" | "customAgent" | "customInstructions"))
+    {
+        return refuse(k);
+    }
+    let here = |v: &Value| {
+        v.as_str().and_then(NodeId::parse).is_some_and(|n| n.ty == NodeType::Repository && n.repo() == Some(r.at.id))
+    };
+    if given("targetRepositoryId").is_some_and(|v| !here(v)) {
+        return refuse("targetRepositoryId");
+    }
+    let default = r.settings().map(|s| s.default_branch.display());
+    let on_default = |v: &Value| {
+        v.as_str().zip(default.as_deref()).is_some_and(|(b, d)| b == d || Some(b) == d.strip_prefix("refs/heads/"))
+    };
+    if given("baseRef").is_some_and(|v| !on_default(v)) {
+        return refuse("baseRef");
+    }
+    if given("customAgent").is_some() {
+        return refuse("customAgent");
+    }
+    if given("customInstructions").is_some_and(|v| v.as_str() != Some("")) {
+        return refuse("customInstructions");
+    }
+    match crate::gql::assignable_bot(r) {
+        Some(app) if who.contains(&app.bot()) => Ok(()),
+        _ => Err(format!("agentAssignment needs {}[bot] among the assignees", graftyard_git::task::AGENT_SLUG)),
     }
 }
 
@@ -691,6 +761,7 @@ impl Obj for Payload<'_> {
             "removeLabelsFromLabelable" => "RemoveLabelsFromLabelablePayload",
             "addAssigneesToAssignable" => "AddAssigneesToAssignablePayload",
             "removeAssigneesFromAssignable" => "RemoveAssigneesFromAssignablePayload",
+            "replaceActorsForAssignable" => "ReplaceActorsForAssignablePayload",
             _ => "AddCommentPayload",
         }
     }
@@ -718,7 +789,7 @@ impl Obj for Payload<'_> {
             ("assignable", IssueOut::Done)
                 if matches!(
                     self.root.p.field.as_str(),
-                    "addAssigneesToAssignable" | "removeAssigneesFromAssignable"
+                    "addAssigneesToAssignable" | "removeAssigneesFromAssignable" | "replaceActorsForAssignable"
                 ) =>
             {
                 node(self.root.p.subject?)

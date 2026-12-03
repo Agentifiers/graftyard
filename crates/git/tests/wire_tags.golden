@@ -60,6 +60,8 @@ git::repo::RepoEvent 53 SiteAdmin 350200016100
 git::repo::RepoEvent 54 LastPush 3601010101010101010101010101010101010101010100
 # AM4-WP2 (REPO_FORMAT_INSIGHTS, 32.48): tag 55, the next after main's last when it merges.
 git::repo::RepoEvent 55 InsightVerdict 370001010101010101010101010101010101010101010000000000000000
+# AM3-WP6 (32.55): tag 56, the next after main's last when it merges.
+git::repo::RepoEvent 56 Audit 381a30303030303030303030303030303030303030303030303030310000000000
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -145,6 +147,8 @@ id::AuthzEvent 23 Deleted 170102000161
 id::AuthzEvent 24 Undeleted 180200000161
 # M7-WP10: an org's require-two-factor switch (0x12.19).
 id::AuthzEvent 25 TwoFactorRequired 1900
+# AM3-WP6: the App manifest flow's one-time code and its two ops (0x12.21).
+id::AuthzEvent 26 ManifestCode 1a010101010101010101010101010101010101010101010101010101010101010100
 id::AuthzOp 0 Open 000000
 id::AuthzOp 1 SetMember 010200
 id::AuthzOp 2 SetGrant 02020200
@@ -191,6 +195,8 @@ id::AuthzOp 42 DeleteAccount 2a01000161
 id::AuthzOp 43 UndeleteAccount 2b0161
 id::AuthzOp 44 UndeleteRepo 2c0161020161
 id::AuthzOp 45 SetTwoFactorRequired 2d00
+id::AuthzOp 46 PutManifestApp 2e0201610161016100000000000000000101010101010101010101010101010101010101010101010101010101010101016100
+id::AuthzOp 47 ConvertManifest 2f010101010101010101010101010101010101010101010101010101010101010100010101010101010101010101010101010101010101010101010101010101010100
 id::IdentityEvent 0 Created 0001610001
 id::IdentityEvent 1 Credential 0100000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityEvent 2 Sso 0200020101010101010101010101010101010101010101010101010101010101010101
@@ -1007,3 +1013,9 @@ git::predict::Verdict 0 Clean 00
 git::predict::Verdict 1 PathOverlap 01
 git::predict::Verdict 2 Conflict 0200
 git::predict::Verdict 3 Stale 03
+# AM3-WP6 (32.55): inside RepoEvent::Audit.
+git::audit::AccessType 0 UserToServer 00
+git::audit::AccessType 1 ServerToServer 01
+git::audit::AccessType 2 PersonalAccessTokenClassic 02
+git::audit::AccessType 3 FineGrained 03
+git::audit::AccessType 4 OAuth 04

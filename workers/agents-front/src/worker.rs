@@ -2,9 +2,12 @@
 //!
 //! - `GRAFTYARD_INSTALL`, `GRAFTYARD_CUSTOMER_KEY`, and `GRAFTYARD_HOST`, script variables: the `AgentsAnchor` that
 //!   `graftyard agents init` sets, the first two as the install's own scripts carry them (`Anchor::from_vars`).
-//! - `AGENT_APP_ID`, a variable, and `AGENT_APP_KEY`, the Secrets Store binding of `graftyard-agent`'s PEM key, read
-//!   once per isolate: each `GET release/entries` read carries an App JWT signed with it
-//!   (`graftyard_identity::appauth::sign_app_jwt`).
+//! - `AGENT_APP_ID`, a variable, and `AGENT_APP_KEY_0` and `AGENT_APP_KEY_1`, the Secrets Store bindings of the two
+//!   slots of `graftyard-agent`'s PEM key (slot 0 falls back to an unslotted `AGENT_APP_KEY`). Each `GET
+//!   release/entries` read carries an App JWT signed with the key of the slot the caught-up view names
+//!   (`ReleaseFold::slot(AgentsAppKey)`), read once per slot: a switch drops the held key, so the next JWT reads the
+//!   new slot with no new version, and a 401 moves an isolate whose view predates the switch to the other slot
+//!   (`graftyard_release::agents::AppKeyCache`, AM3-WP6).
 //! - `CONTROLLER`, the `fetch()` service binding to `graft-controller`, and `CONTROLLER_SCRIPT`, the script name the
 //!   override names.
 //! - `CONTROLLER_DEFAULT`, a variable the agents `graft-ops` sets to N while a `ControllerRoll`'s split is deployed and
@@ -13,8 +16,9 @@
 //!   as `x-front-token` answers this version, the view, and the counts. Without it the route does not exist.
 //! - `GET /_agents_front/pointer` from a caller whose binding `props` are `{"pointer": true}`, which only
 //!   `graft-controller`'s `AGENTS_FRONT` binding sets and no Internet request carries: after the same refresh a
-//!   forwarded request gets, the view's `Pointers.controller` and whether the view is `caught_up`, for its `TaskBox`
-//!   alarms. From anyone else the path is forwarded like any other request.
+//!   forwarded request gets, the view's `Pointers.controller`, whether the view is `caught_up`, and the active slots of
+//!   both App keys (`keySlots`), for its `TaskBox` alarms. From anyone else the path is forwarded like any other
+//!   request.
 //!
 //! The view is read over HTTPS from the install's edge, never through a Durable Object binding: the agents account is
 //! another account. A request waits for the view only on a cold or long-idle isolate whose last refresh did not fail,
@@ -22,9 +26,11 @@
 //! per isolate. Each forwarded request carries `x-graftyard-agents-front`, `graft-controller` answers it with
 //! `x-graftyard-controller-version`, and a pinned request answered from another version, or none, is a mismatch,
 //! logged as an alarm and counted. The header is taken off the client's response unless the client sent
-//! `x-graftyard-report-version`. While the view shows a `ControllerRoll`, each answer is counted by that version
-//! (`Tally`) and sent to the install's `POST /api/graftyard/v1/release/errors` beside a request. No request path calls
-//! the Cloudflare API, and nothing logs a body, a JWT, or a key.
+//! `x-graftyard-report-version`. While the view is caught up each forwarded request also carries `KEY_SLOTS_HEADER`,
+//! the two App keys' active slots, and the client's own copy of it is dropped. While the view shows a
+//! `ControllerRoll`, each answer is counted by that version (`Tally`) and sent to the install's `POST
+//! /api/graftyard/v1/release/errors` beside a request. No request path calls the Cloudflare API, and nothing logs a
+//! body, a JWT, or a key.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -33,14 +39,16 @@ use std::time::Duration;
 use futures_util::future::{Either, select};
 use graftyard_identity::AppId;
 use graftyard_identity::appauth::{app_key, sign_app_jwt};
-use graftyard_release::agents::{AgentsAnchor, ENTRIES_PER_PAGE, parse_page};
+use graftyard_release::agents::{
+    AgentsAnchor, AppKeyCache, ENTRIES_PER_PAGE, KEY_SLOTS_HEADER, key_bindings, parse_page,
+};
 use graftyard_release::view::{ABANDON_MS, Need, VIEW_CALL_MS, mismatch};
-use graftyard_release::{Anchor, VersionId};
+use graftyard_release::{Anchor, SecretName, VersionId};
 use graftyard_types::{DbId, Index, Timestamp};
 use serde_json::json;
 use worker::*;
 
-use crate::{PAGES, Page, Reader, Tally, next_after, plan};
+use crate::{PAGES, Page, Reader, Tally, key_slots_header, next_after, plan, pointer_answer};
 
 /// The header each forwarded request carries, and the version report `graft-controller` answers it with.
 const FRONT_HEADER: &str = "x-graftyard-agents-front";
@@ -73,16 +81,10 @@ struct Counts {
     peak_flush_calls: u64,
 }
 
-/// The `graftyard-agent` key, read from the Secrets Store once per isolate, and the last JWT signed with it.
-#[derive(Default)]
-struct Key {
-    key: Option<rsa::RsaPrivateKey>,
-    jwt: Option<(u64, String)>,
-}
-
 thread_local! {
     static READER: RefCell<Reader> = RefCell::new(Reader::default());
-    static KEY: RefCell<Key> = RefCell::new(Key::default());
+    /// The `graftyard-agent` key of the active slot, read from the Secrets Store once per slot, and its last JWT.
+    static KEY: RefCell<AppKeyCache<rsa::RsaPrivateKey>> = RefCell::new(AppKeyCache::default());
     static COUNTS: RefCell<Counts> = RefCell::new(Counts::default());
     static TALLY: RefCell<Tally> = RefCell::new(Tally::default());
 }
@@ -110,25 +112,57 @@ fn anchor(env: &Env) -> Option<AgentsAnchor> {
     Some(AgentsAnchor { install: a.install, customer: a.customer, host: var(env, "GRAFTYARD_HOST")?.into() })
 }
 
-/// An App JWT of `graftyard-agent`, signed with the key from the Secrets Store, reused for `JWT_REUSE_MS`.
+/// The first of `bindings` that is bound and holds a value.
+async fn store_value(env: &Env, bindings: &[String]) -> Option<String> {
+    for b in bindings {
+        if let Ok(s) = env.secret_store(b)
+            && let Ok(Some(v)) = s.get().await
+            && !v.is_empty()
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// An App JWT of `graftyard-agent`, reused for `JWT_REUSE_MS`, signed with the key of the slot the view names
+/// (`AppKeyCache`): `AGENT_APP_KEY_<slot>`, or the unslotted `AGENT_APP_KEY` for slot 0 (`agents::key_bindings`). A
+/// switch drops the held key, so the next JWT reads the new slot with no new script version.
 async fn jwt(env: &Env, now: u64) -> std::result::Result<String, String> {
-    if let Some(j) = KEY.with(|k| k.borrow().jwt.clone()).filter(|(at, _)| now < at + JWT_REUSE_MS) {
-        return Ok(j.1);
+    let caught_up = READER.with(|r| {
+        let r = r.borrow();
+        r.view().caught_up().then(|| r.view().fold().slot(SecretName::AgentsAppKey))
+    });
+    if let Some(slot) = caught_up {
+        KEY.with(|k| k.borrow_mut().follow(slot));
+    }
+    if let Some(j) = KEY.with(|k| k.borrow().jwt(now, JWT_REUSE_MS)) {
+        return Ok(j);
     }
     let app = var(env, "AGENT_APP_ID").and_then(|v| v.parse::<i64>().ok()).ok_or("AGENT_APP_ID is not set")?;
-    if KEY.with(|k| k.borrow().key.is_none()) {
-        let store = env.secret_store("AGENT_APP_KEY").map_err(|_| "no AGENT_APP_KEY binding")?;
-        let pem = store.get().await.ok().flatten().ok_or("AGENT_APP_KEY has no value")?;
+    let slot = KEY.with(|k| k.borrow().slot());
+    if KEY.with(|k| k.borrow().key().is_none()) {
+        let Some(pem) = store_value(env, &key_bindings(SecretName::AgentsAppKey, slot)).await else {
+            KEY.with(|k| k.borrow_mut().refused(slot));
+            return Err(format!("no AGENT_APP_KEY value for slot {slot}"));
+        };
         let key = app_key(&pem)?;
-        KEY.with(|k| k.borrow_mut().key = Some(key));
+        KEY.with(|k| k.borrow_mut().put_key(key));
     }
-    let j = KEY.with(|k| {
+    KEY.with(|k| {
         let mut k = k.borrow_mut();
-        let j = sign_app_jwt(k.key.as_ref().expect("read above"), AppId(DbId(app)), Timestamp(now));
-        k.jwt = Some((now, j.clone()));
-        j
-    });
-    Ok(j)
+        let j = sign_app_jwt(k.key().ok_or("the key was dropped")?, AppId(DbId(app)), Timestamp(now));
+        k.put_jwt(now, j.clone());
+        Ok(j)
+    })
+}
+
+/// The install answered 401 to `jwt`: the key of the slot it was signed with is not in `graftyard-agent`'s record, so
+/// the next JWT is signed with the other slot's (`AppKeyCache::refused_jwt`).
+fn refused_jwt(status: u16, jwt: &str) {
+    if status == 401 {
+        KEY.with(|k| k.borrow_mut().refused_jwt(jwt));
+    }
 }
 
 /// One page `after` the given index, for `VIEW_CALL_MS` at most. Anything but a 200 whose body parses is an error.
@@ -145,6 +179,7 @@ async fn page(host: &str, jwt: &str, after: Index) -> std::result::Result<Page, 
     let read = async {
         let mut res = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
         if res.status_code() != 200 {
+            refused_jwt(res.status_code(), jwt);
             return Err(format!("after={}: {}", after.0, res.status_code()));
         }
         let body = res.bytes().await.map_err(|e| e.to_string())?;
@@ -231,7 +266,10 @@ async fn flush(env: Env, host: String, counts: graftyard_release::gate::ScriptEr
         let r = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
         match r.status_code() {
             204 => Ok(()),
-            s => Err(format!("{ERRORS_PATH}: {s}")),
+            s => {
+                refused_jwt(s, &jwt);
+                Err(format!("{ERRORS_PATH}: {s}"))
+            }
         }
     };
     let out = within(Duration::from_millis(VIEW_CALL_MS), sent)
@@ -300,7 +338,11 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let report = req.headers().has(REPORT_HEADER)?;
     let fwd = req.clone_mut()?;
     let _ = fwd.headers().delete(OVERRIDE_HEADER);
+    let _ = fwd.headers().delete(KEY_SLOTS_HEADER);
     fwd.headers().set(FRONT_HEADER, "1")?;
+    if let Some(s) = READER.with(|r| key_slots_header(r.borrow().view())) {
+        fwd.headers().set(KEY_SLOTS_HEADER, &s)?;
+    }
     if let Some(o) = &overrides {
         fwd.headers().set(OVERRIDE_HEADER, o)?;
     }
@@ -357,15 +399,11 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     Ok(Response::from_body(res.body().clone())?.with_status(code).with_headers(headers))
 }
 
-/// The view's `Pointers.controller` and whether the view is `caught_up`, for `graft-controller`'s `TaskBox` alarms,
-/// after the same refresh a forwarded request gets. A prefix of the history answers `caughtUp: false`, which the box
-/// reads as no answer.
+/// The view's `Pointers.controller`, whether the view is `caught_up`, and the two App keys' active slots
+/// (`pointer_answer`), for `graft-controller`'s `TaskBox` alarms, after the same refresh a forwarded request gets. A
+/// prefix of the history answers `caughtUp: false`, which the box reads as no answer.
 fn pointer() -> Result<Response> {
-    let body = READER.with(|r| {
-        let v = r.borrow();
-        json!({ "caughtUp": v.view().caught_up(), "controller": v.view().controller().map(|c| c.to_string()) })
-    });
-    Response::from_json(&body)
+    Response::from_json(&READER.with(|r| pointer_answer(r.borrow().view())))
 }
 
 fn status(env: &Env, req: &Request) -> Result<Response> {

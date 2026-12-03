@@ -7,6 +7,7 @@
 //! script hosts.
 
 pub mod agent;
+pub mod audit;
 pub mod blob;
 pub mod bucket;
 pub mod catchup;
@@ -36,6 +37,7 @@ pub mod merge;
 pub mod merge_cache;
 pub mod merge_call;
 pub mod network;
+pub mod orgslots;
 pub mod outbound;
 pub mod pack;
 pub mod pkt;
@@ -61,6 +63,7 @@ pub mod store;
 pub mod sweep;
 pub mod task;
 pub mod taskbox;
+pub mod testgate;
 pub mod tiers;
 pub mod transfer;
 pub mod watch;

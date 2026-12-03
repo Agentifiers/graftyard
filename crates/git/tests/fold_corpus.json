@@ -67,6 +67,8 @@
     {"SiteAdmin": {"admin": 5, "action": "Unlock", "reason": "INC-1", "until": 9000}},
     {"LastPush": {"n": 2, "head": "@oid:bb", "pusher": 5}},
     {"InsightVerdict": {"refname": "@ref:refs/heads/feature", "head": "@oid:bb", "pr": 2, "checks": [{"Overlap": {"with": [["@ref:refs/heads/main", null, {"Conflict": {"files": ["src/a.rs"]}}]], "same_issue": [1]}}, {"Provenance": {"sessions": [{"Claimed": {"key": "AmpThreadId", "value": "T-1"}}]}}], "cluster": 2}}
+    , {"Audit": {"push": "00000000000000000000000002", "actor_is_agent": true, "actor_is_bot": true, "app": 4,
+      "agent_session_id": "00000000-0000-0000-0000-000000000031", "access": "ServerToServer"}}
   ],
   "variants": [
     {"kind": "Gc.Windows", "first": 53, "event": {"Gc": {"Windows": {"cruft_keep_ms": 60000, "ref_log_keep_ms": 120000, "consumed_keep_ms": 30000, "every_ms": 60000}}}}
