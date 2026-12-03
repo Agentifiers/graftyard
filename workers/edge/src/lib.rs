@@ -3600,6 +3600,54 @@ fn validate_timing(h: &str) -> Vec<(&'static str, u64)> {
         .collect()
 }
 
+/// A `rest:git` write's pack (`graftyard_api::git_objects`, format 32.44): validated by the git cache and placed as a
+/// push's is, inline up to `INLINE_MAX`, then committed as a `Push` with no ref update under the caller's credential,
+/// so every shard's catch-up ingests it. The outcome is the leader's.
+pub(crate) async fn commit_objects(
+    c: &Ctx<'_>,
+    repo: &Repo,
+    who: &Principal,
+    pack: &[u8],
+) -> std::result::Result<std::result::Result<PushOutcome, CommitFail>, String> {
+    let raw = buckets(c.env, c.sites).map_err(|e| e.to_string())?;
+    let refs: Vec<(SiteId, &R2)> =
+        raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+    let stage = Stage {
+        network: repo.network(),
+        id: PackId(Ulid::new(now(), rand10())),
+        meta: ObjectMeta { chain: ChainId::Repo(repo.id), request: c.rid },
+        bytes: pack,
+        inline: pack.len() <= INLINE_MAX,
+        part: c.cfg.part,
+    };
+    let check = async {
+        let (ix, _) = validate(c, repo, pack, &[], "", false, None).await.map_err(|e| e.to_string())?;
+        ix.ok_or_else(|| "validate gave no index".to_owned())
+    };
+    let (d, _) = store.place_teed(stage, check).await.map_err(|e| e.to_string())?;
+    let push = Push {
+        updates: Vec::new(),
+        atomicity: Atomicity::PerRef,
+        pack: Some(d.into_pack()),
+        actor: who.clone(),
+        options: Vec::new(),
+        request: c.rid,
+        agent: None,
+        provenance: Vec::new(),
+        protected: Vec::new(),
+        changed: Vec::new(),
+        leases: false,
+        test_format: false,
+        base_owner: None,
+    };
+    let mut body = serde_json::to_value(CommitReq { rid: c.rid.to_string(), cmd: push }).map_err(|e| e.to_string())?;
+    if let Some(a) = admission(c, who, &[], true, pack.len()).await {
+        body["admit"] = serde_json::to_value(a).map_err(|e| e.to_string())?;
+    }
+    commit(c, repo, &body, None, None, None).await.map_err(|e| e.to_string())
+}
+
 /// `auto_init`'s first commit on a new repository (`crate::repos`): the README commit's pack, validated by the git
 /// cache and placed as a push's is, then committed as an ordinary `Push` of `refs/heads/main` under the caller's
 /// credential. `Ok(false)` when the leader refused it; the repository then has no commit, as a create without

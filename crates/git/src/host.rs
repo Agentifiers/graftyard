@@ -1582,6 +1582,12 @@ impl ShardHost<'_> {
         self.call(Method::Get, &format!("/ui/{route}?net={}&{query}", network.0.0), None, &[]).await
     }
 
+    /// `rest:git`'s write (`POST /objects`, `containers/git/server/ui.go`, `handleObjects`) on `network`: the body is
+    /// the edge's JSON, and the container's status and answer pass through unchanged.
+    pub async fn objects(&self, network: NetworkId, body: Vec<u8>) -> Result<Response, StoreError> {
+        self.call(Method::Post, &format!("/objects?net={}", network.0.0), Some(body), &[]).await
+    }
+
     fn cursor_key(network: NetworkId) -> String {
         format!("cursor:{}", network.0.0)
     }

@@ -3589,3 +3589,135 @@ tagger Junio C Hamano <gitster@pobox.com> 1401300269 -0700\n\nGit 2.0\n";
         keep_rest(case, path, reply);
     }
 }
+
+/// `rest:git` writes (format 32.44): the git cache's job each route plans, and the 201 it renders with `Location`. A
+/// commit planned from octocat/Hello-World's own fields is that commit's bytes, so its id is the oracle's
+/// (`7fd1a60b...`, git's own `hash-object` of them); a request with no author is the writer's at the edge's time, and
+/// the committer follows the author. Then the refusals the body alone settles.
+#[test]
+fn rest_git_writes_plan_the_cache_job_and_render_201_with_location() {
+    use graftyard_api::git_objects::{self as g, Written};
+    let (h, dir) = (host(), Dir::new(OWNER));
+    let mut c = Chain::new(1);
+    c.push("refs/heads/main", oid(1));
+    let r = c.repo(0, &h, &dir);
+    let api = "https://ghes.example.com/api/v3/repos/o/r";
+    let who =
+        g::Writer { login: "mona", email: "7+mona@users.noreply.ghes.example.com", at: Timestamp(1_700_000_000_000) };
+    let raw = |job: &Value| graftyard_git::pack::b64::decode(job["raw"].as_str().unwrap()).unwrap();
+    let octocat = json!({ "name": "The Octocat", "email": "octocat@nowhere.com", "date": "2012-03-06T15:06:50-08:00" });
+    let body = json!({
+        "message": "Merge pull request #6 from Spaceghost/patch-1\n\nNew line at end of file.",
+        "tree": "b4eecafa9be2f2006ce1b709d6857b07069b4608",
+        "parents": ["553c2077f0edc3d5dc5d17262f6aa498e69d6f8e", "762941318ee16e59dabbacb1b4049eec22f0d303"],
+        "author": octocat,
+    });
+    let job = g::plan_write("commits", &body, &who).unwrap();
+    let bytes = raw(&job);
+    let id = |kind: &str, b: &[u8]| {
+        use sha1::Digest as _;
+        let mut h = sha1::Sha1::new();
+        h.update(format!("{kind} {}\0", b.len()).as_bytes());
+        h.update(b);
+        h.finalize().iter().map(|x| format!("{x:02x}")).collect::<String>()
+    };
+    assert_eq!(id("commit", &bytes), "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d", "{}", String::from_utf8_lossy(&bytes));
+    let sha = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d";
+    let w = Written { oid: sha.into(), pack: Some(b"PACK".to_vec()), listing: None };
+    let commit = g::written(&r, "commits", &job, &w);
+    assert_eq!((commit.status, commit.header("location")), (201, Some(format!("{api}/git/commits/{sha}").as_str())));
+    assert_eq!(commit.value()["message"], body["message"]);
+    assert_eq!(commit.value()["parents"].as_array().unwrap().len(), 2);
+    // No author: the writer, now; the committer is the author.
+    let job = g::plan_write("commits", &json!({ "message": "m\n", "tree": sha }), &who).unwrap();
+    let text = String::from_utf8(raw(&job)).unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "tree {sha}\nauthor mona <7+mona@users.noreply.ghes.example.com> 1700000000 +0000\ncommitter mona <7+mona@"
+        )),
+        "{text}"
+    );
+    assert!(text.ends_with("\n\nm\n"), "the message is kept as sent: {text:?}");
+    // A signature becomes the gpgsig header, each line after the first indented by one space.
+    let sig = "-----BEGIN PGP SIGNATURE-----\n\nabc\n-----END PGP SIGNATURE-----\n";
+    let job = g::plan_write("commits", &json!({ "message": "m", "tree": sha, "signature": sig }), &who).unwrap();
+    let text = String::from_utf8(raw(&job)).unwrap();
+    assert!(
+        text.contains("\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nm"),
+        "{text:?}"
+    );
+    // Blobs: utf-8 by default, base64 with GitHub's line breaks.
+    let blob = g::plan_write("blobs", &json!({ "content": "hi\n" }), &who).unwrap();
+    assert_eq!(blob, json!({ "kind": "blob", "content": "aGkK" }));
+    let blob64 = g::plan_write("blobs", &json!({ "content": "aG\nkK\n", "encoding": "base64" }), &who).unwrap();
+    assert_eq!(blob64, blob);
+    let b = "45b983be36b73c0788dc9cbcb76cbb80fc7bb057";
+    let blob_reply = g::written(&r, "blobs", &blob, &Written { oid: b.into(), pack: None, listing: None });
+    assert_eq!(blob_reply.value(), &json!({ "sha": b, "url": format!("{api}/git/blobs/{b}") }));
+    assert_eq!(blob_reply.header("location"), Some(format!("{api}/git/blobs/{b}").as_str()));
+    // Trees: Renovate's form, a base and entries by sha, null deleting, or by content.
+    let tree = g::plan_write(
+        "trees",
+        &json!({ "base_tree": sha, "tree": [
+            { "path": "a.txt", "mode": "100644", "type": "blob", "sha": b },
+            { "path": "gone.txt", "mode": "100644", "type": "blob", "sha": null },
+            { "path": "new.txt", "mode": "100644", "type": "blob", "content": "n\n" },
+        ] }),
+        &who,
+    )
+    .unwrap();
+    assert_eq!(tree["base_tree"], sha);
+    assert_eq!(tree["entries"][1]["sha"], Value::Null);
+    assert_eq!(tree["entries"][2]["content"], "bgo=");
+    let listing = format!("100644 blob {b}       3\ta.txt\0").into_bytes();
+    let t = "1f7a7a472abf3dd9643fd615f6da379c4acb3e3a";
+    let tree_reply = g::written(&r, "trees", &tree, &Written { oid: t.into(), pack: None, listing: Some(listing) });
+    assert_eq!((tree_reply.status, tree_reply.value()["tree"][0]["size"].as_u64()), (201, Some(3)));
+    assert_eq!(tree_reply.header("location"), Some(format!("{api}/trees/{t}").as_str()));
+    // Tags: the tagger as given.
+    let tag = g::plan_write(
+        "tags",
+        &json!({ "tag": "v1", "message": "one\n", "object": sha, "type": "commit", "tagger": octocat }),
+        &who,
+    )
+    .unwrap();
+    let text = String::from_utf8(raw(&tag)).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "object {sha}\ntype commit\ntag v1\ntagger The Octocat <octocat@nowhere.com> 1331075210 -0800\n\none\n"
+        )
+    );
+    let tg = "940bd336248efae0f9ee5bc7b2d5c985887b16ac";
+    let tag_reply = g::written(&r, "tags", &tag, &Written { oid: tg.into(), pack: None, listing: None });
+    assert_eq!((tag_reply.status, tag_reply.value()["message"].as_str()), (201, Some("one\n")));
+    // What the body alone refuses, each 422 with its route's page.
+    for (kind, bad) in [
+        ("blobs", json!({})),
+        ("commits", json!({ "tree": sha })),
+        ("commits", json!({ "message": "m", "tree": "nope" })),
+        ("commits", json!({ "message": "m", "tree": sha, "parents": ["x"] })),
+        ("commits", json!({ "message": "m", "tree": sha, "author": { "name": "a<b", "email": "e" } })),
+        ("trees", json!({ "tree": [{ "path": "a", "mode": "100644", "type": "blob" }] })),
+        ("trees", json!({ "tree": [{ "path": "a", "mode": "100644", "type": "blob", "sha": b, "content": "x" }] })),
+        ("tags", json!({ "tag": "v1", "message": "m", "object": sha, "type": "branch" })),
+    ] {
+        let got = g::plan_write(kind, &bad, &who).unwrap_err();
+        assert_eq!(got.status, 422, "{kind} {bad}");
+        assert!(got.value()["documentation_url"].as_str().unwrap().ends_with(g::write_doc(kind)), "{kind}");
+    }
+    // A missing input once the cache caught up is the route's own 422.
+    assert_eq!(g::write_refused("commits", 404, "no commit abc\n").value()["message"], "Tree SHA does not exist");
+    assert_eq!(
+        g::write_refused("trees", 422, "base_tree is not a valid tree oid\n").value()["message"],
+        "base_tree is not a valid tree oid"
+    );
+    for (case, path, reply) in [
+        ("git-create-blob", "/repos/{owner}/{repo}/git/blobs", &blob_reply),
+        ("git-create-tree", "/repos/{owner}/{repo}/git/trees", &tree_reply),
+        ("git-create-commit", "/repos/{owner}/{repo}/git/commits", &commit),
+        ("git-create-tag", "/repos/{owner}/{repo}/git/tags", &tag_reply),
+    ] {
+        keep_rest_as(case, "POST", path, reply);
+    }
+}
