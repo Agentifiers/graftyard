@@ -466,6 +466,22 @@ Under that direction the orchestrator settled how graft-m6a's BF-50 rows read "L
 - **Every message is a React Email template, on brand with graftyard.com.** It uses the site's logo, palette, and type, has a plain-text part, and has a dark variant where the client supports one. BF-81 renders each template in Gmail, Outlook, and Apple Mail, light and dark.
 - Mail stays off every core path, as "Stack" requires. The cost is the design's existing "Email Sending" line, a product already in "Stack", so this adds no new paid product.
 
+### Operator decision, 2026-12-03, the plan's gaps get homes
+
+> "Yes, add all three packages and place the rest as proposed"
+
+- **The finding.** Three read-only audits compared `design/DESIGN.md`, `design/SHARED.md`, and `design/AGENT-LAYER.md` with `build/BUILD-PLAN.md` and the code. Many items the design specifies had no work package and no gate row. Most were marked "not yet" or "deferred" in a milestone that then closed on gate rows that never tested them (M1 to M4). The audit is in the thread's artifact "Graftyard: what the plan is missing (2026-12-03)".
+- **Three new packages, each with a gate row:**
+  - Launch sign-in, M7-WP10 (BF-82): real OAuth web and device pages (F55), and TOTP, WebAuthn, and recovery codes.
+  - Milestone 2 surfaces left open, M7-WP11 (BF-83): `raw-content`, `rest:git` objects, the `CODEOWNERS`, last-push, and signature merge rules that refuse every merge today, GPG keys, and the GCM clone oracle.
+  - Operations, M7-WP12 (BF-84): object and blob GC, `graft-ops`'s Cloudflare API crons, Analytics Engine counters and SLO data, Basin SLO tables, paging on `PAGE` lines, and the bucket readiness probe.
+- **The rest, placed as proposed:**
+  - M7-WP13 (BF-85): the admin console behind Access, the `SiteAdmin` bypass (F54), and undelete.
+  - M7-WP14 (BF-86): SAML, SCIM, LDAP, and managed users; residency rules for forks and transfers; per-tenant caps and per-agent-token rate limits; and the T1 surfaces `rest:deployments` with environment approvals, the container registry, `rest:markdown`, reaction writes, and ARC.
+  - AM3-WP6 (LF-19): the agent-layer items. These are GraphQL agent assignment, agent App key rotation, the agent audit fields, test-before-push, per-org agent concurrency caps, the agent ruleset template, the provenance and agent media-type fields, vendor agents (A2) on real code, and the `ControllerPointer` hold.
+  - M7-WP3 builds the managed agents account per cell, and M7-WP5 builds the evaluation install's agent parts.
+- **No milestone reopens.** M1 to M5 stay closed; their leftovers are now M7 and AM3 work. AM3 and M7 now gate on these rows. Each hosted row keeps the standing caps: $10 a row and $40 an install per UTC day.
+
 ## Four Cloudflare questions still carry the run's defaults
 
 The run asked these on 2026-10-26 and adopted a default for each. The operator's numbered answers match the agent-layer list in content, so these four stay unanswered [inference]. Each default is the run's choice, not the operator's. `decisions/DECISIONS.md` and `design/DESIGN.md`, "Open questions and risks", track them.

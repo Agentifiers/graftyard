@@ -154,6 +154,7 @@ export const milestones: Milestone[] = [
         'An assigned issue to a draft pull request, end to end in the repository. Every step up to the draft passed hosted',
         'Fork mode, built in code. Its hosted run waits on base forks in their network' + row('BF-79'),
         'The provenance row moves to Milestone 7\'s gate, where the vault restore it needs is built' + row('L0-10'),
+        'Assigning the agent through GraphQL, rotating its keys, agent audit fields, tests before each push, per-org limits, and third-party agents end to end' + row('LF-19'),
       ] },
     ],
   },
@@ -191,6 +192,13 @@ export const milestones: Milestone[] = [
     groups: [
       { title: 'Started early', items: ['Metadata child groups, built early for AM1\'s storage run' + row('M7-WP4')] },
       { title: 'Email', items: ['Pull request, review and issue notifications by email, reply-by-email, and signup and password email, in on-brand templates' + row('BF-80, BF-81')] },
+      { title: 'Launch readiness', items: [
+        'Real sign-in pages for <code>gh auth login</code>, and two-factor sign-in with TOTP, security keys and recovery codes' + row('BF-82'),
+        'Raw file URLs, the git object API, and the CODEOWNERS, last-push and signed-commit merge rules' + row('BF-83'),
+        'Operations: object garbage collection, traffic metrics and SLOs, paging, learner placement, and a bucket health probe' + row('BF-84'),
+        'An admin console, site-admin access, and undelete within 90 days' + row('BF-85'),
+        'SAML, SCIM and LDAP, residency rules, per-tenant limits, deployment approvals and a container registry' + row('BF-86'),
+      ] },
       { title: 'Gate', items: ['A self-hosted install with no vendor key passes the gates of Milestones 1 to 6, and two restores into new accounts lose no entry up to their cutoff' + row('BM-7')] },
     ],
   },

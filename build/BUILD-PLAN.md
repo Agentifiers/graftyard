@@ -1763,11 +1763,35 @@ It also carries LM-3's "the provenance row passes" (the rerun of L0-10).
 
 That clause is carried to BM-7 (M7-WP8) by the lead's ruling of 2026-11-26 (`decisions/DECISIONS.md`, "`l010-at-bm7`"): L0-10 ends with a vault restore, which M7-WP7 builds.
 
+### AM3-WP6. Agent-layer items left without a package
+
+Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). Each is in `design/AGENT-LAYER.md`, and no package built it.
+
+**Build.**
+- GraphQL `suggestedActors(capabilities: [CAN_BE_ASSIGNED])` and `replaceActorsForAssignable` with `agentAssignment` (Journeys, A3.1). `crates/api/src/graphql.rs` refuses the field today.
+- `Rotate` for `AgentsAppKey` and `WorkspaceAppKey` (A8), added to BF-46's rotation list. `workers/ops/src/agents.rs` refuses it today.
+- The agent audit fields `actor_is_agent`, `agent_session_id`, `actor_is_bot`, and `programmatic_access_type` ("GHES compatibility").
+- The controller running the repository's test command inside the Sandbox before each push (A3.7), and per-org concurrency caps in the controller ("Failure modes", noisy-tenant).
+- The agent ruleset template with the last-pusher approval rule ("Enable agents", step 7).
+- The `graftyard_provenance` and `graftyard_agent` media-type fields, which LM-4's A6 clause reads.
+- Third-party vendor agents (journey A2) end to end on real code, as L0-07's rerun.
+- Whether a `ControllerPointer` holds running `TaskBox`es on N+1 ("Open questions and risks"), measured hosted.
+
+Managed mode's agents account per cell with per-tenant App keys ("Deployment modes") rides with M7-WP3, and the evaluation install's agent parts with M7-WP5.
+
+**Depends on.** AM3-WP1, AM3-WP3.
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| LF-19 | On graft-m4a: `gh` and a GraphQL client find and assign the agent through `suggestedActors` and `agentAssignment`; rotate both agent App keys under a running task; read the audit log for an agent's push; a task whose tests fail; 3 tasks for an org capped at 2; a third-party vendor agent through the A2 journey; a bad `ControllerPointer` with tasks running | Assignment works both ways. Both rotations complete without a new script version and the task keeps pushing. The audit entry carries the four agent fields. The failing task does not push. The third task waits. The vendor agent's run completes with no client-specific code. Running tasks stop on N+1 within `POINTER_TTL` | An assignment refused, a rotation that needs a script version or breaks the task, a missing audit field, a push with failing tests, a fourth concurrent task, a vendor run that needs client code, or a task left on N+1 |
+
 ### AM3-WP5. AM3 gate
 
 **Build.** Nothing new.
 
-**Depends on.** AM3-WP1, AM3-WP2, AM3-WP3, AM3-WP4.
+**Depends on.** AM3-WP1, AM3-WP2, AM3-WP3, AM3-WP4, AM3-WP6.
 
 **Acceptance.**
 
@@ -1966,6 +1990,8 @@ Built: BYOC and self-hosted through Terraform and Wrangler, account-separated si
 
 It also carries the managed-cell half of BF-9.
 
+It also builds managed mode's agents account per cell with per-tenant App keys (`design/AGENT-LAYER.md`, "Deployment modes"; the operator, 2026-12-03, `FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes").
+
 ### M7-WP4. Child groups for oversized metadata
 
 **Started early (2026-11-11).** B0-30 failed because no child group took the tier at `CHILD_GROUP_AT` (AM1-WP6), so branch `b030-split` builds `RepoMeta` hosting and the split for B0-30's rerun (`decisions/OPEN-QUESTIONS.md`, G6). This package's own gate rows are unchanged.
@@ -1998,6 +2024,8 @@ When BF-9 and BF-62 pass, fleets of A1's size on one repository may be enabled (
 | BF-64 | `LeaveEvaluation` on a Cloudflare `Solo` install under write load. Separately, a vendor-signed `LeaveEvaluation` | System groups and owners end on `Tri` with `moving_from` cleared, zero lost acknowledged writes, `Placement::solo` refused afterwards. The vendor-signed one is refused | Any lost write, a group left on `Solo`, or the vendor-signed one accepted |
 
 It also carries BM-7's "A `Solo` group moves to `Tri` under load with no failed write".
+
+It also builds the evaluation install's agent parts: `graft-mcp` with static tools only, and leases and the activity feed on the one site (`design/AGENT-LAYER.md`, "Deployment modes"; the operator, 2026-12-03).
 
 ### M7-WP6. Import from GHES with the plan preflight
 
@@ -2053,11 +2081,103 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional
 | BF-80 | On a test install, a review, a comment, and a merge on a watched pull request, and a comment on a watched issue. Then a reply by email to each notification, one reply from an unverified address, and one with a forged token. Then Email Sending blocked for 10 minutes during 100 pushes and 20 merges | Each watcher who asked for email gets one message per event within 60 s, threaded per issue or PR, with `List-Unsubscribe`. Each valid reply posts one comment as its sender. The unverified and forged replies post nothing. During the block, no push or merge waits on mail, and every queued message is sent within 10 minutes of the unblock, none twice | A missing, duplicate, or unthreaded message, a forged or unverified reply posted, or any push or merge delayed by mail |
 | BF-81 | Signup with email verification, a password reset, a new-sign-in notice, and an org invitation by email; then every template rendered in Gmail, Outlook, and Apple Mail, light and dark | The account is usable only after verification. The reset link works once and expires. The invitation is accepted by the user who verifies that address. Every template renders on brand in every client, with no broken layout or missing image, and its plain-text part carries the same links | A step that works without verification, a reusable reset link, or a template off brand or broken in any client |
 
+### M7-WP10. Launch sign-in: OAuth pages and second factors
+
+Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). `oauth-web-flow` and `oauth-device-flow` are T0 in `design/SHARED.md`, "Surfaces, tiers, and oracles". F55 sent their pages to M4-WP5, which closed with the test stand-in (`workers/edge/src/ident.rs`, `authorize`) still in place. Second factors are in SHARED's sign-in ("Identity and tokens"), but no package built them; the edge answers `"two_factor": false`.
+
+**Build.**
+- The OAuth consent page and the device-code entry page in `web/`, on the bare host at `/login/oauth/*` and `/login/device`, signing the person in first when no session exists. The test routes go.
+- TOTP, WebAuthn, and recovery codes as `CredentialEvent::SecondFactor` entries on the `Identity` chain, enforced at sign-in and on sensitive account changes, with the org setting that requires them.
+- Sign-in, second-factor, and new-device notices use M7-WP9's templates.
+
+**Depends on.** M3-WP3, M4-WP5; M7-WP9 for the notices.
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-82 | A new person runs `gh auth login` through the web flow and through the device flow on a test install, then signs in with TOTP, with a WebAuthn key, and with a recovery code; then an org that requires two factors, and a member without one | Both flows end with a working token after a real consent page, with no test route reachable. Each factor signs in, and a used recovery code is refused a second time. The member without a second factor is refused org access until they add one | A test route still answering, a flow that needs a stored token, a reused recovery code accepted, or org access without a required factor |
+
+### M7-WP11. Milestone 2 surfaces left open
+
+Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). Milestone 2 closed with these marked not yet (M2-WP3 and M2-WP4).
+
+**Build.**
+- `raw-content` (T0) from the git cache, with a sandbox CSP, `nosniff`, and `text/plain`. Today `Endpoint::Raw` answers 404.
+- `rest:git` (T0) blob, tree, commit, and tag objects, written by the git cache as a small pack, with refs through `commit` (`design/SHARED.md`).
+- The three branch rules that refuse every merge today (`crates/git/src/merge.rs`): `CodeOwnerReview` with a `CODEOWNERS` read, `LastPushApproval` with the last pusher recorded, and `Signatures` with GPG, SSH, and S/MIME signature verification.
+- GPG keys on `rest:users` (T0) as `Identity` entries, which the signature rule reads.
+- The `GCM_TRACE=1 git clone` oracle M1-WP6 left unrun.
+
+**Depends on.** M2.
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-83 | Renovate's `platformCommit` against a test repository; `curl` of a raw file and of an HTML file; protected `main` with each of the three rules on in turn: a PR reviewed by a non-owner then by a code owner, a PR whose last pusher approves, and unsigned then signed commits under GPG, SSH, and S/MIME; then `GCM_TRACE=1 git clone` | Renovate's commit lands through `rest:git`. Raw serves bytes with `text/plain`, `nosniff`, and the sandbox CSP. Each rule refuses the case it names and allows the other, and no rule refuses every merge. GCM clones | A Renovate failure, raw HTML rendered, a rule that refuses every merge or allows its case, or GCM failing |
+
+### M7-WP12. Operations: GC, crons, metrics, paging, and the readiness probe
+
+Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). `design/DESIGN.md`, "Stack" and "Failure modes", names each of these. The plan credited object GC to M1-WP1 without building it, and M3 and M5 closed with `graft-ops`'s Cloudflare API crons unbuilt (`workers/ops/src/lib.rs`).
+
+**Build.**
+- **Object GC** on the site cron: unreachable objects outside the fold refs and `ref_log` for 14 days are written to cruft packs and then deleted ("Failure modes", pack buckets), and blob GC after `RESTORE_WINDOW` (M2-WP4's "not yet"). It rides with the sweep and the fold audit, including the audit of tiers over `AUDIT_SNAPSHOT_MAX` (M3-WP5's "not yet").
+- **`graft-ops`'s Cloudflare API crons**: the bucket location check and `place_learners` from Analytics Engine reads (M3-WP5's "not yet").
+- **Analytics Engine**: per-repository and per-group traffic counters and SLO data points, which `place_learners` reads.
+- **SLO history**: SLO events streamed through Basin into Iceberg tables next to the audit stream, with Basin SQL for operator queries.
+- **Paging**: the install's alert on `PAGE` lines in Workers Logs, created by install tooling (`graftyard alerts init`) and kept by M7-WP1's Terraform. Every existing `PAGE` writer and every design alarm (vault lag, lifeboat silent 7 days, mint errors) routes through it.
+- **The bucket readiness probe**: a canary object written and read per bucket, which bucket failover and the R2-outage inline path read.
+- `logs-sample`, so ok invocation logs sample and no error line is dropped.
+
+**Depends on.** M5-WP3, M3-WP5.
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-84 | On a test install: force-push away 1,000 objects and delete a 50 MB blob, then wait out the windows; fail one site's bucket for 30 minutes; trip a `PAGE` from the executor; drive one group past `LEARNER_AT` | Objects and the blob are deleted after their windows and none inside them; the probe marks the bucket failed within 2 minutes and ready within 2 minutes of recovery; the page reaches the operator's channel within 5 minutes; `place_learners` adds a learner from the Analytics Engine counts; SLO points for the window are queryable in Basin SQL | An object deleted inside its window or kept past it, a missed or late page, no learner placed, or missing SLO points |
+
+### M7-WP13. Admin console, site-admin bypass, and undelete
+
+Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes"). M3-WP3 deferred the `SiteAdmin` bypass (F54) and M3 closed without it; `rest:enterprise-admin` (T1) and Access for the staff console ("Stack") have no package, and `graftyard admin undelete` (`design/SHARED.md`, "Repository repair, tombstones, and retention") has no code.
+
+**Build.**
+- The `SiteAdmin` actor that bypasses org and repository permissions, audited in the same entry (F54).
+- `rest:enterprise-admin` user and org administration first, and the staff and admin console in `web/` behind Cloudflare Access.
+- `graftyard admin undelete`, appending `Undeleted` for a tombstoned repository, user, or org within its 90 days.
+
+**Depends on.** M3-WP3, M4-WP5.
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-85 | A site admin reads and repairs a private repository they are not a member of; a non-admin tries the same; a repository, a user, and an org are deleted and undeleted on day 1 and on day 89, then one undelete tried on day 91 | Each admin action works and its audit entry names the admin; the non-admin is refused. Each undelete restores the object with its history within minutes; day 91 is refused | An unaudited bypass, a non-admin bypass, a lost entry after undelete, or a day-91 undelete accepted |
+
+### M7-WP14. Enterprise identity, residency rules, tenant caps, and T1 surfaces
+
+Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's gaps get homes").
+
+**Build.**
+- **Enterprise identity**: org and enterprise SSO with SAML, SCIM provisioning, LDAP (T1), and enterprise managed users whose logins only the enterprise's SCIM endpoint creates (`design/SHARED.md`, "Identity and tokens"). `SamlConfig` and `LdapConfig` exist only as types.
+- **Residency rules** for a resident org's detached fork and for a transfer across a residency boundary (`design/SHARED.md`, "Known deviations from GitHub"). Only search residency is tested today (BF-68).
+- **Per-tenant caps** ("Failure modes", noisy-tenant): push bytes and concurrency per account and network, per-network CPU, the alarm at 70% of account vCPU, and lifeboat feed bandwidth per org. Rate limits keyed per minted token for `AgentApp` installations, with `graftyard-insights` and agent-gate writes exempt from content limits (`design/AGENT-LAYER.md`, A1.12), extend M7-WP3's `RateCounter`.
+- **T1 surfaces**: `rest:deployments` with environment approvals gating job queueing, `packages-container` (`docker push`), `rest:markdown`, `rest:reactions` writes, and ARC scale sets.
+
+**Depends on.** M7-WP3.
+
+**Acceptance.**
+
+| Row | Measurement | Pass | Fail |
+| --- | --- | --- | --- |
+| BF-86 | An Okta SAML org with SCIM, a managed user created and deprovisioned by SCIM, and LDAP sign-in on a self-hosted install; a resident org's fork PR and a cross-boundary transfer; one account pushing at 10 times its byte cap while another pushes normally; a deployment to an environment with a required reviewer; `docker push` and `pull` of a 500 MB image | SSO and SCIM create and remove the managed user, and LDAP signs in. The residency cases follow SHARED's rows. The capped account is throttled while the other's push p99 stays within 20% of baseline. The job waits for approval. The image round-trips byte for byte | A managed user left after deprovision, a residency rule broken, the other account slowed past 20%, an unapproved deployment job, or a corrupted image |
+
 ### M7-WP8. Milestone 7 gate
 
 **Build.** Nothing new.
 
-**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9, and M7-WP2 if B0-17 passed.
+**Depends on.** M7-WP1, M7-WP3, M7-WP4, M7-WP5, M7-WP6, M7-WP7, M7-WP9 to M7-WP14, and M7-WP2 if B0-17 passed.
 
 **Acceptance.**
 
@@ -2079,11 +2199,11 @@ It also carries L0-10 from LM-3 (AM3-WP5; `decisions/DECISIONS.md`, "`l010-at-bm
 | M4 | M4-WP1 to M4-WP6 | 6 |
 | M5 | M5-WP1 to M5-WP7 | 7 |
 | AM2 | AM2-WP1 to AM2-WP4 | 4 |
-| AM3 | AM3-WP1 to AM3-WP5, and AM3-WP2a | 6 |
+| AM3 | AM3-WP1 to AM3-WP6, and AM3-WP2a | 7 |
 | M6 | M6-WP1 to M6-WP4 | 4 |
 | AM4 | AM4-WP1 to AM4-WP4 | 4 |
-| M7 | M7-WP1 to M7-WP9 | 9 |
-| Total | | 82 |
+| M7 | M7-WP1 to M7-WP14 | 14 |
+| Total | | 88 |
 
 ## Coverage table
 
@@ -2219,6 +2339,11 @@ Every gate row in `design/DESIGN.md`, "Build order from zero", and `design/AGENT
 | BF-79 | DECISIONS, "`forks-before-workspace`" (2026-11-26; added by the lead) | `gh repo fork`, journey 2 from a fork, a stopped fork create, and a cross-network pull request | AM3-WP2a |
 | BF-80 | FRAME, operator decision 2026-12-03 (transactional email) | Notification email, reply-by-email, and mail off the core path | M7-WP9 |
 | BF-81 | FRAME, operator decision 2026-12-03 (transactional email) | Signup verification, reset, notices, invitations, and on-brand React Email templates in three clients | M7-WP9 |
+| BF-82 | FRAME, operator decision 2026-12-03 (the plan's gaps) | Real OAuth web and device pages, and TOTP, WebAuthn, and recovery codes | M7-WP10 |
+| BF-83 | FRAME, operator decision 2026-12-03 (the plan's gaps) | `rest:git` objects, `raw-content`, the three merge rules, and the GCM clone | M7-WP11 |
+| BF-84 | FRAME, operator decision 2026-12-03 (the plan's gaps) | Object GC, the bucket probe, paging, learner placement, and SLO points | M7-WP12 |
+| BF-85 | FRAME, operator decision 2026-12-03 (the plan's gaps) | The site-admin bypass and undelete within 90 days | M7-WP13 |
+| BF-86 | FRAME, operator decision 2026-12-03 (the plan's gaps) | SAML, SCIM, LDAP, residency rules, tenant caps, deployments, and the container registry | M7-WP14 |
 | L0-01 | AGENT-LAYER, Milestone 0 rows | Gray enam during the A1 replay | M0-WP12 |
 | L0-02 | AGENT-LAYER, Milestone 0 rows | Sandbox containment | M0-WP14 |
 | L0-03 | AGENT-LAYER, Milestone 0 rows | Token ceilings with raw tokens | M0-WP13 |
@@ -2257,3 +2382,4 @@ Every gate row in `design/DESIGN.md`, "Build order from zero", and `design/AGENT
 | LF-16 | AGENT-LAYER, after the final pass (AM4) | Cluster names and labels as PRs close | AM4-WP2 |
 | LF-17 | AGENT-LAYER, after the final pass (AM4, after base 7) | Metadata split with live `InsightVerdict` rows | M7-WP4 |
 | LF-18 | AGENT-LAYER, after the final pass (AM4) | `/codemode` under `OrgPolicy.code_mode` | AM4-WP3 |
+| LF-19 | FRAME, operator decision 2026-12-03 (the plan's gaps) | GraphQL agent assignment, agent key rotation, audit fields, test-before-push, org caps, vendor agents, and the pointer hold | AM3-WP6 |
