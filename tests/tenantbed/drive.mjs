@@ -12,7 +12,9 @@
 //   4. `octo-ci`, not an agent App, mints with its record's key as before;
 // on edge 1 (no `MANAGED`), the control: the cell's key mints for `ta` as on main, and `ta`'s tenant key does not;
 // and from the controller: a second `agents tenant` answers the same keys (a drawn key is never replaced), a request
-// without its token gets no key, and a JWT for an org with no drawn key is 404. No key or token is printed.
+// without its token gets no key, and a JWT for an org with no drawn key is 404; F245's wipe of tb's `OrgSlots`
+// storage (test-faults, with the token only) leaves tb with no key until `agents tenant` draws new ones. No key or
+// token is printed.
 //   GRAFTYARD_BIN=<graftyard> node tests/tenantbed/drive.mjs <front url> <bed dir>
 import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -161,6 +163,17 @@ const noTokBody = await noTok.text();
 check(noTok.status !== 200 && !noTokBody.includes('"agent"'), `the tenant route without the token: ${noTok.status}, no key`);
 const none = await tenantJwt("tc");
 check(none.status === 404 && !none.jwt, `a JWT for tc, whose keys were never drawn: ${none.status}`);
+// F245's wipe (test-faults): tb's `OrgSlots` storage lost. Its JWT is 404 until `agents tenant` draws new keys, which
+// differ from the lost ones; without the token the wipe does nothing.
+const noWipe = await fetch(`${F}/_controller/tenant-wipe/tb`, { method: "POST", body: "{}" });
+check(noWipe.status !== 200 && (await tenantJwt("tb")).status === 200, `the wipe without the token: ${noWipe.status}, tb keeps its keys`);
+const lostKeys = JSON.stringify(keysOf("tb").map((r) => r.cmd.op.SetTenantAppKey.key.public));
+const wiped = await fetch(`${F}/_controller/tenant-wipe/tb`, { method: "POST", headers: { "x-controller-token": STATUS }, body: "{}" });
+const afterWipe = await tenantJwt("tb");
+check(wiped.status === 200 && afterWipe.status === 404, `tb's OrgSlots wiped (${wiped.status}): its JWT ${afterWipe.status}`);
+tenant("tb");
+check(JSON.stringify(keysOf("tb").map((r) => r.cmd.op.SetTenantAppKey.key.public)) !== lostKeys && (await tenantJwt("tb")).status === 200,
+  "agents tenant after the wipe draws new keys for tb");
 
 console.log(`${bad} failed`);
 process.exit(bad ? 1 : 0);
