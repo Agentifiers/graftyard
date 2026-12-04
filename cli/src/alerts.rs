@@ -42,18 +42,23 @@ pub const BUDGETS: [(&str, f64); 3] = [("read", 4.3), ("write", 21.6), ("web", 4
 
 /// The default query over `table` (`namespace.table`) since `since` (`YYYY-MM-DD`): per day and journey, the minutes
 /// in which over 5% of the journey's requests failed, GitHub's bad minute. Rows are per isolate, so the minute's
-/// counts are summed first.
+/// counts are summed first. The day's start is a number computed here and compared with `minute` (ms since the
+/// epoch): Basin SQL has no `to_unix_timestamp` (F314, `tests/slobed/run.sh`).
 pub fn bad_minutes(table: &str, since: &str) -> Res<String> {
-    let ok =
-        |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-');
-    if !ok(table) || !ok(since) {
-        return Err(format!("{table:?} or {since:?} is not a table name or a date"));
+    let ok = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
+    let from = crate::restore::parse_cutoff(&format!("{since}T00:00:00Z"))
+        .ok()
+        .filter(|_| since.len() == 10)
+        .ok_or_else(|| format!("{since:?} is not a date, YYYY-MM-DD"))?;
+    if !ok(table) {
+        return Err(format!("{table:?} is not a table name"));
     }
     Ok(format!(
         "SELECT journey, count(*) AS bad_minutes FROM (\
          SELECT journey, minute, sum(bad) AS bad, sum(total) AS total FROM {table} \
-         WHERE minute >= to_unix_timestamp('{since}T00:00:00Z') * 1000 GROUP BY journey, minute) \
-         WHERE bad * 20 > total GROUP BY journey ORDER BY journey"
+         WHERE minute >= {} GROUP BY journey, minute) \
+         WHERE bad * 20 > total GROUP BY journey ORDER BY journey",
+        from.0
     ))
 }
 
@@ -75,12 +80,13 @@ mod tests {
     #[test]
     fn the_bad_minute_query_sums_isolates_before_the_five_percent_rule() {
         let q = bad_minutes("graftyard.slo", "2026-12-01").unwrap();
-        assert!(
-            q.contains("FROM graftyard.slo WHERE minute >= to_unix_timestamp('2026-12-01T00:00:00Z') * 1000"),
-            "{q}"
-        );
+        // 2026-12-01T00:00:00Z in ms, a plain number: Basin SQL refused `to_unix_timestamp` (F314).
+        assert!(q.contains("FROM graftyard.slo WHERE minute >= 1796083200000 GROUP BY"), "{q}");
+        assert!(!q.contains("to_unix_timestamp"), "{q}");
         assert!(q.contains("GROUP BY journey, minute) WHERE bad * 20 > total"), "{q}");
         assert!(bad_minutes("t; DROP", "2026-12-01").is_err());
         assert!(bad_minutes("t", "x' OR '1").is_err());
+        assert!(bad_minutes("t", "2026-12-01T05:00:00Z").is_err());
+        assert!(bad_minutes("t", "2026-13-01").is_err());
     }
 }

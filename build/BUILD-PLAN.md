@@ -2269,6 +2269,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **GC-on row (2026-12-04, graft-m2b, main `c329dfa6`, $0.31 of a $2 stop, the lead's GO)** (`tests/m7/results/gcon.md`). F291 passes hosted: the SLO table's read minutes match Analytics Engine's within 2%. The read token's Workers Containers Read clears F279's 403. GC deleted every doomed pack, and the pinned shards answer `not our ref`. Not met: site a's sweep alone hit the subrequest limit once (F295 stays open). `compose/` kept the part of a tip that was force-pushed away. The network's sweep came after `answers_cut`'s window, so the clone entries built before the cut stayed and still served expired objects. `graftyard slo query --since` emits `to_unix_timestamp`, which Basin SQL refuses. Left: the lead's rulings on a new F row for the two cache findings and one for `bad_minutes`.
 
+**F291 closed; F314 fixed in code (2026-12-04, branch `m7-f314`, $0), the lead's order.** `graftyard slo query --since` compares `minute` with the day's start in ms, not `to_unix_timestamp`, and `graftyard slo sql --since` prints the query. `tests/slobed/run.sh` runs it in DataFusion, where main's query fails with Basin's own planner error. `tests/m0carried/plant362.py` mutant 31. Left: F313 (the builder drops a pre-cut chain; the sweeper backstop) and F295's per-R2-call budget, both at $0, then their hosted checks on the next GC-on row after BF-86.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

@@ -338,6 +338,13 @@ enum SloCmd {
         #[arg(long)]
         sql: Option<String>,
     },
+    /// Prints the bad-minutes query `query --since` sends, to run with `wrangler basin sql query` or check offline.
+    Sql {
+        #[arg(long, default_value = "graftyard.slo")]
+        table: String,
+        #[arg(long)]
+        since: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -991,6 +998,10 @@ fn run(cli: Cli) -> Res<()> {
                 None => dest,
             };
             alerts::init(&cf::Cf::from_env(&t.account)?, &t.install, &store, &text, config::now().0)
+        }
+        Cmd::Slo { cmd: SloCmd::Sql { table, since } } => {
+            println!("{}", alerts::bad_minutes(&table, &since)?);
+            Ok(())
         }
         Cmd::Slo { cmd: SloCmd::Query { bucket, table, since, sql } } => {
             let t = config::InstallToml::load(config)?;
