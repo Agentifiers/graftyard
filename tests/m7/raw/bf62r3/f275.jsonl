@@ -1,0 +1,10 @@
+{"label":"small","at":"2026-12-04T08:56:33.476Z","route":"POST issues/{n}/comments","statuses":[201,201,201],"ok":3,"of":3,"medianMs":1421,"maxMs":1780,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:36.494Z","route":"POST issues","statuses":[201,201,201],"ok":3,"of":3,"medianMs":988,"maxMs":1187,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:39.891Z","route":"POST releases","statuses":[201,201,201],"ok":3,"of":3,"medianMs":1055,"maxMs":1346,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:43.877Z","route":"POST git/refs","statuses":[201,201,201],"ok":3,"of":3,"medianMs":1318,"maxMs":1398,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:44.813Z","route":"GET git/ref/{ref}","statuses":[200,200,200],"ok":3,"of":3,"medianMs":307,"maxMs":356,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:48.545Z","route":"GET activity","statuses":[200,200,200],"ok":3,"of":3,"medianMs":1255,"maxMs":1357,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:49.434Z","route":"GET issues/{n}","statuses":[200,200,200],"ok":3,"of":3,"medianMs":278,"maxMs":336,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:50.376Z","route":"GET issues/{n}/labels","statuses":[200,200,200],"ok":3,"of":3,"medianMs":332,"maxMs":339,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:51.301Z","route":"GET commits/{sha}/check-runs","statuses":[200,200,200],"ok":3,"of":3,"medianMs":317,"maxMs":333,"errors":[]}
+{"label":"small","at":"2026-12-04T08:56:52.172Z","route":"GET overlaps","statuses":[200,200,200],"ok":3,"of":3,"medianMs":283,"maxMs":321,"errors":[]}

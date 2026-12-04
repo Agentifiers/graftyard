@@ -20,7 +20,14 @@ const rep = (a, b) => {
 // The minifier's names change with the build, so `s` and `o` are found by their bodies.
 const sRe = /function s\(r\)\{throw r instanceof WebAssembly\.Exception&&r\.is\((\w+)\)/;
 if (!sRe.test(s)) throw new Error("glue changed: s");
-s = s.replace(sRe, (m) => m.replace("{throw", "{console.log(\"F276 terminated by\",String(r&&r.stack||r).split(\"\\n\").slice(0,3).join(\" | \"));throw"));
+// Each terminating error (not wasm-bindgen's own rethrow tag) with its stack, the Wasm memory size, and the object
+// entries still in flight with their age (the proxy wrapper below keeps them in `__f276_in`).
+s = s.replace(sRe, (m, tag) => m.replace("{throw", `{if(!(r instanceof WebAssembly.Exception&&r.is(${tag}))){let n=Date.now();console.log("F276 terminated by",String(r&&r.stack||r).split("\\n").slice(0,8).join(" | "),"| memMB",i&&i.memory?(i.memory.buffer.byteLength/1048576).toFixed(1):"?","| in flight",JSON.stringify([...(globalThis.__f276_in||new Map()).values()].map(([k,t])=>k+" "+(n-t)+"ms")))}throw`));
+{
+  // The shim's proxy wraps each object method (`fetch`, `alarm`) as a plain function returning the export's promise.
+  const ap = "new Proxy(d,{apply(l,p,y){re();try{return l.apply(p,y)}catch(C){throw ie(C),C}}})";
+  rep(ap, "new Proxy(d,{apply(l,p,y){re();let F=globalThis.__f276_in??=new Map(),id=Symbol(),D=()=>F.delete(id);F.set(id,[String(a)+(y&&y[0]&&y[0].url?\" \"+new URL(y[0].url).pathname:\"\"),Date.now()]);try{let R=l.apply(p,y);R&&R.then?R.then(D,D):D();return R}catch(C){throw D(),ie(C),C}}})");
+}
 rep("function G(){c++,", "function G(){console.log(\"F276 new instance\",c+1,new Error().stack.split(\"\\n\").slice(2,4).join(\" |\"));c++,");
 if (process.env.INJECT) {
   // INJECT=setTimeout: a `catch` import whose error `Delay::poll` unwraps (a logged panic). INJECT=getTime: an import
