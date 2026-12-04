@@ -795,3 +795,12 @@ workspace token.
 read's time plus `POINTER_TTL`, at once when the alarm already ran past it, so a long alarm (the Sandbox start, then
 `open_task`'s token mints) no longer pushes F191's bound past one `HEARTBEAT` plus `POINTER_TTL`. An answered read keeps
 its `HEARTBEAT` from the alarm's end.
+
+**Readers for the next fork row ($0, checked on fh5's window).** `fork-row.sh <tag> f305` lists the edge's
+`workspace_base:` and `graftyard_task:` lines and every `access_tokens` request since `a3.t0`, and names the verdict:
+`no 422`, `422 named` with the reasons, or `422 with no reason line`. On fh5's window it gives 13 token requests, 2
+refused 422, no reason line: right for an edge built before the logging. `alarms` now judges F299 as built: an Unread
+passes when the next alarm starts by the read's end plus `POINTER_TTL`, or as its alarm ends if the alarm ran past that.
+On fh5's window, with a controller from before the fix, it gives FAIL: the read ended at 11:34:58.9Z and its 27,955 ms
+alarm at 11:35:04.5Z, and the next alarm came 4,980 ms after that. The next row on m4a after an edge day from
+`dc812845` or later runs `f305` after `a3`, and `alarms` when its agents half is built from the same tree.
