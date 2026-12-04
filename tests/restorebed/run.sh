@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# A whole-install restore's members and packs (M7-WP7, pieces c and d; `design/DESIGN.md`, "Install operations",
-# Whole-install restore, steps 2 and 3) in local workerd, at $0. Two installs, one after the other, each three site scripts of the site's own build
+# A whole-install restore's members, packs and re-applied revocations (M7-WP7, pieces c to e; `design/DESIGN.md`,
+# "Install operations", Whole-install restore, steps 2 to 4) in local workerd, at $0. Two installs, one after the other, each three site scripts of the site's own build
 # (workers/site, test-faults, `driver.mjs` in front) with a real trust anchor and no GRAFTYARD_GENESIS stand-in:
-#   1. The source: its `Release` group from a genesis its customer key signed, then `tokens:7`, `ids` and the `Names`
-#      shard of one repository, each written to before a cutoff and once after it (a `RevokeJti`, an id lease, and the
-#      repository's owner changing). Each chain's committed rows go into a vault bucket on disk as the vault Worker
+#   1. The source: its `Release` group from a genesis its customer key signed, then `tokens:7`, `ids`, `tokens:0` and
+#      the `Names` shard of one repository, each written to before a cutoff and once after it (a `RevokeJti`, an id
+#      lease, a third verifying key, and the repository's owner changing). Each chain's committed rows go into a vault bucket on disk as the vault Worker
 #      writes `entries/` pages (`drive.py source`). Beside them, two repository chains on that `Names` shard as the vault
 #      holds them (`workers/vault/examples/restorebed.rs`): one whose rows name a stored pack the vault holds, and one
 #      whose rows name one it holds and one it lacks, with their `RepoOwner` rows written before the cutoff.
@@ -19,7 +19,9 @@
 # commits on each, the edge refuses a manifest the key did not sign and rows short of the manifest's index, each pack
 # the vault held sits in all three site buckets with its SHA-256 and a `Committed` marker naming its chain and row,
 # the repository whose pack is missing answers its writes `held` and is listed in the report while the other takes
-# writes, apply exits non-zero for the held chain, and workerd logs no wasm trap (`drive.py check`). Exits 1 otherwise.
+# writes, apply exits non-zero for the held chain, the `jti` revoked after the cutoff is revoked again, `tokens:0`'s
+# restored keys retire at the cutoff beside the new key apply drew, the edge refuses re-apply commands the manifest did
+# not sign, and workerd logs no wasm trap (`drive.py check`). Exits 1 otherwise.
 #   bash tests/restorebed/run.sh                 # build, serve, drive, stop
 #   PREBUILT=dir bash tests/restorebed/run.sh    # site/ and edge/ builds from dir (each test-faults)
 # Needs worker-build, cargo, openssl and tests/m0's wrangler. Run from the repository root.
@@ -127,7 +129,7 @@ G dst restore plan --cutoff "$CUTOFF" --dir "$B/vault" --out "$B/plan.json" || e
 dev dst
 G dst install --genesis "$B/dst/genesis.signed" --edge "$F" || exit 1
 G dst restore apply --genesis "$B/dst/genesis.signed" --key "$B/dst/customer.pem" --dir "$B/vault" --edge "$F" \
-  --out "$B/apply.json" --no-tokens; applied=$?
+  --out "$B/apply.json" --no-tokens --mint-key "$B/dst/mint-key.json"; applied=$?
 # One repository's pack is missing from the vault: apply restores every chain, holds that one, and exits non-zero.
 ok=1; [ $applied != 0 ] || { echo "FAIL: restore apply exited 0 with a chain held for a missing pack"; ok=0; }
 python3 "$here/drive.py" check $P "$B" "$B/apply.json" || ok=0

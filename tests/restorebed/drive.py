@@ -5,7 +5,8 @@
       On the source install: the `Release` group from its signed genesis (as tests/sourcebed's `release` step), then
       `tokens:7`, `ids` and `names:<repo's shard>` under the genesis's record, each led from site 0 and given writes:
       two `RevokeJti` rows, two `IdsCmd` leases, and two `RepoOwner` rows, then the `RepoOwner` rows of the two vault
-      repositories on the same shard (`REPOS`). Then the cutoff, and one more `RevokeJti` after it. Each chain's committed rows, read from a follower's `/log_rows`, go into <dir>/vault as the vault Worker stores
+      repositories on the same shard (`REPOS`), and `tokens:0`'s verifying keys 1 and 2. Then the cutoff, and after it
+      one more row on each: a `RevokeJti` (revocation-class), a lease, an owner change, and key 3. Each chain's committed rows, read from a follower's `/log_rows`, go into <dir>/vault as the vault Worker stores
       them (`entries/<chain>/<from>-<to>`, framed, and an empty `state/vault`), and the cutoff, every row's SHA-256, the
       repositories and the time their rows are written into <dir>/source.json; `run.sh` writes those rows and packs
       (`workers/vault/examples/restorebed.rs`).
@@ -15,7 +16,9 @@
       each. The edge refuses a manifest that is not hex and rows that are not the manifest's. Each pack the vault held is
       in every site bucket with its SHA-256 and a `Committed` marker naming its chain and row; the missing one is in
       none; the repository that names it answers writes `held` and is the report's only held chain, and the other
-      repository takes a write. Exits 1 on any failure.
+      repository takes a write. Step 4: the `jti` revoked after the cutoff is revoked again; `tokens:0` holds keys 1
+      and 2 retired at the cutoff and the new key apply wrote, not the source's key 3; and the edge refuses re-apply
+      commands that are not the manifest's. Exits 1 on any failure.
 """
 import hashlib
 import json
@@ -31,7 +34,9 @@ REPO, OWNER, OWNER2 = 900123, 4242, 4343
 # Two repositories on REPO's `Names` shard, restored from the vault with their packs: the second names a pack the vault
 # lacks (`workers/vault/examples/restorebed.rs`).
 REPOS = [900446, 900891]
-CHAINS = ["tokens:7", "ids"]
+CHAINS = ["tokens:7", "ids", "tokens:0"]
+# What the source wrote that step 4 checks: each verifying key by kid, and the `jti` revoked after the cutoff.
+KEYS, LATE = {}, {}
 
 
 def names_chain(repo):
@@ -106,8 +111,15 @@ class Bed:
 
 def cmds(chain, after_cutoff=False):
     exp = int(time.time() * 1000) + 10 * 86_400_000
+    if chain == "tokens:0":
+        kid = len(KEYS) + 1
+        KEYS[kid] = list(os.urandom(32))
+        return [{"cred": OPERATOR, "op": {"PutVerifyingKey": {"kid": kid, "key": KEYS[kid], "retired": None}}}]
     if chain.startswith("tokens:"):
-        return [{"cred": OPERATOR, "op": {"RevokeJti": {"jti": jti_on(7), "exp": exp}}}]
+        jti = jti_on(7)
+        if after_cutoff:
+            LATE["jti"] = jti
+        return [{"cred": OPERATOR, "op": {"RevokeJti": {"jti": jti, "exp": exp}}}]
     if chain == "ids":
         return [{"to": "repo:5"}]
     # After the cutoff the repository changes owner on the same shard: the restore must read the first owner.
@@ -154,7 +166,7 @@ def source(bed, ghex, out):
         for c in cmds(chain, after_cutoff=True):
             bed.commit(chain, 0, c)
     time.sleep(3)
-    src = {"cutoff": cutoff, "chains": {}, "repos": REPOS, "repos_at": repos_at}
+    src = {"cutoff": cutoff, "chains": {}, "repos": REPOS, "repos_at": repos_at, "keys": KEYS, "late_jti": LATE["jti"]}
     for chain in CHAINS:
         rows = bed.rows(chain, 1)
         src["chains"][chain] = [hashlib.sha256(r).hexdigest() for r in rows]
@@ -181,6 +193,8 @@ def campaign(bed, chain):
 
 def check(bed, out, report):
     src = json.load(open(f"{out}/source.json"))
+    # tokens:0's write after the restore puts the next kid above the source's three (the restore's own is 3).
+    KEYS.update({int(k): v for k, v in src["keys"].items()})
     plan = json.load(open(f"{out}/plan.json"))
     rep = json.load(open(report))
     ok = True
@@ -222,15 +236,20 @@ def check(bed, out, report):
         judge(sums[:index] == src["chains"][chain][:index], f"{chain}: rows 1 to {index} are the source's, byte for byte")
         judge(len(rows) > index, f"{chain}: a write after the restore committed (index {len(rows)})")
     repos(bed, out, plan, rep, judge)
-    # The edge's own checks, before any member stores: a manifest that is not the customer's, rows not the manifest's.
+    reapplied(bed, src, rep, judge)
+    # The edge's own checks, before any member stores: a manifest that is not the customer's, rows not the manifest's,
+    # re-apply commands not the manifest's.
     url = f"{bed.base}/api/graftyard/v1/release/restore"
     post = lambda body: post_status(url, body)
     chain = CHAINS[0]
     rows = bed.rows(chain, bed.leader(chain) == 0 and 1 or 0)[:plan["chains"][chain]["index"]]
     hexrows = [r.hex() for r in rows]
-    judge(post({"chain": chain, "manifest": "00" * 100, "rows": hexrows}) == 422, "a manifest the key did not sign: 422")
-    judge(post({"chain": chain, "manifest": rep["manifest"], "rows": hexrows[:-1]}) == 422,
-          "rows short of the manifest's index: 422")
+    again = rep["reapply"][chain]
+    body = {"chain": chain, "manifest": rep["manifest"], "rows": hexrows, "reapply": again}
+    judge(post({**body, "manifest": "00" * 100}) == 422, "a manifest the key did not sign: 422")
+    judge(post({**body, "rows": hexrows[:-1]}) == 422, "rows short of the manifest's index: 422")
+    judge(post({**body, "reapply": again[:-1]}) == 422, "re-apply commands short of the manifest's: 422")
+    judge(post({**body, "reapply": again + again}) == 422, "a re-apply command the manifest did not sign: 422")
     sys.exit(0 if ok else 1)
 
 
@@ -280,6 +299,29 @@ def repos(bed, out, plan, rep, judge):
             judge("ok" in (body.get("done") or {}), f"{chain}: a write after the restore commits ({body.get('done') or body})")
         st = bed.call(lead, f"{chain}#1#f{lead}", "/status")["body"]
         judge(st.get("commit", 0) >= w["index"], f"{chain}: the leader serves at commit {st.get('commit')}")
+
+
+def reapplied(bed, src, rep, judge):
+    """Step 4: the revocation after the cutoff is back, and `tokens:0` signs with the new key alone."""
+    cutoff = src["cutoff"]
+    for chain in ("tokens:7", "tokens:0"):
+        done = rep[chain]["answer"].get("reapplied") or []
+        judge(len(done) == len(rep["reapply"].get(chain, [])) > 0 and all("ok" in d for d in done),
+              f"{chain}: the edge committed its {len(done)} re-apply commands ({[list(d)[0] for d in done]})")
+    lead = bed.leader("tokens:7")
+    row = bed.read("tokens:7", lead, {"jti": src["late_jti"]})["value"]["jti"]
+    judge(row is not None, f"tokens:7: the jti revoked after the cutoff is revoked again ({row})")
+    mk = rep["mintKey"]
+    judge(mk is not None and mk["kid"] == 3, f"the new signing key takes kid 3, above the restored 1 and 2 ({mk})")
+    lead = bed.leader("tokens:0")
+    for kid in (1, 2):
+        r = bed.read("tokens:0", lead, {"verifyingKey": kid})["value"]["verifyingKey"] or {}
+        judge(r.get("key") == src["keys"][str(kid)] and r.get("retired") == cutoff,
+              f"tokens:0: kid {kid} is the source's key, retired at the cutoff ({r.get('retired')})")
+    r = bed.read("tokens:0", lead, {"verifyingKey": 3})["value"]["verifyingKey"] or {}
+    new = bytes(r.get("key") or []).hex()
+    judge(mk is not None and new == mk["public"] and r.get("retired") is None and r.get("key") != src["keys"]["3"],
+          f"tokens:0: kid 3 is the key apply drew, live, not the source's kid 3 from after the cutoff")
 
 
 def bucket(bed, site, prefix):

@@ -1006,6 +1006,7 @@ fn a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds() {
     let one = &p.chains[&r1];
     assert_eq!((one.first, one.index(), one.stuck.as_deref()), (Index(1), Index(4), None));
     assert_eq!(one.rows, inst.borrow().logs[&r1][..4].to_vec());
+    assert_eq!(one.after, inst.borrow().logs[&r1][4..].to_vec(), "rows 5 and 6, past the cutoff, for step 4");
     let want = |n: u128| graftyard_vault::restore::PackNeed {
         network: net1,
         id: pack(n),

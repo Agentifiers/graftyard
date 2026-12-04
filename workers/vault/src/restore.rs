@@ -41,6 +41,9 @@ pub struct ChainPlan {
     /// The rows, `first` on, each at or before the cutoff.
     pub rows: Vec<Vec<u8>>,
     pub packs: Vec<PackNeed>,
+    /// Every row the vault holds past the cutoff, in index order, gaps and all: step 4 re-applies the revocation-class
+    /// entries among them (`decisions/DECISIONS.md`, "`restore-reapply`").
+    pub after: Vec<Vec<u8>>,
     /// Why the chain cannot be restored to the cutoff: a gap below it the vault does not fill, or a row that does not
     /// decode. A chain with a reason opens for no write; the restore lists it for the operator.
     pub stuck: Option<String>,
@@ -109,8 +112,14 @@ pub fn plan(
     let mut out = Plan::default();
     // The source's `Release` group is never restored: the restore genesis starts the new install's own.
     for (chain, rows) in held.into_iter().filter(|(c, _)| *c != ChainId::Release) {
-        let mut p =
-            ChainPlan { snapshot: Vec::new(), first: Index(1), rows: Vec::new(), packs: Vec::new(), stuck: None };
+        let mut p = ChainPlan {
+            snapshot: Vec::new(),
+            first: Index(1),
+            rows: Vec::new(),
+            packs: Vec::new(),
+            after: Vec::new(),
+            stuck: None,
+        };
         // The chain's index at the cutoff: the last index whose `at` is at or before it (DESIGN's `RestoredTo`
         // rule, "the last index with `at <= t`").
         let mut top = Index(0);
@@ -119,6 +128,8 @@ pub fn plan(
                 Some((idx, at, _)) if idx.0 == *i => {
                     if at <= cutoff {
                         top = idx;
+                    } else {
+                        p.after.push(row.clone());
                     }
                 }
                 _ => p.stuck = p.stuck.or(Some(format!("entry {i} does not decode"))),

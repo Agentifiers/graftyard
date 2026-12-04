@@ -14,6 +14,14 @@
 //! `PackRef` checksum, and puts it create-only into every site bucket, then the `Committed` marker into each bucket
 //! that took it. A chain with a pack that is missing, does not match, or did not reach two regions is held read-only by
 //! the manifest and listed in the report.
+//!
+//! Step 4 (`decisions/DECISIONS.md`, "`restore-reapply`"): `restore apply` reads every row the vault holds past the
+//! cutoff on the `Tokens` and `Authz` chains and turns each revocation-class event in them into the operator command
+//! that commits it again: a token, `jti` or SSH key revocation, an org member's removal, a team member's removal, an
+//! uninstall. It rotates the installation-token signing key on `tokens:0`: a new key one `kid` above the restored ones,
+//! whose `MintWrapKey` text it writes to `--mint-key` (mode 0600) and reads again on a rerun, and every older `kid`
+//! retired at the cutoff. The customer signs each chain's commands in the manifest, and the edge commits them after the
+//! chain's rows.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -27,12 +35,16 @@ use graftyard_vault::restore::{PackNeed, Plan, plan};
 use graftyard_vault::{STATE_KEY, VaultState};
 use serde_json::{Value, json};
 
-use graftyard_identity::NamesEvent;
+use graftyard_identity::stateless::SigningSecret;
+use graftyard_identity::{
+    AuthzCmd, AuthzEvent, AuthzOp, Ed25519Public, Kid, NamesEvent, TeamEvent, TokensCmd, TokensEvent, TokensOp,
+};
 use graftyard_raft::{EntryBody, LogEntry};
 use graftyard_release::InstallId;
 use graftyard_release::accept_genesis;
-use graftyard_release::restore::RestoreManifest;
+use graftyard_release::restore::{RestoreManifest, reapply_digest};
 use graftyard_types::{AccountId, ChainId, Digest, Index, RepoId};
+use graftyard_types::{CredentialShard, TokenShard};
 use sha2::{Digest as _, Sha256};
 
 use crate::config::{InstallToml, Res, hex, now, read_private_key};
@@ -266,8 +278,14 @@ pub fn owners(p: &Plan) -> BTreeMap<RepoId, AccountId> {
 /// The manifest the customer signs for `p` (`graftyard_release::restore`): every chain the plan restores, with its
 /// index at the cutoff and the SHA-256 of that row, and the chains `held` read-only for a pack step 3 did not copy.
 /// Refuses a plan with a stuck chain, and (step 2's rule) a chain whose rows do not start at entry 1: restoring one
-/// from a snapshot is not built yet.
-pub fn manifest(p: &Plan, install: InstallId, cutoff: Timestamp, held: Vec<ChainId>) -> Res<RestoreManifest> {
+/// from a snapshot is not built yet. `reapply` is each chain's step 4 commands, whose digest it signs.
+pub fn manifest(
+    p: &Plan,
+    install: InstallId,
+    cutoff: Timestamp,
+    held: Vec<ChainId>,
+    reapply: &BTreeMap<ChainId, Vec<String>>,
+) -> Res<RestoreManifest> {
     let mut chains = Vec::new();
     for (c, cp) in &p.chains {
         if let Some(why) = &cp.stuck {
@@ -282,7 +300,133 @@ pub fn manifest(p: &Plan, install: InstallId, cutoff: Timestamp, held: Vec<Chain
         let last = cp.rows.last().ok_or_else(|| format!("{c} has no rows"))?;
         chains.push((*c, cp.index(), Digest(Sha256::digest(last).into())));
     }
-    Ok(RestoreManifest { install, cutoff, chains, held })
+    let reapply = reapply
+        .iter()
+        .filter(|(_, cmds)| !cmds.is_empty())
+        .map(|(c, cmds)| (*c, reapply_digest(&bytes_of(cmds))))
+        .collect();
+    Ok(RestoreManifest { install, cutoff, chains, held, reapply })
+}
+
+fn bytes_of(cmds: &[String]) -> Vec<Vec<u8>> {
+    cmds.iter().map(|c| c.as_bytes().to_vec()).collect()
+}
+
+/// Step 4's commands: for each `Tokens` and `Authz` chain the plan restores, the operator command for every
+/// revocation-class event in the rows past the cutoff, as JSON text in log order. A `LifeboatRevoked` row needs none: no `LifeboatAdd` is restored, so no lifeboat accepts any lifeboat token, and the
+/// main edge never does. A row past the cutoff that does not decode fails the restore, since it may hold a revocation.
+pub fn reapply(p: &Plan) -> Res<BTreeMap<ChainId, Vec<String>>> {
+    let mut out = BTreeMap::<ChainId, Vec<String>>::new();
+    const OP: CredentialShard = CredentialShard::NONE;
+    for (c, cp) in &p.chains {
+        for row in &cp.after {
+            let cmds: Vec<String> = match c {
+                ChainId::Tokens(_) => {
+                    let e = graftyard_raft::codec::from_bytes::<LogEntry<TokensEvent>>(row)
+                        .map_err(|e| format!("{c}: a row past the cutoff does not decode: {e}"))?;
+                    let EntryBody::Events(evs) = e.body else { continue };
+                    evs.iter()
+                        .filter_map(|ev| {
+                            let op = match ev {
+                                TokensEvent::Revoked { hash } => TokensOp::Revoke { hash: *hash },
+                                TokensEvent::SshKeyRemoved { fingerprint } => {
+                                    TokensOp::RemoveSshKey { fingerprint: *fingerprint }
+                                }
+                                TokensEvent::JtiRevoked { jti, exp } => TokensOp::RevokeJti { jti: *jti, exp: *exp },
+                                _ => return None,
+                            };
+                            Some(serde_json::to_string(&TokensCmd { cred: OP, op }).expect("json"))
+                        })
+                        .collect()
+                }
+                ChainId::Authz(_) => {
+                    let e = graftyard_raft::codec::from_bytes::<LogEntry<AuthzEvent>>(row)
+                        .map_err(|e| format!("{c}: a row past the cutoff does not decode: {e}"))?;
+                    let EntryBody::Events(evs) = e.body else { continue };
+                    evs.iter()
+                        .filter_map(|ev| {
+                            let op = match ev {
+                                AuthzEvent::Member { user, role: None } => {
+                                    AuthzOp::SetMember { user: *user, role: None }
+                                }
+                                AuthzEvent::Team(TeamEvent::Member { team, user, on: false }) => {
+                                    AuthzOp::SetTeamMember { team: *team, user: *user, on: false }
+                                }
+                                AuthzEvent::Installation { id, row: None, .. } => AuthzOp::Uninstall { id: *id },
+                                _ => return None,
+                            };
+                            Some(serde_json::to_string(&AuthzCmd { cred: OP, op }).expect("json"))
+                        })
+                        .collect()
+                }
+                _ => break,
+            };
+            out.entry(*c).or_default().extend(cmds);
+        }
+    }
+    out.retain(|_, v| !v.is_empty());
+    Ok(out)
+}
+
+/// Step 4's key rotation on `tokens:0`: publish `new` one `kid` above every restored one, then retire each restored
+/// `kid` not already retired by the cutoff, at the cutoff, so no installation token any of them signed verifies. The
+/// commands, as JSON text, follow the chain's re-applied revocations.
+pub fn rotation(p: &Plan, cutoff: Timestamp, new: &SigningSecret, kid: Kid) -> Res<Vec<String>> {
+    let mut keys: BTreeMap<Kid, (Ed25519Public, Option<Timestamp>)> = BTreeMap::new();
+    if let Some(cp) = p.chains.get(&ChainId::Tokens(TokenShard(0))) {
+        for row in &cp.rows {
+            let e = graftyard_raft::codec::from_bytes::<LogEntry<TokensEvent>>(row)
+                .map_err(|e| format!("tokens:0: a restored row does not decode: {e}"))?;
+            let EntryBody::Events(evs) = e.body else { continue };
+            for ev in evs {
+                if let TokensEvent::VerifyingKey { kid, key, retired } = ev {
+                    keys.insert(kid, (key, retired));
+                }
+            }
+        }
+    }
+    if keys.keys().any(|k| *k >= kid) {
+        return Err(format!("the new signing key's kid {} is not above every restored kid", kid.0));
+    }
+    let cmd = |op| serde_json::to_string(&TokensCmd { cred: CredentialShard::NONE, op }).expect("json");
+    let mut out = vec![cmd(TokensOp::PutVerifyingKey { kid, key: new.public(), retired: None })];
+    for (k, (key, retired)) in keys {
+        if retired.is_none_or(|r| r > cutoff) {
+            out.push(cmd(TokensOp::PutVerifyingKey { kid: k, key, retired: Some(cutoff) }));
+        }
+    }
+    Ok(out)
+}
+
+/// The restored `kid`s' successor on `tokens:0`: one above the highest, or 1.
+pub fn next_kid(p: &Plan) -> Kid {
+    let mut top = 0;
+    if let Some(cp) = p.chains.get(&ChainId::Tokens(TokenShard(0))) {
+        for row in &cp.rows {
+            if let Ok(e) = graftyard_raft::codec::from_bytes::<LogEntry<TokensEvent>>(row)
+                && let EntryBody::Events(evs) = e.body
+            {
+                for ev in evs {
+                    if let TokensEvent::VerifyingKey { kid, .. } = ev {
+                        top = top.max(kid.0);
+                    }
+                }
+            }
+        }
+    }
+    Kid(top + 1)
+}
+
+/// The new signing key's `MintWrapKey` text at `path`: read when an earlier run wrote it, so a rerun re-applies the
+/// same commands, or drawn and written (mode 0600) one `kid` above the restored ones.
+fn mint_key(path: &Path, p: &Plan) -> Res<(Kid, SigningSecret)> {
+    if let Ok(text) = fs::read_to_string(path) {
+        return graftyard_ops::unwrap(&text).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    let (kid, seed) = (next_kid(p), SigningSecret(crate::config::random::<32>()));
+    let w = graftyard_ops::wrap(crate::config::random::<32>(), kid, crate::config::random::<12>(), &seed);
+    crate::admin::write_secret(path, &serde_json::to_string(&w).expect("json"))?;
+    Ok((kid, seed))
 }
 
 /// The new install's site buckets over R2's S3 API, each with its site and region, and a token that writes them.
@@ -398,19 +542,27 @@ pub fn copy_packs(p: &Plan, src: &Source, dst: &Sites) -> Res<(BTreeMap<ChainId,
     Ok((held, copied))
 }
 
+/// `restore apply`'s inputs beyond install.toml and the vault.
+#[derive(Clone, Copy)]
+pub struct ApplyOpts<'a> {
+    /// The signed restore genesis the install committed.
+    pub genesis: &'a Path,
+    /// The customer key, which signs the manifest.
+    pub key: &'a Path,
+    pub edge: Option<&'a str>,
+    pub out: &'a Path,
+    /// Create the `Tokens` and `Names` shards the source lacked.
+    pub tokens: bool,
+    /// The new signing key's `MintWrapKey` text (step 4).
+    pub mint_key: Option<&'a Path>,
+}
+
 /// `graftyard restore apply`: plans the restore from the vault to the cutoff the held restore genesis names, signs the
 /// manifest with the customer key, and posts each chain's rows to the edge, `Names` first and repositories last. Writes
 /// each chain's answer to `out` as it goes. A chain already restored answers again from what its members hold, so a
 /// failed run is run again.
-pub fn apply(
-    config: &Path,
-    src: &Source,
-    genesis: &Path,
-    key: &Path,
-    edge: Option<&str>,
-    out: &Path,
-    tokens: bool,
-) -> Res<()> {
+pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
+    let ApplyOpts { genesis, key, edge, out, tokens, mint_key: mint_key_path } = *o;
     let t = InstallToml::load(config)?;
     let anchor = t.anchor()?;
     let g = accept_genesis(&anchor, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
@@ -428,7 +580,18 @@ pub fn apply(
         (BTreeMap::new(), 0)
     };
     println!("copied {copied} packs into the site buckets; {} chains held read-only", held.len());
-    let m = manifest(&p, anchor.install, cutoff, held.keys().copied().collect())?;
+    // Step 4: the revocations past the cutoff and the signing key's rotation, signed with the rows.
+    let mut again = reapply(&p)?;
+    let rotated = match (p.chains.contains_key(&ChainId::Tokens(TokenShard(0))), mint_key_path) {
+        (false, _) => None,
+        (true, None) => return Err("tokens:0 is restored: --mint-key names the file for the new signing key".into()),
+        (true, Some(path)) => {
+            let (kid, seed) = mint_key(path, &p)?;
+            again.entry(ChainId::Tokens(TokenShard(0))).or_default().extend(rotation(&p, cutoff, &seed, kid)?);
+            Some((kid, seed.public(), path))
+        }
+    };
+    let m = manifest(&p, anchor.install, cutoff, held.keys().copied().collect(), &again)?;
     let signed = hex(&m.sign(&seed));
     let owners = owners(&p);
     let edge = edge.map(String::from).unwrap_or_else(|| format!("https://{}", t.zone));
@@ -440,6 +603,13 @@ pub fn apply(
     let mut report = serde_json::Map::from_iter([
         ("manifest".to_string(), json!(signed)),
         ("packs".to_string(), json!({ "copied": copied, "held": held_json })),
+        ("reapply".to_string(), json!(again)),
+        (
+            "mintKey".to_string(),
+            json!(rotated.map(
+                |(k, key, path)| json!({ "kid": k.0, "public": hex(&key.0), "file": path.display().to_string() })
+            )),
+        ),
     ]);
     let mut failed = 0;
     for (c, cp) in order {
@@ -453,6 +623,7 @@ pub fn apply(
             "manifest": signed,
             "rows": cp.rows.iter().map(|r| hex(r)).collect::<Vec<_>>(),
             "owner": owner,
+            "reapply": again.get(c).cloned().unwrap_or_default(),
         });
         let (status, v) = post(&format!("{}{RESTORE_PATH}", edge.trim_end_matches('/')), &body)?;
         if status != 200 {
@@ -471,6 +642,14 @@ pub fn apply(
         ));
     }
     println!("restored {} chains to cutoff {} ms", p.chains.len(), cutoff.0);
+    if let Some((kid, _, path)) = rotated {
+        println!(
+            "tokens:0 signs with kid {} only: put {}'s text into graft-ops's MintWrapKey secret with the customer's \
+             Wrangler login, then remove the file",
+            kid.0,
+            path.display()
+        );
+    }
     // Every `Tokens` and `Names` shard the source lacked: a restored shard's group answers the create's probe and is
     // left as is.
     if tokens {
@@ -627,6 +806,7 @@ mod tests {
             first: Index(first),
             rows,
             packs: vec![],
+            after: vec![],
             stuck: None,
         };
         let names = ChainId::Names(graftyard_types::NameShard(7));
@@ -638,7 +818,7 @@ mod tests {
 
         let seed = [7u8; 32];
         let install = InstallId(graftyard_types::Ulid(42));
-        let m = manifest(&p, install, Timestamp(120_000), vec![]).unwrap();
+        let m = manifest(&p, install, Timestamp(120_000), vec![], &BTreeMap::new()).unwrap();
         let signed = m.sign(&seed);
         let back = RestoreManifest::verify(&signed, &graftyard_release::public_key(&seed)).unwrap();
         assert_eq!(back.chain(tokens), Some((Index(3), Digest(Sha256::digest(row(3, 3)).into()))));
@@ -648,13 +828,150 @@ mod tests {
         let mut snap = p.clone();
         snap.chains.insert(tokens, cp(3, vec![row(3, 3)]));
         assert!(
-            manifest(&snap, install, Timestamp(1), vec![]).is_err_and(|e| e.contains("starts from a snapshot at 2"))
+            manifest(&snap, install, Timestamp(1), vec![], &BTreeMap::new())
+                .is_err_and(|e| e.contains("starts from a snapshot at 2"))
         );
         let mut stuck = p.clone();
         stuck.chains.get_mut(&tokens).unwrap().stuck = Some("entry 2 is not in the vault".into());
         assert!(
-            manifest(&stuck, install, Timestamp(1), vec![]).is_err_and(|e| e.contains("entry 2 is not in the vault"))
+            manifest(&stuck, install, Timestamp(1), vec![], &BTreeMap::new())
+                .is_err_and(|e| e.contains("entry 2 is not in the vault"))
         );
+    }
+
+    /// Step 4: every revocation-class event past the cutoff becomes the operator command that commits it again, in log
+    /// order, and nothing else does (a store, a member added, a team member added, an install). The signing key
+    /// rotates: the new key one `kid` above the restored ones, each restored key retired at the cutoff unless it
+    /// retired by then. The manifest signs each chain's commands, and nothing for a chain with none.
+    #[test]
+    fn revocations_past_the_cutoff_are_reapplied_and_the_signing_key_rotates() {
+        use graftyard_identity::stateless::SigningSecret;
+        use graftyard_identity::{
+            AuthzEvent, Ed25519Public, Fingerprint, InstallationId, InstallationRow, Jti, Kid, ScopeSet, TeamEvent,
+            TeamId, TokenKind, TokensEvent, UserId, actions_row,
+        };
+        use graftyard_types::{AccountId, DbId, Ulid};
+        use graftyard_vault::restore::{ChainPlan, Plan};
+        fn ev<E: serde::Serialize>(i: u64, at: u64, family: u16, evs: Vec<E>) -> Vec<u8> {
+            codec::to_bytes(&LogEntry::<E> {
+                term: Term(2),
+                index: Index(i),
+                prev: Digest([0; 32]),
+                format: Format { family, version: 1 },
+                tiers: TierSet::CORE,
+                at: Timestamp(at),
+                requests: Default::default(),
+                extend: None,
+                body: EntryBody::Events(evs.into_iter().collect()),
+            })
+        }
+        let cp = |rows, after| ChainPlan { snapshot: vec![], first: Index(1), rows, packs: vec![], after, stuck: None };
+        let (u, v) = (UserId(AccountId(DbId(31))), UserId(AccountId(DbId(32))));
+        let key = |b: u8| SigningSecret([b; 32]).public();
+        let tok = |i, evs| ev::<TokensEvent>(i, 200_000 + i, 0x11, evs);
+        let t0 = ChainId::Tokens(TokenShard(0));
+        let t5 = ChainId::Tokens(TokenShard(5));
+        let org = ChainId::Authz(AccountId(DbId(40)));
+        let mut p = Plan::default();
+        // tokens:0 at the cutoff holds kid 1 (live), kid 2 (retired before the cutoff) and kid 3 (retiring after it).
+        p.chains.insert(
+            t0,
+            cp(
+                vec![
+                    row(1, 1),
+                    tok(2, vec![TokensEvent::VerifyingKey { kid: Kid(1), key: key(1), retired: None }]),
+                    tok(3, vec![TokensEvent::VerifyingKey { kid: Kid(2), key: key(2), retired: Some(Timestamp(90)) }]),
+                    tok(4, vec![TokensEvent::VerifyingKey { kid: Kid(3), key: key(3), retired: Some(Timestamp(500)) }]),
+                ],
+                vec![],
+            ),
+        );
+        let stored = TokensEvent::Stored {
+            hash: [7; 32],
+            kind: TokenKind::Pat,
+            account: AccountId(DbId(31)),
+            scopes: ScopeSet(1),
+            expires: None,
+        };
+        let jti = Jti(Ulid(99));
+        p.chains.insert(
+            t5,
+            cp(
+                vec![row(1, 1)],
+                vec![
+                    tok(2, vec![stored, TokensEvent::Revoked { hash: [8; 32] }]),
+                    tok(3, vec![TokensEvent::JtiRevoked { jti, exp: Timestamp(9_000) }]),
+                    tok(4, vec![TokensEvent::SshKeyRemoved { fingerprint: Fingerprint([6; 32]) }]),
+                    tok(5, vec![TokensEvent::LifeboatRevoked { hash: [5; 32] }]),
+                ],
+            ),
+        );
+        let row_at = |i, evs| ev::<AuthzEvent>(i, 200_000 + i, 0x12, evs);
+        let inst = InstallationId(DbId(77));
+        p.chains.insert(
+            org,
+            cp(
+                vec![row(1, 1)],
+                vec![
+                    row_at(2, vec![AuthzEvent::Member { user: v, role: None }]),
+                    row_at(3, vec![AuthzEvent::Member { user: u, role: Some(graftyard_identity::OrgRole::Member) }]),
+                    row_at(4, vec![AuthzEvent::Team(TeamEvent::Member { team: TeamId(DbId(4)), user: u, on: false })]),
+                    row_at(5, vec![AuthzEvent::Team(TeamEvent::Member { team: TeamId(DbId(4)), user: v, on: true })]),
+                    row_at(
+                        6,
+                        vec![AuthzEvent::Installation {
+                            id: inst,
+                            row: Some(InstallationRow { ..actions_row() }),
+                            not_before: Timestamp(1),
+                        }],
+                    ),
+                    row_at(7, vec![AuthzEvent::Installation { id: inst, row: None, not_before: Timestamp(2) }]),
+                ],
+            ),
+        );
+        let again = reapply(&p).unwrap();
+        let parsed = |c: ChainId| -> Vec<Value> {
+            again[&c].iter().map(|s| serde_json::from_str::<Value>(s).unwrap()["op"].clone()).collect()
+        };
+        let op = json!({ "account": null, "key": null });
+        assert!(again[&t5].iter().chain(&again[&org]).all(|s| serde_json::from_str::<Value>(s).unwrap()["cred"] == op));
+        assert_eq!(
+            parsed(t5),
+            vec![
+                json!({ "Revoke": { "hash": ([8u8; 32]) } }),
+                json!({ "RevokeJti": { "jti": jti, "exp": 9_000 } }),
+                json!({ "RemoveSshKey": { "fingerprint": ([6u8; 32]) } }),
+            ]
+        );
+        assert_eq!(
+            parsed(org),
+            vec![
+                json!({ "SetMember": { "user": 32, "role": null } }),
+                json!({ "SetTeamMember": { "team": 4, "user": 31, "on": false } }),
+                json!({ "Uninstall": { "id": 77 } }),
+            ]
+        );
+        assert!(!again.contains_key(&t0), "nothing past the cutoff on tokens:0");
+
+        assert_eq!(next_kid(&p), Kid(4));
+        let new = SigningSecret([9; 32]);
+        let rot: Vec<Value> = rotation(&p, Timestamp(300), &new, Kid(4))
+            .unwrap()
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        let put = |kid: u32, k: Ed25519Public, retired: Option<u64>| json!({ "cred": op, "op": { "PutVerifyingKey": { "kid": kid, "key": k.0, "retired": retired } } });
+        assert_eq!(rot, vec![put(4, new.public(), None), put(1, key(1), Some(300)), put(3, key(3), Some(300))]);
+        assert!(rotation(&p, Timestamp(300), &new, Kid(3)).is_err(), "a new kid at or below a restored one");
+
+        let mut all = again.clone();
+        all.insert(t0, rotation(&p, Timestamp(300), &new, Kid(4)).unwrap());
+        let m = manifest(&p, InstallId(Ulid(42)), Timestamp(300), vec![], &all).unwrap();
+        for c in [t0, t5, org] {
+            assert!(m.reapplies(c, &bytes_of(&all[&c])), "{c}");
+        }
+        assert!(!m.reapplies(t5, &bytes_of(&again[&org])));
+        assert_eq!(m.reapply.len(), 3);
     }
 
     #[test]
@@ -697,7 +1014,8 @@ mod tests {
         put(&a, &good);
         put(&b, &wrong);
         let (ok, bad) = (ChainId::Repo(RepoId(DbId(77))), ChainId::Repo(RepoId(DbId(78))));
-        let cp = |packs| ChainPlan { snapshot: vec![], first: Index(1), rows: vec![], packs, stuck: None };
+        let cp =
+            |packs| ChainPlan { snapshot: vec![], first: Index(1), rows: vec![], packs, after: vec![], stuck: None };
         let mut p = Plan::default();
         p.chains.insert(ok, cp(vec![a.clone()]));
         p.chains.insert(bad, cp(vec![b.clone(), c.clone()]));

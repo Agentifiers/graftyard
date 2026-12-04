@@ -48,7 +48,7 @@ fn link_secret() -> String {
 }
 
 /// Writes `text` to a file that must not exist yet, readable by its owner only.
-fn write_secret(path: &Path, text: &str) -> Res<()> {
+pub(crate) fn write_secret(path: &Path, text: &str) -> Res<()> {
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
