@@ -348,14 +348,15 @@ if (line === "repo") {
   commitAt(gx, "x.txt", "x"); gx.run(["push", "-q", "origin", "HEAD:refs/heads/cross"]);
   const m = "mutation($r:ID!,$h:ID!){createPullRequest(input:{repositoryId:$r,headRepositoryId:$h,baseRefName:\"main\",headRefName:\"cross\",title:\"cross\"}){pullRequest{number}}}";
   const out1 = [];
-  for (let i = 0; i < 5; i++) { const r = await gql(admin, m, { r: base.body?.data?.repository?.id, h: x.body?.data?.repository?.id }); out1.push(r.body?.data?.createPullRequest?.pullRequest?.number ? "opened" : short(r.body?.errors?.[0]?.message ?? r.status)); }
+  for (let i = 0; i < 5; i++) { const r = await gql(admin, m, { r: base.body?.data?.repository?.id, h: x.body?.data?.repository?.id }); out1.push(r.body?.data?.createPullRequest?.pullRequest?.number ? "opened" : short(r.body?.errors?.[0] ? `${r.body.errors[0].type}: ${r.body.errors[0].message}` : r.body?.message ?? r.status)); }
   // gh's form: `headRefName: "m3org:cross"` names the head by owner, which resolves to m3org/<name> itself's network
   // only when a repository of the base's name exists there; here the owner is the base's own, so it must not open a
   // cross-network head. Both forms are GraphQL, as gh sends them (the install routes no REST pull create).
   ev({ graphql_by_id: count(out1) });
   // GHES answers a head outside the network as a GraphQL error naming it; any other refusal (a 401 from a dep the
   // leader never read, F202) is not this clause's 422.
-  const network = (x) => /network/i.test(x);
+  // GraphQL's 422 is an `UNPROCESSABLE` error (fh3: the type is checked too, so a 401 naming nothing fails).
+  const network = (x) => /^UNPROCESSABLE: .*network/i.test(x);
   check(out1.length === 5 && out1.every(network), `a GraphQL pull request whose head is another network's repository is refused for its network (5 of 5): ${[...new Set(out1)].join("; ")}`);
   ev({ refusals: out1 });
 } else if (line === "j2forks") {
@@ -534,6 +535,12 @@ if (line === "repo") {
   }, 8 * 60_000, 5000);
   ev({ draft: pr ? { number: pr.number, draft: pr.draft, head_repo: pr.head?.repo?.full_name } : null });
   check(!!pr && pr.draft === true && pr.head?.repo?.full_name === (fork ? WS : R), `the draft PR on the base from ${fork ? WS : R}`);
+  // fh3, F273: GraphQL names the same head repository and its owner as REST.
+  const g = pr && await gql(admin, "query($o:String!,$n:String!,$k:Int!){repository(owner:$o,name:$n){pullRequest(number:$k){isCrossRepository headRepository{nameWithOwner} headRepositoryOwner{login}}}}", { o: "m3org", n: name, k: pr.number });
+  const gp = g?.body?.data?.repository?.pullRequest;
+  ev({ graphql_head: gp ?? g?.body?.errors ?? null });
+  check(gp?.headRepository?.nameWithOwner === (fork ? WS : R) && gp?.headRepositoryOwner?.login === (fork ? WS : R).split("/")[0] && gp?.isCrossRepository === fork,
+    `GraphQL names the draft's head ${fork ? WS : R} (F273)`);
   const end = await until(`${t.id} final`, async () => { const s = (await task(t.id))?.state; return ["completed", "failed", "cancelled"].includes(s) ? s : null; }, 12 * 60_000, 5000);
   const after = await api("GET", `${V1}/leases?paths=**`, admin);
   const still = (Array.isArray(after.body) ? after.body : after.body?.leases ?? []).some((l) => l.holder?.session === t.id);

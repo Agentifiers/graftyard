@@ -1,0 +1,17 @@
+2026-12-04T04:44:52Z
+3d862b94f
+row since 2026-12-04T04:42:05Z: graft-m4a $0.0, graft-agents-m4a- $0, graft-runners $0, total $0.0 (stop $1.50)
+edge from TREE 3d862b94f
+2026-12-04T04:44:55Z
+3d862b94f
+before {"script":"graft-m4a-edge","created_on":"2026-12-04T04:23:23.635781Z","versions":["ec060f16 100"]}
+deploy exit 0
+Current Version ID: d5d9a249-2230-4675-b312-a261c221679c
+binding diff (plain text; only HOST and FORMATS_ENABLED by ADDFMT may change):
+<   "GRAFTYARD_CELL": "1",
+<   "GRAFTYARD_CELLS": "[{\"cell\":0,\"account\":\"bf9-no-account\",\"host\":\"g
+<   "RATE_LIMITS": "on",
+after {"script":"graft-m4a-edge","created_on":"2026-12-04T04:48:51.636808Z","versions":["d5d9a249 100"]}
+edge: graft-m4a-edge serves d5d9a249 at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/wt-fb1/tests/m4/raw/wp3/fork/fh3/edge-deploy.raw deployed
+edgever exit 0
+FORMATS_ENABLED now 59 formats; missing of ADDFMT: 

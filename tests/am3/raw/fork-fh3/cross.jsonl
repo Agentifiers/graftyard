@@ -1,0 +1,3 @@
+{"t":1796359901189,"graphql_by_id":{"UNPROCESSABLE: the head repository is not in the base repository's network":5}}
+{"t":1796359901196,"check":"a GraphQL pull request whose head is another network's repository is refused for its network (5 of 5): UNPROCESSABLE: the head repository is not in the base repository's network","ok":true}
+{"t":1796359901196,"refusals":["UNPROCESSABLE: the head repository is not in the base repository's network","UNPROCESSABLE: the head repository is not in the base repository's network","UNPROCESSABLE: the head repository is not in the base repository's network","UNPROCESSABLE: the head repository is not in the base repository's network","UNPROCESSABLE: the head repository is not in the base repository's network"]}

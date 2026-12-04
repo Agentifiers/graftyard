@@ -1,0 +1,8 @@
+front (slots A,B) exit 0
+taskbox (slots A,B) exit 0
+{"slots":{"AGENT_APP_KEY":["graft-agents-m4a-AGENTS_APP_KEY_A","graft-agents-m4a-AGENTS_APP_KEY_B"],"WORKSPACE_APP_KEY":["graft-agents-m4a-WORKSPACE_APP_KEY_A","graft-agents-m4a-WORKSPACE_APP_KEY_B"]},"agents_front":"graft-agents-m4a-front"}
+controller exit 0
+DONE
+controller c525742a: AGENT_APP_KEY->AGENTS_APP_KEY_A AGENT_APP_KEY_0->AGENTS_APP_KEY_A AGENT_APP_KEY_1->AGENTS_APP_KEY_B WEBHOOK_SECRET->AGENTS_WEBHOOK_SECRET_A WORKSPACE_APP_KEY->WORKSPACE_APP_KEY_A WORKSPACE_APP_KEY_0->WORKSPACE_APP_KEY_A WORKSPACE_APP_KEY_1->WORKSPACE_APP_KEY_B
+front ed0e9cd3: AGENT_APP_KEY->AGENTS_APP_KEY_A AGENT_APP_KEY_0->AGENTS_APP_KEY_A AGENT_APP_KEY_1->AGENTS_APP_KEY_B
+{"status":200,"url_is_front":true,"secret":"********"}

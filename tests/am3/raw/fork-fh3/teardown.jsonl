@@ -1,0 +1,12 @@
+{"t":1796362554803,"delete":"m3-fork/fork-fh3-stopped","status":404}
+{"t":1796362555170,"delete":"m3-fork/fork-fh3-big","status":404}
+{"t":1796362555465,"delete":"m3-fork/fork-fh3-big2","status":404}
+{"t":1796362558843,"delete":"m3org-agents/fork-fh3","status":404}
+{"t":1796362563198,"delete":"m3org/fork-fh3-x","status":204}
+{"t":1796362563570,"delete":"m3org/fork-fh3-big","status":404}
+{"t":1796362563904,"delete":"m3org/fork-fh3-big2","status":404}
+{"t":1796362568018,"delete":"m3org/fork-fh3","status":204}
+{"t":1796362569740,"mode":"in_repo","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}}
+{"t":1796362569740,"wait_for_dir_ms":45000}
+{"t":1796362618355,"policy":404}
+{"t":1796362619041,"forker_pat":"revoked"}
