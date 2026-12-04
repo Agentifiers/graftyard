@@ -364,3 +364,79 @@ reported, and fb1's stand.
 **Cost.** fb1 cost $0.34 for six cells, a site day with the image and an edge day. Ten cells, the image and the
 clone-per-site check: **$0.40 to $0.70**, **stop at $1.00** (`STOP=1.00`), teardown at $0.90, counted from
 graft-m4a's figure at the site day.
+
+## Results, row `fb2` (2026-12-04)
+
+The lead's GO: BF-79 b's rerun on graft-m4a from main `1243da90` (the F282 fix `fc2f586b` and the backstop count),
+after LM-1's LF-19 handed graft-m4a back at 02:42Z (graft-m4a's day at $1.19, 0 containers, no agents scripts, apps or
+`TaskBox` namespace). $1.00 stop counted from graft-m4a's figure at 02:47:51Z, **Insights on**. Raw logs are in
+`tests/am3/raw/fork-fb2/` and `tests/am3/raw/kill-fb2/`; the days' logs are in `tests/m4/raw/wp3/fork/fb2/`.
+
+**Versions.**
+
+| Piece | Version |
+| --- | --- |
+| Site day (02:47–02:49Z), test-faults, `--insights` (`INSIGHTS=1`): `GRAFTYARD_INSIGHTS`, `GRAFTYARD_EDGE_ORIGIN` and the `INSIGHTS_APP_KEY_A` binding kept; every other live flag kept (`AGENT_CI`, `ARTIFACTS_V4`, `REPO_AUDIT`, `REUSABLE`, `SECRETS_BRANCH`, `SECRETS_WAIT`), read back on all three sites after | sites a/b/c `f2ffbc9d` / `828c6cb4` / `f327032e`; shard image `graft-m4a-gitshard:fb2@sha256:ab9b3658…`, built from `containers/git` at `1243da90` (unchanged since `fc2f586b`, so it carries `fork=1` on `/merge`) |
+| Edge day (02:52–02:56Z), `ADDFMT` empty | edge `ec060f16`; `FORMATS_ENABLED` 59, no fork format missing; the plain-var binding diff was empty; `edgever` exit 0 |
+
+**Cells.** `repo` made `m3org/fork-fb2` (`repo:65657`, main `341f5798`, 5 branches; the step was cut by a caller
+timeout after the push, and its last part, the workspace org's installation, ran again on its own and exited 0).
+`j2forks` made m3fj0..m3fj9/fork-fb2, each 202 with `fork: true` and the base as parent, each holding the base's
+branches after its finish. The rule on main answered 200. All ten cells ran (`j2` exit 0, `VERDICT j2 PASS`).
+
+| Cell | Late | Merge | Main's parents | Fork tip | Entry, kinds | Hold (push start / end / pre-hold, ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | no | exit 0, `merged: true` | `341f5798`, B | B | 98, `RequiredCheck, Merged` | |
+| 1 | yes | exit 0, `merged: true` | `cd56b2b6`, B | C | 122, `RequiredCheck, Merged` | 10,021 / 12,935 / 1,051, in hold |
+| 2 | no | exit 0, `merged: true` | `892a3faa`, B | B | 147, `RequiredCheck, Merged` | |
+| 3 | yes | exit 0, `merged: true` | `905ec8e0`, B | C | 171, `RequiredCheck, Merged` | 10,018 / 13,778 / 1,627, in hold |
+| 4 | no | exit 0, `merged: true` | `8c3ea7ed`, B | B | 195, `RequiredCheck, Merged` | |
+| 5 | yes | exit 0, `merged: true` | `73420015`, B | C | 219, `RequiredCheck, Merged` | 10,020 / 13,044 / 1,824, in hold |
+| 6 | no | exit 0, `merged: true` | `ed9b0fe1`, B | B | 243, `RequiredCheck, Merged` | |
+| 7 | yes | exit 0, `merged: true` | `865c4ebb`, B | C | 267, `RequiredCheck, Merged` | 10,027 / 14,166 / 1,754, in hold |
+| 8 | no | exit 0, `merged: true` | `62041feb`, B | B | 291, `RequiredCheck, Merged` | |
+| 9 | yes | exit 0, `merged: true` | `cf35a81e`, B | C | 315, `RequiredCheck, Merged` | 10,025 / 12,917 / 1,671, in hold |
+
+As in fb1, GraphQL's `headRefOid` read A and `mergeStateStatus` read `UNKNOWN` before every merge (F274).
+
+**F282's clause.** `forksgone` deleted m3fj0..m3fj9/fork-fb2 (each 204). `shardstop` stopped the network's shard
+containers (`git#2#net:65657` and `git#1#net:65657`, each 200; sweep: no shard container running). `siteclones`
+then cloned `m3org/fork-fb2` pinned to each site's shard (`x-graft-shard` with the bed token), so each shard loaded the
+network from nothing with no fork chain left. Its first run read the expected main from `GET /branches/main`, which the
+edge does not serve (404), so every check compared against null and failed while each clone itself matched; the line
+now reads `GET /git/ref/heads/main`. After a second `shardstop` (one container, 200), the rerun passed. The first
+run's records are kept as `siteclones-1.*`.
+
+| Site | Clone | Tries | Main | Second parent = cell 9's B `ae748a6d` | fsck | "have bases" |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 200 | 1 | `e9746d07` = `git/ref/heads/main` | yes | clean | none |
+| 1 | 200 | 1 | `e9746d07` | yes | clean | none |
+| 2 | 200 | 2 | `e9746d07` | yes | clean | none |
+
+`bslog` read Workers Logs on all three sites from 02:47:51Z to 03:18:56Z for net 65657: **193** "shard catch-up
+stored" lines and **17** "shard rehydrate" lines, every one `"backstop":0`; **0** lines without the count, **0** "have
+bases no pack provides" lines, **0** windows still full at 1 s.
+
+**Leader.** `leader` read `/status` on each member after a repository GET: site 0 leader, sites 1 and 2 followers,
+all at term 2, **808 ms** after the request.
+
+**Verdicts.**
+
+| Clause | Verdict | Numbers |
+| --- | --- | --- |
+| Each merge lands at the reviewed head | **PASS**, 10 of 10 | each `gh pr merge` exit 0 and `merged: true`; main's merge has parent B in every cell |
+| The late push is not merged | **PASS**, 5 of 5 | cells 1, 3, 5, 7, 9 pushed C inside the 30 s hold (pre-hold 1,051 to 1,824 ms); fork tip C, main's parent B |
+| F195 on the hosted chain | **PASS**, 10 of 10 | each merge entry is `RequiredCheck, Merged` |
+| No `Store` wait | not measured apart, as in fb1 | every merge exited 0 inside its cell; the line has no `Store` probe |
+| A fork merge's pack loads without the fork (F282) | **PASS** | forks deleted and shards stopped; three per-site clones 200 at `e9746d07` with parent B, fsck clean; 0 bases lines; 193 + 17 lines, all `"backstop":0`, no full window |
+| A leader returns after a request (F282's note) | **PASS** | one leader (site 0, term 2) 808 ms after a request |
+
+**Teardown (03:22–03:25Z).** `fork-row.sh fb2 teardown` exit 0: the forks were already gone (404), `m3org/fork-fb2`
+was deleted (204; the rule went with it), the org was set back to `in_repo`, and the row's token files were shredded.
+Runner account: only `graft-runners`, no `graft-agents-m4a-` secrets, buckets or container apps, no `TaskBox`
+namespace, 0 `graft-runners` Sandboxes. The sweeps found no shard container (sweep exit 0, shardkill deleted), and at
+03:25Z graft-m4a had 0 containers running.
+
+**Cost.** By `fork-row.sh fb2 cost` from 02:47:51Z: graft-m4a **$0.32** after teardown, the agents prefix and
+`graft-runners` $0.00. That is under the $1.00 stop and inside the $0.40 to $0.70 plan less the image build, which
+ran before the window.

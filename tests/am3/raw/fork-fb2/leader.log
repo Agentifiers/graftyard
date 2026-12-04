@@ -1,0 +1,7 @@
+2026-12-04T03:22:28Z
+1243da907
+row since 2026-12-04T02:47:51Z: graft-m4a $0.31, graft-agents-m4a- $0, graft-runners $0.0, total $0.31 (stop $1.00)
+2026-12-04T03:22:42.689Z {"at_ms":808,"roles":["0:leader:2","1:follower:2","2:follower:2"]}
+2026-12-04T03:22:42.699Z {"check":"one leader within 60 s of a request ([{\"site\":0,\"term\":2}])","ok":true}
+VERDICT leader PASS 
+leader exit 0

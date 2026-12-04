@@ -1,0 +1,8 @@
+2026-12-04T02:56:42Z
+1243da907
+{"script":"graft-m4a-site-a","created_on":"2026-12-04T02:48:46.089795Z","versions":["f2ffbc9d 100"]} []
+{"script":"graft-m4a-site-b","created_on":"2026-12-04T02:48:55.042665Z","versions":["828c6cb4 100"]} []
+{"script":"graft-m4a-site-c","created_on":"2026-12-04T02:49:03.864985Z","versions":["f327032e 100"]} []
+{"script":"graft-m4a-edge","created_on":"2026-12-04T02:56:05.142242Z","versions":["ec060f16 100"]} ["FORMATS_ENABLED=59, fork formats missing: []"]
+{"script":"graft-m4a-ops","created_on":"2026-11-25T14:56:05.928151Z","versions":["ac4cd9a5 100"]} []
+row since 2026-12-04T02:47:51Z: graft-m4a $0.01, graft-agents-m4a- $0, graft-runners $0.0, total $0.01 (stop $1.00)

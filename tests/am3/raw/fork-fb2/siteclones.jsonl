@@ -1,0 +1,7 @@
+{"t":1796354232038,"cells":10,"main":"e9746d0750caeca9ee573818b6e49bd4c01dedd0","last_b":"ae748a6ddcd588965581af2c9b619a8ee4a2e757"}
+{"t":1796354241976,"site":0,"clone":true,"tries":1,"head":"e9746d0750caeca9ee573818b6e49bd4c01dedd0","merged_b":true,"fsck":true,"bases":false}
+{"t":1796354241977,"check":"site 0: the base clones from its own shard, main e9746d07 (cell 9's merge of B), fsck clean","ok":true}
+{"t":1796354254580,"site":1,"clone":true,"tries":1,"head":"e9746d0750caeca9ee573818b6e49bd4c01dedd0","merged_b":true,"fsck":true,"bases":false}
+{"t":1796354254580,"check":"site 1: the base clones from its own shard, main e9746d07 (cell 9's merge of B), fsck clean","ok":true}
+{"t":1796354280009,"site":2,"clone":true,"tries":2,"head":"e9746d0750caeca9ee573818b6e49bd4c01dedd0","merged_b":true,"fsck":true,"bases":false}
+{"t":1796354280010,"check":"site 2: the base clones from its own shard, main e9746d07 (cell 9's merge of B), fsck clean","ok":true}

@@ -1,0 +1,2 @@
+{"t":1796354562689,"at_ms":808,"roles":["0:leader:2","1:follower:2","2:follower:2"]}
+{"t":1796354562699,"check":"one leader within 60 s of a request ([{\"site\":0,\"term\":2}])","ok":true}

@@ -1,0 +1,18 @@
+2026-12-04T02:47:19Z
+1243da907
+cat: ~/wt-fb1/tests/am3/raw/fork-fb2/cost.from: No such file or directory
+date: invalid date ‘@’
+jq: error (at <stdin>:1): Cannot index array with string ("prefix_usd")
+jq: error (at <stdin>:1): Cannot index array with string ("prefix_usd")
+jq: error (at <stdin>:1): Cannot index array with string ("prefix_usd")
+  File "<string>", line 1
+    print(round( +  + , 3))
+                      ^
+SyntaxError: invalid syntax
+row since : graft-m4a $, graft-agents-m4a- $, graft-runners $, total $ (stop $1.00)
+  File "<string>", line 1
+    import sys; sys.exit(0 if  +  +  < 1.00 else 1)
+                                     ^
+SyntaxError: invalid syntax
+STOP: the row passed its $1.00 stop
+(run before `site` wrote cost.from, so no window to count from; not a stop. The row's figure is in cost-3.log.)
