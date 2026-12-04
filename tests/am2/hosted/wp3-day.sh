@@ -42,6 +42,7 @@ HOSTN=m4a.$ZONE MCPH=mcp.m4a.$ZONE
 # and 17.4 to whatever BF-47 left and the teardown puts back exactly that list.
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
+source "$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)/tests/fanout/live.sh"
 scrub() {
   sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CF_SECRETS_STORE_ID/<store>/g" -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" \
       -e "s#$PWD/#<checkout>/#g" -e "s#$HOME/#~/#g"
@@ -58,8 +59,8 @@ cronoff() {
 }
 deployment() { api "$B/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[] | "\(.version_id[0:8]) \(.percentage)"]}'; }
 entries() { node tests/m5/bf46/view.mjs entries "${1:-0}"; }
-live_formats() { api "$B/workers/scripts/$EDGE_NAME/settings" | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
-live_export() { api "$B/workers/scripts/$EDGE_NAME/settings" | jq -r '.result.bindings[] | select(.name == "EXPORT") | .bucket_name'; }
+live_formats() { live_settings "$EDGE_NAME" | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
+live_export() { live_settings "$EDGE_NAME" | jq -r '.result.bindings[] | select(.name == "EXPORT") | .bucket_name'; }
 edge_day() {
   local x; x=$(live_export)
   node tests/m1/integ/deploy-edge.mjs "$W/sites.json" $EDGE_NAME --test-faults --anchor "$W/install.toml" --ops $OPS \

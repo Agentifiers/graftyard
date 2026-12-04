@@ -35,6 +35,7 @@ SECRET=${SECRET:-graft-bf9-front-ring}
 STOP=${STOP:-2}
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 STORE=$(api /secrets_store/stores | jq -r '.result[0].id')
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$STORE/<store>/g" -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" \
   -e "s#$HOME/#~/#g" -e "s#$REPO/#<checkout>/#g"; }
@@ -42,7 +43,7 @@ N=$(ls "$O" | grep -c "^$STEP" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
 deployment() { api "/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id) \(.percentage)"]}'; }
-plain() { api "/workers/scripts/$1/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
+plain() { live_settings "$1" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
 cost() { PREFIX=$1 python3 tests/fanout/acctcost.py "$(date -u +%Y-%m-%dT00:00:00Z)" | head -1 | jq -r '.prefix_usd // 0'; }
 spend() {  # each install's row spend against STOP; prints STOP when past it
   for i in graft-m4a graft-m2b; do
@@ -77,7 +78,7 @@ edge_day() {  # script install-dir extra-args...
   plain "$name" | jq -S 'del(.GRAFTYARD_SITES)' >"$W/$name.after.json"
   echo "plain-text diff:"; diff "$W/$name.before.json" "$W/$name.after.json" | grep '^[<>]' | cut -c1-200
   echo "after $(deployment "$name")"
-  echo "flags $(api "/workers/scripts/$name/settings" | jq -c '.result.compatibility_flags')"
+  echo "flags $(live_settings "$name" | jq -c '.result.compatibility_flags')"
 }
 
 case $STEP in
@@ -87,7 +88,7 @@ state)
     # Each edge's deploy inputs from its own live vars, when the install state is not on this orb: the table it
     # serves and the anchor (`install`, `customer_key`), the only lines deploy-edge.mjs reads from install.toml.
     for i in graft-m4a graft-m2b; do
-      d=$HOME/.$i; live=$(api "/workers/scripts/$i-edge/settings")
+      d=$HOME/.$i; live=$(live_settings "$i-edge")
       if [ ! -s "$d/sites.json" ]; then mkdir -p "$d"; chmod 700 "$d"
         echo "$live" | jq -r '.result.bindings[] | select(.name == "GRAFTYARD_SITES") | .text' >"$d/sites.json"
         echo "$live" | jq -r '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add
@@ -103,7 +104,7 @@ state)
     # (workers/site/src/family.rs, Ids new_fold), and before 98de25c8 it was IdsFold::new(0).
     scripts=$(api /workers/scripts | jq -r '.result[].id | select(test("-site-"))')
     set_on=$(for s in $scripts; do
-      api "/workers/scripts/$s/settings" | jq -r --arg s "$s" '.result.bindings[] | select(.name == "GRAFTYARD_CELL") | "\($s) GRAFTYARD_CELL=\(.text)"'
+      live_settings "$s" | jq -r --arg s "$s" '.result.bindings[] | select(.name == "GRAFTYARD_CELL") | "\($s) GRAFTYARD_CELL=\(.text)"'
     done)
     echo "Ids read: $(echo "$scripts" | wc -w) site scripts scanned, $(echo -n "$set_on" | grep -c . ) set GRAFTYARD_CELL"
     [ -n "$set_on" ] && echo "$set_on" | sed 's/^/  /'
@@ -125,13 +126,21 @@ seed)
     rm -f "$body"
   } 2>&1 | log ;;
 cell)
-  { stopped && exit 3
-    edge_day $CELL "$HOME/.graft-m2b" --var GRAFTYARD_CELL=0
+  { live_guard $CELL   # F297: the live vars below come from the deployed version
+    stopped && exit 3
+    # m2b's Analytics Engine bindings as they are live (M7-WP12's PAGES and TRAFFIC). SLO_STREAM is left out: its
+    # stream was deleted, so sends fail either way, and the revert's rollback brings the binding back.
+    ae=()
+    while IFS=' ' read -r n d; do ae+=("--$(echo "$n" | tr 'A-Z' 'a-z')" "$d"); done < <(live_settings "$CELL" \
+      | jq -r '.result.bindings[] | select(.type == "analytics_engine" and (.name == "PAGES" or .name == "TRAFFIC")) | "\(.name) \(.dataset)"')
+    echo "analytics engine kept: ${ae[*]}"
+    edge_day $CELL "$HOME/.graft-m2b" --var GRAFTYARD_CELL=0 "${ae[@]}"
     sleep 10; echo "GET /api/v3/meta on m2b: $(curl -s -o /dev/null -w '%{http_code}' -H 'user-agent: graftyard-bf9/1' "https://$CH/api/v3/meta")"
     spend
   } 2>&1 | log ;;
 front)
-  { stopped && exit 3
+  { live_guard $FRONT   # F297: the live vars below come from the deployed version
+    stopped && exit 3
     [ -d "${WEB:?WEB, the web build}" ] || { echo "no web build at $WEB"; exit 1; }
     # The cell's account is a name no site has. Both installs' sites are in one account, so naming that account
     # would make by_record (graftyard_wire::cell) send every m4a owner to m2b for the whole window.

@@ -40,6 +40,7 @@ BOAT=lifeboat.bf53.test; LP=8445; BP=8792; AP=8793
 EDGE=$GRAFT_EDGE; EDGE_HOST=${EDGE#https://}
 R2_HOST=$A.r2.cloudflarestorage.com
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4$1" "${@:2}"; }
+source "$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)/tests/fanout/live.sh"
 scrub() { sed -e "s/$A/<cf-account-id>/g" -e "s/${CF_WORKERS_SUBDOMAIN:?}/<sub>/g" -e "s#$HOME/#~/#g" -e "s#$PWD/#<checkout>/#g"; }
 N=$(ls "$O" | grep -c "^$STEP\(-[0-9]*\)\?\.log$" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
@@ -77,7 +78,7 @@ release)
     else entry "{\"Keys\": {\"executor\": \"$(pub "$W/keys2/executor.seed")\", \"drain\": \"$(pub "$W/keys2/drain.seed")\"}}" keys1 \
       "$W/customer.key" --keys "$W/genesis.signed" || exit 1; fi
     # `FormatSet` order (family, then version), which `FormatSet::file` writes and the group hashes.
-    READS=$(api "/accounts/$A/workers/scripts/graft-m3f-edge/settings" | jq -c '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text | split(",")
+    READS=$(live_settings graft-m3f-edge | jq -c '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text | split(",")
       | sort_by(split(".") | map(tonumber)) | unique_by(split(".") | map(tonumber))')
     echo "reads $READS"
     python3 - "$K" "$READS" <<'PY'

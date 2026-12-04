@@ -1,0 +1,23 @@
+2026-12-04T04:22:54Z
+59a646d1
+graft-m4a today $1.59; the row $0.01 since $1.58 (stop $2)
+graft-m2b today $1.09; the row $0.0 since $1.09 (stop $2)
+ok    id route 1: the cell's refusal came back through the front: 401 "cell: Keys.ring does not list the caller's key\n"
+ok    id route 2: the cell's refusal came back through the front: 401 "cell: Keys.ring does not list the caller's key\n"
+ok    the front counted both, with its own x-ratelimit-* on the cell's answer: used ['2', '3']
+ok    page 2 by id goes to the cell, which refuses it: 401 "cell: Keys.ring does not list the caller's key\n"
+ok    an id with the front's bits is served by m4a: 404 '{"documentation_url":"https://docs.github.com/enterprise-server@3.22/rest","message":"Not Found","status":"404"}'
+note  m4a's own id 65653 during the window: routed to m2b (401)
+ok    /api/v3/meta is the front's own: 200
+ok    /api/v3/rate_limit is the front's own: 200
+note  login route GET /repos/m2b/smoke through the front: served by m4a (404): '{"documentation_url":"https://docs.github.com/enterprise-server@3.22/rest","message":"Not Found","status":"404"}'
+ok    no wrong-cell serve of the m2b owner's repository: served by m4a (404)
+note  login route GET /repos/m3org/j4 through the front: served by m4a (404): '{"documentation_url":"https://docs.github.com/enterprise-server@3.22/rest","message":"Not Found","status":"404"}'
+ok    an m4a owner's login route stays on m4a: served by m4a (404)
+ok    m2b refuses a key the cell does not list: 401 "cell: Keys.ring does not list the caller's key\n"
+ok    m2b refuses cell headers with no signature: 401 'cell: a ring header is missing or malformed\n'
+ok    m2b serves a plain request as before: 200
+PASS
+driver exit 0
+graft-m4a today $1.59; the row $0.01 since $1.58 (stop $2)
+graft-m2b today $1.09; the row $0.0 since $1.09 (stop $2)

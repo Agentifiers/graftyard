@@ -1,0 +1,16 @@
+2026-12-04T04:20:09Z
+59a646d1
+graft-m4a today $1.59; the row $0.01 since $1.58 (stop $2)
+graft-m2b today $1.09; the row $0.0 since $1.09 (stop $2)
+analytics engine kept: --pages graft_m2b_pages --traffic graft_m2b_traffic
+kept as live: FORMATS_ENABLED LOGINS 
+before {"script":"graft-m2b-edge","created_on":"2026-12-04T02:50:07.719104Z","versions":["ce30b589-3d56-4921-9b4f-aa360a1e6a6d 100"]}
+deploy exit 0
+Current Version ID: 01c9ac47-4939-40d8-a77f-215860278f25
+plain-text diff:
+>   "GRAFTYARD_CELL": "0",
+after {"script":"graft-m2b-edge","created_on":"2026-12-04T04:21:07.06762Z","versions":["01c9ac47-4939-40d8-a77f-215860278f25 100"]}
+flags []
+GET /api/v3/meta on m2b: 200
+graft-m4a today $1.59; the row $0.01 since $1.58 (stop $2)
+graft-m2b today $1.09; the row $0.0 since $1.09 (stop $2)

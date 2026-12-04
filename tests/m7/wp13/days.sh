@@ -17,13 +17,14 @@ O=$REPO/tests/m7/raw/bf85; mkdir -p "$O"
 W=$HOME/.graft-m2b
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 # The install's customer key (public, but kept out of the logs with the rest): its first 8 hex from the live edge.
-CK=$(api /workers/scripts/graft-m2b-edge/settings | jq -r '.result.bindings[] | select(.name == "GRAFTYARD_CUSTOMER_KEY") | .text' | cut -c1-8)
+CK=$(live_settings graft-m2b-edge | jq -r '.result.bindings[] | select(.name == "GRAFTYARD_CUSTOMER_KEY") | .text' | cut -c1-8)
 scrub() { sed -E -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" -e "s#$HOME/#~/#g" \
   -e "s/${CK:-x^}[0-9a-f]*(\.\.\.)?/<customer-key>/g"; }
 log() { { date -u +%FT%TZ; git -C "$REPO" rev-parse --short HEAD; cat; } | scrub >"$O/day-$PH.log"; cat "$O/day-$PH.log"; }
 deployment() { api "/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
-plain() { api "/workers/scripts/$1/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
+plain() { live_settings "$1" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
 SITES="graft-m2b-site-a graft-m2b-site-b graft-m2b-site-c"
 ADD=18.11,32.17,32.45,32.46,18.18
 export PATH=$HOME/.cargo/bin:$PATH CARGO_INCREMENTAL=0
@@ -39,7 +40,8 @@ image)
     rm -rf "$bin"
   } 2>&1 | log ;;
 site)
-  { IMG=$(cat "$O/image.txt"); [ -n "$IMG" ] || { echo "no image: run the image phase"; exit 1; }
+  { live_guard $SITES   # F297: the live vars below come from the deployed version
+    IMG=$(cat "$O/image.txt"); [ -n "$IMG" ] || { echo "no image: run the image phase"; exit 1; }
     for n in $SITES; do echo "before $(deployment $n) $(plain $n | jq -c 'del(.GRAFTYARD_INSTALL, .GRAFTYARD_SITES, .GRAFTYARD_CUSTOMER_KEY)')"; done
     # Every live plain-text var of site a but the ones deploy.mjs writes itself, then GRAFTYARD_AUDIT=1.
     keep=()
@@ -54,7 +56,8 @@ site)
     scrub <"$O/site-deploy.raw" >"$O/site-deploy.tmp" && mv "$O/site-deploy.tmp" "$O/site-deploy.raw"
   } 2>&1 | log ;;
 edge)
-  { before=$(plain graft-m2b-edge); echo "$before" | jq -S 'del(.GRAFTYARD_SITES, .GRAFTYARD_CUSTOMER_KEY)' >"$O/edge-before.json"
+  { live_guard graft-m2b-edge   # F297: the live vars below come from the deployed version
+    before=$(plain graft-m2b-edge); echo "$before" | jq -S 'del(.GRAFTYARD_SITES, .GRAFTYARD_CUSTOMER_KEY)' >"$O/edge-before.json"
     fmt=$(echo "$before" | jq -r .FORMATS_ENABLED); new=$fmt
     for f in ${ADD//,/ }; do echo ",$new," | grep -q ",$f," || new=$new,$f; done
     echo "FORMATS_ENABLED adds: ${new#"$fmt"}"

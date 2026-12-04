@@ -40,14 +40,15 @@ STOP=1.50
 WANT=${ADDFMT-32.38,18.11,32.17}
 SITES="graft-m4a-site-a graft-m4a-site-b graft-m4a-site-c"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CLOUDFLARE_RUNNER_ACCOUNT_ID/<runner-account>/g" \
   -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" -e "s/$CF_SECRETS_STORE_ID/<install-store>/g" -e "s#$HOME/#~/#g" -e "s#$REPO/#<checkout>/#g"; }
 N=$(ls "$O" | grep -c "^$STEP\(-[0-9]*\)\?\.log$" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
 deployment() { api "$B/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
-plain() { api "$B/workers/scripts/$1/settings" | jq -S '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add' | scrub; }
-formats() { api "$B/workers/scripts/graft-m4a-edge/settings" | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
+plain() { live_settings "$1" | jq -S '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add' | scrub; }
+formats() { live_settings graft-m4a-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
 has() { case ",$1," in *",$2,"*) echo 1 ;; *) echo 0 ;; esac; }
 spend() {  # graft-m4a, and the runner account's graft-agents-m4a- and graft-runners, since `repo`
   [ -s "$O/cost.from" ] || { echo "row not started (no cost.from)"; return 0; }
@@ -79,10 +80,11 @@ base) { line base; } 2>&1 | log ;;
 site)
   # F167's fix forward: a site day from TREE (the named main), every live GRAFTYARD_* flag of site a kept and none
   # added (BF-76's method), each site's plain-text vars diffed before and after; any change is SITE DIFF.
-  { past_stop && { echo "not run: past the stop"; exit 3; }
+  { live_guard $SITES   # F297: the live vars below come from the deployed version
+    past_stop && { echo "not run: past the stop"; exit 3; }
     for n in $SITES; do plain $n >"$O/$n-before.json"; done
     sets='^GRAFTYARD_(HOST|ACTIVITY|AUDIT|APP_HOOKS|PR_TRIGGER|ACTIONS_CACHE|JOB_TOKENS|OIDC_HEAD_REF|OIDC_CLAIMS|PUSH_TRIGGER|SITES|INSTALL|CUSTOMER_KEY|GENESIS.*)$'
-    extra=$(api "$B/workers/scripts/graft-m4a-site-a/settings" |
+    extra=$(live_settings graft-m4a-site-a |
       jq -r --arg s "$sets" '[.result.bindings[] | select(.type == "plain_text" and (.name | test("^GRAFTYARD_")) and (.name | test($s) | not)) | "--var \(.name)=\(.text)"] | join(" ")')
     echo "kept as live: ${extra:-none}; added: none"
     grep -q "build exit 0" "${BUILD_LOG:?}" || { echo "the site build did not finish"; exit 1; }
@@ -100,7 +102,8 @@ plain) { { passed base || { [ -n "${F160_BASE:-}" ] && grep -q '"base"' "$F160_B
   line plain; } 2>&1 | log ;;
 app | smoke) { passed plain || { echo "not run: no passing plain"; exit 3; }; line "$STEP"; } 2>&1 | log ;;
 edge)
-  { past_stop && { echo "not run: past the stop"; exit 3; }
+  { live_guard graft-m4a-edge   # F297: the live vars below come from the deployed version
+    past_stop && { echo "not run: past the stop"; exit 3; }
     passed base || { echo "not run: no passing base"; exit 3; }
     [ -d "${WEB:?WEB, the web build}" ] || { echo "no web build at $WEB"; exit 1; }
     before=$(formats)

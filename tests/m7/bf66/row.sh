@@ -32,6 +32,7 @@ SITES="graft-m4a-site-a graft-m4a-site-b graft-m4a-site-c"
 STOP=${STOP:-2}
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 STORE=$(api /secrets_store/stores | jq -r '.result[0].id')
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$STORE/<store>/g" -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" \
   -e "s#$HOME/#~/#g" -e "s#$REPO/#<checkout>/#g"; }
@@ -39,7 +40,7 @@ N=$(ls "$O" | grep -c "^$STEP" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
 deployment() { api "/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
-plain() { api "/workers/scripts/$1/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
+plain() { live_settings "$1" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
 cost() { PREFIX=graft-m4a python3 tests/fanout/acctcost.py "${1:-$(date -u +%Y-%m-%dT00:00:00Z)}" | head -1 | jq -r '.prefix_usd // 0'; }
 spend() {
   local day; day=$(cost)
@@ -75,7 +76,7 @@ site)
     app=$(api /containers/applications | jq -r '.result[] | select(.name == "graft-m4a-site-a-gitshard") | .id')
     IMG=$(api "/containers/applications/$app/instances?per_page=1000" | jq -r '[.result.instances[]? | .image] | sort | last')
     echo "image kept: ${IMG##*@}"
-    stream=$(api /workers/scripts/graft-m4a-site-a/settings | jq -r '.result.bindings[] | select(.name == "AUDIT_STREAM") | .pipeline')
+    stream=$(live_settings graft-m4a-site-a | jq -r '.result.bindings[] | select(.name == "AUDIT_STREAM") | .pipeline')
     [ -n "$stream" ] && [ "$stream" != null ] || { echo "no AUDIT_STREAM on site a"; exit 1; }
     for n in $SITES; do echo "before $(deployment $n)"; done
     (cd "${SITE_TREE:?}" && node workers/site/deploy.mjs "$W/sites.json" --anchor "$W/install.toml" --image "$IMG" --image-prev "$IMG" \
@@ -89,7 +90,7 @@ site)
       api "/workers/scripts/$n/schedules" -X PUT -H 'content-type: application/json' --data '[]' | jq -c --arg n $n '{($n): .result.schedules}'
       echo "after $(deployment $n) tag=$(api /workers/scripts | jq -r --arg n $n '.result[] | select(.id == $n) | .migration_tag')"
       echo "  vars same as before: $( [ "$(plain $n | jq -S 'del(.SITE_ID)')" = "$(echo "$live" | jq -S 'del(.SITE_ID)')" ] && echo yes || echo NO)"
-      echo "  RATE bindings: $(api /workers/scripts/$n/settings | jq -c '[.result.bindings[] | select(.name | startswith("RATE_")) | .name]')"
+      echo "  RATE bindings: $(live_settings "$n" | jq -c '[.result.bindings[] | select(.name | startswith("RATE_")) | .name]')"
     done
     spend
   } 2>&1 | log ;;
@@ -117,7 +118,7 @@ edge)
     echo "plain-text diff (only RATE_LIMITS may change):"
     diff "$W/bf66-edge-before.json" "$W/bf66-edge-after.json" | grep '^[<>]' | grep -v GRAFTYARD_SITES | cut -c1-80
     echo "after $(deployment graft-m4a-edge)"
-    echo "RATE bindings: $(api /workers/scripts/graft-m4a-edge/settings | jq -c '[.result.bindings[] | select(.name | startswith("RATE_")) | "\(.name) \(.script_name)"]')"
+    echo "RATE bindings: $(live_settings graft-m4a-edge | jq -c '[.result.bindings[] | select(.name | startswith("RATE_")) | "\(.name) \(.script_name)"]')"
     sleep 10
     for p in /api/v3/meta /api/v3/user /api/v3/repos/m3org/j4; do
       echo "GET $p: $(curl -s -o /dev/null -D - "https://$WD$p" | grep -iE '^(HTTP|x-ratelimit-(limit|remaining))' | tr -d '\r' | tr '\n' ' ')"

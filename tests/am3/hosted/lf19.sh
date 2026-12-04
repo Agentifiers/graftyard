@@ -63,6 +63,7 @@ STOP=${STOP:-4}
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 RB="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_RUNNER_ACCOUNT_ID"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 rapi() { curl -s -H "Authorization: Bearer $CLOUDFLARE_RUNNER_API_TOKEN" "$RB$1" "${@:2}"; }
 runner() { CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN "$@"; }
 STORE=${CF_SECRETS_STORE_ID:-$(api /secrets_store/stores | jq -r '.result[0].id')}
@@ -75,7 +76,7 @@ N=$(ls "$O" | grep -c "^$STEP\b" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
 deployment() { ${3:-api} "${2:-}/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
-plain() { api "/workers/scripts/$1/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
+plain() { live_settings "$1" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
 cost() { PREFIX=graft-m4a python3 tests/fanout/acctcost.py "${1:-$(date -u +%Y-%m-%dT00:00:00Z)}" | head -1 | jq -r '.prefix_usd // 0'; }
 rcost() { runner env PREFIX=$P python3 tests/fanout/acctcost.py "$1" | head -1 | jq -r '.prefix_usd // 0'; }
 spend() {
@@ -141,7 +142,7 @@ site)
       | select(.key | test("^(SITE_ID|GRAFTYARD_SITES|GRAFTYARD_INSTALL|GRAFTYARD_CUSTOMER_KEY|GRAFTYARD_INSIGHTS|GRAFTYARD_EDGE_ORIGIN|GRAFTYARD_REPO_AUDIT)$") | not) | "\(.key)=\(.value)"')
     echo "kept as live: $(printf '%s ' "${VARS[@]}" | grep -o -- '--var [A-Z_0-9]*' | cut -c7- | tr '\n' ' ')"
     echo "added: GRAFTYARD_REPO_AUDIT=1; insights on; image ${IMG##*@}"
-    stream=$(api /workers/scripts/graft-m4a-site-a/settings | jq -r '.result.bindings[] | select(.name == "AUDIT_STREAM") | .pipeline')
+    stream=$(live_settings graft-m4a-site-a | jq -r '.result.bindings[] | select(.name == "AUDIT_STREAM") | .pipeline')
     [ -n "$stream" ] && [ "$stream" != null ] || { echo "no AUDIT_STREAM on site a"; exit 1; }
     for n in $SITES; do echo "before $(deployment $n)"; done
     (cd "${SITE_TREE:?}" && node workers/site/deploy.mjs "$W/sites.json" --anchor "$W/install.toml" --image "${IMG:?}" --image-prev "$IMG" \
