@@ -7,6 +7,11 @@ read once through tests/m5/vaulthosted/r2.py's API; the token is an install-scop
 customer key signed (`graftyard vault token`), read from a 0600 file and sent only in a header.
 
     compare.py <plan.json> <feed dir> <dst edge> <export token file>
+    compare.py <plan.json> --entries <bucket dir> <dst edge> <export token file>
+
+`--entries` reads the rows from a vault bucket on disk instead (its `entries/<chain>/<from>-<to>` pages, framed), as
+`graftyard lifeboat export` writes one (`decisions/DECISIONS.md`, "`lifeboat-export`"): BM-7's lifeboat-export restore
+(`tests/m7/results/m7-wp7-lifeboat-restore-plan.md`).
 
 Prints a line for each non-sharded chain and each mismatch: the plan's index, how many rows the destination served
 (its own entries after the restored ones included), and whether rows 1 to the index are the vault's; then a summary.
@@ -21,7 +26,11 @@ import time
 import urllib.error
 import urllib.request
 
-plan, feed_dir, edge, tokfile = sys.argv[1:5]
+entries_dir = None
+if sys.argv[2] == "--entries":
+    plan, entries_dir, edge, tokfile = sys.argv[1], sys.argv[3], sys.argv[4], sys.argv[5]
+else:
+    plan, feed_dir, edge, tokfile = sys.argv[1:5]
 token = open(tokfile).read().strip()
 
 
@@ -37,14 +46,25 @@ def frames(b):
 
 
 # The vault's rows per chain, by index, from every feed object (an object holds each chain's rows from `first`).
+# Or, with `--entries`, from each chain's pages: `entries/<chain>/<from:020>-<to:020>`, rows from..to framed.
 vault = {}
-for name in sorted(os.listdir(feed_dir)):
-    it = frames(open(os.path.join(feed_dir, name), "rb").read())
-    head = json.loads(next(it))
-    for chain, first, n in head["entries"]:
-        rows = vault.setdefault(chain, {})
-        for k in range(n):
-            rows[first + k] = next(it)
+if entries_dir:
+    top = os.path.join(entries_dir, "entries")
+    for chain in os.listdir(top):
+        for name in os.listdir(os.path.join(top, chain)):
+            first, last = (int(x) for x in name.split("-"))
+            got = list(frames(open(os.path.join(top, chain, name), "rb").read()))
+            if len(got) != last - first + 1:
+                sys.exit(f"entries/{chain}/{name}: {len(got)} rows, not {last - first + 1}")
+            vault.setdefault(chain, {}).update({first + k: r for k, r in enumerate(got)})
+else:
+    for name in sorted(os.listdir(feed_dir)):
+        it = frames(open(os.path.join(feed_dir, name), "rb").read())
+        head = json.loads(next(it))
+        for chain, first, n in head["entries"]:
+            rows = vault.setdefault(chain, {})
+            for k in range(n):
+                rows[first + k] = next(it)
 
 chains = json.load(open(plan))["chains"]
 # Every chain but the creation-only shards (one row, the precreate's), which are many and say nothing set A wrote.

@@ -2154,6 +2154,8 @@ Its oracle is also the `rest:migrations` export and import round trip in `design
 
 **Lifeboat-export restore plan (2026-12-04, a plan only, waiting on the lead's GO; `tests/m7/results/m7-wp7-lifeboat-restore-plan.md`).** BM-7's second restore: a precreated source feeds a lifeboat in the orb, the source is torn down, the copy is exported (`graftyard lifeboat export`) and a new install restored from it with `restore apply --dir`, judged on BM-7's lines. The cutoff is named before the lifeboat's cursor so the revoked-PAT line can run; the cursor's RPO is reported beside it. About $4.5 to $5, with graft-m7t's stops proposed.
 
+**Lifeboat-export restore, dry run at $0 (2026-12-04, branch `m7-lifeboat-row`).** The lead ruled the cutoff between set A and set B, with a $0 plan at the cursor for the RPO, under the prefix `graft-m7b` on the same install account. `compare.py --entries` reads an export's pages. `m7b.sh` is the hosted driver. `tests/m7/wp7/lifeboat-dry.sh` passes: lifeboatbed's step 9 export (13 chains planned, its halted chain named) was restored with restorebed's destination path into a new install in workerd. All 13 chains were at their plan index and opened, 7 packs were copied, and 13 of 13 chains were byte-equal to the export, with no wasm trap. **Left:** the hosted row, on the lead's GO.
+
 ### M7-WP9. Email: notifications, reply-by-email, and account email
 
 Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional email in Milestone 7"). `design/DESIGN.md`, "Stack", has listed Email Sending and Email Routing from the start, but no milestone built them, and M4 closed with notifications in the `Inbox` only.
