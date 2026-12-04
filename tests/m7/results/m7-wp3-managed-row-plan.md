@@ -1,0 +1,143 @@
+# M7-WP3: the first hosted managed row, and what is left of the gate (plan only, 2026-12-04)
+
+The lead asked for what is left of M7-WP3's gate at $0, and for a plan for the first hosted managed row: a cell's edge
+with `MANAGED=on`, its controller with `TENANT_KEYS=on`, and managedbed's and tenantbed's checks run against the
+hosted cell. Nothing here has run. The hosted half waits on the lead's GO, and on graft-m4a being free.
+
+## What is left of M7-WP3
+
+| Item | State | What closes it |
+| --- | --- | --- |
+| BF-66 | Passed hosted (`tests/m7/results/m7-wp3-bf66.md`) | Done |
+| BF-9's managed-cell half | Passed hosted, 27 of 27 (`tests/m7/results/m7-wp3-f284.md`) | Done |
+| Cell pointers (piece 1) | Built, cellbed 32 of 32, plant376 | Done |
+| Managed public-service rules (piece 5, `managed-rules`) | Built, managedbed 15 of 15, plaindiff 0 differences | The hosted row below |
+| Per-tenant App keys (piece 2, `tenant-app-keys`) | Built, tenantbed passes, plant447 5 of 5; merged as 5385102c | The hosted row below |
+| Takedowns and public content behind a CDN (pieces 3 and 4) | Not built. The lead gave them repository format 32.60, `RepoEvent` tag 59 and network 33.2 (none is on main yet) | Build at $0, then BF-89's local bed row; hosted later on the lead's call. F301 (country 451) |
+| Data Localization Suite for EU cells (piece 6) | A runbook only (F300). DLS is an Enterprise zone product | The operator decides on the spend |
+| F243 (the one 404 through the front) | The 503-retry half is built | Closes when a hosted run names the read. The row below repeats F284's writes and keeps `x-graft-trace` |
+| F244 (managed limits are guesses) | Open | The row below records each rule's 429s and their keys |
+| F245 (`OrgSlots` storage loss or rename) | Open | The row below, once the wipe route below exists |
+
+## The row
+
+**Install.** Same as F284: graft-m4a is the front, and the cell `graft-cell` is in the vault account (sites 3 to 5,
+cell bits 1). Every `graft-cell-` resource is created and deleted inside the row. No new Cloudflare account. The
+vault account stands in as both the cell's account and its agents account. In the design each cell has its own
+agents account (`design/AGENT-LAYER.md`, "Deployment modes", managed), but the operator's no-new-accounts ruling
+rules that out for test rows. The runner account is not used: its `graft-agents-m4a-*` scripts and `OrgSlots`
+namespace are gone (read-only API read, 2026-12-04), and its one Secrets Store is `graft-runners`'.
+
+**What runs where.**
+
+| Script | Account | Config |
+| --- | --- | --- |
+| graft-m4a's three sites | install | F284's front site day: the cell's sites as `Https` in `GRAFTYARD_SITES`, `--ring-public`, `--keys` |
+| graft-m4a-edge | install | F284's front edge day: `GRAFTYARD_CELL=0`, `GRAFTYARD_CELLS` naming cell 1, `RATE_LIMITS=on`, `RING_KEY`. `MANAGED` stays unset on the front (see "Out of this row") |
+| `graft-cell-site-{3,4,5}` | vault | F284's, from main (test-faults). Their `RateCounter` class (migration v7) holds the cell's managed counters |
+| `graft-cell-edge` | vault | F284's, plus `MANAGED=on`, `OPS` bound to `graft-cell-ops`, and `--test-faults`. `RATE_LIMITS` stays off, per the lead's ruling that content limits do not run in cells |
+| `graft-cell-controller` | vault | `workers/controller`'s test-faults build with `TENANT_KEYS=on`, the `TaskBox` and `OrgSlots` classes, and a `STATUS_TOKEN` secret, as tenantbed configures it. No container application: the row starts no task, so no `TaskBox` starts a Sandbox. `workers.dev` is on so the CLI can reach `/_controller/tenant/{org}`. Every route but `/_controller/status` refuses a caller without `STATUS_TOKEN`, and the webhook route answers 503 without a `WEBHOOK_SECRET`, which this row never binds |
+| `graft-cell-ops` | vault | tenantbed's `graft-ops` stand-in: `/mint` answers a fake token for the grant it received. The row checks who may mint, not the token. A real cell `graft-ops` needs a new `MintWrapKey` and a `PutVerifyingKey` on the front's `Tokens` shard 0, which is permanent state on graft-m4a. That waits for a row that uses the token |
+| `graft-cell-ratebed` | vault | A scratch Worker bound to `graft-cell-site-3`'s `RateCounter` (`/flush`, `/hold`, `/release`, `/push_state`, behind a token), as BF-66's `graft-m4a-ratekill` was. It brings a key's count to one below its limit, so each check costs two requests, not hundreds |
+
+**Steps.** These are F284's `tests/m7/f284/row.sh` steps, copied to `tests/m7/managed/row.sh`, with these changes:
+
+1. `state`, `init`, `store` and `keys` as in F284. The cell's install is new, with a new customer key and new ring seeds.
+2. `cellsite` as in F284.
+3. `celledge` as in F284, plus `--var MANAGED=on --ops graft-cell-ops`. Then `ops`, `ratebed` and `controller` deploy
+   their scripts. The `controller` step sets `STATUS_TOKEN` from a 0600 file and never echoes it.
+4. `frontsite` and `frontedge` as in F284. These are graft-m4a's site day (every member resets once) and edge day.
+5. `seed`. On the front, through m4a's `/_bed/identity`: two row Apps (`graft-mrow-<tag>-agent` and
+   `-workspace`) on graft-m4a's install `Authz`, each with a `GraftyardRun` `AgentApp` row, plus a third App that is
+   not an agent App. Also on the front: the logins, `Placement` rows naming sites 3 to 5, PATs, and the installation
+   rows of orgs `ta`, `tb` and `tc` and users `mold` and `mnew`. In the cell, through the cell edge's
+   `/_bed/identity`: their `Authz` chains, `mold`'s two-day-old `Identity` and `mnew`'s new one, and `mold/pub`
+   (public) and `mnew/r`. Then `graftyard agents tenant` against `graft-cell-controller` for `ta` and `tb`, and each
+   `SetTenantAppKey` it writes, committed as the operator.
+6. `run`: `tests/m7/managed/driver.mjs` (below).
+7. `undo`: a customer-signed `Keys` that restores the start's ring, as in F284. Also `DeleteAgentApp` for both row
+   Apps on graft-m4a's install `Authz`, so its `GraftyardRun` set reads back as it was at `state`.
+8. `revert`: `wrangler rollback` of graft-m4a's edge and sites, read back, with `workers.dev` off again (F284's second
+   site day).
+9. `teardown`: everything `graft-cell-` in the vault account, now including the controller, ops and ratebed scripts
+   and the controller's `TaskBox` and `OrgSlots` namespaces. The step then reads the vault account back as it found
+   it, and does the same for m4a's `graft-f284-`-style secrets (renamed `graft-mrow-`).
+10. `cost`.
+
+**Checks** (`driver.mjs`). Every request goes to the front, so the cell sees each one as a verified front call with
+the orb's real address. The checks change only where managedbed faked an address.
+
+- *Anonymous git* (cell, `RateKey::Git`). With `rate:git:<orb IPv4>` filled to 598, three upload-pack
+  advertisements for `mold/pub` answer 200, 200, then 429 with `Retry-After` and no git byte. The controls answer
+  200: the same request over the orb's IPv6 address (another key, its /64), an authenticated one, and a front owner's
+  public repository from the IPv4 address (graft-m4a's edge has no `MANAGED`).
+- *Concurrency.* With 8 leases held on the IPv6 key, a `POST git-upload-pack` answers 429 `concurrent`. With one
+  lease released it goes through, and its lease comes back (7 held).
+- *Creations and forks* (`RateKey::Creates`). With `mold`'s count at 49, `POST /user/repos` answers 201, then 429,
+  and a fork into `mold` answers 429.
+- *A new account's content limits.* Expected to answer 201 past 20 a minute, because the cell's edge runs without
+  `RATE_LIMITS` and the front does not count issue-family writes. This measures F244's "With cells" gap and is not
+  expected to pass. The row reports it so the lead can decide where the content limits count (below).
+- *Tenant keys* (cell, `MANAGED=on`): tenantbed's checks 1 to 4 through the front. Each tenant's JWT, from
+  `/_controller/tenant-jwt/{org}`, mints for its own installation and answers 401 on the other tenant's. The row App's
+  own key answers 401 on `ta`, `tb` and `tc`. `GET /orgs/{org}/installation` takes only the tenant's own key. The
+  non-agent App mints with its record's key. The controller checks also run: a second `agents tenant` returns the same
+  keys, a request without the token gets no key, and `tc`'s JWT answers 404.
+- *F245.* Wipe `tb`'s `OrgSlots` storage (a new test-faults route, below), then time three things: the moment `tb`'s
+  JWT answers 404, the rerun of `agents tenant`, and the operator's commit until the next 201 mint. The old key must
+  answer 401 once the new one is committed.
+- *F243.* F284's five label writes and three pages through the front, with `x-graft-trace` and `server-timing` kept on
+  any answer of 400 or more.
+- No 5xx outside the checks that expect one. A 5xx that the $0 rehearsal (below) does not reproduce is the row's
+  stop, and the row reverts at once.
+
+**Before the GO, at $0.** These are built and run first. Plant ids come from 448 and up if a plant is needed.
+
+1. **A cell rehearsal in local workerd.** cellbed's cell 1 with `MANAGED=on`, the controller and the ops stand-in, and
+   the driver's checks run through cellbed's front. Every check above runs, with `x-bed-ip` in place of the orb's two
+   addresses. This proves three things no bed has run yet:
+   - the managed checks behind a front;
+   - an installation that routes through the front's `Names` to the cell;
+   - the cell edge's read of the install's `AgentApp` rows. That read goes over ring calls to the front's install
+     `Authz`: `install_authz` reads account 1's `Placement` on the front's `Names` [inference from
+     `workers/edge/src/lib.rs`, `install_authz`; not yet run].
+2. **The F245 wipe route.** A test-faults `/_controller/tenant-wipe/{org}`, behind `STATUS_TOKEN`, that deletes the
+   org's `OrgSlots` storage. It is checked in tenantbed.
+3. **`tests/m7/managed/row.sh` and `driver.mjs`,** with `bash -n` and a dry `state` step (read-only API calls).
+
+**Cost.** F284 cost $0.13 on graft-m4a (two site days and an edge day) and $0.02 on the vault account. This row adds:
+
+- three small Workers;
+- two Durable Object namespaces with a few dozen objects;
+- a few hundred more requests;
+- possibly one git shard container in the vault account for a few minutes, if an advertisement wakes `mold/pub`'s
+  shard. It uses F284's image, pushed again by `cellsite`.
+
+By the B0 prices in `research/prices.json`, that is under $0.10 more. **Estimate: under $1 in total. The stops are
+$3 on graft-m4a and $1 on the vault account's `graft-cell` prefix**, counted from each day total at `state`, as in
+F284. Both sit under the row's $10 and each install's $40 a day. The row also stops on any graft-m4a member that has
+not re-elected 10 minutes after the site day.
+
+## Out of this row
+
+- **Signup limits.** The front serves signup, so its limits would need `MANAGED=on` on graft-m4a's edge. graft-m4a
+  has no account mail: its `FORMATS_ENABLED` has no 20.5, and it has no `EMAIL_REPLY_KEY` and no `EMAIL` binding.
+  Turning mail on is its own day. managedbed's signup checks stay the evidence until an install with mail runs them.
+  The orb also has one autonomous system, so a hosted per-ASN check could not show a second network.
+- **A real cell `graft-ops`.** See "What runs where".
+
+## Decisions for the lead
+
+1. **GO for the row as planned:** graft-m4a as the front, the vault account as the cell and its agents account, the
+   stops above, after the three $0 items pass. Is graft-m4a free, or is it still WP6's for F254 piece 5?
+2. **Row Apps on graft-m4a's install `Authz`.** The cell's `AgentApp` rows live on the front's install account. Two
+   App records and their slugs stay in graft-m4a's history, as F284's test accounts did. Their `GraftyardRun` rows are
+   undone with `DeleteAgentApp`. Allowed?
+3. **A minimal controller in the vault account.** It has `workers.dev` on behind `STATUS_TOKEN` and no container
+   application, and it is deleted at the stop. The alternative is the full `graftyard agents init` set (front,
+   controller, agents `graft-ops`, release bucket, App keys in a store), which this row does not need.
+4. **The content limits behind a front.** The row is expected to measure that they do not run in a cell. Where should
+   they count?
+   - (a) The front counts issue-family writes in its own `RateCounter`s. It already counts the REST window there.
+   - (b) `RATE_LIMITS=on` in the cell, counted in the cell account.
+   - (c) Leave them off behind a front, and record that in `managed-rules`.
