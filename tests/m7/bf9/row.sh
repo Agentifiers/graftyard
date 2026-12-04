@@ -8,9 +8,11 @@
 #   bash tests/m7/bf9/row.sh <tag> <step>
 #
 # Steps, in order:
-#   state    both edges' versions and plain-text vars, each install's Ids fold (`/_bed/identity` read of `ids`, needs
-#            M4A_BED and M2B_BED, the bed token files), and both installs' day totals; saves the live versions and vars
-#            for the revert (~/.graft-bf9/), once
+#   state    both edges' versions and plain-text vars, the Ids read below, and both installs' day totals; saves the
+#            live versions and vars for the revert (~/.graft-bf9/), once. The Ids read takes no bed token (the lead's
+#            ruling): a live scan of every site script for GRAFTYARD_CELL, beside the code fact that an Ids fold takes
+#            its cell from that var at creation (0 when unset) and took a hard-coded 0 before 98de25c8. With
+#            M4A_BED and M2B_BED (bed token files) it also reads each fold through `/_bed/identity`
 #   base     the m4a repository M4A_ID read by id through m4a, before the window
 #   seed     a random 32-byte seed written from a file to the Secrets Store as SECRET (default graft-bf9-front-ring),
 #            never echoed
@@ -96,12 +98,20 @@ state)
       echo "$i: sites.json is the live table: $same"
     done
     for n in $FRONT $CELL; do [ -s "$W/$n.version" ] || deployment $n | jq -r '.versions[0] | split(" ")[0]' >"$W/$n.version"; echo "revert to $n $(cat "$W/$n.version")"; done
-    echo "m4a Ids fold: $(ids "$FH" "${M4A_BED:-}")"
-    echo "m2b Ids fold: $(ids "$CH" "${M2B_BED:-}")"
-    # Every site script in the account: a `GRAFTYARD_CELL` set anywhere means an `Ids` group leasing other bits.
-    for s in $(api /workers/scripts | jq -r '.result[].id | select(test("-site-"))'); do
+    # The Ids read. Every site script in the account: a GRAFTYARD_CELL set anywhere means an Ids group leasing other
+    # bits. The code fact beside it: IdsFold::new takes crate::cell_bits(), GRAFTYARD_CELL or 0 when unset
+    # (workers/site/src/family.rs, Ids new_fold), and before 98de25c8 it was IdsFold::new(0).
+    scripts=$(api /workers/scripts | jq -r '.result[].id | select(test("-site-"))')
+    set_on=$(for s in $scripts; do
       api "/workers/scripts/$s/settings" | jq -r --arg s "$s" '.result.bindings[] | select(.name == "GRAFTYARD_CELL") | "\($s) GRAFTYARD_CELL=\(.text)"'
-    done | sed 's/^/  /'; echo "site scripts with GRAFTYARD_CELL: listed above (none means every Ids group leases cell 0)"
+    done)
+    echo "Ids read: $(echo "$scripts" | wc -w) site scripts scanned, $(echo -n "$set_on" | grep -c . ) set GRAFTYARD_CELL"
+    [ -n "$set_on" ] && echo "$set_on" | sed 's/^/  /'
+    echo "  code: IdsFold::new(crate::cell_bits()), 0 when GRAFTYARD_CELL is unset; IdsFold::new(0) before 98de25c8"
+    [ -z "$set_on" ] && echo "  so every Ids group in the account leases cell 0, and bits 1 are unused" \
+      || echo "  STOP: a site script sets GRAFTYARD_CELL; check its bits against 1 before the front day"
+    [ -n "${M4A_BED:-}" ] && echo "m4a Ids fold: $(ids "$FH" "$M4A_BED")"
+    [ -n "${M2B_BED:-}" ] && echo "m2b Ids fold: $(ids "$CH" "$M2B_BED")"
     spend
   } 2>&1 | log ;;
 base)
