@@ -1,0 +1,49 @@
+2026-12-04T01:37:51.314Z signup m7g-ann sink+ann@mail.graftyard.dev: 201  (36233 ms)
+2026-12-04T01:37:53.866Z signin m7g-ann: 403 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/graftyard/web","message":"Confirm your email address first: open the link we sent you.","st
+2026-12-04T01:37:54.568Z verify mail for m7g-ann: mail/2026-12-04T01:37:55.700Z-1dfde6e9-sink+ann@mail.graftyard.dev subject "Confirm your email address" link found
+2026-12-04T01:38:04.231Z verify m7g-ann: 200; the same link again: 410; sign-in before verify: 403
+2026-12-04T01:38:05.596Z signin m7g-ann: 200 
+2026-12-04T01:38:06.704Z delivery m7g-ann: 200 {"delivery":"Email","verified":["sink+ann@mail.graftyard.dev"]}
+2026-12-04T01:38:48.177Z signup m7g-bob sink+bob@mail.graftyard.dev: 201  (35690 ms)
+2026-12-04T01:38:50.403Z signin m7g-bob: 403 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/graftyard/web","message":"Confirm your email address first: open the link we sent you.","st
+2026-12-04T01:38:51.690Z verify mail for m7g-bob: mail/2026-12-04T01:38:52.709Z-863fc4a4-sink+bob@mail.graftyard.dev subject "Confirm your email address" link found
+2026-12-04T01:39:01.334Z verify m7g-bob: 200; the same link again: 410; sign-in before verify: 403
+2026-12-04T01:39:02.956Z signin m7g-bob: 200 
+2026-12-04T01:39:04.234Z delivery m7g-bob: 200 {"delivery":"Email","verified":["sink+bob@mail.graftyard.dev"]}
+2026-12-04T01:39:05.661Z reset request m7g-ann: 202
+2026-12-04T01:39:15.004Z reset mail mail/2026-12-04T01:39:09.787Z-fde2cc0f-sink+ann@mail.graftyard.dev: first use 204, second use 410
+2026-12-04T01:39:17.002Z signin m7g-ann: 200 
+2026-12-04T01:39:17.003Z after reset: old password 401, new password 200
+2026-12-04T01:39:43.005Z lapse m7g-bob: request 202, mail mail/2026-12-04T01:39:39.922Z-f2c616ce-sink+bob@mail.graftyard.dev, "Reset your Graftyard password"; spending it in 3660 s
+2026-12-04T01:40:13.796Z notice m7g-ann: sign-in 200, device cookie true; mail mail/2026-12-04T01:38:10.297Z-881222be-sink+ann@mail.graftyard.dev "A new sign-in to m7g-ann" -119.182 s after
+2026-12-04T01:41:15.808Z notice m7g-ann: the same browser again: 200, device cookie set again false, notices in the next 60 s: 1
+2026-12-04T01:41:59.619Z notice m7g-bob: sign-in 200, device cookie true; mail mail/2026-12-04T01:41:56.753Z-9711ee6e-sink+bob@mail.graftyard.dev "A new sign-in to m7g-bob" 8.582 s after
+2026-12-04T01:43:03.753Z notice m7g-bob: the same browser again: 200, device cookie set again false, notices in the next 60 s: 0
+2026-12-04T01:43:14.978Z signin m7g-ann: 200 
+2026-12-04T01:43:17.044Z factor m7g-ann: TOTP added 200
+2026-12-04T01:43:24.963Z factor m7g-ann: mail mail/2026-12-04T01:43:20.659Z-00574f92-sink+ann@mail.graftyard.dev "Two-factor authentication changed on your account": an authenticator app added.
+2026-12-04T01:43:26.467Z factor m7g-ann: TOTP removed 200
+2026-12-04T01:43:34.330Z factor m7g-ann: mail mail/2026-12-04T01:43:30.276Z-dbbda84f-sink+ann@mail.graftyard.dev "Two-factor authentication changed on your account": an authenticator app removed.
+2026-12-04T01:44:13.497Z org m7g-org (7810001) with admin m7g-ann: GET 200
+2026-12-04T01:44:22.789Z invite sink+jo@mail.graftyard.dev to m7g-org: 201 id 196608, email sink+jo@mail.graftyard.dev
+2026-12-04T01:44:30.752Z invitation mail mail/2026-12-04T01:44:26.872Z-0eb6bcf7-sink+jo@mail.graftyard.dev: "m7g-ann invited you to join m7g-org", link https://<host>/orgs/m7g-org/invitation, 4.076 s
+2026-12-04T01:44:34.590Z signin m7g-bob: 200 
+2026-12-04T01:44:37.525Z m7g-bob (verified sink+bob@mail.graftyard.dev): membership 404, accept 404
+2026-12-04T01:45:11.339Z signup m7g-jo sink+jo@mail.graftyard.dev: 201  (33812 ms)
+2026-12-04T01:45:13.215Z signin m7g-jo: 403 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/graftyard/web","message":"Confirm your email address first: open the link we sent you.","st
+2026-12-04T01:45:13.215Z m7g-jo signed up with sink+jo@mail.graftyard.dev; sign-in before verify 403
+2026-12-04T01:45:13.763Z signin m7g-jo: 403 {"documentation_url":"https://docs.github.com/enterprise-server@3.22/graftyard/web","message":"Confirm your email address first: open the link we sent you.","st
+2026-12-04T01:45:16.769Z verify mail for m7g-jo: mail/2026-12-04T01:45:15.352Z-b22f57e5-sink+jo@mail.graftyard.dev subject "Confirm your email address" link found
+2026-12-04T01:45:25.015Z verify m7g-jo: 200; the same link again: 410; sign-in before verify: 403
+2026-12-04T01:45:26.236Z signin m7g-jo: 200 
+2026-12-04T01:45:28.452Z delivery m7g-jo: 200 {"delivery":"Email","verified":["sink+jo@mail.graftyard.dev"]}
+2026-12-04T01:45:30.312Z m7g-jo after verify: membership 200 pending
+2026-12-04T01:45:36.654Z m7g-jo accepts: 200 active; owner sees 200 member active; invitations left 0; m7g-bob again 404
+2026-12-04T02:00:45.406Z signup m7g-kim sink+kim@mail.graftyard.dev: 201  (15895 ms)
+2026-12-04T02:01:02.750Z signup m7g-lee sink+lee@mail.graftyard.dev: 201  (15300 ms)
+2026-12-04T02:01:18.902Z signup m7g-max sink+max@mail.graftyard.dev: 201  (15078 ms)
+2026-12-04T02:09:55.027Z signup m7g-nia sink+nia@mail.graftyard.dev: 201  (19156 ms)
+2026-12-04T02:10:12.413Z signup m7g-ola sink+ola@mail.graftyard.dev: 201  (15281 ms)
+2026-12-04T02:10:30.216Z signup m7g-pia sink+pia@mail.graftyard.dev: 201  (16717 ms)
+2026-12-04T02:18:39.539Z signup m7g-quin sink+quin@mail.graftyard.dev: 201  (17347 ms)
+2026-12-04T02:40:49.687Z lapse m7g-bob: the link after 3660 s: 410; the old password still signs in: 200

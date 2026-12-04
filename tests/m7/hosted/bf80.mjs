@@ -6,9 +6,11 @@
 //   node tests/m7/hosted/bf80.mjs <step> [args]
 // Steps: signup NAME, verify NAME, signin NAME, setup, members, unwatch NAME, events, mails [PREFIX], replies,
 //   reply AS TOKEN_FOR N KIND, comments N, push N, prs N, reset NAME. push and prs record $PHASE.
+// BF-81's (tests/m7/results/m7-wp9-bf81.md): timed NAME, lapse NAME ($AFTER_MS), notice NAME, factor NAME, org OWNER
+//   ($ORG_ID, $BED_TOKEN_FILE: a test-faults edge's `/_bed/identity`), invite OWNER INVITEE OTHER.
 // Needs GRAFT_EDGE (https://<edge>), ROW, REPLY_KEY_FILE (the install's EMAIL_REPLY_KEY as JSON), SINK_DOMAIN,
 // REPLY_DOMAIN, SINK_BUCKET, CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 
@@ -309,7 +311,142 @@ const steps = {
     const now = await steps.signin(name);
     log(`after reset: old password ${old.status}, new password ${now}`);
   },
+  // ---- BF-81 ----
+  // A timed signup: the 201's wall time (F215's target is under 15 s on an install with `Names` precreated).
+  async timed(name) {
+    const t0 = Date.now();
+    await steps.signup(name);
+    appendFileSync(`${ROW}/signup.jsonl`, JSON.stringify({ at: new Date().toISOString(), login: `${PFX}${name}`, ms: Date.now() - t0 }) + "\n");
+  },
+  // A reset link left past its lapse: the install's `RESET_TTL_MS` is an hour, so the row asks for a link, waits
+  // AFTER_MS (default 3,660,000), then spends it. 410 is a pass. Run in the background across the row.
+  async lapse(name) {
+    const login = `${PFX}${name}`;
+    const r = await call("POST", "/_t/ui/login/reset", { body: { login } });
+    const { key, m } = await waitFor((k, m) => k.endsWith(addr(name)) && /login\/reset\?/.test(m.text), 120_000, "reset mail");
+    (state.seen ??= []).push(key);
+    save();
+    const link = m.text.match(/https:\/\/\S+\/login\/reset\?account=(\d+)&code=([A-Za-z0-9]+)/);
+    const wait = Number(process.env.AFTER_MS ?? 3_660_000);
+    log(`lapse ${login}: request ${r.status}, mail ${key}, \"${m.h("subject")}\"; spending it in ${wait / 1000} s`);
+    await new Promise((ok) => setTimeout(ok, wait));
+    const late = await call("PUT", "/_t/ui/login/reset", { body: { account: link[1], code: link[2], password: randomBytes(12).toString("base64url") } });
+    const old = await call("POST", "/_t/ui/login/session", { body: { login, password: state.users[login].password } });
+    log(`lapse ${login}: the link after ${wait / 1000} s: ${late.status}; the old password still signs in: ${old.status}`);
+  },
+  // The sign-in notice: a sign-in with no device cookie mails one; the same browser (its cookie) again mails none.
+  async notice(name) {
+    const login = `${PFX}${name}`;
+    const u = state.users[login];
+    const t0 = Date.now();
+    const fresh = await fetch(EDGE + "/_t/ui/login/session", { method: "POST", headers: { "content-type": "application/json", "user-agent": "graftyard-bf81/1" },
+      body: JSON.stringify({ login, password: u.password }) });
+    const device = fresh.headers.getSetCookie().find((c) => c.startsWith("__Host-gy_device="))?.split(";")[0];
+    // The driver's own `signin` sends no device cookie either, so only a notice that arrived after this sign-in counts.
+    const since = new Date(t0).toISOString();
+    const { key, m } = await waitFor((k, m) => k.endsWith(addr(name)) && k.slice(5, 29) >= since && m.h("subject") === `A new sign-in to ${login}`, 120_000, "sign-in notice");
+    (state.seen ??= []).push(key);
+    save();
+    log(`notice ${login}: sign-in ${fresh.status}, device cookie ${Boolean(device)}; mail ${key} "${m.h("subject")}" ${(Date.parse(key.slice(5, 29)) - t0) / 1000} s after`);
+    const againAt = new Date().toISOString();
+    const again = await fetch(EDGE + "/_t/ui/login/session", { method: "POST", headers: { "content-type": "application/json", "user-agent": "graftyard-bf81/1", cookie: device },
+      body: JSON.stringify({ login, password: u.password }) });
+    await new Promise((ok) => setTimeout(ok, 60_000));
+    const more = [];
+    for (const k of await sinkList()) {
+      if (!k.endsWith(addr(name)) || k.slice(5, 29) < againAt) continue;
+      if (parse(await sinkGet(k)).h("subject")?.startsWith("A new sign-in")) more.push(k);
+    }
+    log(`notice ${login}: the same browser again: ${again.status}, device cookie set again ${again.headers.getSetCookie().some((c) => c.startsWith("__Host-gy_device="))}, notices in the next 60 s: ${more.length}`);
+  },
+  // The second-factor notice: TOTP added, then removed with a recovery code, each mailing the FACTOR template.
+  async factor(name) {
+    const login = `${PFX}${name}`;
+    await steps.signin(name);
+    const s = await call("POST", "/_t/ui/settings/security/two-factor/setup", { user: login });
+    const add = await call("POST", "/_t/ui/settings/security/two-factor", { user: login, body: { secret: s.json?.secret, code: totp(s.json?.secret) } });
+    log(`factor ${login}: TOTP added ${add.status}`);
+    const a = await waitFor((k, m) => k.endsWith(addr(name)) && /two-factor/i.test(m.h("subject") ?? ""), 120_000, "factor mail (added)");
+    state.seen.push(a.key);
+    log(`factor ${login}: mail ${a.key} "${a.m.h("subject")}": ${a.m.text.match(/two-factor change: ([^\n]*)/)?.[1]}`);
+    const codes = add.json?.recovery_codes ?? [];
+    const del = await call("DELETE", "/_t/ui/settings/security/two-factor", { user: login, body: { proof: { code: codes[0] } } });
+    log(`factor ${login}: TOTP removed ${del.status}`);
+    const r = await waitFor((k, m) => k.endsWith(addr(name)) && /two-factor/i.test(m.h("subject") ?? ""), 120_000, "factor mail (removed)");
+    state.seen.push(r.key);
+    save();
+    log(`factor ${login}: mail ${r.key} "${r.m.h("subject")}": ${r.m.text.match(/two-factor change: ([^\n]*)/)?.[1]}`);
+  },
+  // An org with `owner` as its admin, through the test-faults edge's `/_bed/identity` (no public route creates one;
+  // BF-82's seed does the same). ORG_ID is a fresh id outside the signup blocks.
+  async org(owner) {
+    const id = Number(process.env.ORG_ID), login = `${PFX}org`;
+    const TRI = { name: "Tri", sites: [0, 1, 2], home: 0, generation: 1, moving_from: null, at: 1 };
+    const ownerId = state.users[`${PFX}${owner}`].account;
+    await bed(`names:${accountShard(id)}`, { PutAccount: { id, suspended: false, sessions_not_before: 0 } });
+    await bed(`names:${accountShard(id)}`, { InitPlacement: { owner: id, record: TRI } }, "RecordExists");
+    await bed(`names:${loginShard(login)}`, { ClaimLogin: { login, kind: "Org", account: id } }, "Taken");
+    await bed(`names:${accountShard(id)}`, { SetAccountLogin: { account: id, login } });
+    await bed(`authz:${id}`, { Open: { kind: "Org", enterprise: null } }, "AlreadyOpened");
+    await bed(`authz:${id}`, { SetMember: { user: ownerId, role: "Admin" } });
+    const r = await call("GET", `/api/v3/orgs/${login}`, { user: `${PFX}${owner}` });
+    log(`org ${login} (${id}) with admin ${PFX}${owner}: GET ${r.status}`);
+    state.org = login;
+    save();
+  },
+  // An org invitation to `sink+<invitee>@`, before `invitee` signed up; `other` (verified, another address) and
+  // `invitee` before verifying are refused; `invitee` verifies and accepts.
+  async invite(owner, invitee, other) {
+    const org = state.org, O = `${PFX}${owner}`, I = `${PFX}${invitee}`, X = `${PFX}${other}`;
+    const r = await call("POST", `/api/v3/orgs/${org}/invitations`, { user: O, body: { email: addr(invitee), role: "direct_member" } });
+    log(`invite ${addr(invitee)} to ${org}: ${r.status} ${r.status === 201 ? `id ${r.json.id}, email ${r.json.email}` : r.text.slice(0, 200)}`);
+    const t0 = Date.now();
+    const { key, m } = await waitFor((k, m) => k.endsWith(addr(invitee)) && /invited you to join/.test(m.h("subject") ?? ""), 120_000, "invitation mail");
+    (state.seen ??= []).push(key);
+    const link = m.text.match(/https:\/\/\S+\/orgs\/[^/\s]+\/invitation/)?.[0];
+    log(`invitation mail ${key}: "${m.h("subject")}", link ${link ? link.replace(HOST, "<host>") : "MISSING"}, ${(Date.parse(key.slice(5, 29)) - t0) / 1000} s`);
+    const mine = (u) => call("GET", `/api/v3/user/memberships/orgs/${org}`, { user: u });
+    const accept = (u) => call("PATCH", `/api/v3/user/memberships/orgs/${org}`, { user: u, body: { state: "active" } });
+    await steps.signin(other);
+    let a = await mine(X), b = await accept(X);
+    log(`${X} (verified ${addr(other)}): membership ${a.status}, accept ${b.status}`);
+    await steps.signup(invitee);
+    const early = await steps.signin(invitee);
+    log(`${I} signed up with ${addr(invitee)}; sign-in before verify ${early}`);
+    await steps.verify(invitee);
+    a = await mine(I);
+    log(`${I} after verify: membership ${a.status} ${a.json?.state ?? ""}`);
+    b = await accept(I);
+    const seen = await call("GET", `/api/v3/orgs/${org}/memberships/${I}`, { user: O });
+    const left = await call("GET", `/api/v3/orgs/${org}/invitations`, { user: O });
+    a = await accept(X);
+    log(`${I} accepts: ${b.status} ${b.json?.state}; owner sees ${seen.status} ${seen.json?.role} ${seen.json?.state}; invitations left ${left.json?.length}; ${X} again ${a.status}`);
+    save();
+  },
 };
+
+// ---- BF-81 helpers ----
+async function bed(chain, op, ...allowed) {
+  const r = await fetch(`${EDGE}/_bed/identity`, { method: "POST", headers: { "x-bed-token": readFileSync(process.env.BED_TOKEN_FILE, "utf8").trim() },
+    body: JSON.stringify({ chain, create: chain.startsWith("names:"), cmd: { cred: { account: null, key: null }, op } }), signal: AbortSignal.timeout(120_000) });
+  const v = await r.json().catch(() => null);
+  if (!v?.outcome?.ok && !allowed.some((a) => JSON.stringify(v?.outcome ?? {}).includes(a))) {
+    throw new Error(`${chain} ${Object.keys(op)[0]}: ${r.status} ${JSON.stringify(v).slice(0, 300)}`);
+  }
+  return v.outcome;
+}
+const be64 = (n) => { const b = Buffer.alloc(8); b.writeBigInt64BE(BigInt(n)); return b; };
+const shardOf = (tag, body) => createHash("sha256").update(tag).update(body).digest().readUInt32BE(0) % 1024;
+const accountShard = (id) => shardOf("graftyard/names/account/", be64(id));
+const loginShard = (l) => shardOf("graftyard/names/login/", Buffer.from(l.toLowerCase()));
+function totp(secret) {
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const c of secret.replace(/=+$/, "")) bits += A.indexOf(c).toString(2).padStart(5, "0");
+  const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)));
+  const mac = createHmac("sha1", key).update(be64(Math.floor(Date.now() / 30000))).digest();
+  return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1000000).padStart(6, "0");
+}
 
 function git(args) {
   const tok = state.users[OWNER].token;

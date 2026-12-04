@@ -39,6 +39,15 @@ try {
   for (const [name, element] of Object.entries(templates)) {
     const html = await render(element);
     const text = await render(element, { plainText: true });
+    // BF-81: the plain-text part carries every link the HTML part has; the logo's link home is the footer's {{host}}.
+    for (const [, attr] of html.matchAll(/href="([^"]*)"/g)) {
+      const href = attr.replaceAll("&amp;", "&");
+      const want = href === "https://{{host}}/" ? "{{host}}" : href;
+      if (!text.includes(want)) {
+        console.error(`web/emails: ${name}'s plain-text part lacks the link ${want}`);
+        stale++;
+      }
+    }
     for (const [file, body] of [
       [`${name}.html`, html],
       [`${name}.txt`, text + "\n"],
