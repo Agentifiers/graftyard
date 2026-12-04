@@ -14093,6 +14093,13 @@ separated; `capa`'s load is under 1% of it.
 
 **Flip.** A real GHES export whose attachment or release asset records carry other fields (F253), or a GHES `ghost` user with other fields, changes the reader and `wire::ghost`. A multipart blob upload (F256) lifts the file preflight's `BLOB_MAX`.
 
+**Pieces 2 to 4 (2026-12-04, $0, branch `m7-f254-blobs`).**
+- **Placing.** Test-faults `POST /_bed/blob?repo=N` runs `BlobStore::place` on the body in the repository's placement and answers the `BlobRef`; `tests/importbed/drive.mjs` places each step's `blob_files` and copies the `sites` into every `BlobRef` of that SHA-256 before it sends the step. A real operator blob route waits on R14, as the import's own requests do.
+- **Serving.** `GET /<owner>/<repo>/files/<sha256>/<name>` behind the repository's read gate answers the first `attachment` row with that SHA-256 and name from the blob store, with its uploaded content type under raw's sandbox headers (`graftyard_api::raw::attachment`), so an HTML or SVG upload never runs on the install's host; any miss is raw's 404. The edge takes the path only while 32.59 is enabled, so no reply changes before it.
+- **Export.** `migrations::export_files` names the files an export carries, by archive path; the edge reads each from the blob store and fails the export when no bucket holds one or when they pass `EXPORT_PACK_MAX` in all (F293's memory bound). `exclude_attachments` drops attachment records and their files, `exclude_releases` assets with their releases, `exclude_metadata` both, `exclude_git_data` the LFS objects, which sit in the repository's git directory, and `org_metadata_only` every file.
+
+**What it beat (pieces 2 to 4).** Serving attachments inline with their own content type: GHES serves user uploads from a separate host, which this install has only with isolation on. Streaming files into the archive: the archive is already built whole in memory beside the pack (F293), so the files take the same bound.
+
 ### `lifeboat-owner-share`: each lifeboat pass is shared by owner, not capped per org, 2026-12-04
 
 **Status.** M7-WP14, ruled by the lead on 2026-12-04 (OPEN-QUESTIONS F277, closed by this entry). Built at $0 on

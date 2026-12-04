@@ -6,13 +6,15 @@ issue but is no user of the archive, so its records import as `ghost`. Issues an
 order, with gaps): #3 merged with its merge commit on `main`, #7 open with a review and a review comment, comments that
 mention `@m7yw` (who watches before the import) and link `#N`, a release, a protected branch, a milestone, a label,
 a webhook on push, issues, issue_comment and pull_request, collaborator `m7yw` (read), team `core`, and
-`.github/workflows/ci.yml` on `main`.
+`.github/workflows/ci.yml` on `main`; and files (F254): an image attached to #1's comment, whose body links it, a log
+attached to #4 by `m7yz`, the release's asset `tool.tgz`, and one LFS object under the bare repository's `lfs/objects`.
 
     python3 tests/importbed/archive.py <out dir> <hook url>
 
 Writes <out>/archive.tar.gz and <out>/expect.json (each issue's number, title, created_at, author login, and merged
 state; the refs) for the driver.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -23,6 +25,7 @@ import io
 OUT, HOOK = sys.argv[1], sys.argv[2]
 HOST = "https://ghes.m7y.example"
 SRC = "m7yo/tool"
+SHOT_URL = f"{HOST}/storage/user/1/files/1b2c"
 
 
 def u(login):
@@ -116,7 +119,7 @@ events = [{"type": "issue_event", "url": r("/pull/3"), "pull_request": r("/pull/
            "event": "merged", "commit_id": c3, "created_at": "2019-03-05T00:00:00Z"}]
 comments = [
     {"type": "issue_comment", "url": r("/issues/1#issuecomment-5001"), "issue": r("/issues/1"), "user": u("m7ya"),
-     "body": "Will fix in #3, @m7yw", "created_at": "2019-03-01T12:00:00Z"},
+     "body": f"Will fix in #3, @m7yw ![shot]({SHOT_URL})", "created_at": "2019-03-01T12:00:00Z"},
     {"type": "issue_comment", "url": r("/pull/3#issuecomment-5002"), "pull_request": r("/pull/3"),
      "user": u("m7yz"), "body": "LGTM, cc @m7yb", "created_at": "2019-03-03T00:00:00Z"},
 ]
@@ -133,7 +136,25 @@ review_comments = [
 ]
 releases = [{"type": "release", "url": r("/releases/tag/v1.0#release-8001"), "repository": r(), "user": u("m7ya"),
              "tag_name": "v1.0", "target_commitish": "main", "name": "One", "body": "first", "draft": False,
-             "prerelease": False, "created_at": "2019-03-06T00:00:00Z"}]
+             "prerelease": False, "created_at": "2019-03-06T00:00:00Z",
+             "release_assets": [{"id": 8101, "name": "tool.tgz", "label": "Tool", "content_type": "application/gzip",
+                                 "asset_url": "tarball://root/release_assets/5f60/tool.tgz",
+                                 "created_at": "2019-03-06T00:01:00Z"}]}]
+# F254: an attachment on #1's comment (its body links it) and one on #4 by `m7yz` (ghost); a release asset; an LFS
+# object where `git lfs fetch --all` puts it in the bare repository (Graftyard's extension).
+files = {"attachments/1b2c/shot.png": b"\x89PNG m7y shot", "attachments/3d4e/log.txt": b"m7y log\n",
+         "release_assets/5f60/tool.tgz": b"m7y tool tarball"}
+lfs_bytes = b"m7y lfs object bytes\n"
+lfs_oid = hashlib.sha256(lfs_bytes).hexdigest()
+files[f"repositories/{SRC}.git/lfs/objects/{lfs_oid[:2]}/{lfs_oid[2:4]}/{lfs_oid}"] = lfs_bytes
+attachments = [
+    {"type": "attachment", "url": SHOT_URL, "issue": r("/issues/1"), "issue_comment": r("/issues/1#issuecomment-5001"),
+     "user": u("m7ya"), "asset_name": "shot.png", "asset_content_type": "image/png",
+     "asset_url": "tarball://root/attachments/1b2c/shot.png", "created_at": "2019-03-01T12:00:00Z"},
+    {"type": "attachment", "url": f"{HOST}/storage/user/1/files/3d4e", "issue": r("/issues/4"), "user": u("m7yz"),
+     "asset_name": "log.txt", "asset_content_type": "text/plain",
+     "asset_url": "tarball://root/attachments/3d4e/log.txt", "created_at": "2019-03-04T05:06:08Z"},
+]
 protected = [{"type": "protected_branch", "name": "main", "url": r("/protected_branches/1"), "repository": r(),
               "admin_enforced": False, "required_status_checks": [], "required_approving_review_count": 1}]
 
@@ -150,9 +171,14 @@ with tarfile.open(path, "w:gz") as t:
                     ("milestones", milestones), ("issues", issues), ("pull_requests", pulls),
                     ("issue_events", events), ("issue_comments", comments), ("pull_request_reviews", reviews),
                     ("pull_request_review_comments", review_comments), ("releases", releases),
-                    ("protected_branches", protected)]:
+                    ("protected_branches", protected), ("attachments", attachments)]:
         add(f"{name}_000001.json", v)
     t.add(bare, arcname="repositories/m7yo/tool.git")
+    for name, b in files.items():
+        i = tarfile.TarInfo(name)
+        i.size = len(b)
+        i.mode = 0o644
+        t.addfile(i, io.BytesIO(b))
 
 login = lambda url: url.rsplit("/", 1)[1]
 known = {"m7ya", "m7yb", "m7yc", "m7yw"}
@@ -162,10 +188,17 @@ expect = {
                        "closed": i["closed_at"] is not None, "pull": "/pull/" in i["url"],
                        "merged_at": i.get("merged_at"), "merge_commit_sha": i.get("merge_commit_sha")}
                       for i in issues + pulls], key=lambda i: i["number"]),
-    "comments": sorted([{"created_at": c["created_at"], "body": c["body"],
+    "comments": sorted([{"created_at": c["created_at"], "body": c["body"].replace(SHOT_URL, "{shot}"),
                          "user": login(c["user"]) if login(c["user"]) in known else "ghost"} for c in comments],
                        key=lambda c: c["created_at"]),
-    "release": {"tag_name": "v1.0", "created_at": "2019-03-06T00:00:00Z", "author": "m7ya"},
+    "release": {"tag_name": "v1.0", "created_at": "2019-03-06T00:00:00Z", "author": "m7ya",
+                "assets": [{"name": "tool.tgz", "sha256": hashlib.sha256(files["release_assets/5f60/tool.tgz"]).hexdigest()}]},
+    # F254: each file by its bytes' SHA-256, with its archive path, name and content type where it has one.
+    "files": [{"path": p, "sha256": hashlib.sha256(b).hexdigest(), "bytes": len(b)} for p, b in files.items()],
+    "attachments": [{"name": a["asset_name"], "content_type": a["asset_content_type"],
+                     "sha256": hashlib.sha256(files[a["asset_url"][len("tarball://root/"):]]).hexdigest()}
+                    for a in attachments],
+    "lfs": [{"oid": lfs_oid, "size": len(lfs_bytes)}],
     "refs": {"refs/heads/main": c3, "refs/heads/fix": c2, "refs/heads/idea": c4, "refs/tags/v1.0": c3},
 }
 json.dump(expect, open(os.path.join(OUT, "expect.json"), "w"), indent=1)

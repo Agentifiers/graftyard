@@ -799,8 +799,36 @@ fn a_rest_export_archive_unpacks_checks_and_imports_again() {
         meta: f.meta.as_any().downcast_ref::<graftyard_fold::MemStore>().unwrap(),
         collaborators: vec![("carol".into(), RepoPermission::Triage)],
         git: Some((refs.clone(), pack)),
+        files: Vec::new(),
     };
     let o = Options { repositories: vec![SRC.into()], ..Options::default() };
+    // F254: the files the export carries are the import's four, at the paths the records name, with the bytes the blob
+    // store would answer; each exclude flag drops its own kind, and the attachment records with their files.
+    let by_sha: std::collections::BTreeMap<Digest, &[u8]> =
+        file_bytes().into_iter().map(|(_, b)| (sha(b), b)).collect();
+    let wanted = graftyard_git::migrations::export_files(SRC, repo.meta, &o);
+    assert_eq!(wanted.len(), 4, "{wanted:?}");
+    let repo = ExportRepo { files: wanted.iter().map(|(p, b)| (p.clone(), by_sha[&b.oid].to_vec())).collect(), ..repo };
+    let kinds = |o: &Options| -> Vec<String> {
+        let f = graftyard_git::migrations::export_files(SRC, repo.meta, o);
+        let mut k: Vec<String> = f.keys().map(|p| p.split('/').next().unwrap().to_owned()).collect();
+        k.dedup();
+        k
+    };
+    assert_eq!(kinds(&Options { exclude_attachments: true, ..o.clone() }), ["release_assets", "repositories"]);
+    assert_eq!(kinds(&Options { exclude_releases: true, ..o.clone() }), ["attachments", "repositories"]);
+    assert_eq!(kinds(&Options { exclude_git_data: true, ..o.clone() }), ["attachments", "release_assets"]);
+    assert_eq!(kinds(&Options { exclude_metadata: true, ..o.clone() }), ["repositories"]);
+    assert!(kinds(&Options { org_metadata_only: true, ..o.clone() }).is_empty());
+    let no_att = graftyard_git::migrations::records(
+        HOST,
+        &ExportOwner { login: "octo".into(), org: false, members: Vec::new(), teams: Vec::new() },
+        std::slice::from_ref(&repo),
+        &[],
+        &Who,
+        &Options { exclude_attachments: true, ..o.clone() },
+    );
+    assert!(no_att.of("attachments").is_empty() && !no_att.of("releases").is_empty());
     let users = ["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
     let tgz = archive(HOST, &owner, &[repo], &users, &Who, &o).expect("the archive builds");
 
@@ -818,6 +846,10 @@ fn a_rest_export_archive_unpacks_checks_and_imports_again() {
     want.sort();
     assert_eq!(back, want, "every ref comes back at its object");
     assert_eq!(run(&bare, &["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+    for (p, b) in &wanted {
+        let got = std::fs::read(out.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+        assert_eq!(sha(&got), b.oid, "{p} comes back byte for byte");
+    }
 
     let mut recs = Records::default();
     for e in std::fs::read_dir(&out).unwrap() {
@@ -879,8 +911,8 @@ fn a_rest_export_archive_unpacks_checks_and_imports_again() {
 
 /// The hosted row's re-import (`tests/migbed/driver.py`; M7-WP6 piece 2b): `MIGRATION_ARCHIVE_DIR` is a downloaded REST
 /// export unpacked, `MIGRATION_SOURCE` one of its repositories. Its records import into `repo:8` here, with every
-/// archive user an account, and the import exports the archive's records back, kind for kind. Ignored: the driver runs
-/// it with both variables set.
+/// archive user an account, its files (F254) each placed under the SHA-256 its path names, and the import exports the
+/// archive's records back, kind for kind. Ignored: the driver runs it with both variables set.
 #[test]
 #[ignore]
 fn a_downloaded_rest_export_imports_to_the_same_records() {
@@ -929,6 +961,27 @@ fn a_downloaded_rest_export_imports_to_the_same_records() {
     } else {
         Vec::new()
     };
+    // F254: the export's files, each by its archive path, as the driver would place them; a file whose bytes are
+    // not the SHA-256 its path names fails here.
+    let mut files = std::collections::BTreeMap::new();
+    let lfs = migration::lfs_dir(&source);
+    let mut walk = vec![dir.clone()];
+    while let Some(d) = walk.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk.push(p);
+                continue;
+            }
+            let rel = p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
+            if rel.starts_with("attachments/") || rel.starts_with("release_assets/") || rel.starts_with(&lfs) {
+                let b = std::fs::read(&p).unwrap();
+                let named = rel.rsplit('/').nth(usize::from(!rel.starts_with(&lfs))).unwrap();
+                assert_eq!(sha(&b).hex(), named, "{rel}: the bytes are the SHA-256 its path names");
+                files.insert(rel, placed(&b));
+            }
+        }
+    }
     let mut w = world();
     let other = RepoId(DbId(8));
     w.add_repo(other);
@@ -937,17 +990,8 @@ fn a_downloaded_rest_export_imports_to_the_same_records() {
         entry: Some(RepoEntry::Live { repo: other, epoch: NameEpoch(1) }),
     });
     w.switch(other);
-    let p = plan(
-        &recs,
-        &source,
-        other,
-        Ulid(80),
-        &who,
-        Git { refs, pack: None, files: Default::default() },
-        Some(&host),
-        8,
-    )
-    .expect("the archive maps");
+    let p = plan(&recs, &source, other, Ulid(80), &who, Git { refs, pack: None, files }, Some(&host), 8)
+        .expect("the archive maps");
     let issues = p.issues;
     for b in p.steps {
         step(&mut w, b).expect("the archive imports");
@@ -970,5 +1014,6 @@ fn a_downloaded_rest_export_imports_to_the_same_records() {
         assert_eq!(&mine, v, "{kind} comes back as the archive holds it");
         n += v.len();
     }
-    println!("{source}: {issues} issues, {n} records the same");
+    let f = migration::files(&source, &*g.meta).len();
+    println!("{source}: {issues} issues, {n} records the same, {f} files");
 }
