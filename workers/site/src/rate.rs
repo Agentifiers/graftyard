@@ -7,10 +7,14 @@
 //! - **`POST /flush`.** A `graftyard_wire::Flush`: each count rises to the larger of the stored and the sent value,
 //!   and the answer is each window's total. A resent flush changes nothing. Windows older than the previous one are
 //!   deleted on the way.
-//! - **`POST /hold` and `POST /release`** (M7-WP14, `decisions/DECISIONS.md`, "`push-caps`"): an account's or a
-//!   network's push leases. `/hold {id, max}` takes or renews lease `id` for `PUSH_LEASE_MS` while fewer than `max`
-//!   are live, else answers 429 with the live count; `/release {id}` drops it. A retried hold renews, never counts
-//!   twice, and a lease nobody releases lapses.
+//! - **`POST /push` and `POST /push_done`** (M7-WP14, `decisions/DECISIONS.md`, "`push-caps`", revised for F298): an
+//!   account's or a network's push caps, decided here and nowhere else. `/push` takes a `PushAsk`: the byte window is
+//!   checked, the push lease taken, and the push's declared bytes (or the rest of the window's budget) reserved, in
+//!   one call (`graftyard_wire::PushLedger`); it answers a `PushAnswer`. `/push_done {id, bytes}` sets the push's
+//!   bytes to what the edge read and gives its lease back. `GET /push_state` lists the current and previous byte
+//!   windows with each edge isolate's bytes and the largest single push, so a test counts the isolates that pushed
+//!   and bounds a window by the cap plus one push. `/hold` and `/release`, the
+//!   leases alone, stay for an edge from before F298 during its roll.
 //! - **`POST /abort`.** BF-66's kill: the object resets (`ctx.abort()`), as a lost isolate does, keeping its storage.
 //!   With `?wipe=1` it first deletes its rows, as a lost object would. Only an operator's binding or the test edge's
 //!   bed route sends it; the edge forwards no path a client names here.
@@ -19,7 +23,7 @@
 
 use std::cell::RefCell;
 
-use graftyard_wire::rate::{Counter, Flush, Leases, PUSH_LEASE_MS};
+use graftyard_wire::rate::{Counter, Flush, Leases, PUSH_LEASE_MS, PushAsk, PushLedger, Reserved};
 use serde::Deserialize;
 use serde_json::json;
 use worker::*;
@@ -27,6 +31,8 @@ use worker::*;
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS counts (resource TEXT NOT NULL, win INTEGER NOT NULL, \
                       isolate TEXT NOT NULL, own INTEGER NOT NULL, PRIMARY KEY (resource, win, isolate))";
 const LEASES: &str = "CREATE TABLE IF NOT EXISTS leases (id TEXT PRIMARY KEY, until INTEGER NOT NULL)";
+const PUSHES: &str = "CREATE TABLE IF NOT EXISTS pushes (id TEXT PRIMARY KEY, win INTEGER NOT NULL, bytes INTEGER NOT NULL, \
+                      isolate TEXT NOT NULL, done INTEGER NOT NULL)";
 
 #[durable_object(fetch)]
 pub struct RateCounter {
@@ -48,6 +54,21 @@ struct LeaseRow {
 }
 
 #[derive(Deserialize)]
+struct PushRow {
+    id: String,
+    win: i64,
+    bytes: i64,
+    isolate: String,
+    done: i64,
+}
+
+#[derive(Deserialize)]
+struct Done {
+    id: String,
+    bytes: u64,
+}
+
+#[derive(Deserialize)]
 struct Row {
     resource: String,
     win: i64,
@@ -59,6 +80,7 @@ impl DurableObject for RateCounter {
     fn new(state: State, _env: Env) -> Self {
         state.storage().sql().exec(SCHEMA, None).expect("rate schema");
         state.storage().sql().exec(LEASES, None).expect("rate leases");
+        state.storage().sql().exec(PUSHES, None).expect("rate pushes");
         RateCounter { state, counter: RefCell::default() }
     }
 
@@ -91,6 +113,40 @@ impl DurableObject for RateCounter {
                     )?;
                 }
                 Response::from_json(&json!({ "totals": totals }))
+            }
+            "/push" => {
+                let a: PushAsk = req.json().await?;
+                let now = crate::now_ms();
+                let mut l = self.ledger()?;
+                let got = l.admit(&name, &a, now);
+                self.save(&l, Some(&a.id), now)?;
+                Response::from_json(&got)
+            }
+            "/push_done" => {
+                let d: Done = req.json().await?;
+                let mut l = self.ledger()?;
+                l.done(&d.id, d.bytes);
+                self.save(&l, Some(&d.id), crate::now_ms())?;
+                Response::from_json(&json!({ "done": true }))
+            }
+            "/push_state" => {
+                let l = self.ledger()?;
+                let mut w: std::collections::BTreeMap<u64, serde_json::Map<String, serde_json::Value>> =
+                    Default::default();
+                for r in l.pushes.values() {
+                    let m = w.entry(r.window).or_default();
+                    let v = m.get(&r.isolate).and_then(serde_json::Value::as_u64).unwrap_or(0) + r.bytes;
+                    m.insert(r.isolate.clone(), v.into());
+                }
+                // Each window's largest single push: a window may hold the cap plus one push (F298).
+                let largest = |win: u64| l.pushes.values().filter(|r| r.window == win).map(|r| r.bytes).max();
+                let windows: Vec<_> = w
+                    .into_iter()
+                    .map(|(win, iso)| {
+                        json!({ "window": win, "used": l.used(win), "largest": largest(win), "isolates": iso })
+                    })
+                    .collect();
+                Response::from_json(&json!({ "windows": windows, "leases": l.leases.live.len() }))
             }
             "/hold" => {
                 let h: Hold = req.json().await?;
@@ -130,6 +186,58 @@ impl DurableObject for RateCounter {
 }
 
 impl RateCounter {
+    /// The push ledger from storage: live leases and the pushes of the last two byte windows.
+    fn ledger(&self) -> Result<PushLedger> {
+        let sql = self.state.storage().sql();
+        let leases: Vec<LeaseRow> = sql.exec("SELECT id, until FROM leases", None)?.to_array()?;
+        let pushes: Vec<PushRow> = sql.exec("SELECT id, win, bytes, isolate, done FROM pushes", None)?.to_array()?;
+        Ok(PushLedger {
+            leases: Leases { live: leases.into_iter().map(|r| (r.id, r.until as u64)).collect() },
+            pushes: pushes
+                .into_iter()
+                .map(|r| {
+                    let v =
+                        Reserved { window: r.win as u64, bytes: r.bytes as u64, isolate: r.isolate, done: r.done != 0 };
+                    (r.id, v)
+                })
+                .collect(),
+        })
+    }
+
+    /// Writes push `id`'s row and lease as `l` holds them, and drops lapsed leases and pruned windows.
+    fn save(&self, l: &PushLedger, id: Option<&str>, now: u64) -> Result<()> {
+        let sql = self.state.storage().sql();
+        sql.exec("DELETE FROM leases WHERE until <= ?", vec![(now as i64).into()])?;
+        if let Some(oldest) = l.pushes.values().map(|r| r.window).min() {
+            sql.exec("DELETE FROM pushes WHERE win < ?", vec![(oldest as i64).into()])?;
+        } else {
+            sql.exec("DELETE FROM pushes", None)?;
+        }
+        let Some(id) = id else { return Ok(()) };
+        match l.pushes.get(id) {
+            Some(r) => sql.exec(
+                "INSERT INTO pushes (id, win, bytes, isolate, done) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE \
+                 SET bytes = excluded.bytes, done = excluded.done",
+                vec![
+                    id.into(),
+                    (r.window as i64).into(),
+                    (r.bytes as i64).into(),
+                    r.isolate.clone().into(),
+                    i64::from(r.done).into(),
+                ],
+            )?,
+            None => sql.exec("DELETE FROM pushes WHERE id = ?", vec![id.into()])?,
+        };
+        match l.leases.live.get(id) {
+            Some(until) => sql.exec(
+                "INSERT INTO leases (id, until) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET until = excluded.until",
+                vec![id.into(), (*until as i64).into()],
+            )?,
+            None => sql.exec("DELETE FROM leases WHERE id = ?", vec![id.into()])?,
+        };
+        Ok(())
+    }
+
     fn load(&self) -> Result<()> {
         if self.counter.borrow().is_some() {
             return Ok(());

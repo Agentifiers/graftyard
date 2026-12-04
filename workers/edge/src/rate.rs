@@ -18,16 +18,19 @@
 //! - **Content limits.** An issue-family write counts against `content_minute` (80) and `content_hour` (500), and a
 //!   spent window answers GitHub's secondary rate limit. `graftyard-insights` writes and agent-gate approvals are
 //!   exempt from them only; `core` still counts.
-//! - **Push caps.** With the edge's `PUSH_CAPS` set, a push counts its pack bytes against its repository owner's and its
-//!   network's `push_bytes` minute, and holds a push lease on each for as long as it runs. A spent window or a full
-//!   lease answers a refusal that names the cap. Unset, the edge counts nothing and answers as before.
+//! - **Push caps.** With the edge's `PUSH_CAPS` set, a push asks its repository owner's and its network's
+//!   `RateCounter` once each before any byte is read (`POST /push`, F298): the counter checks the `push_bytes` minute,
+//!   takes the push lease, and reserves the push's `Content-Length`, or the rest of the minute's budget when git sent
+//!   none, in one call. Once the body ended, `/push_done` sets the push's bytes to what was read and gives the lease
+//!   back. No isolate admits on its own view of the window, so a window admits at most its cap plus one push. A spent
+//!   window or a full lease answers a refusal that names the cap. Unset, the edge counts nothing and answers as before.
 
 use std::cell::RefCell;
 use std::time::Duration;
 
 use graftyard_identity::{Actor, Credential, Principal};
 use graftyard_types::SiteTable;
-use graftyard_wire::rate::{Admit, CapHit, Flush, Isolate, PushCaps, RateKey, Resource, Total};
+use graftyard_wire::rate::{Admit, CapHit, Flush, Isolate, PushAnswer, PushAsk, PushCaps, RateKey, Resource, Total};
 use graftyard_wire::{RateLimits, Reply, Window};
 use serde_json::{Value, json};
 use worker::*;
@@ -41,9 +44,8 @@ thread_local! {
     static ISOLATE: RefCell<Isolate> = RefCell::new(Isolate::new(isolate_id()));
 }
 
-/// Test installs: this isolate's id, sent back as `x-graft-rate-isolate`, so a hosted BF-66 run counts the isolates
-/// that served a key (its bound is `RATE_FLUSH` per isolate).
-#[cfg(feature = "test-faults")]
+/// This isolate's id. Test installs send it back as `x-graft-rate-isolate` on REST answers and on capped pushes, so a
+/// hosted BF-66 or BF-86 run counts the isolates that served a key; a capped push names it to its counter (`PushAsk`).
 pub(crate) fn isolate() -> String {
     ISOLATE.with(|i| i.borrow().id().to_owned())
 }
@@ -305,7 +307,8 @@ pub(crate) fn push_caps(env: &Env) -> Option<PushCaps> {
     }
 }
 
-/// One push's caps: the owner's and the network's keys, each with its byte cap and lease cap.
+/// One push's caps: the owner's and the network's keys, each with its byte cap and lease cap, and the keys whose
+/// counters admitted it.
 pub(crate) struct PushCapped {
     pub(crate) scopes: Vec<(RateKey, String, graftyard_wire::Cap)>,
     lease: String,
@@ -332,71 +335,98 @@ impl PushCapped {
     }
 }
 
-/// The byte windows of `p`: the first spent one's refusal, checked before any byte is read.
+/// The byte windows of `p` as their counters hold them, reservations included: the first spent one's refusal. Takes
+/// nothing; the receive-pack advertisement asks it so git sends no pack into a spent window.
 pub(crate) async fn push_bytes_spent(c: &Ctx<'_>, p: &PushCapped) -> Option<CapHit> {
     for (key, scope, cap) in &p.scopes {
         let Some(limit) = cap.bytes else { continue };
-        if let Admit::No(w) = admit_n(c, key, Resource::PushBytes, limit, 0).await {
-            let retry_s = w.reset.saturating_sub(crate::now().0 / 1_000);
-            return Some(CapHit::Bytes { scope: scope.clone(), cap: limit, used: w.used, retry_s });
+        let ask =
+            PushAsk { id: p.lease.clone(), isolate: isolate(), bytes: Some(limit), check: true, ..PushAsk::default() };
+        if let Some(PushAnswer::Bytes { used, reset }) = push_call(c, key, "/push", &ask).await {
+            return Some(bytes_hit(scope, limit, used, reset));
         }
     }
     None
 }
 
-/// Takes `p`'s push leases, one per capped scope. A scope at its cap refuses, and the leases taken before it go back.
-/// A counter that does not answer lets the push through: the lease is a bound on one tenant, not a lock.
-pub(crate) async fn push_hold(c: &Ctx<'_>, p: &PushCapped) -> Option<CapHit> {
+/// Admits `p` on each capped scope's counter, which checks the byte window, takes the lease and reserves `want` bytes
+/// (the body's `Content-Length`; `None`, the rest of the window) in one call (F298). A scope that refuses gives back
+/// what the scopes before it took. A counter that does not answer lets the push through on that scope, as the lease
+/// did: the cap bounds one tenant, it is not a lock.
+pub(crate) async fn push_admit(c: &Ctx<'_>, p: &PushCapped, want: Option<u64>) -> Option<CapHit> {
+    let since = js_sys::Date::now();
     for (key, scope, cap) in &p.scopes {
-        let Some(max) = cap.pushes else { continue };
-        match lease_call(c.env, c.sites, key, "/hold", &p.lease, max).await {
-            Some(429) => {
-                push_release(c, p);
-                return Some(CapHit::Pushes { scope: scope.clone(), cap: max });
+        let ask = PushAsk {
+            id: p.lease.clone(),
+            isolate: isolate(),
+            bytes: cap.bytes,
+            want,
+            pushes: cap.pushes,
+            check: false,
+        };
+        let hit = match push_call(c, key, "/push", &ask).await {
+            Some(PushAnswer::Admitted { .. }) => {
+                p.held.borrow_mut().push(key.clone());
+                None
             }
-            Some(_) => p.held.borrow_mut().push(key.clone()),
-            None => console_error!("push lease {}: no answer, held without it", key.name()),
+            Some(PushAnswer::Bytes { used, reset }) => Some(bytes_hit(scope, cap.bytes.unwrap_or(0), used, reset)),
+            Some(PushAnswer::Pushes { .. }) => {
+                Some(CapHit::Pushes { scope: scope.clone(), cap: cap.pushes.unwrap_or(0) })
+            }
+            None => {
+                console_error!("push cap {}: no answer, admitted without it", key.name());
+                None
+            }
+        };
+        if hit.is_some() {
+            push_done(c, p, 0);
+            c.timing.add("capask", since);
+            return hit;
         }
     }
+    // The counter round trips a capped push waits on before its body is read (F298's cost line).
+    c.timing.add("capask", since);
     None
 }
 
-/// Gives `p`'s leases back after its push, beside the reply.
-pub(crate) fn push_release(c: &Ctx<'_>, p: &PushCapped) {
+/// `p` ended having read `bytes`: each admitting counter sets its reservation to them and gives the lease back,
+/// beside the reply.
+pub(crate) fn push_done(c: &Ctx<'_>, p: &PushCapped, bytes: u64) {
     for key in p.held.borrow_mut().drain(..) {
-        let (env, sites, lease) = (c.env.clone(), c.sites.clone(), p.lease.clone());
+        let (env, sites, id) = (c.env.clone(), c.sites.clone(), p.lease.clone());
         c.ctx.wait_until(async move {
-            lease_call(&env, &sites, &key, "/release", &lease, 0).await;
+            let body = json!({ "id": id, "bytes": bytes });
+            push_send(&env, &sites, &key, "/push_done", &body).await;
         });
     }
 }
 
-/// Counts a push's `bytes` against `p`'s byte windows, flushing beside the reply when due.
-pub(crate) fn push_count(c: &Ctx<'_>, p: &PushCapped, bytes: u64) {
-    let now = crate::now().0;
-    for (key, _, cap) in &p.scopes {
-        if cap.bytes.is_none() || bytes == 0 {
-            continue;
-        }
-        let due = ISOLATE.with(|i| {
-            let mut i = i.borrow_mut();
-            i.add(key, Resource::PushBytes, bytes, now);
-            i.flush_due(key, now)
-        });
-        if let Some(f) = due {
-            let (env, sites, key) = (c.env.clone(), c.sites.clone(), key.clone());
-            c.ctx.wait_until(async move { ask(&env, &sites, &key, f).await });
-        }
-    }
+fn bytes_hit(scope: &str, cap: u64, used: u64, reset: u64) -> CapHit {
+    let retry_s = reset.saturating_sub(crate::now().0 / 1_000);
+    CapHit::Bytes { scope: scope.to_owned(), cap, used, retry_s }
 }
 
-async fn lease_call(env: &Env, sites: &SiteTable, key: &RateKey, path: &str, id: &str, max: u32) -> Option<u16> {
+async fn push_call(c: &Ctx<'_>, key: &RateKey, path: &str, ask: &PushAsk) -> Option<PushAnswer> {
+    let v = push_send(c.env, c.sites, key, path, &serde_json::to_value(ask).ok()?).await?;
+    serde_json::from_value(v).ok()
+}
+
+async fn push_send(env: &Env, sites: &SiteTable, key: &RateKey, path: &str, body: &Value) -> Option<Value> {
     let stub = stub(env, sites, key).ok()?;
     let mut init = RequestInit::new();
-    init.with_method(Method::Post).with_body(Some(json!({ "id": id, "max": max }).to_string().into()));
+    init.with_method(Method::Post).with_body(Some(body.to_string().into()));
     let req = Request::new_with_init(&format!("https://rate{path}"), &init).ok()?;
-    let r = graftyard_lookup::within(CALL, stub.fetch_with_request(req)).await?.ok()?;
-    Some(r.status_code())
+    let mut r = graftyard_lookup::within(CALL, stub.fetch_with_request(req)).await?.ok()?;
+    if r.status_code() != 200 {
+        return None;
+    }
+    r.json().await.ok()
+}
+
+/// Test installs: the byte windows of `key`'s counter, with each edge isolate's bytes (`/_bed/push_state`).
+#[cfg(feature = "test-faults")]
+pub(crate) async fn push_state(c: &Ctx<'_>, key: &RateKey) -> Result<Response> {
+    stub(c.env, c.sites, key)?.fetch_with_str("https://rate/push_state").await
 }
 
 #[cfg(test)]

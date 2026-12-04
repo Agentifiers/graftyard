@@ -85,9 +85,6 @@ pub const RATE_FLUSH: u64 = 20;
 pub const FLUSH_EVERY_MS: u64 = 1_000;
 /// After a flush fails, the isolate counts locally against the full limit for this long before it asks again [guess].
 pub const DOWN_FOR_MS: u64 = 5_000;
-/// Pushed bytes per isolate and key between counter answers [guess]: a push's bytes are counted once its body is
-/// read, so past a cap each isolate admits at most this many bytes more, plus the pushes it already admitted.
-pub const PUSH_FLUSH_BYTES: u64 = 1 << 20;
 /// Keys one isolate tracks before it drops the ones whose windows ended [guess].
 pub const MAX_KEYS: usize = 4_096;
 
@@ -175,13 +172,10 @@ impl Resource {
         Resource::COUNTED.into_iter().find(|r| r.name() == s)
     }
 
-    /// The units an isolate may hold unanswered before it awaits the counter: `RATE_FLUSH` requests, or
-    /// `PUSH_FLUSH_BYTES` pushed bytes.
+    /// The units an isolate may hold unanswered before it awaits the counter: `RATE_FLUSH` requests. Push bytes never
+    /// go through an isolate's view: each push asks its counter's `PushLedger` (F298).
     pub fn flush_units(self) -> u64 {
-        match self {
-            Resource::PushBytes => PUSH_FLUSH_BYTES,
-            _ => RATE_FLUSH,
-        }
+        RATE_FLUSH
     }
 
     /// The window's length in seconds: an hour, and a minute for search (`research/wire-census.md` #18; GHES 3.22's
@@ -369,11 +363,6 @@ impl Isolate {
         Admit::Yes(Window { limit, used: used + n, reset })
     }
 
-    /// Counts `n` units already spent, whatever the window holds: a push's bytes once its body was read.
-    pub fn add(&mut self, key: &RateKey, r: Resource, n: u64, now_ms: u64) {
-        self.state(key, r, now_ms).own += n;
-    }
-
     /// Takes back one admitted request that does not count (a `304`), if no flush has carried it yet.
     pub fn release(&mut self, key: &RateKey, r: Resource, now_ms: u64) {
         let s = self.state(key, r, now_ms);
@@ -457,6 +446,114 @@ impl Isolate {
 /// How long a push lease lasts unreleased [guess: the push's 180 s deadline and a margin], so an isolate that dies
 /// mid-push frees its slot within this.
 pub const PUSH_LEASE_MS: u64 = 200_000;
+
+/// One capped push's ask of an account's or a network's `RateCounter` (`POST /push`, F298): its lease id, the edge
+/// isolate that sent it, the byte cap and the bytes it declares (its `Content-Length`), and the lease cap. `check`
+/// only reads the byte window (the receive-pack advertisement), taking nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PushAsk {
+    pub id: String,
+    #[serde(default)]
+    pub isolate: String,
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    #[serde(default)]
+    pub want: Option<u64>,
+    #[serde(default)]
+    pub pushes: Option<u32>,
+    #[serde(default)]
+    pub check: bool,
+}
+
+/// The counter's answer to a `PushAsk`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PushAnswer {
+    /// Admitted: the bytes reserved for it in the window, and the window's bytes with them.
+    Admitted { reserved: u64, used: u64 },
+    /// The byte window is spent; `reset` in epoch seconds.
+    Bytes { used: u64, reset: u64 },
+    /// The lease cap is full, with `held` live.
+    Pushes { held: usize },
+}
+
+/// One push's bytes in a counter's byte window: reserved at admission, set to what was read once the push ended.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Reserved {
+    pub window: u64,
+    pub bytes: u64,
+    pub isolate: String,
+    pub done: bool,
+}
+
+/// A `RateCounter`'s push state for its key (`decisions/DECISIONS.md`, "`push-caps`", revised for F298): the leases,
+/// and each push's bytes in the current and previous byte window. A push is admitted only while its window's bytes,
+/// reservations included, are under the cap, and reserves its declared bytes, or, declaring none, the rest of the
+/// window's budget until it ends. So a window admits at most the cap plus one push, however many isolates push, and the
+/// counter's answer is the only view: no isolate admits on bytes it has not reserved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PushLedger {
+    pub leases: Leases,
+    pub pushes: BTreeMap<String, Reserved>,
+}
+
+impl PushLedger {
+    /// The bytes in `window`, reservations included.
+    pub fn used(&self, window: u64) -> u64 {
+        self.pushes.values().filter(|r| r.window == window).map(|r| r.bytes).sum()
+    }
+
+    /// Admits `a` for the key named `key` at `now_ms`. The byte window is checked first, then the lease is taken, then
+    /// the bytes are reserved, all in one call, so a refused push holds nothing. A retried ask (same `id`) answers as
+    /// the first did and counts nothing twice.
+    pub fn admit(&mut self, key: &str, a: &PushAsk, now_ms: u64) -> PushAnswer {
+        let w = window_start(key, Resource::PushBytes, now_ms / 1_000);
+        self.prune(w);
+        if let Some(r) = self.pushes.get(&a.id).filter(|_| !a.check) {
+            let reserved = r.bytes;
+            if let Some(max) = a.pushes {
+                let _ = self.leases.hold(&a.id, max, now_ms, PUSH_LEASE_MS);
+            }
+            return PushAnswer::Admitted { reserved, used: self.used(w) };
+        }
+        let used = self.used(w);
+        if let Some(cap) = a.bytes
+            && used >= cap
+        {
+            return PushAnswer::Bytes { used, reset: w + Resource::PushBytes.window_s() };
+        }
+        if a.check {
+            return PushAnswer::Admitted { reserved: 0, used };
+        }
+        if let Some(max) = a.pushes
+            && let Err(held) = self.leases.hold(&a.id, max, now_ms, PUSH_LEASE_MS)
+        {
+            return PushAnswer::Pushes { held };
+        }
+        let reserved = match a.bytes {
+            None => 0,
+            Some(cap) => a.want.unwrap_or(cap - used),
+        };
+        self.pushes
+            .insert(a.id.clone(), Reserved { window: w, bytes: reserved, isolate: a.isolate.clone(), done: false });
+        PushAnswer::Admitted { reserved, used: used + reserved }
+    }
+
+    /// Push `id` ended having read `bytes`: its reservation becomes that, in the window it was admitted in, and its
+    /// lease goes back. A push that reserved nothing (refused, or uncapped bytes) only gives its lease back.
+    pub fn done(&mut self, id: &str, bytes: u64) {
+        if let Some(r) = self.pushes.get_mut(id) {
+            r.bytes = bytes;
+            r.done = true;
+        }
+        self.leases.release(id);
+    }
+
+    /// Keeps the pushes of the window at `w` and the one before it.
+    fn prune(&mut self, w: u64) {
+        let len = Resource::PushBytes.window_s();
+        self.pushes.retain(|_, r| r.window + len >= w);
+    }
+}
 
 /// One account's or network's push caps (`design/DESIGN.md`, Failure modes, pack buckets, noisy-tenant): pack bytes a
 /// minute and pushes in flight. `None` is no cap.
@@ -843,55 +940,112 @@ mod tests {
         assert_eq!(Resource::parse("push_bytes"), Some(Resource::PushBytes));
     }
 
-    /// BF-86's capped account in memory: 8 isolates push at ten times an account's byte cap, each push's bytes counted
-    /// once its body was read and each admission a check. The window admits at most the cap plus, per isolate,
-    /// `PUSH_FLUSH_BYTES` unanswered and the one push it admitted before its count landed. (An isolate whose counter
-    /// does not answer counts alone against the whole cap for `DOWN_FOR_MS`, as `rate-counter` decided for requests.)
+    /// BF-86's capped account against its counter (F298): 8 isolates' clients offer ten times an account's byte cap in
+    /// one window, up to 12 pushes in flight, each admitted by the counter's ledger and trued up to its real size when
+    /// its body ends. Some declare their size (`Content-Length`, which is what the edge reads, or less when the edge's
+    /// own cap cuts the body), some (chunked) declare none and reserve the window's rest. Whatever the order, the window
+    /// holds at most the cap plus one push: a push is admitted only under the cap, and what it adds past it is its own.
     #[test]
-    fn a_push_byte_cap_admits_at_most_the_cap_plus_each_isolates_flush_and_push() {
-        let key = RateKey::Account(AccountId(DbId(70)));
-        let (cap, push) = (4u64 << 20, 256u64 << 10);
-        for seed in 1..=20u64 {
+    fn a_push_byte_window_holds_at_most_the_cap_plus_one_push_whatever_the_isolates() {
+        let key = RateKey::Account(AccountId(DbId(70))).name();
+        let (cap, push) = (2u64 << 20, 512u64 << 10);
+        for seed in 1..=50u64 {
             let mut rng = seed;
             let mut next = move |n: u64| {
                 rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
                 (rng >> 33) % n
             };
-            let t0 = key.window_start(Resource::PushBytes, 1_800_000_000) * 1_000 + 5;
-            let mut counter = Counter::default();
-            let mut isos: Vec<Isolate> = (0..8).map(|i| Isolate::new(format!("i{i}"))).collect();
-            let (mut admitted, mut refused) = (0u64, 0u64);
-            // Ten times the cap is offered within the window, 160 pushes of 256 KiB.
-            for step in 0..160u64 {
-                let now = t0 + step * 300;
-                let i = next(8) as usize;
-                let got = loop {
-                    match isos[i].admit_n(&key, Resource::PushBytes, cap, 0, now) {
-                        Admit::Ask => {
-                            let f = isos[i].flush(&key, &[Resource::PushBytes], now);
-                            let t = counter.apply(&key.name(), &f, now / 1_000).0;
-                            isos[i].answered(&key, &f, &t);
-                        }
-                        other => break other,
-                    }
+            let w = window_start(&key, Resource::PushBytes, 1_800_000_000);
+            let t0 = w * 1_000 + 5;
+            let mut l = PushLedger::default();
+            let mut flying: Vec<(String, u64)> = Vec::new();
+            let (mut admitted, mut refused, mut n) = (0u64, 0u64, 0u64);
+            for step in 0..400u64 {
+                let now = t0 + step * 100;
+                // End a push in flight now and then, with its real size.
+                if !flying.is_empty() && (next(3) == 0 || flying.len() >= 12) {
+                    let (id, real) = flying.swap_remove(next(flying.len() as u64) as usize);
+                    l.done(&id, real);
+                    admitted += real;
+                }
+                if step % 2 == 1 {
+                    continue;
+                }
+                n += 1;
+                let real = push / 2 + next(push);
+                let want = if next(3) == 0 { None } else { Some(real) };
+                // The edge's own cap cut one in five bodies short of what they declared.
+                let real = if want.is_some() && next(5) == 0 { real / 3 } else { real };
+                let ask = PushAsk {
+                    id: format!("p{n}"),
+                    isolate: format!("i{}", next(8)),
+                    bytes: Some(cap),
+                    want,
+                    pushes: Some(12),
+                    check: false,
                 };
-                match got {
-                    Admit::Yes(_) => {
-                        isos[i].add(&key, Resource::PushBytes, push, now);
-                        admitted += push;
-                    }
-                    Admit::No(w) => {
-                        assert!(w.used >= cap, "seed {seed}: refused below the cap at {}", w.used);
+                match l.admit(&key, &ask, now) {
+                    PushAnswer::Admitted { .. } => flying.push((ask.id.clone(), real)),
+                    PushAnswer::Bytes { used, .. } => {
+                        assert!(used >= cap, "seed {seed}: refused below the cap at {used}");
                         refused += 1;
                     }
-                    Admit::Ask | Admit::Uncounted => unreachable!(),
+                    PushAnswer::Pushes { .. } => refused += 1,
                 }
+                assert!(l.used(w) < cap + push * 3 / 2, "seed {seed}: window holds {} with reservations", l.used(w));
             }
-            let bound = cap + 8 * (PUSH_FLUSH_BYTES + push);
-            assert!(admitted <= bound, "seed {seed}: admitted {admitted} past {bound}");
-            assert!(admitted >= cap, "seed {seed}: stopped at {admitted}, under the cap");
+            for (id, real) in flying.drain(..) {
+                l.done(&id, real);
+                admitted += real;
+            }
+            assert_eq!(l.used(w), admitted, "seed {seed}: the window is what was read");
+            assert!(admitted < cap + push * 3 / 2, "seed {seed}: admitted {admitted} past the cap plus one push");
+            assert!(admitted >= cap / 2, "seed {seed}: stopped at {admitted}");
             assert!(refused > 0, "seed {seed}: nothing refused at ten times the cap");
         }
+    }
+
+    /// A push's ask is one call: a retried ask counts nothing twice; a refused push (lease cap full) reserves nothing;
+    /// a push that declared no size holds the window's rest until it ends, so a concurrent one is refused, then frees
+    /// what it did not use; the check takes nothing; and the next window starts empty.
+    #[test]
+    fn a_push_reservation_is_taken_once_trued_up_and_held_by_no_refused_push() {
+        let key = RateKey::Account(AccountId(DbId(71))).name();
+        let w = window_start(&key, Resource::PushBytes, 1_800_000_000);
+        let now = w * 1_000 + 5;
+        let ask = |id: &str, want: Option<u64>| PushAsk {
+            id: id.into(),
+            isolate: "i".into(),
+            bytes: Some(1000),
+            want,
+            pushes: Some(2),
+            check: false,
+        };
+        let mut l = PushLedger::default();
+        assert_eq!(l.admit(&key, &ask("a", Some(300)), now), PushAnswer::Admitted { reserved: 300, used: 300 });
+        assert_eq!(l.admit(&key, &ask("a", Some(300)), now), PushAnswer::Admitted { reserved: 300, used: 300 });
+        // b declares nothing: it reserves the rest.
+        assert_eq!(l.admit(&key, &ask("b", None), now), PushAnswer::Admitted { reserved: 700, used: 1000 });
+        assert!(matches!(l.admit(&key, &ask("c", Some(1)), now), PushAnswer::Bytes { used: 1000, .. }));
+        let check = PushAsk { check: true, ..ask("d", None) };
+        assert!(matches!(l.admit(&key, &check, now), PushAnswer::Bytes { .. }));
+        l.done("b", 100);
+        assert_eq!(l.used(w), 400);
+        assert_eq!(l.admit(&key, &check, now), PushAnswer::Admitted { reserved: 0, used: 400 });
+        assert!(!l.pushes.contains_key("d"), "a check reserves nothing");
+        // Two leases: a and e; f is refused and holds no bytes.
+        assert!(matches!(l.admit(&key, &ask("e", Some(10)), now), PushAnswer::Admitted { .. }));
+        assert_eq!(l.admit(&key, &ask("f", Some(10)), now), PushAnswer::Pushes { held: 2 });
+        assert!(!l.pushes.contains_key("f"));
+        assert_eq!(l.used(w), 410);
+        // A push past its declared size counts what it read; the next window starts from nothing.
+        l.done("a", 900);
+        assert_eq!(l.used(w), 1010);
+        let later = (w + 60) * 1_000 + 5;
+        assert!(matches!(l.admit(&key, &ask("g", Some(5)), later), PushAnswer::Admitted { used: 5, .. }));
+        // A key with only a lease cap reserves no bytes.
+        let leases = PushAsk { bytes: None, pushes: Some(3), ..ask("h", None) };
+        assert!(matches!(l.admit(&key, &leases, later), PushAnswer::Admitted { reserved: 0, .. }));
     }
 
     #[test]

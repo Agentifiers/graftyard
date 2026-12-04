@@ -36,8 +36,10 @@ Run it from the repository root. It needs `worker-build`, `go`, `git`, `python3`
 
 `driver.py` exits 1 unless all of these hold:
 
-- In every whole window of `capa`'s byte counter in a capped round, the admitted bytes are at most the cap plus
-  `4 × (PUSH_FLUSH_BYTES + one push)`, the bound `crates/wire/src/rate.rs` tests in memory (4 edges, 1 MiB, 512 KiB).
+- In every window of `capa`'s byte counter that a capped round touched, as the counter itself records it
+  (`/_bed/push_state`), the bytes are at most the cap plus that window's largest push, and that push is one of
+  `capa`'s (512 KiB plus framing): a window holds at most the cap plus one push (F298, the bound
+  `crates/wire/src/rate.rs` tests in memory). The record names the edge isolates that pushed in each window.
 - `capa` is refused at least once at ten times its cap, and every refusal names the cap, `capa`, and the pusher.
 - No `capb` push fails outside control.
 - `capb`'s push p99 over every capped round's pushes is within 20% of its p99 over every onex round's.
@@ -67,6 +69,39 @@ every shard is on image `git`. A product build has no `SHARD_URL` code: `PRODUCT
 the product edge, and the site's build without features has no `SHARD_URL` string in its `index.js` or wasm.
 
 ## Results
+
+### F298's fix: the counter admits each push (2026-12-04, branch `m7-wp14-f298`)
+
+5 rounds of each kind, cap 2 MiB a minute and 3 pushes in flight, 8 `capa` clients at 512 KiB a push through 4 capped
+edges [measured, `tests/m7/raw/f298-capbed/`]:
+
+| Kind | capb pushes | failed | p50 ms | p99 ms | per-round p99 ms |
+| --- | --- | --- | --- | --- | --- |
+| base | 297 | 0 | 801 | 1,885 | 944, 2,878, 1,979, 1,438, 1,391 |
+| onex | 265 | 1 | 828 | 4,989 | 2,603, 4,570, 4,989, 6,260, 6,607 |
+| capped | 216 | 0 | 854 | 5,697 | 5,091, 6,255, 4,978, 5,697, 6,601 |
+| control | 165 | 0 | 1,103 | 5,660 | 4,675, 4,508, 5,152, 4,958, 6,684 |
+
+- **Throttled, from the counter's own record.** Each of the 8 byte windows the capped rounds touched held 2,098,951
+  to 2,099,351 bytes against the 2,097,152-byte cap: the cap plus at most 2,199 bytes. That excess is the last
+  admitted push's pack framing, so it is well under one push. Each window's largest single push was 524,825 to
+  1,049,478 bytes. The 1 MiB pushes come from a client whose earlier push was refused: it cannot reset past its root
+  commit, so its next push carries two commits. Two to four edge isolates pushed in each window, from the counter's
+  record and the 4 isolates named by `x-graft-rate-isolate` on capped pushes. The isolate-view code before the fix had
+  admitted up to 4.5 MiB here.
+- **The driver's own count is not the line.** It assigns each push to the window it *started* in, at 512 KiB each, so a
+  round-2 window showed 3.5 MiB there. The counter's record shows those pushes split over two windows, 2.0 MiB each.
+- **The counter round trip a capped push waits on** (`capask` in `server-timing`, both scopes' `/push` calls): p50 6 ms,
+  p90 13 ms in this bed.
+- **Named.** 175 of 175 refusals named the cap, `capa` and the pusher: 155 on the byte window and 20 at 3 in flight.
+  The bed now keeps every refusal that names no cap (`a_unnamed`), and there were none, so the stray refusal BF-86's
+  hosted row saw did not reproduce here.
+- **The other account.** capb's p99 capped is 1.14 times onex (the bed's line, within 20%) and 3.02 times base. One
+  capb push failed in an onex round, where capa pushes uncapped through edge 4: `422 index-pack: git index-pack: exit
+  status 128: fatal: did not receive expected object`. That is F285, under uncapped load, and not a cap refusal. The
+  bed's "no capb push fails outside control" line counts it.
+
+### The isolate-view version (2026-12-04, before F298)
 
 Final run, 2026-12-04, branch `m7-wp14`, `KINDS=base,onex,capped,control`, `ROUNDS=3`, cap 2 MiB a minute and 3
 pushes in flight [measured]. **PASS** on the bed's lines.

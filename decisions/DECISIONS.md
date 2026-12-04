@@ -13856,8 +13856,14 @@ only under `RATE_LIMITS=on`. Proved in local workerd by `tests/capbed/run.sh` (B
   refused before its pack counts nothing), and its leases go back beside the reply. A spent window or a full lease
   answers `ng` on every ref with `remote:` lines that name the cap, whose it is (account or network), and who pushed;
   a spent window refuses at the receive-pack advertisement too, as a text 429 with `Retry-After`, before git sends a
-  pack. Counting keeps `rate-counter`'s bound: each isolate admits at
-  most `PUSH_FLUSH_BYTES` (1 MiB [guess]) plus the one push in flight past what the counter last told it.
+  pack. **Revised for F298 (2026-12-04, the lead's ruling):** the counter decides, not the isolate. A capped push
+  sends one `POST /push` per capped scope before any body byte is read; the key's `RateCounter` checks the byte
+  window, takes the lease and reserves the push's `Content-Length` (or, when git sends none, the rest of the window's
+  budget) in one call (`graftyard_wire::PushLedger`), and `/push_done` sets the push's bytes to what the edge read and
+  releases the lease once the body ends. A push is admitted only while its window, reservations included, is under the
+  cap, so a window holds at most the cap plus one push, however many isolates push. The first version admitted on the
+  isolate's view, asking the counter only after `PUSH_FLUSH_BYTES` (1 MiB) of its own unacked bytes, and BF-86's
+  hosted row measured windows of up to 8.5 MiB against a 2 MiB cap (`tests/m7/results/bf86-caps.md`).
 - **Unset.** With `PUSH_CAPS` unset or empty, or naming no cap for the owner or the network, `receive_pack` calls the
   same body path with no counter call, no lease and no new header: the advertisement and every push answer the bytes
   they answered before this change.
@@ -13885,8 +13891,10 @@ The owner pays, so the cap is the owner's; the refusal names the pusher so a use
 - **Counting bytes before validate in the leader.** A refusal in `decide` runs on committed history and needs an
   activation point; the edge's counter refuses before any byte reaches a shard or a bucket.
 
-**Evidence.** `cargo test -p graftyard-wire rate`: `a_push_byte_cap_admits_at_most_the_cap_plus_each_isolates_flush_and_push`
-(8 isolates at ten times a cap, 20 seeds), the lease, refusal-text and content-limit tests. `go test` in
+**Evidence.** `cargo test -p graftyard-wire rate`: `a_push_byte_window_holds_at_most_the_cap_plus_one_push_whatever_the_isolates`
+(8 isolates at ten times a cap, sized and unsized pushes, 50 seeds; F298) and
+`a_push_reservation_is_taken_once_trued_up_and_held_by_no_refused_push`, the lease, refusal-text and content-limit
+tests; plant430 (7 of 7). `go test` in
 `containers/git/server`: `TestGateNetShare*`, `TestStockShare*`. `workers/ops`: the `vcpu_alarm` tests. Local [measured,
 `tests/capbed/README.md`, 2026-12-04]: with a 2 MiB-a-minute, 3-in-flight cap on `capa` through 4 edges, ten times the
 cap offered admitted at most 4.5 MiB in a counter window against the bound of 8 MiB, every one of 101 refusals named
@@ -13897,8 +13905,9 @@ thread, so the cap's admitted bytes alone slow `capb` there; BF-86's 20% of base
 **Flip.**
 - If a hosted BF-86 shows the other account's push p99 past 20% of base with the capped one throttled, the cap moves
   into the shard's admission as well (the network share is then too coarse).
-- If one counter round trip on a capped push's first request in a minute costs past 50 ms at p50 hosted, the first
-  request admits against the full cap and asks in the background, as `rate-counter`'s Flip says for requests.
+- If the counter round trip each capped push now waits on (`capask` in its `server-timing`) costs past 50 ms at p50
+  hosted, measure it against the push's own time before moving any admission back to the isolate: an isolate view
+  admitted four times the cap (F298).
 
 ### `classic-scopes`: a classic token stores the scopes it was asked for under Tokens 0x11.6, and the edge refuses a route outside them before it reads or commits, 2026-12-04
 
