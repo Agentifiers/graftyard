@@ -10,6 +10,7 @@
 //                                [--export-bucket <bucket>] [--insights <store id>[/<secret name>] --edge-origin <https origin>]
 //                                [--email <secrets.json>]
 //                                [--ring-key <store id>/<secret name>] [--keys <signed genesis or Keys entry>]
+//                                [--ring-public]
 // `--test-faults` builds with the `test-faults` feature, for test installs only, and with `--ssh` sets `SSH_KILL=1`,
 // which lets the SSH front answer B0-24a's `POST /kill` (`ssh.mjs`, `kill`); `--vars` adds variables to every site
 // (the 24-hour run's GRAFTYARD_FAULTS and GRAFTYARD_REQUEST_RETENTION_S, and `GRAFTYARD_HOST`, the API host webhook
@@ -183,7 +184,10 @@ function config(site, targets, own = true, phase1 = false) {
     // this flag that fetch answers Cloudflare's error 1042, as graft-mcp's CIMD fetch did (DECISIONS, m3fa2's finding).
     ...(insightsStore ? { compatibility_flags: ["global_fetch_strictly_public"] } : {}),
     // An `Https` site's Worker is public at its `ring_host`, where it serves only signed ring calls (src/ring.rs).
-    workers_dev: !!ringHost(site)?.endsWith(".workers.dev"),
+    // `--ring-public` turns on a `Binding` site's `workers.dev` route too, for another account's ring calls to its
+    // members: a managed front's sites, which a cell's members reach for `Names` and `Tokens` (F284). The handler
+    // answers 404 to every other public path (src/lib.rs, `fetch`).
+    workers_dev: !!ringHost(site)?.endsWith(".workers.dev") || flags.includes("--ring-public"),
     ...(ringHost(site) && !ringHost(site).endsWith(".workers.dev")
       ? { routes: [{ pattern: ringHost(site), custom_domain: true }] } : {}),
     preview_urls: false,
