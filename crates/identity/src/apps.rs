@@ -282,6 +282,18 @@ fn urls(e: &mut Enc, us: &[Url]) {
     }
 }
 
+pub(crate) fn app_key(e: &mut Enc, k: &AppKey) {
+    enc::db(e, k.id);
+    e.bytes(&k.public.0);
+    enc::at(e, k.created);
+}
+
+/// Whether `public` is a DER `SubjectPublicKeyInfo` RSA key, the only kind `verify_app_jwt` uses.
+pub(crate) fn rsa_public_ok(public: &RsaPublic) -> bool {
+    use rsa::pkcs8::DecodePublicKey as _;
+    rsa::RsaPublicKey::from_public_key_der(&public.0).is_ok()
+}
+
 pub(crate) fn app_record(e: &mut Enc, r: &AppRecord) {
     app_id(e, r.id);
     e.str(r.slug.as_str());
@@ -289,9 +301,7 @@ pub(crate) fn app_record(e: &mut Enc, r: &AppRecord) {
     client(e, &r.client);
     e.count(r.keys.len());
     for k in &r.keys {
-        enc::db(e, k.id);
-        e.bytes(&k.public.0);
-        enc::at(e, k.created);
+        app_key(e, k);
     }
     permissions(e, &r.permissions);
     e.count(r.events.len());

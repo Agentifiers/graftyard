@@ -153,6 +153,8 @@ id::AuthzEvent 25 TwoFactorRequired 1900
 id::AuthzEvent 26 ManifestCode 1a010101010101010101010101010101010101010101010101010101010101010100
 # M7-WP6: an import's legacy_id rows on the importing owner's chain (0x12.20).
 id::AuthzEvent 27 Legacy 1b00016102
+# M7-WP3: a tenant's App key on its own chain (0x12.23).
+id::AuthzEvent 28 TenantAppKey 1c0200
 id::AuthzOp 0 Open 000000
 id::AuthzOp 1 SetMember 010200
 id::AuthzOp 2 SetGrant 02020200
@@ -205,6 +207,8 @@ id::AuthzOp 48 Legacy 3000
 id::AuthzOp 49 ImportTeam 31016101610000
 id::AuthzOp 50 ReserveTransferResident 32016102020202
 id::AuthzOp 51 CreateDetachedFork 330161016102
+# M7-WP3 (0x12.23).
+id::AuthzOp 52 SetTenantAppKey 340200
 id::IdentityEvent 0 Created 0001610001
 id::IdentityEvent 1 Credential 0100000101010101010101010101010101010101010101010101010101010101010101000161
 id::IdentityEvent 2 Sso 0200020101010101010101010101010101010101010101010101010101010101010101

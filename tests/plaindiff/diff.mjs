@@ -5,6 +5,7 @@
 // edge so both label writes create. `CHANGED` names the requests the head means to answer otherwise. ALLOW names the request whose only allowed difference is a `retry-after` header the
 // base lacks, with its value (`fetch=2`: edge-shed-429's upload-pack shard 503). Exits 1 on any other difference.
 //   node tests/plaindiff/diff.mjs <front url> <bed dir> [ALLOW]
+import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const [F, B, ALLOW = ""] = process.argv.slice(2);
@@ -26,6 +27,36 @@ const reader = { authorization: `token ${seed2.token}`, "user-agent": "gh/2.102.
 const auth = { authorization: "Basic " + Buffer.from(`x:${seed.token}`).toString("base64") };
 const tok = { authorization: `token ${seed.token}`, "user-agent": "gh/2.102.1" };
 const p = `/${seed.login}/${seed.repo}.git`;
+// An App the bed registers on the install account with a key made here, so its JWT verifies on both edges and each
+// route walks past the JWT to the installation lookup, which finds none: `access_tokens` 404, the lookups 404.
+const appKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const appId = await (async () => {
+  const be64 = (n) => { const b = Buffer.alloc(8); b.writeBigInt64BE(BigInt(n)); return b; };
+  const shard = (tag, body) => createHash("sha256").update(tag).update(body).digest().readUInt32BE(0) % 1024;
+  const TRI = { name: "Tri", sites: [0, 1, 2], home: 0, generation: 1, moving_from: null, at: 1 };
+  const commit = async (chain, op) => {
+    if (chain.startsWith("names:")) await fetch(`${F}/mk?chain=${chain}&record=${encodeURIComponent(JSON.stringify(TRI))}`);
+    const r = await fetch(`${F}/_bed/identity`, { method: "POST", headers: { "x-bed-token": "cw-bed" },
+      body: JSON.stringify({ chain, cmd: { cred: { account: null, key: null }, op } }) });
+    const v = await r.json();
+    if (!v.outcome?.ok) throw new Error(`${chain} ${Object.keys(op)[0]}: ${JSON.stringify(v).slice(0, 300)}`);
+    return v.outcome.ok.out;
+  };
+  const slug = "plain-app";
+  const id = (await commit(`names:${shard("graftyard/names/app-slug/", Buffer.from(slug))}`, { ClaimSlug: { slug, owner: 1 } })).App;
+  const der = appKey.publicKey.export({ type: "spki", format: "der" });
+  await commit("authz:1", { PutApp: { record: { id, slug, name: slug, client: `Iv1.${id.toString(16).padStart(16, "0")}`,
+    keys: [{ id: 1, public: [...der], created: Date.now() }], permissions: { metadata: "Read" }, events: [], webhook: null,
+    webhook_secret: null, client_secrets: [], callbacks: [], public: true } } });
+  await commit(`names:${shard("graftyard/names/app/", be64(id))}`, { RegisterApp: { app: id, owner: 1 } });
+  return id;
+})();
+const appJwt = (() => {
+  const now = Math.floor(Date.now() / 1000);
+  const b = (x) => Buffer.from(x).toString("base64url");
+  const h = b(JSON.stringify({ alg: "RS256", typ: "JWT" })), q = b(JSON.stringify({ iat: now - 30, exp: now + 540, iss: appId }));
+  return `${h}.${q}.${b(createSign("RSA-SHA256").update(`${h}.${q}`).sign(appKey.privateKey))}`;
+})();
 const VOL = new Set(["date", "cf-ray", "x-github-request-id", "server-timing", "report-to", "nel", "alt-svc",
   "x-ratelimit-reset", "cf-cache-status", "content-length", "x-graft-timing", "x-graftyard-edge-version",
   // A test install's edge isolate id (`rate::isolate`), random per isolate: two edges never share one.
@@ -93,6 +124,11 @@ const reqs = [
   ["rest-milestone-create", "POST", `/api/v3/repos/${seed.login}/${seed.repo}/milestones`, { ...tok, "content-type": "application/json" }, JSON.stringify({ title: "v1" })],
   ["rest-milestone-delete", "DELETE", `/api/v3/repos/${seed.login}/${seed.repo}/milestones/1`, tok],
   ["rest-issue-1-patch-milestone", "PATCH", `/api/v3/repos/${seed.login}/${seed.repo}/issues/1`, { ...tok, "content-type": "application/json" }, JSON.stringify({ milestone: 1 })],
+  // M7-WP3's per-tenant App keys (`tenant-app-keys`): with `MANAGED` unset, an App JWT on the token and installation
+  // routes answers as main does: an App whose JWT verifies, with no installation there.
+  ["app-access-tokens", "POST", "/api/v3/app/installations/7790001/access_tokens", { authorization: `Bearer ${appJwt}`, "content-type": "application/json" }, "{}"],
+  ["app-org-installation", "GET", `/api/v3/orgs/${seed.login}/installation`, { authorization: `Bearer ${appJwt}` }],
+  ["app-repo-installation", "GET", `/api/v3/repos/${seed.login}/${seed.repo}/installation`, { authorization: `Bearer ${appJwt}` }],
   ["rest-label-write", "POST", `/api/v3/repos/${seed.login}/${seed.repo}/labels`, { ...tok, "content-type": "application/json" }, "LABEL"],
   ["graphql", "POST", "/api/graphql", { ...tok, "content-type": "application/json" }, JSON.stringify({ query: "{ repository(owner: \"cw\", name: \"r\") { name } }" })],
   // Milestones head 2: with 32.37 off, gh's milestone list and `milestone(number:)` are main's `undefinedField`, and an

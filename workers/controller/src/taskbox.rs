@@ -169,7 +169,7 @@ async fn issue_call(env: &Env, payload: &Value, slots: KeySlots) -> Result<Optio
     };
     let Some((_, repo)) = full.split_once('/') else { return Ok(None) };
     let host = env.var("GRAFTYARD_HOST")?.to_string();
-    let jwt = app_jwt(env, "AGENT", slots).await?;
+    let jwt = app_jwt(env, "AGENT", slots, full.split('/').next().unwrap_or_default()).await?;
     let h = Headers::new();
     h.set("authorization", &format!("Bearer {jwt}"))?;
     h.set("accept", "application/vnd.github+json")?;
@@ -235,7 +235,7 @@ async fn workspace_target(env: &Env, host: &str, task: &Task, slots: KeySlots) -
         Ok(Workspace::Fork(ws)) => ws,
         _ => return Ok((workspace_installation(env, host, task, slots).await?, None)),
     };
-    let jwt = app_jwt(env, "WORKSPACE", slots).await?;
+    let jwt = app_jwt(env, "WORKSPACE", slots, task.base.owner.as_str()).await?;
     let h = Headers::new();
     h.set("authorization", &format!("Bearer {jwt}"))?;
     h.set("accept", "application/vnd.github+json")?;
@@ -282,7 +282,7 @@ async fn workspace_target(env: &Env, host: &str, task: &Task, slots: KeySlots) -
 /// `graftyard-workspace`'s installation on the task's push target, the base in-repo: `GET
 /// /repos/{owner}/{repo}/installation` under its App JWT.
 async fn workspace_installation(env: &Env, host: &str, task: &Task, slots: KeySlots) -> Result<i64> {
-    let jwt = app_jwt(env, "WORKSPACE", slots).await?;
+    let jwt = app_jwt(env, "WORKSPACE", slots, task.base.owner.as_str()).await?;
     let h = Headers::new();
     h.set("authorization", &format!("Bearer {jwt}"))?;
     h.set("accept", "application/vnd.github+json")?;
@@ -299,11 +299,16 @@ async fn workspace_installation(env: &Env, host: &str, task: &Task, slots: KeySl
     }
 }
 
-/// An App JWT of `app` (`AGENT` or `WORKSPACE`) from its id variable and the key of its active slot (`KeySlots`):
-/// `<app>_APP_KEY_<slot>`, or the unslotted `<app>_APP_KEY` for slot 0, read from Secrets Store on every JWT, so a
-/// switch reaches the next one with no new version. Never logs the key.
-async fn app_jwt(env: &Env, app: &str, slots: KeySlots) -> Result<String> {
+/// An App JWT of `app` (`AGENT` or `WORKSPACE`) for the tenant `org` (the base's owner) from its id variable and the
+/// key of its active slot (`KeySlots`): `<app>_APP_KEY_<slot>`, or the unslotted `<app>_APP_KEY` for slot 0, read from
+/// Secrets Store on every JWT, so a switch reaches the next one with no new version. Under `TENANT_KEYS=on` (managed,
+/// M7-WP3) it is the tenant's own key instead, which only the org's `OrgSlots` holds and signs with (`tenant_jwt`), so
+/// the box holds no key that mints for another tenant. Never logs the key.
+async fn app_jwt(env: &Env, app: &str, slots: KeySlots, org: &str) -> Result<String> {
     let id: i64 = env.var(&format!("{app}_APP_ID"))?.to_string().parse().map_err(err)?;
+    if tenant_keys(env) {
+        return tenant_jwt(env, app, id, org).await;
+    }
     let mut pem = None;
     for b in slots.bindings(app) {
         if let Ok(s) = env.secret_store(&b)
@@ -315,6 +320,30 @@ async fn app_jwt(env: &Env, app: &str, slots: KeySlots) -> Result<String> {
     }
     let pem = pem.ok_or_else(|| err(format!("no {app} App key bound for slot {}", slots.bindings(app)[0])))?;
     Ok(sign_app_jwt(&app_key(&pem).map_err(err)?, AppId(DbId(id)), Timestamp(now_ms())))
+}
+
+/// Whether the controller signs with tenants' keys (`TENANT_KEYS=on`, managed only; off by default).
+fn tenant_keys(env: &Env) -> bool {
+    env.var("TENANT_KEYS").is_ok_and(|v| v.to_string() == "on")
+}
+
+/// The tenant whose `OrgSlots` holds the keys for a task of the base owner `org`: the org itself, in lower case, as
+/// `org_slot` names it.
+fn tenant_of(org: &str) -> String {
+    org.to_ascii_lowercase()
+}
+
+/// `OrgSlots`' `POST /tenant/jwt` for the tenant `org`: the JWT, or the error that says why there is none.
+async fn tenant_jwt(env: &Env, app: &str, id: i64, org: &str) -> Result<String> {
+    let stub = env.durable_object("ORGSLOTS")?.get_by_name(&tenant_of(org))?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_body(Some(json!({ "app": app, "id": id }).to_string().into()));
+    let mut r = stub.fetch_with_request(Request::new_with_init("https://orgslots/tenant/jwt", &init)?).await?;
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    match (r.status_code(), v["jwt"].as_str()) {
+        (200, Some(j)) => Ok(j.to_owned()),
+        (code, _) => Err(err(format!("{app} tenant key of {org}: {code} {}", v["message"]))),
+    }
 }
 
 /// The storage key of a box's `KeySlots`.
@@ -1017,7 +1046,8 @@ impl TaskBox {
         let token = match cached {
             Some(t) => t,
             None => {
-                let (t, exp) = match self.mint(app, inst, &s.b.task.id, &s.start.route).await? {
+                let org = s.b.task.base.owner.as_str();
+                let (t, exp) = match self.mint(app, inst, &s.b.task.id, &s.start.route, org).await? {
                     Ok(t) => t,
                     Err(code) => return Ok(Err(code)),
                 };
@@ -1262,8 +1292,9 @@ impl TaskBox {
         inst: &Inst,
         task: &SessionId,
         route: &Route,
+        org: &str,
     ) -> Result<std::result::Result<(String, u64), u16>> {
-        let jwt = app_jwt(&self.env, app, self.slots().await?).await?;
+        let jwt = app_jwt(&self.env, app, self.slots().await?, org).await?;
         let host = host(route).ok_or_else(|| err("the route names no host"))?;
         let h = Headers::new();
         h.set("authorization", &format!("Bearer {jwt}"))?;

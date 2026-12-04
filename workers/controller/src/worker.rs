@@ -7,6 +7,9 @@
 //!   its `ControllerPointer` pin.
 //! - `STATUS_TOKEN`, a Worker secret: `GET /_controller/status` with it as `x-controller-token` answers this version,
 //!   the isolate's counts, and its last `RECENT_MAX` accepted deliveries. Without it the route does not exist.
+//!   Under `TENANT_KEYS=on` (M7-WP3), `POST /_controller/tenant/{org}` with it answers the org's tenant keys' public
+//!   halves from its `OrgSlots` (`orgslots.rs`, `/tenant/keys`), drawing them the first time, for `graftyard agents
+//!   tenant`; without `TENANT_KEYS` it does not exist either.
 //!
 //! Every `POST` is a webhook: 202 `{"accepted": event}`, 200 `{"duplicate": true}`, or the refusal's status. A
 //! `graftyard_task` delivery answers as its task's `TaskBox` does (`taskbox::deliver`). An `issues.edited` or
@@ -28,6 +31,7 @@ use crate::{Intake, Seen, assigns_app_bot, intake};
 const FRONT_HEADER: &str = "x-graftyard-agents-front";
 const VERSION_HEADER: &str = "x-graftyard-controller-version";
 const STATUS_PATH: &str = "/_controller/status";
+const TENANT_PATH: &str = "/_controller/tenant/";
 /// How many accepted deliveries the status route lists.
 const RECENT_MAX: usize = 20;
 
@@ -63,9 +67,25 @@ fn reply(status: u16, body: serde_json::Value) -> Result<Response> {
     Ok(Response::from_json(&body)?.with_status(status))
 }
 
-fn status(env: &Env, req: &Request, version: Option<String>) -> Result<Response> {
+/// Whether the request carries `STATUS_TOKEN`; false while none is set.
+fn operator(env: &Env, req: &Request) -> Result<bool> {
     let token = env.secret("STATUS_TOKEN").map(|s| s.to_string()).ok();
-    if token.is_none() || req.headers().get("x-controller-token")? != token {
+    Ok(token.is_some() && req.headers().get("x-controller-token")? == token)
+}
+
+/// `POST /_controller/tenant/{org}`: the org's `OrgSlots` keys' public halves (`orgslots.rs`, `/tenant/keys`).
+async fn tenant(env: &Env, org: &str) -> Result<Response> {
+    if org.is_empty() || !org.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return reply(422, json!({ "message": "an org login" }));
+    }
+    let stub = env.durable_object("ORGSLOTS")?.get_by_name(&org.to_ascii_lowercase())?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_body(Some("{}".into()));
+    stub.fetch_with_request(Request::new_with_init("https://orgslots/tenant/keys", &init)?).await
+}
+
+fn status(env: &Env, req: &Request, version: Option<String>) -> Result<Response> {
+    if !operator(env, req)? {
         return reply(404, json!({ "message": "Not Found" }));
     }
     let body = COUNTS.with(|c| {
@@ -157,8 +177,22 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     if let Some(r) = box_fault(&env, &req).await? {
         return Ok(r);
     }
+    let tenant_keys = env.var("TENANT_KEYS").is_ok_and(|v| v.to_string() == "on");
     let resp = match req.method() {
         Method::Get if req.path() == STATUS_PATH => status(&env, &req, version.clone())?,
+        Method::Post if tenant_keys && req.path().starts_with(TENANT_PATH) && operator(&env, &req)? => {
+            tenant(&env, &req.path()[TENANT_PATH.len()..]).await?
+        }
+        // tenantbed only: a JWT the org's `OrgSlots` signed, as a `TaskBox` gets one, so the bed sends what the box
+        // would.
+        #[cfg(feature = "test-faults")]
+        Method::Post if tenant_keys && req.path().starts_with("/_controller/tenant-jwt/") && operator(&env, &req)? => {
+            let org = req.path()["/_controller/tenant-jwt/".len()..].to_ascii_lowercase();
+            let stub = env.durable_object("ORGSLOTS")?.get_by_name(&org)?;
+            let mut init = RequestInit::new();
+            init.with_method(Method::Post).with_body(Some(req.clone()?.text().await?.into()));
+            stub.fetch_with_request(Request::new_with_init("https://orgslots/tenant/jwt", &init)?).await?
+        }
         Method::Post => webhook(req, &env).await?,
         _ => reply(405, json!({ "message": "Method Not Allowed" }))?,
     };
