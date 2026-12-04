@@ -11,8 +11,9 @@ and F289's (`place_learners` picks only regions the install has a site in) run i
 sweep and fold audit each in its own Cron Trigger invocation) run the site's `crons` test, and F291's (an idle isolate's
 last SLO minute is sent once) run its SLO test, and F314's (`bad_minutes` emits no `to_unix_timestamp`) the CLI's
 alerts test, and F313's (the builder drops a chain built before an expiring run's cut, and the sweeper's purge
-of the derived answers is recorded only once it all ran) the sweeper's and builder's tests. Run from the repository
-root:
+of the derived answers is recorded only once it all ran) the sweeper's and builder's tests, and F295's per-call
+budget (a sweep run stops at its subrequest budget and the next resumes from its cursor) the sweeper's test. Run from
+the repository root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -39,6 +40,7 @@ PAGES = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_r
 ANSWERS = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'an_expiring_run_takes_the_cached_answers']
 K = 'crates/git/src/key.rs'
 T = 'crates/types/src/placement.rs'
+CALLS = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'a_run_stops_at_its_subrequest_budget']
 BUILDER = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'shard', 'a_restarted_builder']
 LEARN = ['cargo', 'test', '-q', '-p', 'graftyard-types', '--lib', 'place_learners_chooses_only']
 SLOQ = ['cargo', 'test', '-q', '-p', 'graftyard', '--bin', 'graftyard', 'alerts']
@@ -137,7 +139,7 @@ MUTANTS = [
     ("compose/ is kept past an expiring run", K,
      ', format!("compose/{n}/")]', ', format!("clone/{n}/")]', ANSWERS),
     ("the purge is recorded with deletes left or failed", S,
-     '        && plan.actions.len() <= budget\n', '        && true\n', ANSWERS),
+     '        && plan.actions.len() <= taken\n', '        && true\n', ANSWERS),
     ("a recorded run is purged again on every sweep", S,
      '.filter(|e| purged.get(c) < Some(e))?;', '.filter(|_| true)?;', ANSWERS),
     ("a sweep late past the old window purges nothing", G,
@@ -147,6 +149,17 @@ MUTANTS = [
     ("the builder installs a chain built before the cut", 'crates/git/src/compose.rs',
      '        Ok(io.uploaded(h).await?.is_none_or(|at| at < cut))',
      '        Ok(io.uploaded(h).await?.is_some_and(|at| at < cut))', BUILDER),
+    # F295: the sweep charges each R2 call and leader read to the run's subrequest budget, and resumes.
+    ("a lookup past the budget is still asked", S,
+     '        if !self.meter.take(1) {\n            self.meter.unasked', '        if false && !self.meter.take(1) {\n            self.meter.unasked',
+     CALLS),
+    ("actions run past the budget", S,
+     '.take_while(|a| meter.take(action_calls(a, &mut batches)))', '.take_while(|a| action_calls(a, &mut batches) < usize::MAX)', CALLS),
+    ("a cut run resumes past the network it stopped in", S,
+     '} else { Some(*n) };', '} else { all.get(i + 1).copied() };', CALLS),
+    ("a network whose lookups outrun a run is retried at its start forever", S,
+     'out.next = if first && meter.unasked.get() > unasked {', 'out.next = if false {', CALLS),
+    ("listings are free", S, '        meter.charge(list_calls(l.len()));\n', '', CALLS),
 ]
 
 if __name__ == '__main__':

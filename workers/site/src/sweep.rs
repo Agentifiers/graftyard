@@ -253,6 +253,9 @@ pub async fn run_at(env: &Env, now: Timestamp) -> Result<Value> {
         "failed": r.failed.iter().map(|(n, e)| json!({ "network": n.0.0, "error": e })).collect::<Vec<_>>(),
         "dead": r.dead.iter().map(|c| c.to_string()).collect::<Vec<_>>(),
         "walled": r.walled,
+        // F295: the subrequests the run charged against `CronBudget::calls`, and whether it stopped there.
+        "calls": r.calls,
+        "cut": r.cut,
         "unresolved": unresolved.iter().map(|(n, e)| json!({ "network": n, "error": e })).collect::<Vec<_>>(),
         "homesRead": fresh.len() + unresolved.len(),
         "at": now_ms(),

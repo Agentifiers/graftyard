@@ -2281,6 +2281,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **F313 fixed in code (2026-12-04, branch `m7-f313`, $0), the lead's ruling (a).** Past an expiring `Collect`'s cut the builder drops a composed-miss chain built before it and builds a base (`/compose?start=1&base=1`, off by default), and the sweeper deletes `clone/`, `archive-cache/` and `compose/` objects uploaded before the cut however late it runs, recording each purged run in `answers-cut/<network>/record` once all its deletes succeed (`decisions/DECISIONS.md`, "`builder-cut`"). `tests/m0carried/plant362.py` mutants 32 to 36. Hosted proof rides the next GC-on row after BF-86's rerun.
 
+**F295's remainder built (2026-12-04, branch `m7-f295b`, $0), the lead's assignment.** A site sweep charges every R2 call and leader read to `CronBudget::calls` (6,000 of the invocation's 10,000 subrequests), stops there with its cursor at the network it was in, and the next `*/15` run resumes (`decisions/DECISIONS.md`, "`sweep-calls`"). `tests/m0carried/plant362.py` mutants 37 to 41. Hosted proof rides the next GC-on row.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**
