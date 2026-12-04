@@ -1,0 +1,19 @@
+2026-12-04T14:51:12Z
+1b59092ed
+row since 2026-12-04T14:13:30Z: graft-m4a $0.06, graft-agents-m4a- $0, graft-runners $0.0, total $0.06 (stop $1.50)
+2026-12-04T14:51:19.678Z {"mode":"fork","was":"in_repo","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+2026-12-04T14:51:19.687Z {"wait_for_dir_ms":45000}
+2026-12-04T14:53:04.503Z {"task":"01a2418a-ceaa-8b20-b77e-010532702e0a","lease":{"mode":"shared","actor":{"id":3801088,"type":"App"},"app_id":3801088}}
+2026-12-04T14:53:04.504Z {"check":"the task's Shared lease on the base, held by graftyard-agent","ok":true}
+2026-12-04T14:53:06.271Z {"workspace_fork":200,"parent":"m3org/fork-fh6"}
+2026-12-04T14:53:07.329Z {"workspace_listed":true}
+2026-12-04T14:53:07.329Z {"check":"the workspace fork m3org-agents/fork-fh6 exists in m3org/fork-fh6's network","ok":true}
+2026-12-04T14:53:13.956Z {"draft":{"number":2,"draft":true,"head_repo":"m3org-agents/fork-fh6"}}
+2026-12-04T14:53:13.956Z {"check":"the draft PR on the base from m3org-agents/fork-fh6","ok":true}
+2026-12-04T14:53:14.398Z {"graphql_head":{"headRepository":{"nameWithOwner":"m3org-agents/fork-fh6"},"headRepositoryOwner":{"login":"m3org-agents"},"isCrossRepository":true}}
+2026-12-04T14:53:14.398Z {"check":"GraphQL names the draft's head m3org-agents/fork-fh6 (F273)","ok":true}
+2026-12-04T14:53:54.432Z {"end":"completed","lease_after":false}
+2026-12-04T14:53:54.433Z {"check":"the task completes (completed)","ok":true}
+2026-12-04T14:53:54.433Z {"check":"no lease of the task after its end","ok":true}
+VERDICT a3 PASS 
+a3 exit 0

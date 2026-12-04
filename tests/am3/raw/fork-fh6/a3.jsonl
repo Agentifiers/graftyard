@@ -1,0 +1,14 @@
+{"t":1796395879677,"mode":"fork","was":"in_repo","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+{"t":1796395879686,"wait_for_dir_ms":45000}
+{"t":1796395984502,"task":"01a2418a-ceaa-8b20-b77e-010532702e0a","lease":{"mode":"shared","actor":{"id":3801088,"type":"App"},"app_id":3801088}}
+{"t":1796395984503,"check":"the task's Shared lease on the base, held by graftyard-agent","ok":true}
+{"t":1796395986271,"workspace_fork":200,"parent":"m3org/fork-fh6"}
+{"t":1796395987329,"workspace_listed":true}
+{"t":1796395987329,"check":"the workspace fork m3org-agents/fork-fh6 exists in m3org/fork-fh6's network","ok":true}
+{"t":1796395993956,"draft":{"number":2,"draft":true,"head_repo":"m3org-agents/fork-fh6"}}
+{"t":1796395993956,"check":"the draft PR on the base from m3org-agents/fork-fh6","ok":true}
+{"t":1796395994397,"graphql_head":{"headRepository":{"nameWithOwner":"m3org-agents/fork-fh6"},"headRepositoryOwner":{"login":"m3org-agents"},"isCrossRepository":true}}
+{"t":1796395994398,"check":"GraphQL names the draft's head m3org-agents/fork-fh6 (F273)","ok":true}
+{"t":1796396034432,"end":"completed","lease_after":false}
+{"t":1796396034433,"check":"the task completes (completed)","ok":true}
+{"t":1796396034433,"check":"no lease of the task after its end","ok":true}
