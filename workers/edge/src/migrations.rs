@@ -448,19 +448,14 @@ async fn git_data(c: &Ctx<'_>, rd: &crate::api::Read) -> std::result::Result<mig
     Ok((refs, pack))
 }
 
-/// The repository's files the export carries (`mig::export_files`, F254), each read from the blob store at its
-/// `BlobRef` and checked against its SHA-256 there. A file no bucket holds fails the export, as a missing pack would, and
-/// so do files over `EXPORT_PACK_MAX` in all, which the edge holds in memory beside the pack (F293).
+/// The repository's files the export carries (`mig::export_files`, F254), each checked against its `BlobRef`
+/// (`mig::read_files`).
 async fn file_data(
     c: &Ctx<'_>,
     source: &str,
     rd: &crate::api::Read,
     o: &mig::Options,
 ) -> std::result::Result<Vec<(String, Vec<u8>)>, String> {
-    let want = mig::export_files(source, &rd.meta, o);
-    if want.values().map(|b| b.bytes).sum::<u64>() > mig::EXPORT_PACK_MAX as u64 {
-        return Err(format!("{source}'s files are over the export's {} bytes (F293)", mig::EXPORT_PACK_MAX));
-    }
     let raw = crate::api::buckets(c, &rd.repo).map_err(|e| e.to_string())?;
     let refs: Vec<(graftyard_types::SiteId, &R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
     let store = graftyard_git::blob::BlobStore {
@@ -468,15 +463,7 @@ async fn file_data(
         buckets: &refs,
         copies: graftyard_git::Copies::of(&rd.repo.record),
     };
-    let mut out = Vec::with_capacity(want.len());
-    for (path, blob) in want {
-        match store.read(rd.repo.id, &blob).await {
-            Ok(Some(f)) => out.push((path, f.bytes)),
-            Ok(None) => return Err(format!("{source}: no bucket holds {path}")),
-            Err(e) => return Err(format!("{source}: {path}: {}", e.0)),
-        }
-    }
-    Ok(out)
+    mig::read_files(&store, rd.repo.id, source, mig::export_files(source, &rd.meta, o)).await
 }
 
 /// `/_services/migration/<owner>/<id>/<ticket>`: the archive, streamed from the bucket, while the ticket the `archive`

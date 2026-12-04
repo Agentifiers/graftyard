@@ -14098,6 +14098,8 @@ separated; `capa`'s load is under 1% of it.
 - **Serving.** `GET /<owner>/<repo>/files/<sha256>/<name>` behind the repository's read gate answers the first `attachment` row with that SHA-256 and name from the blob store, with its uploaded content type under raw's sandbox headers (`graftyard_api::raw::attachment`), so an HTML or SVG upload never runs on the install's host; any miss is raw's 404. The edge takes the path only while 32.59 is enabled, so no reply changes before it.
 - **Export.** `migrations::export_files` names the files an export carries, by archive path; the edge reads each from the blob store and fails the export when no bucket holds one or when they pass `EXPORT_PACK_MAX` in all (F293's memory bound). `exclude_attachments` drops attachment records and their files, `exclude_releases` assets with their releases, `exclude_metadata` both, `exclude_git_data` the LFS objects, which sit in the repository's git directory, and `org_metadata_only` every file.
 
+**Plant 446** (`tests/m0carried/plant446.py`): `/files/` before 32.59 (`graftyard_api::raw::attachment_ask`) and an export that takes a file's bytes without checking them against its `BlobRef` (`migrations::read_files`) are caught natively; `/files/` without the read gate is caught by importbed's anonymous read.
+
 **What it beat (pieces 2 to 4).** Serving attachments inline with their own content type: GHES serves user uploads from a separate host, which this install has only with isolation on. Streaming files into the archive: the archive is already built whole in memory beside the pack (F293), so the files take the same bound.
 
 ### `lifeboat-owner-share`: each lifeboat pass is shared by owner, not capped per org, 2026-12-04

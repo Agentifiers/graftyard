@@ -240,3 +240,23 @@ Bed: `tests/importbed/run.sh` in local workerd. The archive now carries an image
 - the LFS object downloads through the batch API byte for byte;
 - the REST export's re-import reads `m7yo/tool: 3 issues, 17 records the same, 4 files`, each file's bytes matching the SHA-256 its path names.
 
+## F254 piece 5: BF-65 with files, hosted on graft-m4a (2026-12-04, $0.10, the lead's GO at $2)
+
+The fork thread handed over graft-m4a, idle at sites `5baf4ba2`/`0967244f`/`518d43c5` and edge `732c05b5` with 59
+formats. `tests/importbed/m4a.sh` ran each step; its logs are in `tests/m7/raw/bf65-m4a/`.
+
+- **Site day, 18:01Z.** All three sites were built from main `5385102c` with test-faults and deployed through `fork-row.sh site` with `INSIGHTS=1`. The day kept every live flag and added `GRAFTYARD_PUSH_TRIGGER=1` for the run control: site a `9053ca87`, b `4e414bb8`, c `ed924c6c`.
+- **Edge day, 18:09Z.** The same main. `readers.py check` passed for each added format on every site: 32.56, 32.59, 18.20, 20.8, 20.5 and 21.12. The day added those formats and `GRAFTYARD_MIGRATIONS=1`: edge `ab4a2d4f`, 65 formats.
+- **Drive, 18:15Z.** `drive.mjs` ran against the workers.dev edge with m7y names: **25 of 25 PASS**.
+  - The three files checks pass byte for byte: the release asset, both attachments at `/files/<sha256>/<name>` (with their content type and raw's CSP, and 404 to an anonymous reader), and the LFS object through the batch API.
+  - The comment's body links this install's `/files/` address.
+  - The REST export round trip reads `m7yo/tool: 3 issues, 17 records the same, 4 files`.
+  - The import fired 0 deliveries, 0 runs and 0 notifications. The controls each fired once.
+- **Back.**
+  - Edge `7a2b2b04` at 18:23Z. FORMATS_ENABLED is the 59 from before the row, and every plain binding equals the before. This step's own log was lost because `m4a.sh` was stashed while it ran; `edge-back.log` is the live readback.
+  - Sites at 18:35Z without `GRAFTYARD_PUSH_TRIGGER`: a `040f4836`, b `16678fad`, c `de139973`, with the same 20 flags as before. Crons are `[]`.
+- **Teardown, 18:37Z.** The sweep stopped one shard container (`git#0#net:7864320`, the row's repository) and found 0 running.
+- **Cost.** $0.10 on the graft-m4a prefix from 18:00:52Z.
+
+M7-WP6's F254 is closed hosted. F253 stays open: no real `ghe-migrator` export has been checked.
+

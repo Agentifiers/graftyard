@@ -1,0 +1,9 @@
+2026-12-04T18:34:01Z
+edge-back step's own log was lost (the script file was stashed while it ran); live readback:
+{"script":"graft-m4a-edge","created_on":"2026-12-04T18:23:08.146453Z","versions":["7a2b2b04 100"]}
+binding diff edge-back before -> after (plain text):
+<   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,
+>   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,
+<   "GRAFTYARD_MIGRATIONS": "1",
+FORMATS_ENABLED is the row's before (59)
+every plain binding equals the row's before

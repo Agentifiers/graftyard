@@ -517,6 +517,30 @@ pub fn records(
     out
 }
 
+/// The bytes of each file `want` names (`export_files`), read from the blob store at its `BlobRef`, whose SHA-256 and
+/// size `BlobStore::read` checks on every copy, so a corrupt copy is skipped and never reaches the archive. A file no
+/// bucket holds fails the export, as a missing pack would, and so do files over `EXPORT_PACK_MAX` in all, which the
+/// edge holds in memory beside the pack (F293).
+pub async fn read_files<B: Bucket>(
+    store: &crate::blob::BlobStore<'_, B>,
+    repo: graftyard_types::RepoId,
+    source: &str,
+    want: BTreeMap<String, BlobRef>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    if want.values().map(|b| b.bytes).sum::<u64>() > EXPORT_PACK_MAX as u64 {
+        return Err(format!("{source}'s files are over the export's {EXPORT_PACK_MAX} bytes (F293)"));
+    }
+    let mut out = Vec::with_capacity(want.len());
+    for (path, blob) in want {
+        match store.read(repo, &blob).await {
+            Ok(Some(f)) => out.push((path, f.bytes)),
+            Ok(None) => return Err(format!("{source}: no bucket holds {path}")),
+            Err(e) => return Err(format!("{source}: {path}: {}", e.0)),
+        }
+    }
+    Ok(out)
+}
+
 /// A tar of ustar entries, gzipped.
 struct Tar(flate2::write::GzEncoder<Vec<u8>>);
 
@@ -734,6 +758,49 @@ mod tests {
         assert!(!block_on(redeem(&b, ORG, 1, n, Timestamp(T0 + TICKET_MS + 1))).unwrap());
         assert!(!block_on(redeem(&b, ORG, 2, n, Timestamp(T0))).unwrap(), "another export's");
         assert!(!block_on(redeem(&b, ORG, 1, "../status", Timestamp(T0))).unwrap());
+    }
+
+    /// F254: the export takes each file's bytes only from a copy whose SHA-256 and size are its `BlobRef`'s: a corrupt
+    /// copy in the first bucket is skipped for a good one, and a file whose every copy is corrupt or gone fails the
+    /// export rather than writing wrong bytes.
+    #[test]
+    fn an_export_takes_only_a_file_s_checked_bytes() {
+        use crate::blob::BlobStore;
+        use crate::key::R2Key;
+        use graftyard_types::{ChainId, Region, RepoId, RequestId, Site, SiteId, SiteLink, SiteTable, Ulid};
+        let site = |id: u8, region| Site {
+            id: SiteId(id),
+            script: format!("s{id}"),
+            account: "x".into(),
+            region,
+            jurisdiction: None,
+            bucket: format!("b{id}"),
+            release: None,
+            link: SiteLink::Binding { member_class: "Member".into() },
+            spare: false,
+        };
+        let sites = SiteTable(vec![site(0, Region::Enam), site(1, Region::Weur), site(2, Region::Apac)]);
+        let (a, b, c) = (MemBucket::default(), MemBucket::default(), MemBucket::default());
+        let bk = [(SiteId(0), &a), (SiteId(1), &b), (SiteId(2), &c)];
+        let store = BlobStore { sites: &sites, buckets: &bk, copies: crate::Copies::TwoRegions };
+        let repo = RepoId(DbId(7));
+        let meta = crate::ObjectMeta { chain: ChainId::Repo(repo), request: RequestId(Ulid(5)) };
+        let blob = block_on(store.place(repo, b"asset bytes", None, meta)).unwrap().blob();
+        let key = R2Key::Blob { repo, oid: blob.oid }.to_string();
+        let path = "release_assets/x/tool.tgz".to_owned();
+        let want = || BTreeMap::from([(path.clone(), blob)]);
+        let first = blob.sites.iter().next().unwrap();
+        let bucket = |s: SiteId| bk.iter().find(|(id, _)| *id == s).unwrap().1;
+        bucket(first).plant(&key, b"asset bytez", Timestamp(0), &[]);
+        let got = block_on(read_files(&store, repo, "o/r", want())).unwrap();
+        assert_eq!(got, vec![(path.clone(), b"asset bytes".to_vec())], "the corrupt first copy is skipped");
+        for (_, k) in &bk {
+            k.plant(&key, b"asset bytez", Timestamp(0), &[]);
+        }
+        let e = block_on(read_files(&store, repo, "o/r", want())).unwrap_err();
+        assert!(e.contains("no bucket holds release_assets/x/tool.tgz"), "{e}");
+        let big = BTreeMap::from([(path.clone(), crate::blob::BlobRef { bytes: EXPORT_PACK_MAX as u64 + 1, ..blob })]);
+        assert!(block_on(read_files(&store, repo, "o/r", big)).unwrap_err().contains("F293"));
     }
 
     #[test]
