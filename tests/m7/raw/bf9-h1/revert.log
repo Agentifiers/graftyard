@@ -1,0 +1,14 @@
+2026-12-04T04:23:19Z
+59a646d1
+rollback graft-m4a-edge to ec060f16-81cf-43cf-9759-1ed395ba3751
+rollback exit 0
+after {"script":"graft-m4a-edge","created_on":"2026-12-04T04:23:23.635781Z","versions":["ec060f16-81cf-43cf-9759-1ed395ba3751 100"]}
+  vars same as before the row: NO
+rollback graft-m2b-edge to ce30b589-3d56-4921-9b4f-aa360a1e6a6d
+rollback exit 0
+after {"script":"graft-m2b-edge","created_on":"2026-12-04T04:23:26.667289Z","versions":["ce30b589-3d56-4921-9b4f-aa360a1e6a6d 100"]}
+  vars same as before the row: NO
+{"deleted":true}
+{"repositories": "65653", "status": 404, "served_by": "m4a", "body": "{\"documentation_url\":\"https://docs.github.com/enterprise-server@3.22/rest\",\"message\":\"Not Found\",\"status\":\"404\"}"}
+graft-m4a today $1.59; the row $0.01 since $1.58 (stop $2)
+graft-m2b today $1.1; the row $0.01 since $1.09 (stop $2)
