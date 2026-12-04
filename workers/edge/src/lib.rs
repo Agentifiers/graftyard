@@ -2927,9 +2927,21 @@ async fn receive_pack_body(
     // The body is held while it may be one the edge buffers: until its commands are read and more than INLINE_MAX of
     // pack follows them (`smart::BodyReader`). The rest of a longer body streams (`tail`). A gzip body, which git
     // sends only below `postBuffer`, is held whole, inflated once it ended.
+    // A push refused before its pack (`early`: a push cap or the gate) whose body has a `Content-Length` is answered once
+    // its commands parse, and the rest of its body is never read (`push-caps`, the early answer). git's curl reads the
+    // answer and stops its upload; workerd then reads and drops at most 64 KiB more within 1 s (KJ's
+    // canceledUploadGraceBytes and canceledUploadGracePeriod) before it closes the connection, since a Worker cannot
+    // send `Connection: close`: that bounds what a refused push still uploads. A chunked body (git's, past
+    // `http.postBuffer`) is drained as before: git would read an early answer, then send the pack's tail as a second
+    // request and print "RPC failed" with no `[remote rejected]` line (OPEN-QUESTIONS F308).
+    let answer_early = early.is_some() && !gz && req.headers().get("content-length")?.is_some();
     let mut s = req.stream()?;
     let mut head = if gz { BodyReader::whole(c.cfg.cap) } else { BodyReader::new(c.cfg.cap) };
     let streams = loop {
+        if answer_early && let (Some(r), Some(rp)) = (&early, head.commands()) {
+            seen.set(head.read());
+            return git_result(c.rid, Service::ReceivePack, r.render(rp));
+        }
         let Some(chunk) = s.next().await else { break false };
         match head.push(&chunk?) {
             smart::Read::More => {}

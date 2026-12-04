@@ -89,6 +89,9 @@ echo "bed up on $P in $B"
 F=http://127.0.0.1:$P
 node "$here/seed.mjs" "$F" cb-bed "$B" || { tail -30 "$B/dev.log"; exit 1; }
 [ -n "${KEEP:-}" ] && { echo "KEEP: dev pid $DEV, shard servers ${pids[*]}"; exit 0; }
-python3 "$here/driver.py" "$F" "$B" "$CAP_BYTES" "$CAP_PUSHES"; ok=$?
+ok=0
+[ -z "${EARLY_ONLY:-}" ] && { python3 "$here/driver.py" "$F" "$B" "$CAP_BYTES" "$CAP_PUSHES" || ok=1; }
+python3 "$here/early.py" "$F" "$B" "$CAP_PUSHES" || ok=1
+CHUNKED=1 python3 "$here/early.py" "$F" "$B" "$CAP_PUSHES" || ok=1
 if grep -qE "memory access out of bounds|RuntimeError: unreachable" "$B/dev.log"; then echo "FAIL: wasm trap in workerd's log"; ok=1; fi
 exit $ok
