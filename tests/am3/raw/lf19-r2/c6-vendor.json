@@ -1,0 +1,165 @@
+{
+ "vendor": "claude",
+ "host": "graft-m4a-edge.<sub>.workers.dev",
+ "at": "2026-12-04T06:58:34.578Z",
+ "steps": [
+  {
+   "name": "vendor's cross-site post: a page that posts it again from this origin, framing denied",
+   "ok": true,
+   "detail": {
+    "status": 200
+   }
+  },
+  {
+   "name": "signed in: the Create GitHub App page names the App and m3org",
+   "ok": true,
+   "detail": {
+    "status": 200
+   }
+  },
+  {
+   "name": "Create GitHub App redirects to redirect_url with code and state",
+   "ok": true,
+   "detail": {
+    "status": 302,
+    "location": "https://graft-agents-m4a-lf19sink.<runner-sub>.workers.dev/vendor/claude/callback"
+   }
+  },
+  {
+   "name": "conversion returns id, client secret, webhook secret, pem; second use refused",
+   "ok": true,
+   "detail": {
+    "id": 7340032,
+    "slug": "claude-lf19-r2",
+    "again": 404
+   }
+  },
+  {
+   "name": "installed on m3org/lf19-r2, marked AgentApp",
+   "ok": true,
+   "detail": {
+    "installation": 7190008,
+    "repo": 65660,
+    "agent_app": {
+     "app_id": 7340032,
+     "confine": "refs/heads/claude/**",
+     "kind": "third_party",
+     "slug": null
+    }
+   }
+  },
+  {
+   "name": "App JWT: GET /app, /app/installations, /repos/{o}/{r}/installation",
+   "ok": true,
+   "detail": {
+    "installations": 1
+   }
+  },
+  {
+   "name": "installation token minted (POST /app/installations/{id}/access_tokens)",
+   "ok": true,
+   "detail": {
+    "expiresAt": "2026-12-04T07:59:11Z",
+    "permissions": {
+     "actions": "read",
+     "checks": "write",
+     "contents": "write",
+     "issues": "write",
+     "members": "read",
+     "metadata": "read",
+     "pull_requests": "write",
+     "repository_hooks": "write",
+     "statuses": "read"
+    }
+   }
+  },
+  {
+   "name": "git clone with the installation token",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "name": "git push to claude/fix-mx8mup7w",
+   "ok": true,
+   "detail": null
+  },
+  {
+   "name": "push outside the confine prefix refused (AgentApp with confine)",
+   "ok": true,
+   "detail": " ! [remote rejected] HEAD -> elsewhere-claude-mx8muxwf (refused: app 7340032 may push only refs/heads/claude/**)"
+  },
+  {
+   "name": "PR opened (REST)",
+   "ok": true,
+   "detail": {
+    "number": 1,
+    "draft": false
+   }
+  },
+  {
+   "name": "check run written (POST /check-runs)",
+   "ok": true,
+   "detail": {
+    "id": 7405568
+   }
+  },
+  {
+   "name": "check runs read through GET /commits/{sha}/check-runs (its own)",
+   "ok": true,
+   "detail": {
+    "names": [
+     "claude review"
+    ]
+   }
+  },
+  {
+   "name": "GraphQL read with the installation token",
+   "ok": true,
+   "detail": {
+    "data": {
+     "repository": {
+      "pullRequest": {
+       "headRefOid": "a5efa34512844e3eb1dc3135356a3e9c8b8fc76f",
+       "number": 1
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "webhooks received, signatures valid",
+   "ok": true,
+   "detail": {
+    "kinds": {
+     "pull_request": 1,
+     "check_run": 1
+    },
+    "badSignatures": 0
+   }
+  },
+  {
+   "name": "DELETE /installation/token",
+   "ok": true,
+   "detail": {
+    "status": 204
+   }
+  },
+  {
+   "name": "pushes 1 s after revoke refused 100 of 100",
+   "ok": true,
+   "detail": {
+    "accepted": 0,
+    "texts": {
+     "remote: No anonymous write access.": 100
+    },
+    "restReadAfterRevoke": 401
+   }
+  }
+ ],
+ "app": {
+  "id": 7340032,
+  "slug": "claude-lf19-r2"
+ },
+ "overlap": "not served (recorded, not counted)",
+ "ok": true
+}

@@ -1,0 +1,27 @@
+2026-12-04T07:02:46Z
+5630e1ba4
+graft-m4a today $2.42 (row start $2.26); graft-agents-m4a- since 2026-12-04T06:20:40Z $0; the row $0.16 (stop $2)
+N c1 25ef18afae17ce793d09f241c2f10bda5c86859b717c996cae200aad12b6e42c, N+1 c2 2dfa4b766c8150a775f9859019989bac9ef003138c7a35e04f603cfc32c795fa
+release roll: intent 01M8ZXSS52TNNMNF96G9M2VTR2 ControllerRoll { release: ReleaseId([45, 250, 75, 118, 108, 129, 80, 167, 117, 249, 133, 144, 25, 152, 155, 172, 158, 240, 3, 19, 140, 122, 53, 224, 79, 96, 60, 252, 50, 199, 149, 250]) }, 1 undo(s)
+{"answer":{"digest":"1bd4b77e6c9e1768354b0cea3a8d719ed0af89c8441324aaa1e9289dba12dc60","index":1523,"status":201},"intent":"01M8ZXSS52TNNMNF96G9M2VTR2"}
+roll 01M8ZXSS52TNNMNF96G9M2VTR2
+07:20:27 [["fa76878a-1195-4199-aaa4-22f600723237",1],["31bb9bcb-fc35-4cd8-bc6d-e84c77cebb23",99]]
+07:20:47 [["fa76878a-1195-4199-aaa4-22f600723237",100],["31bb9bcb-fc35-4cd8-bc6d-e84c77cebb23",0]]
+N+1 at 100%: fa76878a
+2026-12-04T07:21:00.849Z hold hold/01a23fed-815d-8562-a061-923ccb3140f7 on lf19-r2: ok
+2026-12-04T07:21:09.157Z hold hold/01a23fed-b48c-8436-974e-bd0a7a03657f on lf19-r2: ok
+task 01a23fed-815d-8562-a061-923ccb3140f7: {"state":{"Running":{"last_push":null,"sandbox":"01a23fed-815d-8562-a061-923ccb3140f7-1"}},"version":"fa76878a","box_version":"fa76878a","running":true}
+task 01a23fed-b48c-8436-974e-bd0a7a03657f: {"state":{"Running":{"last_push":null,"sandbox":"01a23fed-b48c-8436-974e-bd0a7a03657f-1"}},"version":"fa76878a","box_version":"fa76878a","running":true}
+deploy token blocked at 07:21:25
+{"count":627,"state":"Running { step: 1 }","next":1}
+ControllerPointer pin c1: {"digest":"02fc0c79ec10855d82502abe2fc639d08c022776870c305d246e33fe2f7ff2a2","index":1527,"status":201} (1796368908324..1796368908851)
+{"count":628,"controller_pin":"31bb9bcb-fc35-4cd8-bc6d-e84c77cebb23","state":"Undoing"}
+task 01a23fed-815d-8562-a061-923ccb3140f7 held 44 s after the pointer's answer (45 s after its post)
+  pushes on its branch committed after the pointer: 2
+task 01a23fed-b48c-8436-974e-bd0a7a03657f held 12 s after the pointer's answer (13 s after its post)
+  pushes on its branch committed after the pointer: 2
+deploy token unblocked at 07:25:11: the undo deploys c1, and the boxes resume there
+after: {"count":630,"current":false,"controller_pin":"31bb9bcb-fc35-4cd8-bc6d-e84c77cebb23"}; {"script":"graft-agents-m4a-controller","created_on":"2026-12-04T07:25:37.324282Z","versions":["31bb9bcb 100","fa76878a 0"]}
+task 01a23fed-815d-8562-a061-923ccb3140f7: {"state":{"Running":{"last_push":[239,14,13,208,7,84,74,123,18,88,97,62,253,115,179,125,225,16,75,175],"sandbox":"01a23fed-815d-8562-a061-923ccb3140f7-2"}},"hold":null,"running":true,"version":"31bb9bcb"}
+task 01a23fed-b48c-8436-974e-bd0a7a03657f: {"state":{"Running":{"last_push":[216,106,231,207,44,157,183,82,139,182,250,96,109,28,81,59,133,102,15,136],"sandbox":"01a23fed-b48c-8436-974e-bd0a7a03657f-2"}},"hold":null,"running":true,"version":"31bb9bcb"}
+graft-m4a today $2.81 (row start $2.26); graft-agents-m4a- since 2026-12-04T06:20:40Z $0.0; the row $0.55 (stop $2)

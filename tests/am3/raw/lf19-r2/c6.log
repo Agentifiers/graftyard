@@ -1,0 +1,27 @@
+2026-12-04T06:58:25Z
+5630e1ba4
+graft-m4a today $2.32 (row start $2.26); graft-agents-m4a- since 2026-12-04T06:20:40Z $0; the row $0.06 (stop $2)
+Current Version ID: b1a7c54c-4819-4b3b-9c6e-b56f0555d2ed
+✨ Success! Uploaded secret M0_TOKEN
+ok   vendor's cross-site post: a page that posts it again from this origin, framing denied {"status":200}
+ok   signed in: the Create GitHub App page names the App and m3org {"status":200}
+ok   Create GitHub App redirects to redirect_url with code and state {"status":302,"location":"https://graft-agents-m4a-lf19sink.<runner-sub>.workers.dev/vendor/claude/callback"}
+POST /app-manifests/00000000006c56612139eed56a4706883b0d97e77817d19a496631e7/conversions - 404 with id 01A2:3FD9:5CA4F943:FE7F11BE:8ACE32BA in 439ms
+ok   conversion returns id, client secret, webhook secret, pem; second use refused {"id":7340032,"slug":"claude-lf19-r2","again":404}
+ok   installed on m3org/lf19-r2, marked AgentApp {"installation":7190008,"repo":65660,"agent_app":{"app_id":7340032,"confine":"refs/heads/claude/**","kind":"third_party","slug":null}}
+ok   App JWT: GET /app, /app/installations, /repos/{o}/{r}/installation {"installations":1}
+ok   installation token minted (POST /app/installations/{id}/access_tokens) {"expiresAt":"2026-12-04T07:59:11Z","permissions":{"actions":"read","checks":"write","contents":"write","issues":"write","members":"read","metadata":"read","pull_requests":"write","repository_hooks":"write","statuses":"read"}}
+ok   git clone with the installation token 
+ok   git push to claude/fix-mx8mup7w 
+ok   push outside the confine prefix refused (AgentApp with confine) " ! [remote rejected] HEAD -> elsewhere-claude-mx8muxwf (refused: app 7340032 may push only refs/heads/claude/**)"
+ok   PR opened (REST) {"number":1,"draft":false}
+ok   check run written (POST /check-runs) {"id":7405568}
+ok   check runs read through GET /commits/{sha}/check-runs (its own) {"names":["claude review"]}
+ok   GraphQL read with the installation token {"data":{"repository":{"pullRequest":{"headRefOid":"a5efa34512844e3eb1dc3135356a3e9c8b8fc76f","number":1}}}}
+ok   webhooks received, signatures valid {"kinds":{"pull_request":1,"check_run":1},"badSignatures":0}
+ok   DELETE /installation/token {"status":204}
+GET /repos/m3org/lf19-r2/pulls/1 - 401 with id 01A2:3FDC:579FFF4D:7E5FC0A6:92D2ADFE in 354ms
+ok   pushes 1 s after revoke refused 100 of 100 {"accepted":0,"texts":{"remote: No anonymous write access.":100},"restReadAfterRevoke":401}
+claude ALL OK
+c6 exit 0
+graft-m4a today $2.39 (row start $2.26); graft-agents-m4a- since 2026-12-04T06:20:40Z $0; the row $0.13 (stop $2)

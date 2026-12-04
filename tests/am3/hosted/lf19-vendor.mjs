@@ -39,7 +39,10 @@ const step = (n, ok, detail = null) => {
   log.steps.push({ name: n, ok, detail });
   console.log(scan(`${ok ? "ok  " : "FAIL"} ${n} ${detail ? JSON.stringify(detail).slice(0, 300) : ""}`));
 };
-const save = () => writeFileSync(`${out}/c6-vendor.json`, scan(JSON.stringify(log, null, 1)));
+// The workers subdomains are scrubbed as `lf19.sh`'s `scrub` scrubs its logs: r2's first file held both.
+const hide = (t) => [[process.env.CF_RUNNER_WORKERS_SUBDOMAIN, "<runner-sub>"], [process.env.CF_WORKERS_SUBDOMAIN, "<sub>"]]
+  .reduce((a, [v, tag]) => (v ? a.split(v).join(tag) : a), t);
+const save = () => writeFileSync(`${out}/c6-vendor.json`, scan(hide(JSON.stringify(log, null, 1))));
 
 if (cmd === "teardown") {
   const s = JSON.parse(readFileSync(`${out}/c6-vendor.json`, "utf8"));
