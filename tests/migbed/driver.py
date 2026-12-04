@@ -16,7 +16,7 @@ itself). Checks, each a line `PASS` or `FAIL`:
    run's own time (`updated_at` less `created_at`) printed against `RUN_MS` (F293's measured figure).
 4. A non-admin: the org member `m7xm` and the outsider `m7xo` get 404 on the org's list, start and export; `m7xo`
    gets 404 on m7xa's export id under `/user`.
-5. `lock_repositories: true` is 422, and the unlock route 204.
+5. `lock_repositories: true` is 422, and the unlock route 204; a download naming an owner with no `Placement` row 404.
 Each export start that answers 5xx (a leader reset) is retried once after 5 s, and every retry is printed and kept.
 Writes <seed dir>/driver.jsonl, one line per check with its numbers. Exits 1 on any FAIL.
 """
@@ -184,6 +184,10 @@ def oracle(tag, base, who, mig, repos):
 
 org = seed["org"]["login"]
 obase, ubase = f"/orgs/{org}/migrations", "/user/migrations"
+
+# 4b. The download for an owner that does not exist here (no `Placement` row): 404, as GHES hides it.
+s, _, _ = call("GET", None, None, url=f"{EDGE}/_services/migration/9999999/1/{'0' * 32}")
+check("download for an owner with no Placement row is 404", s == 404, status=s)
 
 # 5. The lock, refused; checked first so a refusal writes no export.
 s, _, v = start(obase, "m7xa", {"repositories": [f"{org}/one"], "lock_repositories": True})

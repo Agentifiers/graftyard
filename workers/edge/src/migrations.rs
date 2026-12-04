@@ -49,14 +49,24 @@ pub fn ours(m: &Method, segs: &[&str]) -> bool {
 }
 
 /// The owner's home bucket: its `Placement` record's home site's `BUCKET_<n>`, as an Actions shard's
-/// (`artifacts::home_bucket`), without an Actions chain.
-async fn home_bucket(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Bucket, String> {
+/// (`artifacts::home_bucket`), without an Actions chain. `Ok(None)` when the owner has no `Placement` row, an owner
+/// that does not exist here, which every route answers 404 as GHES hides one; `Err` when the row could not be read.
+async fn home_bucket(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Option<Bucket>, String> {
     #[cfg(feature = "test-faults")]
     if c.env.var("GRAFTYARD_BED_TWIRP").is_ok_and(|v| v.to_string() == "1") {
-        return c.env.bucket("BED_ARTIFACTS").map_err(|e| e.to_string());
+        return c.env.bucket("BED_ARTIFACTS").map(Some).map_err(|e| e.to_string());
     }
-    let record = crate::placement(c, owner).await?.ok_or("the owner has no Placement row")?;
-    c.env.bucket(&format!("BUCKET_{}", record.home.0)).map_err(|e| e.to_string())
+    let Some(record) = crate::placement(c, owner).await? else { return Ok(None) };
+    c.env.bucket(&format!("BUCKET_{}", record.home.0)).map(Some).map_err(|e| e.to_string())
+}
+
+/// The download's answer before the ticket: 404 for an owner with no `Placement` row, 503 for a read that failed.
+fn bucket_status<B>(b: &std::result::Result<Option<B>, String>) -> Option<u16> {
+    match b {
+        Ok(Some(_)) => None,
+        Ok(None) => Some(404),
+        Err(_) => Some(503),
+    }
 }
 
 /// The owner a route names, once the caller may act for it.
@@ -93,7 +103,8 @@ pub async fn route(c: &Ctx<'_>, req: &mut Request, segs: &[&str], query: &str) -
         }
     };
     let bucket = match home_bucket(c, owner.id).await {
-        Ok(b) => R2(b),
+        Ok(Some(b)) => R2(b),
+        Ok(None) => return Ok(Reply::not_found()),
         Err(e) => return Ok(crate::api::unavailable(&e)),
     };
     let now = crate::now();
@@ -287,7 +298,8 @@ fn run_after(c: &Ctx<'_>, owner: &Owner, who: &Principal, id: i64) {
         let bg = Ctx::background(&env, &ctx, &cfg, &sites, anchor, 0, fields, false);
         let o = Owner { id: owner_id, login, org, authz };
         let bucket = match home_bucket(&bg, o.id).await {
-            Ok(b) => R2(b),
+            Ok(Some(b)) => R2(b),
+            Ok(None) => return console_error!("migration {id}: the owner has no Placement row"),
             Err(e) => return console_error!("migration {id}: the bucket: {e}"),
         };
         let Ok(Some(s)) = mig::begin(&bucket, o.id, id, crate::now()).await else { return };
@@ -445,10 +457,13 @@ pub async fn download(c: &Ctx<'_>, req: &Request, rest: &str) -> Result<Response
     let [o, i, nonce] = parts.as_slice() else { return gone() };
     let (Ok(o), Ok(i)) = (o.parse::<i64>(), i.parse::<i64>()) else { return gone() };
     let owner = AccountId(graftyard_types::DbId(o));
-    let bucket = match home_bucket(c, owner).await {
-        Ok(b) => b,
-        Err(_) => return Response::error("Service Unavailable", 503),
-    };
+    let bucket = home_bucket(c, owner).await;
+    match bucket_status(&bucket) {
+        Some(404) => return gone(),
+        Some(_) => return Response::error("Service Unavailable", 503),
+        None => {}
+    }
+    let Ok(Some(bucket)) = bucket else { return gone() };
     match mig::redeem(&R2(bucket.clone()), owner, i, nonce, crate::now()).await {
         Ok(true) => {}
         Ok(false) => return gone(),
@@ -460,4 +475,17 @@ pub async fn download(c: &Ctx<'_>, req: &Request, rest: &str) -> Result<Response
     h.set("content-type", "application/gzip")?;
     h.set("content-length", &obj.size().to_string())?;
     Ok(Response::from_stream(body.stream()?)?.with_headers(h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bucket_status;
+
+    /// An owner with no `Placement` row does not exist here: 404, as GHES hides it. A failed read stays 503.
+    #[test]
+    fn the_download_is_404_for_no_owner_and_503_for_a_failed_read() {
+        assert_eq!(bucket_status::<()>(&Ok(None)), Some(404));
+        assert_eq!(bucket_status::<()>(&Err("names:7: not leader".into())), Some(503));
+        assert_eq!(bucket_status(&Ok(Some(()))), None);
+    }
 }
