@@ -567,6 +567,7 @@ impl Hosted {
 
 impl DurableObject for Member {
     fn new(state: State, env: Env) -> Self {
+        graftyard_lookup::abort::install();
         let sql = state.storage().sql();
         sql.exec(
             "CREATE TABLE IF NOT EXISTS rtt (peer INTEGER PRIMARY KEY, median_ms INTEGER NOT NULL, at INTEGER NOT NULL)",

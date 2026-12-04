@@ -57,6 +57,7 @@ struct Row {
 
 impl DurableObject for RateCounter {
     fn new(state: State, _env: Env) -> Self {
+        graftyard_lookup::abort::install();
         state.storage().sql().exec(SCHEMA, None).expect("rate schema");
         state.storage().sql().exec(LEASES, None).expect("rate leases");
         RateCounter { state, counter: RefCell::default() }

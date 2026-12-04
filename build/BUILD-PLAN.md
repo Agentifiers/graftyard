@@ -2073,7 +2073,7 @@ It also builds managed mode's agents account per cell with per-tenant App keys (
 - What threw first hosted is not reproduced.
 - `git/ref` and `git/matching-refs` are narrow reads now.
 
-Next: the lead's decision on how the reset fix ships, then BF-62 again.
+**F276's reset fix (2026-12-04, branch `f276-abort`, `decisions/DECISIONS.md`, "`abort-at-entry`"):** our abort handler marks the shim's `criticalError`, so a terminated instance is replaced at the next entry, never inside a call. Under BF-62's mix in the bed: 0 5xx after the throw, no trap, one new instance in 8 of 8 trials. Edgeboot checks it on test builds. F302 records the idle followers. Next: BF-62 again once this is on main; the site half ships only through a site day.
 
 **Acceptance.**
 

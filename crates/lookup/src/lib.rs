@@ -21,6 +21,7 @@ use graftyard_types::{ChainId, MemberRegistry, PlacementRecord, RegistryRow, Sit
 use serde_json::{Value, json};
 use worker::*;
 
+pub mod abort;
 mod page;
 pub mod ring;
 pub mod view;

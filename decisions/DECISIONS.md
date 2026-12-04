@@ -14129,3 +14129,28 @@ owner is alone.
 **Evidence.** `workers/site/src/lifeboat.rs`, `the_gate_opens_only_under_the_customers_statement_and_takes_only_signed_reapplies`; `crates/release/src/restore.rs`, the open statement binds the key, install, cutoff and manifest. `tests/restorebed`: with `--no-open` every chain refuses a client write `gated` (the held repository `held`); the rerun opens every chain but the held one, each takes a write, and the re-apply commands join the rows they committed in the first run. plant425.
 
 **Flip.** If a restore must open chains one at a time (a large install where one chain's rows take hours), the open statement names the chains it opens, and `apply` signs one per batch. If consumers that commit inside a member (fan-out cursors, hook sequencing) must run before the open, they join the gate's exceptions by command kind.
+
+### `abort-at-entry`: a terminated Wasm instance is replaced at the next entry, never inside a call, 2026-12-04
+
+**Status.** M7-WP4, for F276, at $0, under the lead's rulings of 2026-12-04 (ship option (ii) in our own Rust; then the variant below, after the bed showed `ctx.abort` cannot do it). No format version, R number or row id was taken. Plants 430 and 431.
+
+**Decision.**
+- **Our abort handler.** Every entry of the site and edge scripts calls `graftyard_lookup::abort::install`: each `#[event]` and each site Durable Object's `new`. It registers `on_abort` with `wasm_bindgen::handler::set_on_abort`, replacing worker 0.8.7's handler, which calls `schedule_reinit`.
+- **What it does.** It calls one inline JS import, which logs "instance terminated: the next entry makes a new instance and rebuilds every object" and sets the shim's `__worker_init_state.criticalError`. It never reinitializes. Until the next entry, every export call answers "Module terminated" without entering the module.
+- **What happens next.** At the next entry through the shim's proxy (a request, an alarm, a Durable Object's construction), the shim logs "Reinitializing Wasm application", makes the new instance, and builds each Durable Object again from its storage. The old instance's `Delay` timers and promise continuations then throw "Cannot invoke closure from previous WASM instance" in JS, before they reach Wasm, and no old pointer runs against the new memory.
+- **It relies on worker 0.8.7's shim.** The behaviour depended on is: `criticalError` set, then a new instance at the next entry, with every Durable Object rebuilt. `tests/edgeboot/run.sh` (test builds) checks it on the edge's own wasm: after `/_bed/terminate` throws through Wasm, the next three requests answer 200, with one handler line, one reinit and no "Module terminated".
+
+**Why.** F276 (`tests/m7/results/f276-bed.md`). With worker's handler, an error through an export made the next export call of any kind reset the instance and run on into it. Old timers and continuations are such calls. On graft-m7w4 that looped site a's member through new instances and traps, and the group lost its leader every few seconds. In the bed, worker's glue gave a trap or a stale call in 8 of 8 trials.
+
+**What it beat.**
+- **Aborting the Durable Object from the handler (option (ii) as first ruled).** The module belongs to the isolate, not the object, so `ctx.abort` gives no new instance. A handler that only logged left the isolate terminated: 272 "Module terminated" answers, 36 of them 5xx, until a rebuilt object's constructor threw. The handler also has no object's I/O context: another object's `state.abort` from there throws "Cannot perform I/O on behalf of a different Durable Object" [measured, the bed].
+- **A post-build rewrite of the glue's `o()` (option (i)).** It worked in the bed (no trap in 7 of 7), but it patches generated code on every build and fails silently on a glue change.
+- **A handler that logs with `console_error!` and sets the flag through `Reflect`.** In local workerd it never took effect, and worker's reinit ran instead. The handler runs in a terminated instance, so it calls one import with no arguments.
+
+**Evidence.** `tests/m7/results/f276-bed.md`, "The fix". `tests/edgeboot/run.sh`'s terminate check. `tests/m0carried/plant430.py` (edge) and `plant431.py` (site Member).
+
+**Activation.** None. No `decide` changed and nothing is stored. The handler ships with the site script, so it reaches a site only through a site day, and the edge with its next deploy.
+
+**Flip.**
+- **A workers-rs or wasm-bindgen upgrade that changes the shim reopens this.** That covers `criticalError`, the proxy's reinit at entry, and how objects are rebuilt. Rerun edgeboot and `tests/f276bed` on the upgrade before it ships.
+- **Upstream fixes the reset.** If workers-rs or wasm-bindgen starts cancelling the old instance's pending timers and continuations at a reinit, or stops reinitializing inside a call, drop our handler and keep worker's.

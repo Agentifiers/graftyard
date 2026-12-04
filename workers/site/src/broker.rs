@@ -399,6 +399,7 @@ impl RunnerBroker {
 
 impl DurableObject for RunnerBroker {
     fn new(state: State, env: Env) -> Self {
+        graftyard_lookup::abort::install();
         RunnerBroker {
             env,
             state,

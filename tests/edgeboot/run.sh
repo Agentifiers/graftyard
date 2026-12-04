@@ -210,4 +210,20 @@ fi
 sleep 1
 n=$(grep -c 'out of bounds\|RuntimeError' "$B/dev.log")
 echo "wasm traps: $n"; [ "$n" = 0 ] || ok=0
+# F276 (`graftyard_lookup::abort`, `decisions/DECISIONS.md`, "`abort-at-entry`"), test builds only: a JS error thrown
+# through Wasm terminates the instance. The edge's abort handler logs once and marks the shim's `criticalError`, so the
+# next request is served by a new instance; a workers-rs whose shim stops reinitializing at the next entry answers it
+# "Module terminated" (500), and one whose handler reinitializes inside a call logs no "instance terminated" line.
+if [ -z "${PRODUCT:-}" ]; then
+  c=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -H 'x-bed-token: edgeboot-bed' "http://127.0.0.1:$P/_bed/terminate")
+  codes=""
+  for _ in 1 2 3; do
+    codes+=" $(curl -s -m 30 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$P/_services/token/.well-known/openid-configuration")"
+  done
+  sleep 1
+  term=$(grep -c 'instance terminated: the next entry' "$B/dev.log"); reinit=$(grep -c 'Reinitializing Wasm application' "$B/dev.log")
+  echo "terminate: $c, then$codes; handler lines $term, reinits $reinit, Module terminated $(grep -c 'Module terminated' "$B/dev.log")"
+  { [ "$codes" = " 200 200 200" ] && [ "$term" = 1 ] && [ "$reinit" = 1 ] && ! grep -q 'Module terminated' "$B/dev.log"; } \
+    || { echo "  FAIL: a terminated instance must be replaced at the next entry"; ok=0; }
+fi
 [ $ok = 1 ] && echo PASS || { echo FAIL; exit 1; }

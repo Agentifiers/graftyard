@@ -959,6 +959,7 @@ fn buckets(env: &Env, site: &SiteEnv) -> Vec<(SiteId, R2)> {
 
 impl DurableObject for GitShard {
     fn new(state: State, env: Env) -> Self {
+        graftyard_lookup::abort::install();
         // Test installs only: a local bed (`tests/capbed`, wrangler dev) serves this script's shard objects from a
         // local `shard-server` at `SHARD_URL` (empty is unset), because Cloudflare Containers do not run in this orb's
         // local workerd: the egress sidecar needs iptables NAT (`tests/capbed/README.md`). A product build has no seam.

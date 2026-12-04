@@ -4576,6 +4576,14 @@ async fn bed_place_bytes(
     })
 }
 
+#[cfg(feature = "test-faults")]
+#[wasm_bindgen::prelude::wasm_bindgen(
+    inline_js = "export function bed_throw() { throw new Error('F276: an import without catch threw inside wasm'); }"
+)]
+extern "C" {
+    fn bed_throw();
+}
+
 /// `/_bed/...` behind the bed token, the routes `tests/m1/wp6/bf16.sh` and `bf17.sh` read, now answered from the
 /// repository's real group and its home site's shard: `log` (the leader's stored log with each entry's packs and ref
 /// updates), `status` (the members' receive counters, summed), `refs`, `markers` (each stored pack's object and
@@ -4595,6 +4603,12 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
     // actions-artifacts: stored gzip bytes leave the edge as stored (tests/edgeboot).
     if path == "/_bed/gzip" || path == "/_bed/artifacts" {
         return artifacts::bed(c, req).await;
+    }
+    // F276: a JS error from an import without `catch` leaves Wasm through this request's export and terminates the
+    // instance; `tests/edgeboot/run.sh` then checks that the next request is served by a new instance
+    // (`graftyard_lookup::abort`), not answered "Module terminated".
+    if path == "/_bed/terminate" {
+        bed_throw();
     }
     if path == "/_bed/fault" {
         let now_ms = now().0;
@@ -5142,6 +5156,7 @@ fn colo_id(req: &Request) -> u32 {
 
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    graftyard_lookup::abort::install();
     let rid = RequestId(Ulid::new(now(), rand10()));
     let cfg = Config::read(&env)?;
     let url = req.url()?;
@@ -5234,6 +5249,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
 /// a failure to commit fails the event, which Email Routing answers with a temporary error so the sender retries.
 #[event(email)]
 async fn email(message: ForwardableEmailMessage, env: Env, ctx: Context) -> Result<()> {
+    graftyard_lookup::abort::install();
     let cfg = Config::read(&env)?;
     let sites: SiteTable = serde_json::from_str(&env.var("GRAFTYARD_SITES")?.to_string())?;
     let anchor = match (env.var("GRAFTYARD_INSTALL"), env.var("GRAFTYARD_CUSTOMER_KEY")) {

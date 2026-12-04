@@ -350,6 +350,7 @@ pub fn order(sites: &[graftyard_types::Site], now_ms: u64) -> Vec<&graftyard_typ
 
 #[event(connect)]
 async fn connect(socket: worker_sys::Socket, env: Env, _ctx: Context) -> Result<()> {
+    graftyard_lookup::abort::install();
     let client: JsValue = socket.into();
     if env.var("SSH_OPTION").map(|v| v.to_string()).ok().as_deref() != Some("on") {
         let _ = call(&client, "close", &[]);

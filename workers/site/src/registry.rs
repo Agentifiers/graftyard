@@ -21,6 +21,7 @@ struct Row {
 
 impl DurableObject for Registry {
     fn new(state: State, env: Env) -> Self {
+        graftyard_lookup::abort::install();
         state
             .storage()
             .sql()

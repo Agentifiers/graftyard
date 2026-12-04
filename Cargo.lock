@@ -1017,6 +1017,7 @@ dependencies = [
  "graftyard-release",
  "graftyard-types",
  "serde_json",
+ "wasm-bindgen",
  "worker",
 ]
 
