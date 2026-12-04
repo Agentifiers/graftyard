@@ -707,7 +707,7 @@ async fn authorize(c: &Ctx<'_>, req: &mut Request, method: &Method) -> Result<Re
     let hash = graftyard_identity::code_hash(code.as_bytes());
     let cmd = json!({ "cred": who.credential_shard(), "op": { "PutCode": { "hash": hash,
         "kind": { "Authorization": { "redirect": redirect, "pkce": null } }, "client": client,
-        "scopes": crate::ident::scopes_of(q.get("scope")).0, "account": me.0 } } });
+        "scopes": crate::ident::scopes_of(c, q.get("scope")).0, "account": me.0 } } });
     let done = match commit_system(c, code_shard(code.as_bytes()), cmd).await {
         Ok(d) => d,
         Err(x) => return Ok(x),
@@ -765,7 +765,7 @@ async fn device(c: &Ctx<'_>, req: &mut Request, rest: &[&str]) -> Result<Reply> 
     };
     let created = Timestamp(row.expires.0.saturating_sub(graftyard_identity::DEVICE_CODE_TTL.as_millis() as u64));
     let request = json!({ "user_code": code, "app": { "name": name, "owner": owner, "client_id": client },
-        "scopes": ["repo"], "created_at": graftyard_wire::iso(created), "expires_at": graftyard_wire::iso(row.expires) });
+        "scopes": row.scopes.names(), "created_at": graftyard_wire::iso(created), "expires_at": graftyard_wire::iso(row.expires) });
     match rest {
         [] => Ok(Reply::json(200, request)),
         ["authorize"] if b["decision"].as_str() == Some("authorize") => {

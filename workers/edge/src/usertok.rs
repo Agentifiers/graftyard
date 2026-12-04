@@ -12,6 +12,10 @@
 //!   settings page, which is not built) under the caller's own stored token, so the leader's `acts_for` is the check.
 //!   Its scope is its row's fields; every write's leader checks it (`graftyard_identity::token_allows`), and the REST
 //!   repository reads check it here (`reaches`).
+//! - M7-WP16: a `ghp_` or `gho_` stored with named classic scopes (Tokens 0x11.6) acts only within them. `classic_need`
+//!   is what each REST route asks of one, from GHES 3.22's descriptions; `authenticate` refuses a token that lacks it
+//!   before any read or commit, and `scope_refusal` answers it. A private repository's reads ask `repo` in
+//!   `graftyard_identity::authorize_read`, and a push that changes `.github/workflows/` asks `workflow` (`workflow_push`).
 
 use graftyard_identity::{Access, AppId, ClientId, OpaqueToken, PermissionSet, RepoScope, TokenFields, TokenKind};
 use graftyard_types::{AccountId, ChainId, Timestamp};
@@ -179,4 +183,131 @@ pub async fn create_fine_grained(c: &Ctx<'_>, req: &mut Request) -> Result<Reply
         201,
         json!({ "token": tok.text(), "owner": owner, "id": graftyard_types::Digest(tok.hash()).hex() }),
     ))
+}
+
+/// What a REST route asks of a classic token stored with named scopes: any one of `scopes`, counting what each includes
+/// (`ScopeSet::allows`). `doc` is the route's page, for the refusal's `documentation_url`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Need {
+    pub scopes: &'static [&'static str],
+    pub doc: &'static str,
+}
+
+const fn need(scopes: &'static [&'static str], doc: &'static str) -> Option<Need> {
+    Some(Need { scopes, doc })
+}
+
+/// The classic scope a REST route needs, from GHES 3.22's descriptions ("OAuth app tokens and personal access tokens
+/// (classic) need the ... scope"), for the routes this install serves; `None` asks nothing of the token here. An org's
+/// members, teams, invitations and memberships ask `read:org` to read and `admin:org` to write, and an org's Actions
+/// secrets and variables `admin:org` (`build/BUILD-PLAN.md`, M7-WP16). A private repository's reads and writes ask
+/// `repo` through `authorize_read`, and creating one `repo` in `create_need`, since both depend on the repository.
+pub fn classic_need(method: &Method, segs: &[&str]) -> Option<Need> {
+    const KEYS: &str = "rest/users/keys";
+    const GPG: &str = "rest/users/gpg-keys";
+    const MEMBERS: &str = "rest/orgs/members";
+    const TEAMS: &str = "rest/teams/teams";
+    const SECRETS: &str = "rest/actions/secrets";
+    const VARIABLES: &str = "rest/actions/variables";
+    let read = matches!(method, Method::Get | Method::Head);
+    match (method, segs) {
+        (Method::Delete, ["repos", _, _]) => need(&["delete_repo"], graftyard_api::repos::DOC_DELETE),
+        (_, ["user", "keys", ..]) if read => need(&["read:public_key"], KEYS),
+        (Method::Post, ["user", "keys"]) => need(&["write:public_key"], KEYS),
+        (Method::Delete, ["user", "keys", _]) => need(&["admin:public_key"], KEYS),
+        (_, ["user", "gpg_keys", ..]) if read => need(&["read:gpg_key"], GPG),
+        (Method::Post, ["user", "gpg_keys"]) => need(&["write:gpg_key"], GPG),
+        (Method::Delete, ["user", "gpg_keys", _]) => need(&["admin:gpg_key"], GPG),
+        (_, ["orgs", _, "actions", "secrets", ..]) => need(&["admin:org"], SECRETS),
+        (_, ["orgs", _, "actions", "variables", ..]) => need(&["admin:org"], VARIABLES),
+        (_, ["orgs", _, "members" | "memberships" | "invitations", ..] | ["user", "memberships", "orgs", ..]) => {
+            need(if read { &["read:org"] } else { &["admin:org"] }, MEMBERS)
+        }
+        (_, ["orgs", _, "teams", ..]) => need(if read { &["read:org"] } else { &["admin:org"] }, TEAMS),
+        // A write to a repository: `public_repo` or `repo`; a private one also needs `repo` to be seen at all.
+        (_, ["repos", _, _, ..]) if !read => need(&["public_repo", "repo"], "rest/repos/repos"),
+        _ => None,
+    }
+}
+
+/// `POST /user/repos` and `POST /orgs/{org}/repos`: `public_repo` or `repo` for a public repository, `repo` for a
+/// private one [doc: GHES 3.22, both operations' descriptions].
+pub fn create_need(private: bool, doc: &'static str) -> Need {
+    Need { scopes: if private { &["repo"] } else { &["public_repo", "repo"] }, doc }
+}
+
+/// A push that changes a path under `.github/workflows/` needs `workflow`, as GitHub refuses one from an OAuth app or a
+/// classic token without it [doc: GHES 3.22, "Scopes for OAuth apps", `workflow`]. `paths` are each update's changed
+/// paths (`validate`'s detail).
+pub const WORKFLOW_NEED: Need =
+    Need { scopes: &["workflow"], doc: "apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps" };
+
+/// Whether a push's changed paths touch `.github/workflows/`.
+pub fn touches_workflows<'a>(mut paths: impl Iterator<Item = &'a str>) -> bool {
+    paths.any(|p| p.starts_with(".github/workflows/"))
+}
+
+/// GHES's answer to a classic token without the scope a route needs: 403 with `X-Accepted-OAuth-Scopes` naming every
+/// scope that would do and `X-OAuth-Scopes` naming the token's own [doc: GHES 3.22, "Scopes for OAuth apps", "the
+/// headers ... `X-OAuth-Scopes` ... `X-Accepted-OAuth-Scopes`"; inference: the message, as `gh` reads only the
+/// headers].
+pub fn scope_refusal(need: Need, have: graftyard_identity::ScopeSet) -> Reply {
+    let message = format!("This API operation needs the {} scope", need.scopes.join(" or "));
+    Reply::error(403, &message, need.doc)
+        .with("x-accepted-oauth-scopes", graftyard_identity::ScopeSet::accepted(need.scopes))
+        .with("x-oauth-scopes", have.header())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graftyard_identity::ScopeSet;
+
+    fn segs(p: &str) -> Vec<&str> {
+        p.split('/').collect()
+    }
+
+    /// The table against GHES 3.22's own sentences for the routes BF-88 sends, and what a narrower token may still do.
+    #[test]
+    fn each_route_asks_what_ghes_documents() {
+        let cases: [(Method, &str, Option<&[&str]>); 13] = [
+            (Method::Delete, "repos/o/r", Some(&["delete_repo"])),
+            (Method::Get, "repos/o/r", None),
+            (Method::Post, "repos/o/r/issues", Some(&["public_repo", "repo"])),
+            (Method::Get, "user/keys", Some(&["read:public_key"])),
+            (Method::Post, "user/keys", Some(&["write:public_key"])),
+            (Method::Delete, "user/keys/9", Some(&["admin:public_key"])),
+            (Method::Delete, "user/gpg_keys/9", Some(&["admin:gpg_key"])),
+            (Method::Get, "orgs/o/members", Some(&["read:org"])),
+            (Method::Put, "orgs/o/memberships/u", Some(&["admin:org"])),
+            (Method::Post, "orgs/o/teams", Some(&["admin:org"])),
+            (Method::Get, "orgs/o/actions/secrets", Some(&["admin:org"])),
+            (Method::Get, "orgs/o", None),
+            (Method::Get, "user", None),
+        ];
+        for (m, p, want) in cases {
+            assert_eq!(classic_need(&m, &segs(p)).map(|n| n.scopes), want, "{m:?} {p}");
+        }
+        let read_org = ScopeSet::parse(["read:org"]);
+        assert!(read_org.allows(classic_need(&Method::Get, &segs("orgs/o/members")).unwrap().scopes));
+        assert!(!read_org.allows(classic_need(&Method::Post, &segs("orgs/o/teams")).unwrap().scopes));
+        assert!(
+            ScopeSet::parse(["admin:org"]).allows(classic_need(&Method::Get, &segs("orgs/o/teams")).unwrap().scopes)
+        );
+        assert!(!ScopeSet::parse(["repo"]).allows(classic_need(&Method::Delete, &segs("repos/o/r")).unwrap().scopes));
+        assert!(ScopeSet::parse(["public_repo"]).allows(create_need(false, "d").scopes));
+        assert!(!ScopeSet::parse(["public_repo"]).allows(create_need(true, "d").scopes));
+    }
+
+    /// The refusal names every scope that would do, and the token's own, as gh reads them.
+    #[test]
+    fn a_refusal_names_what_would_do_and_what_the_token_has() {
+        let need = classic_need(&Method::Post, &segs("user/keys")).unwrap();
+        let r = scope_refusal(need, ScopeSet::parse(["read:org", "public_repo"]));
+        assert_eq!(r.status, 403);
+        assert_eq!(r.header("x-accepted-oauth-scopes"), Some("admin:public_key, write:public_key"));
+        assert_eq!(r.header("x-oauth-scopes"), Some("public_repo, read:org"));
+        assert!(touches_workflows([".github/workflows/ci.yml"].into_iter()));
+        assert!(!touches_workflows([".github/workflowsx", "src/a.rs", ".github/actions/a.yml"].into_iter()));
+    }
 }

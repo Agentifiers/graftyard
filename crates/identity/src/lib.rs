@@ -159,3 +159,8 @@ pub const TOKENS_FORMAT_V4: Format = Format { family: 0x11, version: 4 };
 /// `TokensEvent::LifeboatRevoked`. Read and enabled on the same terms as version 2; the lifeboat token route answers
 /// 503 until it is enabled.
 pub const TOKENS_FORMAT_V5: Format = Format { family: 0x11, version: 5 };
+/// M7-WP16: a token or code whose classic scopes are stored as it was asked (`ScopeSet::NAMED`). The bytes are
+/// version 1's and 2's; the format only keeps a named set off the log until the edge enables it, after which a token
+/// acts within its scopes (`decisions/DECISIONS.md`, "`classic-scopes`"). Read and enabled on the same terms as
+/// version 2.
+pub const TOKENS_FORMAT_V6: Format = Format { family: 0x11, version: 6 };

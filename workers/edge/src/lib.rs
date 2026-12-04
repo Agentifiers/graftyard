@@ -2086,10 +2086,17 @@ struct TokenRow {
     kind: Option<graftyard_identity::TokenKind>,
     #[serde(default)]
     expires: Option<Timestamp>,
+    /// M7-WP16: the row's classic scopes; a site that sends none is one before them, whose rows all keep `repo`.
+    #[serde(default = "legacy_scopes")]
+    scopes: ScopeSet,
     /// F237: the token's account row is suspended (a site admin's delete suspends it). Not part of the `Tokens`
     /// answer: read from the account's home `Names` shard with the row, and cached in the same entry.
     #[serde(default)]
     suspended: bool,
+}
+
+fn legacy_scopes() -> ScopeSet {
+    ScopeSet(1)
 }
 
 /// An account's `Account` row, from its home `Names` shard.
@@ -2169,11 +2176,25 @@ pub(crate) async fn authenticate_only(c: &Ctx<'_>, req: &Request) -> Result<Opti
         c.scope_refused.set(true);
         return Ok(None);
     }
+    // M7-WP16: a `ghp_` or `gho_` acts with the classic scopes its row stores. One stored with named scopes (0x11.6)
+    // that lacks what this route needs is no caller, and `api::serve` answers the refusal GHES gives; every other row
+    // is limited by nothing here, as before (`ScopeSet::allows`).
+    let classic = row
+        .as_ref()
+        .filter(|r| matches!(r.kind, Some(graftyard_identity::TokenKind::Pat | graftyard_identity::TokenKind::OAuth)))
+        .map(|r| r.scopes);
+    c.classic.set(classic);
+    if let (Some(s), Some(need)) = (classic, c.classic_need.get())
+        && !s.allows(need.scopes)
+    {
+        c.classic_refused.set(true);
+        return Ok(None);
+    }
     c.token_app.set(row.as_ref().and_then(|r| r.fields.as_ref()?.app));
     c.token_fields.replace(row.as_ref().and_then(|r| r.fields.clone()));
     Ok(row.map(|r| Principal {
         actor: Actor::User(UserId(AccountId(DbId(r.account)))),
-        scopes: ScopeSet(1),
+        scopes: classic.unwrap_or(ScopeSet(1)),
         credential: Credential::Stored(hash),
         sso_orgs: smallvec::SmallVec::new(),
     }))
@@ -2585,6 +2606,14 @@ struct Ctx<'a> {
     token_fields: std::cell::RefCell<Option<graftyard_identity::TokenFields>>,
     /// `authenticate` refused an MCP-scoped token outside its `WriteScope` (`graftyard_identity::scope_allows`).
     scope_refused: std::cell::Cell<bool>,
+    /// M7-WP16: the classic scopes of `authenticate`'s `ghp_` or `gho_`, as its row stores them; `None` for any other
+    /// caller.
+    classic: std::cell::Cell<Option<graftyard_identity::ScopeSet>>,
+    /// M7-WP16: what this REST route needs of a classic token stored with named scopes (`usertok::classic_need`), set
+    /// before the handler authenticates; and whether `authenticate` refused one that lacks it, which `api::serve`
+    /// answers as GHES does (`usertok::scope_refusal`).
+    classic_need: std::cell::Cell<Option<usertok::Need>>,
+    classic_refused: std::cell::Cell<bool>,
     /// A GraphQL request's need of an MCP-scoped token, the highest `WriteScope::graphql_need` of its root fields, set
     /// before `authenticate`; `None` refuses one.
     gql_need: std::cell::Cell<Option<graftyard_identity::WriteScope>>,
@@ -2692,6 +2721,9 @@ impl<'a> Ctx<'a> {
             token_app: std::cell::Cell::new(None),
             token_fields: std::cell::RefCell::new(token_fields),
             scope_refused: std::cell::Cell::new(false),
+            classic: std::cell::Cell::new(None),
+            classic_need: std::cell::Cell::new(None),
+            classic_refused: std::cell::Cell::new(false),
             gql_need: std::cell::Cell::new(None),
             agent_session: false,
             read_class: std::cell::Cell::new(false),
@@ -2984,7 +3016,9 @@ async fn receive_pack_body(
     // AM1: a push that may be an agent's asks the git cache for `validate`'s detail and carries what it gives
     // (`agents::agentish`). A default push asks for none, so its calls and bytes are unchanged.
     let mut agent = api::timed(c, "context", agents::push_context(c, repo, &push)).await;
-    let detail = graftyard_git::agent::detail_lines(&push.updates, agent.is_some());
+    // M7-WP16: a classic token stored with named scopes and no `workflow` needs each update's paths too.
+    let workflow_less = c.classic.get().is_some_and(|s| !s.allows(usertok::WORKFLOW_NEED.scopes));
+    let detail = graftyard_git::agent::detail_lines(&push.updates, agent.is_some() || workflow_less);
     let base = agent.as_ref().and_then(agents::AgentPush::basehead);
     // Only updates with a new tip get detail, so a push of deletes alone asks for none.
     let mut got: Vec<graftyard_git::agent::RefDetail> = Vec::new();
@@ -3088,6 +3122,16 @@ async fn receive_pack_body(
     // A push of deletes alone takes no pack, but its body is still read to its end against the cap.
     if let Some(r) = drain(c, &mut tail, path).await? {
         return Ok(r);
+    }
+    // M7-WP16: GitHub's refusal of a workflow change from a token without `workflow`, before anything commits.
+    if workflow_less
+        && let Some(p) =
+            got.iter().flat_map(|d| d.paths.iter()).find(|p| usertok::touches_workflows([p.as_str()].into_iter()))
+    {
+        let why = format!(
+            "refusing to allow a Personal Access Token to create or update workflow `{p}` without `workflow` scope"
+        );
+        return refuse(Refusal::refused(&why));
     }
     if let Some(a) = agent.as_mut() {
         agents::fresh_if_unlinked(c, repo, a, &push, &got, path).await;
@@ -5275,6 +5319,9 @@ async fn serve(
         token_app: std::cell::Cell::new(None),
         token_fields: std::cell::RefCell::new(None),
         scope_refused: std::cell::Cell::new(false),
+        classic: std::cell::Cell::new(None),
+        classic_need: std::cell::Cell::new(None),
+        classic_refused: std::cell::Cell::new(false),
         gql_need: std::cell::Cell::new(None),
         agent_session: req.headers().has("x-graftyard-agent-session")?,
         read_class: std::cell::Cell::new(false),
@@ -5576,6 +5623,14 @@ async fn serve(
     let (read_class, write) = git_class(&route);
     c.read_class.set(read_class);
     c.write.set(write);
+    // M7-WP16: a push asks `public_repo` or `repo` of a classic token stored with named scopes; a private repository's
+    // fetch asks `repo` in the read gate (`authorize_read`).
+    if matches!(
+        route,
+        Route::InfoRefs { service: Some(Service::ReceivePack), .. } | Route::Rpc { service: Service::ReceivePack, .. }
+    ) {
+        c.classic_need.set(usertok::classic_need(&Method::Post, &["repos", "o", "r", "git"]));
+    }
     c.decided.set(git_decided(&route));
     let rpc_push = matches!(route, Route::Rpc { service: Service::ReceivePack, .. });
     if rpc_push || matches!(route, Route::Rpc { service: Service::UploadPack, .. }) {
@@ -5664,6 +5719,13 @@ async fn serve(
     let repo = &repo;
     // The token's answer counts only once the repository resolved, as when it was read after it.
     let who = who?;
+    if c.classic_refused.get() {
+        return text(
+            rid,
+            403,
+            &format!("Permission to {owner}/{name}.git denied: the token needs the public_repo or repo scope\n"),
+        );
+    }
     if rpc_push && who.as_ref().is_some_and(|w| bounded(&c, w)) {
         c.timing.bound_from_start(&c.bound);
     }

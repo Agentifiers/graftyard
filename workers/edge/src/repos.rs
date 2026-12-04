@@ -131,6 +131,16 @@ pub async fn create(c: &Ctx<'_>, req: &mut Request, via: Via, body: Value) -> Re
         Ok(s) => s,
         Err(r) => return Ok(r),
     };
+    // M7-WP16: over REST, a classic token stored with named scopes creates a public repository with `public_repo` or
+    // `repo`, and a private one with `repo` (`crate::usertok::create_need`), before the name commits. GraphQL is not
+    // scope-checked yet (`decisions/OPEN-QUESTIONS.md`, F265).
+    let private = settings.visibility != graftyard_identity::Visibility::Public;
+    let need = crate::usertok::create_need(private, doc);
+    if !matches!(via, Via::Graphql { .. })
+        && let Some(have) = c.classic.get().filter(|s| !s.allows(need.scopes))
+    {
+        return Ok(crate::usertok::scope_refusal(need, have));
+    }
     // 1. The name, the commit point; with 0x12.11 and 32.17, with the settings the `Audit` consumer finishes from.
     let audited = [graftyard_identity::AUTHZ_FORMAT_V11, graftyard_git::lifecycle::REPO_FORMAT_LIFECYCLE];
     let op = if audited.iter().all(|f| c.cfg.enabled.contains(f)) {

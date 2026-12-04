@@ -4386,6 +4386,7 @@ fn enterprise_admin_replies_render_ghes_shapes_and_site_admin() {
     };
     use graftyard_api::hosted::HostedDir;
     use graftyard_api::wire::{Reply, account_json, simple_user};
+    use graftyard_identity::ScopeSet;
     let h = Host::new("ghes.graftyard.test", false).unwrap();
     let (admin, user, org) = (AccountId(DbId(7)), AccountId(DbId(42)), AccountId(DbId(43)));
     let dir = HostedDir {
@@ -4421,12 +4422,16 @@ fn enterprise_admin_replies_render_ghes_shapes_and_site_admin() {
     let r = rename_queued(&h, true, org);
     assert_eq!(r["url"].as_str(), Some("https://ghes.graftyard.test/api/v3/organizations/43"));
     keep_rest_as("ea_rename_org", "PATCH", "/admin/organizations/{org}", &Reply::json(202, r));
-    // The token: `repo` whatever the request asked, its last eight and its hash as stored.
+    // The token: the scopes it stores (M7-WP16), normalized as GitHub stores them, its last eight and its hash as
+    // stored; one stored before 0x11.6 says `repo`.
     let tok = graftyard_identity::OpaqueToken::new(graftyard_identity::TokenKind::OAuth, [b'a'; 30]).unwrap();
     let title = impersonation_title("root", admin);
-    let a =
-        authorization(&h, &tok.text(), &tok.hash(), &title, account_json(&h, user, "mona", false, false), Timestamp(1));
-    assert_eq!(a["scopes"], json!(["repo"]));
+    let mona = || account_json(&h, user, "mona", false, false);
+    let old = authorization(&h, &tok.text(), &tok.hash(), &title, ScopeSet(1), mona(), Timestamp(1));
+    assert_eq!(old["scopes"], json!(["repo"]));
+    let asked = ScopeSet::parse(["user", "read:user", "public_repo"]);
+    let a = authorization(&h, &tok.text(), &tok.hash(), &title, asked, mona(), Timestamp(1));
+    assert_eq!(a["scopes"], json!(["public_repo", "user"]));
     assert!(a["token"].as_str().unwrap().starts_with("gho_"));
     assert_eq!(a["token_last_eight"].as_str(), Some(&tok.text()[tok.text().len() - 8..]));
     assert_eq!(a["hashed_token"].as_str().map(str::len), Some(64));

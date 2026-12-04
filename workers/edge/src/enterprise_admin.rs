@@ -11,8 +11,8 @@
 //! - `POST /admin/organizations`: `open_account` as an org, then `AuthzOp::SetMember` with `admin` as its admin.
 //! - `POST` and `DELETE /admin/users/{u}/authorizations`: a real `gho_` for the user (`TokensOp::StoreWith`, its
 //!   `fields.client` `IMPERSONATION_CLIENT`), listed as `impersonation by <admin> (<id>)`; the `DELETE` revokes each
-//!   one the admin listed (`TokensOp::Revoke`) and unlists it. The reply's `scopes` and `X-OAuth-Scopes` are `repo`,
-//!   what the token can do, whatever was asked (F265).
+//!   one the admin listed (`TokensOp::Revoke`) and unlists it. The reply's `scopes` and `X-OAuth-Scopes` are what the
+//!   token stores: the scopes asked once Tokens 0x11.6 is enabled (M7-WP16), `repo` before that (F265).
 //!
 //! **Who.** A site admin only, by the install's `Authz` fold read fresh, as `crate::admin` checks; anyone else gets 404,
 //! so the routes show no account. **Audit first.** Each write commits `IdentityOp::AdminAudit` (format 0x14.9) under the
@@ -252,7 +252,13 @@ impl Admin<'_, '_> {
         let u = self.user(login).await?;
         let asked: Vec<&str> = b["scopes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let title = impersonation_title(self.login, self.id);
-        let why = format!("{title}; asked for scopes [{}], given repo", asked.join(","));
+        // M7-WP16: the token stores the scopes asked once Tokens 0x11.6 is enabled, and `repo` before that (F265).
+        let scopes = if self.c.cfg.enabled.contains(&graftyard_identity::TOKENS_FORMAT_V6) {
+            graftyard_identity::ScopeSet::parse(asked.iter().copied())
+        } else {
+            graftyard_identity::ScopeSet(1)
+        };
+        let why = format!("{title}; asked for scopes [{}], given {}", asked.join(","), scopes.names().join(","));
         self.audit(u, "impersonate", &why).await?;
         let fam = graftyard_identity::Family::Na;
         let (secret, _) = graftyard_identity::draw_secret(crate::ident::rand_u64, fam)
@@ -263,7 +269,7 @@ impl Admin<'_, '_> {
         let client = graftyard_identity::ClientId::parse(IMPERSONATION_CLIENT).expect("a client id");
         let fields = graftyard_identity::TokenFields { client: Some(client), ..Default::default() };
         let cmd = json!({ "cred": { "account": null, "key": null }, "op": { "StoreWith": {
-            "hash": tok.hash(), "kind": kind, "account": u, "scopes": 1, "expires": null, "fields": fields } } });
+            "hash": tok.hash(), "kind": kind, "account": u, "scopes": scopes.0, "expires": null, "fields": fields } } });
         let done = commit_system(self.c, ChainId::Tokens(tok.shard()), cmd).await?;
         if done.get("ok").is_none() {
             return Err(crate::api::unavailable(&format!("the token did not commit: {done}")));
@@ -271,8 +277,8 @@ impl Admin<'_, '_> {
         let cred = graftyard_identity::CredentialRef::Token { hash: tok.hash(), kind };
         crate::ident::list_credential(self.c, u, cred, &title).await;
         let user = graftyard_api::wire::account_json(self.host, u, login, false, false);
-        let v = authorization(self.host, &tok.text(), &tok.hash(), &title, user, crate::now());
-        Ok(Reply::json(201, v).with("x-oauth-scopes", "repo"))
+        let v = authorization(self.host, &tok.text(), &tok.hash(), &title, scopes, user, crate::now());
+        Ok(Reply::json(201, v).with("x-oauth-scopes", scopes.header()))
     }
 
     /// `DELETE /admin/users/{u}/authorizations`: every impersonation token this admin listed on the user, revoked.

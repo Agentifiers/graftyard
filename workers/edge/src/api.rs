@@ -266,6 +266,10 @@ pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>)
         Ok(r) => r,
         Err(err) => unavailable(&format!("Service Unavailable: {err}")),
     };
+    let r = match (c.classic_refused.get(), c.classic_need.get(), c.classic.get()) {
+        (true, Some(need), Some(have)) => crate::usertok::scope_refusal(need, have),
+        _ => r,
+    };
     if limits && !rate_limit {
         // A spent window stopped the handler at its `authenticate`. A route that never authenticated (the root,
         // `/meta`) counts now against the caller its token names.
@@ -1047,6 +1051,8 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
     // M4-WP2 (`crate::activity`): only once 32.19 and 0x14.3 are enabled; before that every path falls through.
     if let Endpoint::Rest(p) = e {
         let segs: Vec<&str> = p.trim_end_matches('/').split('/').skip(1).collect();
+        // M7-WP16: what this route asks of a classic token stored with named scopes, before any handler authenticates.
+        c.classic_need.set(crate::usertok::classic_need(&method, &segs));
         // M7-WP11 (`crate::gpg`): only once 0x14.6 is enabled.
         if c.cfg.enabled.contains(&graftyard_identity::IDENTITY_FORMAT_V6)
             && let Some(r) = crate::gpg::route(c, req, &segs).await?

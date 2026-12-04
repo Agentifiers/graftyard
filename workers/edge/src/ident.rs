@@ -676,7 +676,7 @@ pub async fn device_code(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
     let interval: u8 = 5;
     let cmd = json!({ "cred": { "account": null, "key": null }, "op": { "PutDeviceCode": {
         "device": graftyard_identity::code_hash(&device), "user": graftyard_identity::code_hash(user.as_bytes()),
-        "client": client, "scopes": scopes_of(f.get("scope")).0, "interval": interval } } });
+        "client": client, "scopes": scopes_of(c, f.get("scope")).0, "interval": interval } } });
     let done = match commit_system(c, code_shard(user.as_bytes()), cmd).await {
         Ok(d) => d,
         Err(x) => return Ok(x),
@@ -697,11 +697,14 @@ pub async fn device_code(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
     ))
 }
 
-/// The classic scope bits [inference: Milestone 1 stores scopes without naming bits]: `repo` is bit 0, so a token
-/// from the device flow carries what a `ghp_` from the seed does.
-pub(crate) fn scopes_of(s: Option<&String>) -> graftyard_identity::ScopeSet {
-    let _ = s;
-    graftyard_identity::ScopeSet(1)
+/// The classic scopes a flow asked for (`scope`), stored as asked once Tokens 0x11.6 is enabled (M7-WP16); before
+/// that `repo`, bit 0, as every token was stored, so no entry needs a format the members have not enabled.
+pub(crate) fn scopes_of(c: &Ctx<'_>, s: Option<&String>) -> graftyard_identity::ScopeSet {
+    match s {
+        _ if !c.cfg.enabled.contains(&graftyard_identity::TOKENS_FORMAT_V6) => graftyard_identity::ScopeSet(1),
+        Some(s) => graftyard_identity::ScopeSet::parse([s.as_str()]),
+        None => graftyard_identity::ScopeSet::parse([]),
+    }
 }
 
 /// A new stored token for `account` with `kind`, drawn onto the account's family's shard, committed after the code's
@@ -711,6 +714,7 @@ async fn issue(
     account: AccountId,
     kind: graftyard_identity::TokenKind,
     client: graftyard_identity::ClientId,
+    scopes: graftyard_identity::ScopeSet,
     title: &str,
     kill_on: Option<&str>,
 ) -> std::result::Result<String, Reply> {
@@ -721,7 +725,7 @@ async fn issue(
         graftyard_identity::OpaqueToken::new(kind, secret).ok_or_else(|| crate::api::unavailable("token kind"))?;
     let fields = graftyard_identity::TokenFields { client: Some(client), ..Default::default() };
     let cmd = json!({ "cred": { "account": null, "key": null }, "op": { "StoreWith": {
-        "hash": tok.hash(), "kind": kind, "account": account, "scopes": 1, "expires": null, "fields": fields } } });
+        "hash": tok.hash(), "kind": kind, "account": account, "scopes": scopes.0, "expires": null, "fields": fields } } });
     let done = commit_killable(c, ChainId::Tokens(tok.shard()), cmd, "token", kill_on).await?;
     if done.get("ok").is_none() {
         return Err(crate::api::unavailable(&format!("the token did not commit: {done}")));
@@ -887,9 +891,11 @@ pub async fn access_token(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
         });
     }
     let kind = graftyard_identity::TokenKind::OAuth;
-    match issue(c, account, kind, client, &format!("OAuth {}", client.as_str()), kill_on).await {
+    // M7-WP16: the token takes the code's scopes, and the reply says them as GitHub does, comma-separated.
+    match issue(c, account, kind, client, row.scopes, &format!("OAuth {}", client.as_str()), kill_on).await {
         Ok(token) => {
-            Ok(oauth_reply(json_wanted, 200, json!({ "access_token": token, "token_type": "bearer", "scope": "repo" })))
+            let scope = row.scopes.names().join(",");
+            Ok(oauth_reply(json_wanted, 200, json!({ "access_token": token, "token_type": "bearer", "scope": scope })))
         }
         Err(x) => Ok(x),
     }
@@ -1048,7 +1054,9 @@ pub async fn get_user(c: &Ctx<'_>, req: &Request) -> Result<Reply> {
     };
     let (login, _) = futures_util::future::join(login_of(c, me.0), crate::install_authz(c)).await;
     let Some(login) = login else { return Ok(Reply::not_found()) };
-    Ok(Reply::json(200, user_json(c, me.0, &login, false)).with("x-oauth-scopes", "repo"))
+    // M7-WP16: a `ghp_` or `gho_` says the scopes its row stores; every other caller says `repo`, as before.
+    let scopes = c.classic.get().unwrap_or(graftyard_identity::ScopeSet(1)).header();
+    Ok(Reply::json(200, user_json(c, me.0, &login, false)).with("x-oauth-scopes", scopes))
 }
 
 /// `GET /users/{username}`.
