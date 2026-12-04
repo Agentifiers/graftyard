@@ -7,6 +7,7 @@
 //! nothing here needs].
 
 use graftyard_git::refs::{ObjectId, RefName};
+use graftyard_types::Digest;
 
 use crate::view::Repo;
 use crate::wire::Reply;
@@ -59,6 +60,17 @@ pub fn file(bytes: Vec<u8>, oid: &str, binary: bool) -> Reply {
     guarded(Reply::bytes(200, ty, bytes)).with("etag", format!("\"{oid}\"")).with("cache-control", "max-age=300")
 }
 
+/// The attachment `/<owner>/<repo>/files/<sha256>/<name>` names (F254), from `rest`, the path after the repository:
+/// its SHA-256 and file name, or `None` while 32.59 is not in `enabled`, so the path answers as it did before it.
+pub fn attachment_ask<'a>(enabled: &[graftyard_raft::Format], rest: &'a str) -> Option<(Digest, &'a str)> {
+    if !enabled.contains(&graftyard_git::import::REPO_FORMAT_IMPORT_BLOBS) {
+        return None;
+    }
+    let (oid, name) = rest.strip_prefix("files/")?.split_once('/')?;
+    let oid = Digest::parse_hex(oid)?;
+    (!name.is_empty() && !name.contains('/')).then_some((oid, name))
+}
+
 /// An imported attachment's bytes at `/<owner>/<repo>/files/<sha256>/<name>` (F254, `graftyard_git::migration::file_path`),
 /// with its uploaded content type under the same sandbox as a raw file, so an HTML or SVG upload is never run on the
 /// install's host. The SHA-256 is the strong ETag; the bytes never change under it.
@@ -71,4 +83,24 @@ pub fn attachment(bytes: Vec<u8>, content_type: &str, oid: &str) -> Reply {
 /// Every refusal: no repository, no ref, no file, or not the caller's to read, as raw.githubusercontent.com answers it.
 pub fn not_found() -> Reply {
     guarded(Reply::bytes(404, "text/plain; charset=utf-8", b"404: Not Found".to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `/files/` is the attachment route only once 32.59 is enabled, and only for a 64-hex SHA-256 and one name.
+    #[test]
+    fn an_attachment_path_is_one_only_once_32_59_is_enabled() {
+        let blobs = graftyard_git::import::REPO_FORMAT_IMPORT_BLOBS;
+        let older = graftyard_git::import::REPO_FORMAT_IMPORT;
+        let h = "ab".repeat(32);
+        let path = format!("files/{h}/shot.png");
+        assert_eq!(attachment_ask(&[older, blobs], &path), Some((Digest::parse_hex(&h).unwrap(), "shot.png")));
+        assert_eq!(attachment_ask(&[older], &path), None, "32.56 alone serves no /files/");
+        assert_eq!(attachment_ask(&[], &path), None);
+        for bad in [format!("files/{h}/"), format!("files/{h}/a/b"), format!("files/{}/x", &h[1..]), "files/x".into()] {
+            assert_eq!(attachment_ask(&[blobs], &bad), None, "{bad}");
+        }
+    }
 }

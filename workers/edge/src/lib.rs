@@ -5707,10 +5707,8 @@ async fn serve(
     }
     // An imported attachment (F254), only once 32.59 is enabled: before it, the path answers as it always did.
     if let Some(graftyard_wire::Endpoint::Repo { owner, repo, rest }) = endpoint
-        && c.cfg.enabled.contains(&graftyard_git::import::REPO_FORMAT_IMPORT_BLOBS)
         && matches!(req.method(), Method::Get | Method::Head)
-        && let Some((oid, file)) = rest.strip_prefix("files/").and_then(|r| r.split_once('/'))
-        && let Some(oid) = Digest::parse_hex(oid).filter(|_| !file.is_empty() && !file.contains('/'))
+        && let Some((oid, file)) = graftyard_api::raw::attachment_ask(&c.cfg.enabled, rest)
     {
         let r = api::attachment_file(&c, &req, owner, repo, oid, file).await?;
         return agents::respond(&c, r);
