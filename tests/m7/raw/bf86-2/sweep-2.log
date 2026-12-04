@@ -1,0 +1,13 @@
+2026-12-04T09:38:12Z
+7a35071d
+site fault off: 200
+git#2#net:17104896 200
+git#2#net:17039360 200
+git#1#net:17104896 200
+git#1#net:17039360 200
+git#0#net:17104896 200
+git#0#net:17039360 200
+{"torn_down": 6, "codes": {"200": 6}}
+sweep: no shard container running
+sweep exit 0
+graft-m2b today $2.73; the row $0.44 since $2.29 (stop $1)

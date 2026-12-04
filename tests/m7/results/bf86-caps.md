@@ -58,3 +58,50 @@ F298 (`decisions/OPEN-QUESTIONS.md`) records the open questions:
 - the one unnamed refusal.
 
 A rerun would need another edge day, after a fix and the driver keeping every refusal text. This row does not chase F285: none of the 260 capb pushes failed.
+
+## Rerun (2026-12-04, main 7a35071d, graft-m2b)
+
+**Verdict: passes three of four lines; Other account still fails.** After F298's fix (`7a35071d`), the counter's record bounds every capped window, and every refusal names its cap. capb's push p99 over the capped rounds was 1.40 times base, against a line of 1.20. The row cost **$0.44** (m2b went from $2.29 to $2.73). The edge is back on `ce30b589` with the saved bindings, and no shard container is running. Logs are in `tests/m7/raw/bf86-2/`, and `capbed.json` holds every push.
+
+### What ran
+
+| Step | When (UTC) | What |
+| --- | --- | --- |
+| `site` | before 09:11 | Shared with WP12's teardown site day, built from `7a35071d`. Sites a `d6e53583`, b `9d5465e3` and c `41a78d21`, each at tag v7. Ops `c53e4459` |
+| `edge` | 09:11 | Version `aa016813`. The plain-text diff was **only `PUSH_CAPS={"bf86capa":{"bytes":2097152,"pushes":3}}` added**. The binding names diff was PUSH_CAPS added and SLO_STREAM dropped, as in the first run. `/api/v3/meta` returned 200 |
+| `run` | after `edge` | `tests/capbed/driver.py` with `HOSTED=1 KINDS=base,onex,capped ROUNDS=5`, from this orb. Every refusal text is now kept |
+| `revert` | after `run` | `wrangler rollback ce30b589-3d56-4921-9b4f-aa360a1e6a6d`, after which the deployment was `ce30b589-…` at 100% with the bindings saved at `state` |
+| `probe` | after `revert` | The Unset probe again (`probe-2.log`) |
+| `sweep` | after `probe` | `teardown.py --sweep`. The first try got a 408, and the second tore down 6 shards, then reported "no shard container running" (`sweep-2.log`) |
+
+### Lines
+
+| Line | Result | Verdict |
+| --- | --- | --- |
+| Throttled | The counter's record (`/_bed/push_state`) holds 8 capped windows of 2,099,156 to 2,623,946 bytes. Each is at most the 2 MiB cap plus that window's largest push, 524,877 to 1,049,477 bytes (a 1 MiB push is a client that carries two commits after a refusal). 3 to 4 isolates a window by the counter, and 12 distinct isolates by `x-graft-rate-isolate` | **Pass** |
+| Named | 173 of 173 refusals named the cap, `bf86capa` and the pusher: 152 on bytes and 44 on pushes by text match (some texts match both). 0 unnamed | **Pass** |
+| Other account (BF-86) | No capb push failed: 0 of 272. capb's pooled p99 was 5,103 ms in base rounds, 4,611 ms in onex rounds and **7,164 ms** in capped rounds. Capped over base is **1.40**, and onex over base is 0.90. The p50s were level: 3,338, 3,382 and 3,400 ms. Per-round p99, capped: 6,765, 6,801, 6,629, 5,951 and 7,164 ms. Base: 4,530, 4,252, 4,150, 3,710 and 5,103 ms | **Fail** |
+| Unset | `diff` of `probe.log` and `probe-2.log` (timestamps dropped) is empty | **Pass** |
+
+capask, the counter's admission round trip, was p50 11 ms and p90 22 ms hosted.
+
+### Reading
+
+- **capb's tail is the start of each capped round** [measured]. Every capped round's slowest capb push started at t≈0 s. It overlapped capa's opening burst: 3 admitted pushes (the in-flight cap) that took 6.1 to 8.6 s, and 5 refused pushes. From `capbed.json`:
+
+  | capb pushes overlapping | n | Slowest |
+  | --- | --- | --- |
+  | 0 admitted capa pushes | 60 | 4,431 ms |
+  | 3 admitted, capped rounds | 15 | 7,164 ms |
+  | 3 admitted, onex rounds | 10 | 4,245 ms |
+
+  capa's admitted pushes took a p50 of 6.1 s in capped rounds and 7.0 s in onex rounds. A refused push took a p50 of 3.1 s.
+- With capa at its cap alone (onex), capb's p99 was 0.90 times base, so capa's admitted load at the cap is within 20%. What differs in capped rounds is the refused traffic that arrives with the admitted burst.
+- Hypotheses, not tested [inference]:
+  - (a) The edge reads a refused push's whole pack before it answers, so the 5 refused 512 KiB bodies drain at the same moment as the 3 admitted ones.
+  - (b) Both accounts' clients run from this one orb, so they share its uplink. The plan wanted capa on a second orb.
+  - (c) With about 86 capb pushes per kind, the pooled p99 is in effect the maximum, so one burst decides the line.
+
+### Open, for the lead
+
+F298 keeps the Other account line open. A rerun that separates (a) from (b) needs capa's clients on a second orb, or a refusal that answers before the pack is read.
