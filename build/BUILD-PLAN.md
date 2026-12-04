@@ -2264,7 +2264,9 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **`rest:enterprise-admin` (2026-12-03), code and native tests at $0, no hosted run** (the lead's ruling; `decisions/DECISIONS.md`, "`admin-audit`"). GHES 3.22's suspend and unsuspend, user create, rename and delete, org create and rename, and the impersonation token's create and delete, each on an op that already exists, for a site admin only (404 for anyone else). Each write commits `IdentityOp::AdminAudit` (Identity format 0x14.9) under the admin's own credential before its op, on the target user's `Identity` chain or the admin's own for an org or a new user, and a refused audit sends no op. The impersonation token is a real `gho_` whose reply says `repo`, what it can do (F265). Every `simple-user` renders `site_admin` from the install's `Authz`. Ten replies validate against GHES 3.22 (`crates/api/gh/validate.py`); the audit replays on a fresh follower (`crates/identity/tests/site_admin.rs`); plant394. Until `FormatsEnable` enables 0x14.9 every route answers 404, as before.
 
-**Left:** Cloudflare Access in front of the console (`decisions/OPEN-QUESTIONS.md`, F233), a runbook until Zero Trust is enabled, then the lead's separate GO. F265 (classic token scopes) is M7-WP16.
+**Access (2026-12-04), built on graft-m2b at $0** (the lead's GO after `FRAME.md`, "Operator decision, 2026-12-04"). `graftyard admin access` puts one self-hosted Access application on the install's host only, over `/api/graftyard/v1/admin/*`, `/stafftools` and `/stafftools/*`, with one allow policy for the operator's email; unauthenticated requests get Access's 302 and every path variant it lets through reaches the edge's 404 (`tests/m7/results/f233-access.md`). F233 is closed on that and BF-85's edge half.
+
+**Left:** nothing in this package. F265 (classic token scopes) is M7-WP16.
 
 **Acceptance.**
 
@@ -2319,6 +2321,10 @@ Added by the lead (T-01a17bda, 2026-12-03) for `decisions/OPEN-QUESTIONS.md`, F2
 - The MCP server's tools filtered by the caller's scopes, and the impersonation token's reply saying the scopes it stores.
 
 **Depends on.** M7-WP13 (the impersonation token).
+
+**Built (2026-12-04), code, native tests and a local bed at $0, not deployed** (branch `m7-admin`; `decisions/DECISIONS.md`, "`classic-scopes`"). `ScopeSet` names GHES 3.22's 39 classic scopes with what each includes, and a set stored as asked is Tokens 0x11.6. The consent page, the device flow, the impersonation token and its reply store and say the asked scopes once 0x11.6 is enabled, `repo` before. `authenticate` builds the `Principal` from the row, and `GET /user` says its scopes. The edge checks each route's need before it reads or commits (`usertok::classic_need`, from GHES 3.22's sentences: `delete_repo`, the key scopes, `read:org` and `admin:org`, `public_repo` or `repo` on writes and repository create), a private repository's read asks `repo` (404 otherwise), and a push that changes `.github/workflows/` without `workflow` is refused per ref. No `decide` changed. The MCP server takes only its own sealed tokens, so it filters nothing by classic scope. BF-88 passes on `tests/scopebed`: six tokens, 0 failures, six replies valid against GHES 3.22 (`tests/m7/results/m7-wp16-bf88.md`). plant395.
+
+**Left:** GraphQL mutations by a classic token are not scope-checked (F265), and routes outside the table ask nothing of one, as before.
 
 **Acceptance.**
 

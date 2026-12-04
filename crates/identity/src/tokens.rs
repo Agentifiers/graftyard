@@ -26,7 +26,7 @@ use crate::compat::tail_serde;
 use crate::credential::{CredentialRefusal, IdentityDep, OrgId, Own, check_credential, credential_chains, encode_cred};
 use crate::enc;
 use crate::overlay::{Overlay, SetOverlay, Table};
-use crate::{TOKENS_FORMAT, TOKENS_FORMAT_V2, TOKENS_FORMAT_V3, TOKENS_FORMAT_V4, TOKENS_FORMAT_V5};
+use crate::{TOKENS_FORMAT, TOKENS_FORMAT_V2, TOKENS_FORMAT_V3, TOKENS_FORMAT_V4, TOKENS_FORMAT_V5, TOKENS_FORMAT_V6};
 
 /// 1,024 shards per home family.
 pub const SHARDS_PER_FAMILY: u16 = 1024;
@@ -97,9 +97,159 @@ impl TokenKind {
     }
 }
 
-/// Classic OAuth scopes as a bit set. Milestone 1 stores and returns them; which bit is which scope is Milestone 3's.
+/// Classic OAuth scopes as a bit set (M7-WP16; `decisions/DECISIONS.md`, "`classic-scopes`"). Bit `i` is `NAMES[i]`,
+/// GHES 3.22's classic scopes [doc: GHES 3.22, "Scopes for OAuth apps", Available scopes, plus the SSH signing key
+/// scopes its REST descriptions name], and `NAMED` marks a set stored as the token was asked, under Tokens 0x11.6. A
+/// set without `NAMED` is one stored before it, or a row that carries no classic scopes (an App's `ghu_`, a
+/// `github_pat_`, a session's or a key's caller): it is limited by nothing here, as every token was before, and says
+/// `repo`, bit 0, which is what such a `ghp_` or `gho_` has always been stored with. Every value stays below 2^53, so
+/// a JSON seed or reply carries it exactly.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScopeSet(pub u64);
+
+impl ScopeSet {
+    pub const NAMED: u64 = 1 << 40;
+    pub const NAMES: [&'static str; 39] = [
+        "repo",
+        "repo:status",
+        "repo_deployment",
+        "public_repo",
+        "repo:invite",
+        "security_events",
+        "admin:repo_hook",
+        "write:repo_hook",
+        "read:repo_hook",
+        "admin:org",
+        "write:org",
+        "read:org",
+        "admin:public_key",
+        "write:public_key",
+        "read:public_key",
+        "admin:org_hook",
+        "gist",
+        "notifications",
+        "user",
+        "read:user",
+        "user:email",
+        "user:follow",
+        "delete_repo",
+        "write:packages",
+        "read:packages",
+        "delete:packages",
+        "admin:gpg_key",
+        "write:gpg_key",
+        "read:gpg_key",
+        "workflow",
+        "admin:enterprise",
+        "manage_runners:enterprise",
+        "manage_billing:enterprise",
+        "read:enterprise",
+        "read:audit_log",
+        "site_admin",
+        "admin:ssh_signing_key",
+        "write:ssh_signing_key",
+        "read:ssh_signing_key",
+    ];
+    /// What each scope includes [doc: the same page; `repo`'s sub-scopes, `admin:` over `write:` over `read:`, `user`'s
+    /// three, `admin:enterprise`'s three, and `write:packages` over `read:packages`, as gh's `generateScopesSuggestion`
+    /// expands them].
+    const IMPLIES: [(&'static str, &'static [&'static str]); 14] = [
+        ("repo", &["repo:status", "repo_deployment", "public_repo", "repo:invite", "security_events"]),
+        ("admin:repo_hook", &["write:repo_hook"]),
+        ("write:repo_hook", &["read:repo_hook"]),
+        ("admin:org", &["write:org"]),
+        ("write:org", &["read:org"]),
+        ("admin:public_key", &["write:public_key"]),
+        ("write:public_key", &["read:public_key"]),
+        ("user", &["read:user", "user:email", "user:follow"]),
+        ("write:packages", &["read:packages"]),
+        ("admin:gpg_key", &["write:gpg_key"]),
+        ("write:gpg_key", &["read:gpg_key"]),
+        ("admin:enterprise", &["manage_runners:enterprise", "manage_billing:enterprise", "read:enterprise"]),
+        ("admin:ssh_signing_key", &["write:ssh_signing_key"]),
+        ("write:ssh_signing_key", &["read:ssh_signing_key"]),
+    ];
+
+    fn bit(name: &str) -> Option<u64> {
+        Self::NAMES.iter().position(|n| *n == name).map(|i| 1 << i)
+    }
+
+    /// The set a client asked for, `NAMED`: GHES's names, space- or comma-separated as the OAuth flows and gh send
+    /// them; a name it does not know is dropped [inference: GitHub stores only the scopes it grants].
+    pub fn parse<'a>(asked: impl IntoIterator<Item = &'a str>) -> ScopeSet {
+        let bits = asked.into_iter().flat_map(|s| s.split([' ', ','])).filter_map(|s| Self::bit(s.trim()));
+        ScopeSet(bits.fold(Self::NAMED, |s, b| s | b))
+    }
+
+    /// Stored as asked, under 0x11.6.
+    pub fn named(self) -> bool {
+        self.0 & Self::NAMED != 0
+    }
+
+    /// Every scope the set grants, with what each one includes.
+    fn closure(bits: u64) -> u64 {
+        let mut out = bits;
+        loop {
+            let next = Self::IMPLIES.iter().fold(out, |acc, (s, under)| {
+                if acc & Self::bit(s).unwrap_or(0) == 0 {
+                    acc
+                } else {
+                    under.iter().fold(acc, |a, u| a | Self::bit(u).unwrap_or(0))
+                }
+            });
+            if next == out {
+                return out;
+            }
+            out = next;
+        }
+    }
+
+    /// Whether the set grants one of `need` (GHES's alternatives), counting what each scope includes. A set not
+    /// `NAMED` grants everything; an empty `need` asks nothing.
+    pub fn allows(self, need: &[&str]) -> bool {
+        if !self.named() || need.is_empty() {
+            return true;
+        }
+        let have = Self::closure(self.0);
+        need.iter().any(|n| Self::bit(n).is_some_and(|b| have & b != 0))
+    }
+
+    /// The set's scopes as GitHub names them, sorted and normalized: a scope another one in the set includes is left
+    /// out, as GitHub stores a token [doc: the same page, "Normalized scopes"]. A set not `NAMED` is `repo`.
+    pub fn names(self) -> Vec<&'static str> {
+        if !self.named() {
+            return vec!["repo"];
+        }
+        let under = Self::NAMES.iter().fold(0, |acc, n| match Self::bit(n) {
+            Some(b) if self.0 & b != 0 => acc | (Self::closure(b) & !b),
+            _ => acc,
+        });
+        let mut v: Vec<&str> = Self::NAMES
+            .iter()
+            .copied()
+            .filter(|n| Self::bit(n).is_some_and(|b| self.0 & b != 0 && under & b == 0))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// `X-OAuth-Scopes`: the names, comma and space separated, as GHES writes them.
+    pub fn header(self) -> String {
+        self.names().join(", ")
+    }
+
+    /// `X-Accepted-OAuth-Scopes` for `need`: every scope that grants one of them, sorted.
+    pub fn accepted(need: &[&str]) -> String {
+        let want = need.iter().filter_map(|n| Self::bit(n)).fold(0, |a, b| a | b);
+        let mut v: Vec<&str> = Self::NAMES
+            .iter()
+            .copied()
+            .filter(|n| Self::bit(n).is_some_and(|b| Self::closure(b) & want != 0))
+            .collect();
+        v.sort_unstable();
+        v.join(", ")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TokenError {
@@ -1635,9 +1785,18 @@ impl Command for TokensCmd {
     type Out = ();
     type Err = TokensErr;
 
-    /// Milestone 1's ops keep format 1, so their entries are what an older release reads; the rest are format 2.
+    /// Milestone 1's ops keep format 1, so their entries are what an older release reads; the rest are format 2. A
+    /// token or code stored with named scopes is 0x11.6, whatever its op (M7-WP16).
     fn format(&self) -> Format {
         match self.op {
+            TokensOp::Store { scopes, .. }
+            | TokensOp::StoreWith { scopes, .. }
+            | TokensOp::PutCode { scopes, .. }
+            | TokensOp::PutDeviceCode { scopes, .. }
+                if scopes.named() =>
+            {
+                TOKENS_FORMAT_V6
+            }
             TokensOp::Store { .. } | TokensOp::Revoke { .. } => TOKENS_FORMAT,
             TokensOp::AuditCursor { .. } => TOKENS_FORMAT_V3,
             TokensOp::StoreLifeboat { .. } => TOKENS_FORMAT_V5,

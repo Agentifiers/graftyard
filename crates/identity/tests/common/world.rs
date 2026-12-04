@@ -61,6 +61,7 @@ impl World {
                     TOKENS_FORMAT_V3,
                     graftyard_identity::TOKENS_FORMAT_V4,
                     graftyard_identity::TOKENS_FORMAT_V5,
+                    graftyard_identity::TOKENS_FORMAT_V6,
                 ],
                 TokensFold::new(shard),
             );

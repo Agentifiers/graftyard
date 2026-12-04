@@ -107,6 +107,12 @@ fn the_read_gate_hides_a_private_repository_from_everyone_who_cannot_read_it() {
     }
     assert_eq!(read(&a, Some(&user(grantee)), Some(&elsewhere), &r), Decision::Hidden, "a token for another repo");
     assert_eq!(read(&a, Some(&user(grantee)), Some(&here), &r), Decision::Allow, "a token for this repository");
+    // M7-WP16: a classic token stored with named scopes reads a private repository only with `repo`; `public_repo`
+    // or `read:org` alone is hidden from it, and one stored before 0x11.6 (`ScopeSet(1)`) keeps reading.
+    let scoped = |asked: &str| Principal { scopes: ScopeSet::parse([asked]), ..user(admin) };
+    assert_eq!(read(&a, Some(&scoped("repo")), None, &r), Decision::Allow, "a token with repo");
+    assert_eq!(read(&a, Some(&scoped("public_repo")), None, &r), Decision::Hidden, "public_repo alone");
+    assert_eq!(read(&a, Some(&scoped("read:org")), None, &r), Decision::Hidden, "read:org alone");
     // A member reads only through a grant, a team, or the org's base permission, which this org has not set.
     a.apply(&AuthzEvent::Member { user: UserId(member), role: Some(graftyard_identity::OrgRole::Member) });
     assert_eq!(read(&a, Some(&user(member)), None, &r), Decision::Hidden, "a member with no base permission");
@@ -121,6 +127,7 @@ fn the_read_gate_hides_a_private_repository_from_everyone_who_cannot_read_it() {
     r.visibility = Visibility::Public;
     assert_eq!(read(&a, None, None, &r), Decision::Allow, "public, anonymous");
     assert_eq!(read(&a, Some(&user(outsider)), Some(&elsewhere), &r), Decision::Allow, "public, any token");
+    assert_eq!(read(&a, Some(&scoped("read:org")), None, &r), Decision::Allow, "public, a token without repo");
 }
 
 /// FX-24, "the host enforces `WriteScope` from the scoped token's row" (`scope_allows`, which the edge's

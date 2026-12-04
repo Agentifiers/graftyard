@@ -233,7 +233,10 @@ pub fn authorize_read(
         return Decision::Allow;
     }
     let Some(p) = p else { return Decision::Hidden };
-    if token_allows(token, &[], repo) == Decision::Hidden {
+    // M7-WP16: a classic token stored with named scopes reads a private repository only with `repo`, and is hidden
+    // from it otherwise, as GHES answers 404 [doc: GHES 3.22, "Troubleshooting the REST API", 404 for an existing
+    // resource]. A set stored before 0x11.6 is not named and keeps `repo`.
+    if !p.scopes.allows(&["repo"]) || token_allows(token, &[], repo) == Decision::Hidden {
         return Decision::Hidden;
     }
     authorize(p, ReadAction::Contents, authz, repo)

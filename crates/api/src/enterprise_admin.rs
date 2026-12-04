@@ -44,15 +44,23 @@ pub fn rename_queued(h: &Host, org: bool, id: AccountId) -> Value {
     })
 }
 
-/// GitHub's `authorization` for a new impersonation token. `scopes` is what the token can do, `repo`, never what was
-/// asked: classic tokens carry no named scope bits on this install (`decisions/OPEN-QUESTIONS.md`, F265). `hash` is
+/// GitHub's `authorization` for a new impersonation token. `scopes` is what the token stores, so what it can do: the
+/// scopes asked once Tokens 0x11.6 is enabled, `repo` before that (M7-WP16; `decisions/OPEN-QUESTIONS.md`, F265). `hash` is
 /// the token's stored hash, and the id its high 6 bytes, as a GPG key's is its key id's [inference: GHES draws ids
 /// from a sequence].
-pub fn authorization(h: &Host, token: &str, hash: &[u8; 32], note: &str, user: Value, at: Timestamp) -> Value {
+pub fn authorization(
+    h: &Host,
+    token: &str,
+    hash: &[u8; 32],
+    note: &str,
+    scopes: graftyard_identity::ScopeSet,
+    user: Value,
+    at: Timestamp,
+) -> Value {
     let id = hash[..6].iter().fold(0i64, |n, b| (n << 8) | i64::from(*b));
     let at = graftyard_wire::iso(at);
     json!({
-        "id": id, "url": format!("{}/authorizations/{id}", h.api()), "scopes": ["repo"], "token": token,
+        "id": id, "url": format!("{}/authorizations/{id}", h.api()), "scopes": scopes.names(), "token": token,
         "token_last_eight": &token[token.len().saturating_sub(8)..],
         "hashed_token": hash.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         "app": { "client_id": IMPERSONATION_CLIENT, "name": "GitHub Site Administrator",

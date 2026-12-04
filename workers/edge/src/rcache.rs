@@ -454,6 +454,7 @@ mod tests {
             fields: None,
             kind: None,
             expires: None,
+            scopes: crate::legacy_scopes(),
             suspended,
         };
         assert!(keeps(&TOKENS, row(false, false)));
