@@ -626,6 +626,97 @@ wait -n $gp $wp
     )
 }
 
+/// `graftyard lifeboat export` (`design/DESIGN.md`, "Install operations", Whole-install restore, "from a lifeboat
+/// export after a Cloudflare-wide data loss"): writes the lifeboat's copy as a vault bucket on disk, the layout `restore
+/// plan --dir` and `restore apply --dir` read. Each chain the puller holds goes to `entries/<chain>/<from>-<to>` as
+/// framed rows read from its copy's `/log_rows` through the admin socket (`admin`, the puller's `GET /rows`); each pack
+/// a repository copy's rows name goes to `pack/<network>/<id>.pack` from graft-blob, checked against its row's SHA-256;
+/// and `state/vault` names the forks' networks. A pack the lifeboat does not hold is left out: a roll's consumed pack,
+/// which the restore skips, or one the plan then holds read-only. A copy that halted is written to its last held row
+/// and named, since the restore takes no row past it. Answers the chains, rows, and packs written.
+pub fn export(admin: &str, blob: &str, out: &Path) -> Res<(usize, usize, usize)> {
+    use graftyard_git::export as ex;
+    let get = |url: &str| -> Res<Option<Vec<u8>>> {
+        match ureq::get(url).timeout(std::time::Duration::from_secs(300)).call() {
+            Ok(r) => {
+                let mut b = Vec::new();
+                std::io::Read::read_to_end(&mut r.into_reader(), &mut b).map_err(|e| format!("{url}: {e}"))?;
+                Ok(Some(b))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(format!("{url}: {e}")),
+        }
+    };
+    let admin = admin.trim_end_matches('/');
+    let status: Value =
+        serde_json::from_slice(&get(&format!("http://{admin}/status"))?.ok_or("the puller has no /status")?)
+            .map_err(|e| format!("the puller's /status: {e}"))?;
+    let held = status["held"].as_object().ok_or("the puller's /status names no held chains")?;
+    let halted: Vec<String> = status["halted"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let put = |key: &str, b: &[u8]| -> Res<()> {
+        let p = out.join(key);
+        fs::create_dir_all(p.parent().expect("a key has a directory")).map_err(|e| format!("{}: {e}", p.display()))?;
+        fs::write(&p, b).map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let mut st = graftyard_vault::VaultState::default();
+    let (mut chains, mut rows_out, mut packs) = (0, 0, std::collections::BTreeSet::new());
+    for (name, top) in held {
+        let chain: ChainId = name.parse().map_err(|_| format!("the puller holds {name:?}, not a chain"))?;
+        let top = top.as_u64().unwrap_or(0);
+        if top == 0 {
+            continue;
+        }
+        // Pages of the copy's stored rows from 1 to the index the puller holds: the copy keeps its whole log.
+        let mut rows: Vec<Vec<u8>> = Vec::new();
+        while (rows.len() as u64) < top {
+            let from = rows.len() as u64 + 1;
+            let url = format!("http://{admin}/rows?chain={name}&from={from}");
+            let b = get(&url)?.ok_or_else(|| format!("{name}: no copy answers"))?;
+            let page = ex::decode_log_page(&b).map_err(|e| format!("{name} from {from}: {e}"))?;
+            if page.first != graftyard_types::Index(from) || page.rows.is_empty() {
+                return Err(format!(
+                    "{name}: the copy answered from {} with {} rows, asked from {from}",
+                    page.first.0,
+                    page.rows.len()
+                ));
+            }
+            rows.extend(page.rows);
+        }
+        rows.truncate(top as usize);
+        let mut page = Vec::new();
+        for r in &rows {
+            ex::frame(&mut page, r);
+        }
+        put(&graftyard_vault::entries_key(chain, graftyard_types::Index(1), graftyard_types::Index(top)), &page)?;
+        graftyard_vault::absorb(&mut st, chain, &rows);
+        chains += 1;
+        rows_out += rows.len();
+    }
+    // The packs every copy's rows name, from graft-blob, which checks each against its SHA-256 before it answers.
+    for c in &st.copies {
+        let graftyard_vault::Copy::Pack { network, id, checksum, bytes } = c else { continue };
+        let url = format!("{}/pack/{}/{id}?sha256={}", blob.trim_end_matches('/'), network.0.0, checksum.hex());
+        let Some(b) = get(&url)? else { continue };
+        if b.len() as u64 != *bytes {
+            return Err(format!("graft-blob's pack {id} is {} bytes, its row names {bytes}", b.len()));
+        }
+        put(&graftyard_vault::pack_key(*network, *id), &b)?;
+        packs.insert(*id);
+    }
+    st.copies.clear();
+    put(graftyard_vault::STATE_KEY, &st.encode())?;
+    println!("exported {chains} chains ({rows_out} rows) and {} packs to {}", packs.len(), out.display());
+    // A halted copy holds its chain only to the row before the halt: the export has it to there, and the operator
+    // decides, as `restore plan` fails naming a stuck chain.
+    if !halted.is_empty() {
+        return Err(format!("halted copies, exported only to their last held row: {}", halted.join(", ")));
+    }
+    Ok((chains, rows_out, packs.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -635,6 +726,116 @@ mod tests {
     };
 
     const PIN: &str = "workerd 2026-10-23";
+
+    /// `lifeboat export` writes the copy as the vault bucket `restore plan --dir` reads: a repository's rows, paged
+    /// out of its copy, come back as the same chain at the same index; the pack graft-blob holds is written, and the one
+    /// a roll consumed, which the lifeboat never pulled, is absent and holds nothing. A halted copy fails the export.
+    #[test]
+    fn export_writes_the_copy_as_a_vault_bucket_that_restore_plans_from() {
+        use std::collections::BTreeMap;
+        use std::io::{BufRead, BufReader, Write};
+
+        use graftyard_git::export::{LogPage, encode_log_page};
+        use graftyard_git::pack::{Compacted, PackId, PackRef};
+        use graftyard_git::refs::{ObjectId, RefName, RefUpdate};
+        use graftyard_git::repo::{REPO_FORMAT_V1, RepoEvent};
+        use graftyard_identity::NamesEvent;
+        use graftyard_raft::{EntryBody, Format, LogEntry, Term, TierSet, codec};
+        use graftyard_types::{AccountId, ChainId, DbId, Digest, Index, NameShard, RepoId, RequestId, SiteSet};
+        use graftyard_types::{Timestamp, Ulid};
+        use sha2::Digest as _;
+
+        use crate::genesis::tests::scratch;
+        use crate::restore::{Source, read_plan};
+
+        let (repo, owner) = (RepoId(DbId(65536)), AccountId(DbId(7)));
+        let (kept, rolled) = (b"PACK the produced one".to_vec(), b"PACK rolled away".to_vec());
+        let sum = |b: &[u8]| Digest(sha2::Sha256::digest(b).into());
+        let stored = |id: u128, b: &[u8]| PackRef::Stored {
+            id: PackId(Ulid(id)),
+            checksum: sum(b),
+            bytes: b.len() as u64,
+            sites: SiteSet(3),
+        };
+        fn row<E: serde::Serialize>(i: u64, format: Format, body: E) -> Vec<u8> {
+            codec::to_bytes(&LogEntry {
+                term: Term(2),
+                index: Index(i),
+                prev: Digest([0; 32]),
+                format,
+                tiers: TierSet::CORE,
+                at: Timestamp(1_000),
+                requests: Default::default(),
+                extend: None,
+                body: EntryBody::Events(vec![body]),
+            })
+        }
+        let push = |i: u64, k: u8, pack| {
+            let name = RefName::parse(b"refs/heads/main").unwrap();
+            let updates = vec![RefUpdate { name, expect: None, new: Some(ObjectId([k; 20])) }];
+            row(i, REPO_FORMAT_V1, RepoEvent::Refs { push: RequestId(Ulid(u128::from(k))), actor: None, updates, pack })
+        };
+        let roll =
+            Compacted { consumed: vec![PackId(Ulid(1))], produced: stored(2, &kept), from: Index(1), to: Index(1) };
+        let repo_rows = vec![
+            push(1, 1, Some(stored(1, &rolled))),
+            row(2, REPO_FORMAT_V1, RepoEvent::Compacted(roll)),
+            push(3, 3, None),
+        ];
+        let names = ChainId::Names(NameShard(5));
+        let names_rows = vec![row(1, Format { family: 0x10, version: 4 }, NamesEvent::RepoOwner { repo, owner })];
+        let page = |rows: &[Vec<u8>], from: u64| {
+            let rows = rows.to_vec();
+            encode_log_page(&LogPage { first: Index(from), commit: Index(3), exported: None, rows, archive: None })
+        };
+        // The copy answers the repository in two pages, as `/log_rows` caps a page by bytes. graft-blob holds the
+        // produced pack only: the lifeboat never pulls a pack a held roll consumed.
+        let mut paths: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        paths.insert("/rows?chain=repo:65536&from=1".into(), page(&repo_rows[..2], 1));
+        paths.insert("/rows?chain=repo:65536&from=3".into(), page(&repo_rows[2..], 3));
+        paths.insert("/rows?chain=names:5&from=1".into(), page(&names_rows, 1));
+        paths.insert(format!("/pack/65536/{}?sha256={}", PackId(Ulid(2)), sum(&kept).hex()), kept.clone());
+        let serve = |paths: BTreeMap<String, Vec<u8>>| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = l.local_addr().unwrap().to_string();
+            std::thread::spawn(move || {
+                for s in l.incoming() {
+                    let mut s = s.unwrap();
+                    let mut line = String::new();
+                    BufReader::new(s.try_clone().unwrap()).read_line(&mut line).unwrap();
+                    let path = line.split(' ').nth(1).unwrap_or_default();
+                    let (code, body) = paths.get(path).map_or((404, Vec::new()), |b| (200, b.clone()));
+                    let head =
+                        format!("HTTP/1.1 {code} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(&body));
+                }
+            });
+            url
+        };
+        let dir = scratch();
+        for halted in [false, true] {
+            let mut p = paths.clone();
+            let status = serde_json::json!({ "held": { "repo:65536": 3, "names:5": 1 }, "halted": if halted { vec!["names:5"] } else { vec![] } });
+            p.insert("/status".into(), status.to_string().into_bytes());
+            let url = serve(p);
+            let out = dir.join(format!("export-{halted}"));
+            let r = super::export(&url, &format!("http://{url}"), &out);
+            if halted {
+                assert!(r.is_err_and(|e| e.contains("halted") && e.contains("names:5")));
+                continue;
+            }
+            assert_eq!(r.unwrap(), (2, 4, 1));
+            let (plan, _) = read_plan(&Source::Dir(out.clone()), Timestamp(2_000)).unwrap();
+            let cp = &plan.chains[&ChainId::Repo(repo)];
+            assert_eq!((cp.index(), &cp.rows), (Index(3), &repo_rows), "the same rows at the same index");
+            assert_eq!(plan.chains[&names].rows, names_rows);
+            assert_eq!(cp.packs.iter().map(|n| n.id).collect::<Vec<_>>(), vec![PackId(Ulid(1)), PackId(Ulid(2))]);
+            assert_eq!(cp.rolled, vec![PackId(Ulid(1))], "the roll's consumed pack, which no source must hold");
+            assert!(out.join(format!("pack/65536/{}.pack", PackId(Ulid(2)))).exists());
+            assert!(!out.join(format!("pack/65536/{}.pack", PackId(Ulid(1)))).exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The start script refuses a hard limit under the floor, counting the copies the state holds as well as the
     /// chains named at bundle time, and starts workerd with the limit raised to the hard limit when it fits. It runs

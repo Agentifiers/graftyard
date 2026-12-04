@@ -523,6 +523,18 @@ enum LifeboatCmd {
         #[command(flatten)]
         git: Box<BundleGit>,
     },
+    /// Writes the lifeboat's copy as a vault bucket on disk, for `restore plan --dir` and `restore apply --dir` after a
+    /// Cloudflare-wide loss: every chain's rows from the puller's admin socket and every pack from graft-blob.
+    Export {
+        /// The bundle's admin socket (`bundle --admin`), such as 127.0.0.1:8791.
+        #[arg(long)]
+        admin: String,
+        /// graft-blob's base URL.
+        #[arg(long, default_value = "http://127.0.0.1:8790")]
+        blob: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Drops a dead or retired lifeboat with a `LifeboatRemove` the customer key signs.
     Remove {
         #[arg(long)]
@@ -1284,6 +1296,9 @@ fn run(cli: Cli) -> Res<()> {
                 |((build, data), blob_root)| lifeboat::GitArgs { build, data, listen: &git.git_listen, blob_root },
             ),
         }),
+        Cmd::Lifeboat { cmd: LifeboatCmd::Export { admin, blob, out } } => {
+            lifeboat::export(&admin, &blob, &out).map(|_| ())
+        }
         Cmd::Lifeboat { cmd: LifeboatCmd::Remove { host, key, edge } } => {
             lifeboat::remove(config, &host, &key, edge.as_deref())
         }

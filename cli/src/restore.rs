@@ -222,12 +222,14 @@ pub fn report(p: &Plan, cutoff: Timestamp) -> Value {
                 .iter()
                 .map(|n| json!({ "network": n.network.0.0, "id": n.id.to_string(), "bytes": n.bytes, "sha256": n.checksum.hex() }))
                 .collect();
+            let rolled: Vec<String> = cp.rolled.iter().map(ToString::to_string).collect();
             let v = json!({
                 "index": cp.index().0,
                 "first": cp.first.0,
                 "rows": cp.rows.len(),
                 "snapshot": snapshot,
                 "packs": packs,
+                "rolled": rolled,
                 "stuck": cp.stuck,
             });
             (c.to_string(), v)
@@ -586,9 +588,13 @@ fn put_new(s3: &S3, key: &str, body: &[u8], meta: &[(String, String)]) -> PutOut
 
 /// Copies one pack from the vault into the site buckets and marks it committed where it landed: `Err` names why the
 /// pack is not in two regions. A vault that does not answer fails the whole apply instead, so a rerun copies it.
-fn copy_pack(src: &Source, dst: &Sites, chain: ChainId, n: &PackNeed) -> Res<Result<(), String>> {
+/// `rolled`: a roll among the restored rows consumed the pack, so its produced pack serves it, and a source without it
+/// (a lifeboat never pulls one, `graftyard_lifeboat::pass::rolled_off`) holds no chain: `Ok(false)`, nothing copied.
+fn copy_pack(src: &Source, dst: &Sites, chain: ChainId, n: &PackNeed, rolled: bool) -> Res<Result<bool, String>> {
     let key = R2Key::Pack { network: n.network, id: n.id }.to_string();
-    let Some(body) = src.get(&key)? else { return Ok(Err(format!("{key} is not in the vault"))) };
+    let Some(body) = src.get(&key)? else {
+        return Ok(if rolled { Ok(false) } else { Err(format!("{key} is not in the vault")) });
+    };
     if body.len() as u64 != n.bytes || Digest(Sha256::digest(&body).into()) != n.checksum {
         return Ok(Err(format!("{key} in the vault is not the bytes the row's PackRef names")));
     }
@@ -612,7 +618,7 @@ fn copy_pack(src: &Source, dst: &Sites, chain: ChainId, n: &PackNeed) -> Res<Res
     if let Err(e) = durable_sites(&marked, Copies::TwoRegions) {
         return Ok(Err(format!("{mkey}: {e}")));
     }
-    Ok(Ok(()))
+    Ok(Ok(true))
 }
 
 /// Step 3: every pack the plan's chains name, copied from the vault into the site buckets. Answers, for each chain
@@ -621,8 +627,9 @@ pub fn copy_packs(p: &Plan, src: &Source, dst: &Sites) -> Res<(BTreeMap<ChainId,
     let (mut held, mut copied) = (BTreeMap::new(), 0);
     for (c, cp) in &p.chains {
         for n in &cp.packs {
-            match copy_pack(src, dst, *c, n)? {
-                Ok(()) => copied += 1,
+            match copy_pack(src, dst, *c, n, cp.rolled.contains(&n.id))? {
+                Ok(true) => copied += 1,
+                Ok(false) => {}
                 Err(why) => held.entry(*c).or_insert_with(Vec::new).push(why),
             }
         }
@@ -1062,6 +1069,7 @@ mod tests {
             first: Index(first),
             rows,
             packs: vec![],
+            rolled: vec![],
             after: vec![],
             stuck: None,
         };
@@ -1122,7 +1130,15 @@ mod tests {
                 body: EntryBody::Events(evs.into_iter().collect()),
             })
         }
-        let cp = |rows, after| ChainPlan { snapshot: vec![], first: Index(1), rows, packs: vec![], after, stuck: None };
+        let cp = |rows, after| ChainPlan {
+            snapshot: vec![],
+            first: Index(1),
+            rows,
+            packs: vec![],
+            rolled: vec![],
+            after,
+            stuck: None,
+        };
         let (u, v) = (UserId(AccountId(DbId(31))), UserId(AccountId(DbId(32))));
         let key = |b: u8| SigningSecret([b; 32]).public();
         let tok = |i, evs| ev::<TokensEvent>(i, 200_000 + i, 0x11, evs);
@@ -1317,6 +1333,7 @@ mod tests {
             first: Index(1),
             rows: rows.clone(),
             packs: vec![],
+            rolled: vec![],
             after: vec![],
             stuck: None,
         };
@@ -1406,11 +1423,24 @@ mod tests {
         put(&a, &good);
         put(&b, &wrong);
         let (ok, bad) = (ChainId::Repo(RepoId(DbId(77))), ChainId::Repo(RepoId(DbId(78))));
-        let cp =
-            |packs| ChainPlan { snapshot: vec![], first: Index(1), rows: vec![], packs, after: vec![], stuck: None };
+        let plan = |packs, rolled| ChainPlan {
+            snapshot: vec![],
+            first: Index(1),
+            rows: vec![],
+            packs,
+            rolled,
+            after: vec![],
+            stuck: None,
+        };
+        let cp = |packs| plan(packs, vec![]);
         let mut p = Plan::default();
         p.chains.insert(ok, cp(vec![a.clone()]));
         p.chains.insert(bad, cp(vec![b.clone(), c.clone()]));
+        // A pack a restored roll consumed, which the source lacks (a lifeboat never pulls one): its produced pack serves
+        // it, so the chain is not held. The same pack not consumed holds `bad` above.
+        let rolled = ChainId::Repo(RepoId(DbId(79)));
+        let d = need(4, b"PACK rolled away", 6);
+        p.chains.insert(rolled, plan(vec![d.clone()], vec![d.id]));
         // Three buckets: the good pack and its marker, one each, then nothing else.
         let (url, seen) = serve(6, |_| (200, String::new()));
         let sites = |url: &str| Sites {

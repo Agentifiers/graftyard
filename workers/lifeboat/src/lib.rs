@@ -435,6 +435,19 @@ impl DurableObject for Puller {
                     &git::ready(&self.state.storage(), g.trim_end_matches('/'), &st, net, repo, now()).await,
                 )
             }
+            // `graftyard lifeboat export`: one copy's stored rows from `from`, as its member's `/log_rows` answers them
+            // (`graftyard_git::export::LogPage`), for a restore from the lifeboat (M7-WP7). The admin socket is
+            // localhost only, as graft-blob is.
+            (Method::Get, "/rows") => {
+                let url = req.url()?;
+                let q = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+                let Some(chain) = q("chain").and_then(|c| c.parse::<ChainId>().ok()) else {
+                    return Response::error("rows needs ?chain=", 400);
+                };
+                let from = q("from").and_then(|f| f.parse::<u64>().ok()).unwrap_or(1);
+                let stub = self.env.durable_object("MEMBER")?.get_by_name(&graftyard_lookup::lifeboat_object(chain))?;
+                stub.fetch_with_str(&format!("https://member/log_rows?from={from}")).await
+            }
             (Method::Post, "/pass") => match self.run().await {
                 Ok(v) => Response::from_json(&v),
                 Err(e) => Response::error(e, 503),
