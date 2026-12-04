@@ -243,6 +243,12 @@ pub async fn run_at(env: &Env, now: Timestamp) -> Result<Value> {
     let r = sweep_all(&buckets, &rows, now, CronBudget::SITE_CRON, from, |n| home.get(&n) == Some(&me), now_ms)
         .await
         .map_err(|e| Error::RustError(e.0))?;
+    // F318: a lost pack, a bad copy and disagreeing markers page once per isolate and key (`Alarm::page`).
+    graftyard_lookup::page_once(
+        env,
+        "site",
+        r.swept.iter().flat_map(|(n, s)| s.plan.alarms.iter().filter_map(|a| a.page(me, *n))).collect::<Vec<_>>(),
+    );
     let report = json!({
         "site": me.0,
         "from": from.map(|n| n.0.0),

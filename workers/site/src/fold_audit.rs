@@ -130,7 +130,7 @@ async fn audit_chain(env: &Env, site: &SiteEnv, row: &RegistryRow, force: bool) 
                 _ => break,
             }
         }
-        let live = live_report(row.chain, &answers);
+        let live = live_report(env, row.chain, &answers);
         match idle(seen, &answers, row.sites.len()) {
             Idle::Moved => {}
             Idle::Matched => {
@@ -138,6 +138,7 @@ async fn audit_chain(env: &Env, site: &SiteEnv, row: &RegistryRow, force: bool) 
             }
             Idle::Mismatch(tiers) => {
                 console_error!("fold audit mismatch on {} at {index}, idle: {tiers:?}", row.chain);
+                graftyard_lookup::page_once(env, "site", [audit_page(site.id, row.chain, index)]);
                 let mut v = seen.clone();
                 v["matched"] = json!(false);
                 let body = serde_json::to_vec(&json!({ "audit": { "seen": v } })).unwrap_or_default();
@@ -195,6 +196,7 @@ async fn audit_chain(env: &Env, site: &SiteEnv, row: &RegistryRow, force: bool) 
     }
     if alarm {
         console_error!("fold audit mismatch on {} at {}: {tiers:?}", row.chain, index.0);
+        graftyard_lookup::page_once(env, "site", [audit_page(site.id, row.chain, index.0)]);
     }
     // Only a refold that every voter answered and matched opens the idle path; after an alarm, or with a voter that
     // could not answer, the chain goes through its leader again, which refolds it when due, until one matches.
@@ -208,14 +210,37 @@ async fn audit_chain(env: &Env, site: &SiteEnv, row: &RegistryRow, force: bool) 
                     "ms": replay["ms"], "memMaxMb": replay["memMaxMb"], "from": replay["tiers"], "segments": replay["segments"],
                     "pages": replay["pages"], "saved": replay["saved"] },
         "running": running,
-        "live": live_report(row.chain, &answers),
+        "live": live_report(env, row.chain, &answers),
     })
+}
+
+/// F318 (`decisions/DECISIONS.md`, "`alarm-pages`"): a fold audit mismatch pages once per isolate per chain and index,
+/// as `(key, line)` for `graftyard_lookup::page_once`; the next run's mismatch at the same index stays a log line.
+fn audit_page(site: graftyard_types::SiteId, chain: ChainId, index: u64) -> (String, String) {
+    (
+        format!("fold audit {chain} {index}"),
+        format!("PAGE site {} fold audit: {chain}'s voters disagree with its refold at {index}", site.0),
+    )
+}
+
+/// F318: a live-row mismatch pages once per isolate per chain, site, tier and the index its check ran to.
+fn live_pages(chain: ChainId, alarms: &[Value]) -> Vec<(String, String)> {
+    alarms
+        .iter()
+        .map(|a| {
+            let (s, tier, to) = (&a["site"], a["tier"].as_str().unwrap_or("?"), &a["to"]);
+            (
+                format!("fold live {chain} {s} {tier} {to}"),
+                format!("PAGE fold live-row mismatch: {chain} site {s} tier {tier} at {to}: its rows do not sum to its digest"),
+            )
+        })
+        .collect()
 }
 
 /// Each voter's last live-row check (`crate::live`), from its `/fold {"live": true}` answer: whether this visit
 /// started one, and the tiers whose rows did not match the sum `apply` kept, which alarm. A mismatch is the
 /// operator's to repair; it does not clear the refold's match, which reads no live row.
-fn live_report(chain: ChainId, answers: &[(graftyard_types::SiteId, Value)]) -> Value {
+fn live_report(env: &Env, chain: ChainId, answers: &[(graftyard_types::SiteId, Value)]) -> Value {
     let mut alarms = Vec::new();
     let mut started = 0;
     for (s, v) in answers {
@@ -226,6 +251,7 @@ fn live_report(chain: ChainId, answers: &[(graftyard_types::SiteId, Value)]) -> 
     }
     if !alarms.is_empty() {
         console_error!("fold live-row mismatch on {chain}: {alarms:?}");
+        graftyard_lookup::page_once(env, "site", live_pages(chain, &alarms));
     }
     json!({ "started": started, "alarms": alarms })
 }
@@ -384,6 +410,35 @@ mod tests {
             panic!("walk awaits only its visits")
         };
         (out.iter().map(|v| v["chain"].as_str().unwrap_or_default().to_owned()).collect(), last)
+    }
+
+    /// F318: a fold audit mismatch pages once per chain and index, so the next run's alarm on the same index stays a
+    /// log line and a new index or chain pages; a live-row mismatch pages once per chain, site, tier and index.
+    #[test]
+    fn audit_mismatches_page_once_per_chain_and_index() {
+        use graftyard_release::pager::Once;
+        let c = |r: i64| ChainId::Repo(RepoId(DbId(r)));
+        let site = graftyard_types::SiteId(1);
+        assert_eq!(
+            super::audit_page(site, c(7), 40).1,
+            "PAGE site 1 fold audit: repo:7's voters disagree with its refold at 40"
+        );
+        let mut once = Once::default();
+        let mut n = 0;
+        for (chain, index) in [(7, 40), (7, 40), (7, 41), (8, 40)] {
+            n += once.send([super::audit_page(site, c(chain), index)], |_| {});
+        }
+        assert_eq!(n, 3);
+        let live = |s: u8, tier: &str, to: u64| serde_json::json!({ "site": s, "tier": tier, "to": to, "want": "a", "got": "b" });
+        let pages = super::live_pages(
+            c(7),
+            &[live(0, "core", 40), live(0, "core", 40), live(2, "core", 40), live(0, "metadata", 40)],
+        );
+        assert_eq!(
+            pages[0].1,
+            "PAGE fold live-row mismatch: repo:7 site 0 tier core at 40: its rows do not sum to its digest"
+        );
+        assert_eq!(once.send(pages, |_| {}), 3);
     }
 
     /// `decisions/DECISIONS.md`, "`audit-cover`": graft-m3f's six crons on 2026-11-18 spent every sample on retired

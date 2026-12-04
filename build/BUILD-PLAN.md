@@ -2289,6 +2289,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **GC-on rerun (2026-12-04, graft-m2b, main `b42de4a1`, $0.17 of a $2 stop, the lead's GO)** (`tests/m7/results/gcon2.md`). F313, F295 and F314 pass hosted. After the cut the builder replaced the pre-cut chain, the sweep purged every derived answer from before it and wrote the answers-cut record, and the force-pushed tip and the doomed blobs answered `not our ref`. No sweep hit the subrequest limit; the one run that reached 6,000 calls stopped and the next resumed. `slo query --since` answered.
 
+**The remainder, the lead's rulings (2026-12-04).** BF-84 is met. Left of the Build list: (1) the site's and `graft-front`'s design alarms through the pager, built at $0 on branch `m7-pages` (F318, `decisions/DECISIONS.md`, "`alarm-pages`"): a lost or bad pack copy, disagreeing markers, a fold audit or live-row mismatch, a short archive, a follower in `cannot_follow`, a leader's own defect, and a pinned script answered by another version each page once per isolate per key, through `PAGES`, which `workers/site/deploy.mjs --pages` and `workers/front/deploy.mjs --pages` bind and which ships only on a site day or a `FrontRoll`; (2) the vault's lag and `graft-runners`' vCPU stop, which `graft-ops` reads from each one's token-gated `/status` and pages on, an unread status included, next; (3) the audit of tiers too large to stage (F52) moved to M7-WP4. F228 closed on BF-84's flip times.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

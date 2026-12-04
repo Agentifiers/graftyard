@@ -10,7 +10,7 @@
 //                                [--export-bucket <bucket>] [--insights <store id>[/<secret name>] --edge-origin <https origin>]
 //                                [--email <secrets.json>]
 //                                [--ring-key <store id>/<secret name>] [--keys <signed genesis or Keys entry>]
-//                                [--ring-public]
+//                                [--ring-public] [--pages <Analytics Engine dataset>]
 // `--test-faults` builds with the `test-faults` feature, for test installs only, and with `--ssh` sets `SSH_KILL=1`,
 // which lets the SSH front answer B0-24a's `POST /kill` (`ssh.mjs`, `kill`); `--vars` adds variables to every site
 // (the 24-hour run's GRAFTYARD_FAULTS and GRAFTYARD_REQUEST_RETENTION_S, and `GRAFTYARD_HOST`, the API host webhook
@@ -23,6 +23,9 @@
 // `GRAFTYARD_EXPORT=1`, so its leaders report commit indexes, and the install's first site binds the bucket as `EXPORT`
 // and runs the rounds (workers/site/src/export_feed.rs). The bucket is created in that site's region if missing, with
 // the 7-day lifecycle rule `expire7` on `export/`.
+// `--pages <dataset>` binds the install's `pages` Analytics Engine dataset as `PAGES`, so the site's design alarms (a
+// lost or bad pack copy, a fold audit mismatch, a short archive, a follower that cannot follow) page through
+// graft-ops' pager (src/host.rs `alarm_page`, F318). A binding change, so on a sealed install it ships on a site day.
 // `--email <secrets.json>` turns mail on (M7-WP9, `src/email.rs`): every site binds Email Sending as `EMAIL` and gets
 // the file's secrets (`EMAIL_REPLY_KEY`, which the edge holds too). `GRAFTYARD_EMAIL`, `GRAFTYARD_MAIL_FROM` and
 // `GRAFTYARD_REPLY_DOMAIN` go in with `--var`.
@@ -123,6 +126,8 @@ const exportBucket = flagValue("--export-bucket");
 const [insightsStore, insightsSecret = "INSIGHTS_APP_KEY_A"] = (flagValue("--insights") ?? "").split("/").map((x) => x || undefined);
 const edgeOrigin = flagValue("--edge-origin");
 if (insightsStore && !/^https:\/\/[^/]+$/.test(edgeOrigin ?? "")) throw new Error("--insights needs --edge-origin <https origin>, with no path");
+const pages = flagValue("--pages");
+if (pages && !/^[A-Za-z0-9_]{1,64}$/.test(pages)) throw new Error(`--pages ${pages}: not a dataset name`);
 const emailSecrets = flagValue("--email") ? resolve(flagValue("--email")) : null;
 const feedSite = Math.min(...local.map((s) => s.id));
 const oi = flags.indexOf("--ops");
@@ -223,6 +228,7 @@ function config(site, targets, own = true, phase1 = false) {
       ...(insightsStore ? [{ binding: "INSIGHTS_APP_KEY_A", store_id: insightsStore, secret_name: insightsSecret }] : []),
     ] } : {}),
     ...(emailSecrets ? { send_email: [{ name: "EMAIL" }] } : {}),
+    ...(pages ? { analytics_engine_datasets: [{ binding: "PAGES", dataset: pages }] } : {}),
     ...(auditStream ? { pipelines: [{ binding: "AUDIT_STREAM", stream: auditStream }] } : {}),
     containers: [{
       class_name: "GitShard",

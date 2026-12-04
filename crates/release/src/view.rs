@@ -110,6 +110,24 @@ pub fn mismatch(pin: Option<VersionId>, ran: Option<&str>) -> bool {
     }
 }
 
+/// The page `graft-front` raises for an answer, as `(key, line)` for `graftyard_lookup::page_once` (F318,
+/// `decisions/DECISIONS.md`, "`alarm-pages`"), or `None`: a pinned script that answered from another version or none
+/// (`mismatch`), keyed by script, pin and the version that ran, or an unpinned answer with no version, keyed by
+/// script. Every such answer still logs its `ALARM graft-front` line.
+pub fn front_alarm(script: &str, pin: Option<VersionId>, ran: Option<&str>) -> Option<(String, String)> {
+    let ran_or = ran.unwrap_or("no version");
+    match pin {
+        Some(p) if mismatch(pin, ran) => Some((
+            format!("front {script} pin {p} ran {ran_or}"),
+            format!("PAGE graft-front: {script} pinned to {p} answered from {ran_or}"),
+        )),
+        None if ran.is_none() => {
+            Some((format!("front {script} no version"), format!("PAGE graft-front: {script} answered with no version")))
+        }
+        _ => None,
+    }
+}
+
 /// What a request does with the isolate's view (`Freshness::need`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {

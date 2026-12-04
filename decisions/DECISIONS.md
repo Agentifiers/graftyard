@@ -14550,3 +14550,21 @@ Hosted on M7-WP12's GC-on rerun (`tests/m7/results/gcon2.md`): no sweep on any s
 **Evidence.** The hosted hang above. Locally, against a socket that accepts and never answers, with `S3_CALL_FOR` at 2 s: `restore plan` failed after 3 tries in 6 s, "timed out reading response (3 tries)" [measured]. `cargo test -p graftyard` and clippy pass.
 
 **Flip.** A hosted pack whose copy takes longer than 300 s on a working connection: then the limit scales with the pack's bytes instead of being one figure.
+
+### `alarm-pages`: the site's and graft-front's design alarms page once per isolate per key through the install's pager, 2026-12-04
+
+**Status.** The lead's ruling on M7-WP12's remainder (T-01a17bda, 2026-12-04), built at $0 on branch `m7-pages` (F318). No format version, R number or repository change. A site or front version with the `PAGES` binding ships only through a site day or a `FrontRoll`.
+
+**Decision.**
+- `graftyard_lookup::page_once(env, source, alarms)` takes `(key, line)` pairs and pages, through `graftyard_lookup::page` (`pager-from-ae`), each key this isolate has not paged yet (`graftyard_release::pager::Once`, at most `ONCE_MAX` keys, then it forgets them all). The caller still logs its `console_error` line every time.
+- The site pages, as `site`: a sweep's `LostPack`, `BadCopy` and `MarkerConflict` (`Alarm::page`, keyed by pack, and by site for a bad copy), a fold audit mismatch (keyed by chain and index, idle or refolded), a live-row mismatch (keyed by chain, site, tier and index), an archive in fewer buckets than its copies (keyed by key), and a leader's Raft `Refused` (keyed by group and refuser, so a follower in `cannot_follow` that refuses every append pages once) and `OwnDefect` (keyed by group and index) (`workers/site/src/host.rs`, `alarm_page`). Failed lookups, stray or unreadable keys, gone groups, GC's unmarked waits, step-downs and transfers stay log lines: routine or healing on a later run, and GC-on's site a planned 21,283 failed lookups in one run.
+- `graft-front` pages, as `graft-front`, a pinned script that answered from another version or none (keyed by script, pin and version) and an unpinned answer with no version (keyed by script) (`graftyard_release::view::front_alarm`).
+- `workers/site/deploy.mjs --pages <dataset>` and `workers/front/deploy.mjs --pages <dataset>` bind the install's `pages` dataset as `PAGES`. A script without it logs the line alone, as before.
+
+**Why.** BUILD-PLAN M7-WP12: "Every existing `PAGE` writer and every design alarm ... routes through" the pager. The site's and the front's alarms were `console_error` lines only, which no destination reads. Once per isolate per key, the lead's bound: the fold audit raises the same mismatch every run, and a follower that cannot follow is refused on every append.
+
+**What it beat.** Paging every occurrence: one stuck follower would page at its append rate. Deduping in storage: a duplicate page is a nuisance, not a fault (the lead's ruling on F296). Paging every sweep alarm: failed lookups are routine on a busy network.
+
+**Evidence.** `graftyard_release::pager::tests::an_isolate_pages_each_alarm_key_once_and_forgets_all_at_the_cap`; `sweep::tests::marker_for_a_missing_object_alarms_and_keeps_the_marker` (`crates/git/src/sweep.rs`): a lost pack and a bad copy page under different keys, a failed lookup does not; `host::tests::a_refusal_and_an_own_defect_page_once_per_key` and `fold_audit::tests::audit_mismatches_page_once_per_chain_and_index` (`workers/site`): each alarm path's keys over repeats, other indexes, groups and refusers; `crates/release/src/tests/group.rs`'s `graft_front_alarms_only_when_a_pinned_call_ran_another_version`. `tests/m0carried/plant449.py`, 9 of 9 caught. The call sites are wasm only: wasm clippy for the site and the front, and both edgeboots, which build `graftyard_lookup`.
+
+**Flip.** A hosted install whose pages from one key repeat past the operator's patience (an isolate that restarts often): key the page in the `Registry` object instead. A design alarm found that still only logs: add its `(key, line)` here.

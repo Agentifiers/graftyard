@@ -330,6 +330,31 @@ pub(crate) fn alarm_line(do_name: &str, do_id: &str, a: &graftyard_raft::Alarm) 
     format!("member alarm {do_name} {do_id}: {a:?}")
 }
 
+/// The page a leader raises for a Raft alarm, as `(key, line)` for `graftyard_lookup::page_once` (F318,
+/// `decisions/DECISIONS.md`, "`alarm-pages`"): a follower that refused an entry, which `cannot_follow` holds and which
+/// halts a site day (DESIGN, the `verify` rule), keyed by group and refuser, so a follower refusing every append pages
+/// once; and the leader's own defect, keyed by group and index. Step-downs and transfers stay log lines.
+pub(crate) fn alarm_page(do_name: &str, a: &graftyard_raft::Alarm) -> Option<(String, String)> {
+    let group = do_name.split('#').next().unwrap_or(do_name);
+    match a {
+        graftyard_raft::Alarm::Refused { site, refusal } => Some((
+            format!("refused {group} {}", site.0),
+            format!(
+                "PAGE member {do_name}: site {} refused entry {} and cannot follow: {}",
+                site.0, refusal.index.0, refusal.reason
+            ),
+        )),
+        graftyard_raft::Alarm::OwnDefect { index } => Some((
+            format!("own-defect {group} {}", index.0),
+            format!(
+                "PAGE member {do_name}: both followers on this release refused entry {}; the leader truncated it",
+                index.0
+            ),
+        )),
+        _ => None,
+    }
+}
+
 /// F109: a member alarm that ran ALARM_SLOW_MS or more, by group, with every await's ms (`AlarmSteps::slow_line`).
 pub(crate) fn slow_alarm_line(do_name: &str, do_id: &str, steps: &str) -> String {
     format!("member {do_name} {do_id} {steps}")
@@ -2989,6 +3014,12 @@ impl<F: Family> Host<F> {
         }
         if held < need {
             console_error!("archive {key} is in {held} buckets; the log is not truncated");
+            // F318: a committed range short of its copies pages once per isolate and key.
+            let line = format!(
+                "PAGE site {}: archive {key} is in {held} of {need} buckets; the log is not truncated",
+                site.id.0
+            );
+            graftyard_lookup::page_once(&self.env, "site", [(format!("archive {key}"), line)]);
             self.stats.borrow_mut().alarms.push(format!("{} archive {key} in {held} buckets", now_ms()));
             return false;
         }
@@ -3417,6 +3448,11 @@ impl<F: Family> Host<F> {
             if !out.alarms.is_empty() {
                 let mut s = self.stats.borrow_mut();
                 let group = (core.join.me.do_name.to_string(), self.state.id().to_string());
+                graftyard_lookup::page_once(
+                    &self.env,
+                    "site",
+                    out.alarms.iter().filter_map(|a| alarm_page(&group.0, a)).collect::<Vec<_>>(),
+                );
                 for a in out.alarms {
                     console_log!("{}", alarm_line(&group.0, &group.1, &a));
                     // why-logs: the window the trip judged, its own samples, so a candidate rule is replayed on them.
@@ -5124,6 +5160,40 @@ mod tests {
         assert!(!super::hedge_due(Some(6), 7), "a batch with a later one sent is not");
         assert!(super::hedge_due(None, 7), "a call carrying no ReadIndex is copied as before");
         assert!(super::hedge_due(Some(1), 0), "nothing sent yet counts as newest");
+    }
+
+    /// F318: a follower's refusal and the leader's own defect page, keyed so a follower refusing every append pages
+    /// once per group and refuser, and another group or refuser pages again; step-downs and transfers do not page.
+    #[test]
+    fn a_refusal_and_an_own_defect_page_once_per_key() {
+        use graftyard_raft::{Alarm, Refusal, StepDownWhy};
+        use graftyard_release::pager::Once;
+        use graftyard_types::{Index, SiteId};
+        let tag = graftyard_raft::ReleaseTag { id: graftyard_types::ReleaseId([1; 32]), seq: 2 };
+        let refused = |site: u8, index: u64| Alarm::Refused {
+            site: SiteId(site),
+            refusal: Refusal { release: tag, index: Index(index), reason: "bad digest".into() },
+        };
+        let (_, line) = super::alarm_page("repo:7#1#f0", &refused(2, 40)).expect("a refusal pages");
+        assert_eq!(line, "PAGE member repo:7#1#f0: site 2 refused entry 40 and cannot follow: bad digest");
+        assert!(super::alarm_page("repo:7#1#f0", &Alarm::OwnDefect { index: Index(9) }).is_some());
+        let sd = Alarm::StepDown { why: StepDownWhy::LoopLag { clamped: 2 }, to: None };
+        assert_eq!(super::alarm_page("repo:7#1#f0", &sd), None);
+        let mut once = Once::default();
+        let mut paged = Vec::new();
+        for (name, a) in [
+            ("repo:7#1#f0", refused(2, 40)),
+            ("repo:7#1#f0", refused(2, 41)),
+            ("repo:7#2#f1", refused(2, 42)),
+            ("repo:7#1#f0", refused(1, 41)),
+            ("repo:8#1#f0", refused(2, 40)),
+            ("repo:7#1#f0", Alarm::OwnDefect { index: Index(9) }),
+            ("repo:7#1#f0", Alarm::OwnDefect { index: Index(9) }),
+            ("repo:7#1#f0", Alarm::OwnDefect { index: Index(10) }),
+        ] {
+            once.send(super::alarm_page(name, &a), |l| paged.push(l.to_owned()));
+        }
+        assert_eq!(paged.len(), 5, "{paged:#?}");
     }
 
     /// F108: a member alarm names its group, by Durable Object name and id, ahead of the alarm, for a step-down, for an
