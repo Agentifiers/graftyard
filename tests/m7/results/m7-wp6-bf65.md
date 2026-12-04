@@ -128,7 +128,7 @@ The lead's GO, stop $1, on WP4's graft-m7w4 after its BF-62 run, edge days only 
 | Under it (`m7x/mid`, 24 MiB) | `exported` in 7 s against `RUN_MS` 25 s; its 25,179,241-byte archive downloads |
 | Non-admins | org member `m7xm` and outsider `m7xo`: 404 on the org's list, start and export; `m7xo` 404 on m7xa's export |
 | Lock, list, repositories, unlock, delete | 422 naming `lock_repositories`; the list names the export; both repositories listed; unlock 204; archive delete 204, then 404 and no `archive_url` |
-| On, unauthenticated | the 11 API routes 401; `/_services/migration/100/1/<zeros>` 503, since owner 100 has no `Placement` row (a 404 would be truer; no data is reachable either way) |
+| On, unauthenticated | the 11 API routes 401; `/_services/migration/100/1/<zeros>` 503, since owner 100 has no `Placement` row. Changed after the row (the lead's ruling): an owner with no `Placement` row is 404 on every route and the download, and only a failed read is 503 (migbed 35 of 35; rides WP6's next edge day) |
 | Off | all 12 paths 404 after `c887b7bf`, and a token's `GET /user/migrations` 404 |
 
 Cost: the prefix meter (`acctcost.py` from 08:29:11Z) read $1.49 at the handover and $1.57 after the off day, about

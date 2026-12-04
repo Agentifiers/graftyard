@@ -28,8 +28,9 @@ deploy() {  # deploy <extra args...>: WP4's line, run from its sites.json and in
   eval "node \"$root/tests/m1/integ/deploy-edge.mjs\" $args \"\$@\""
 }
 
-paths() {  # every route and the download, as edgeboot sends them; prints each status
-  local ok=1 m p c
+paths() {  # every route and the download, as edgeboot sends them; prints each status. $1: the routes' status, $2 the
+  # download's (default $1): on, the routes are 401 with no token and the download 404 for owner 100, who does not exist
+  local ok=1 m p c want
   for r in "GET /api/v3/orgs/o/migrations" "POST /api/v3/orgs/o/migrations" "GET /api/v3/orgs/o/migrations/1" \
     "GET /api/v3/orgs/o/migrations/1/archive" "DELETE /api/v3/orgs/o/migrations/1/archive" \
     "DELETE /api/v3/orgs/o/migrations/1/repos/r/lock" "GET /api/v3/orgs/o/migrations/1/repositories" \
@@ -37,13 +38,14 @@ paths() {  # every route and the download, as edgeboot sends them; prints each s
     "GET /api/v3/user/migrations/1/repositories" "GET /_services/migration/100/1/00000000000000000000000000000000"; do
     m=${r%% *}; p=${r#* }
     c=$(curl -s -m 30 -X "$m" -o /dev/null -w '%{http_code}' -H 'accept: application/json' "$EDGE$p")
-    echo "$m $p: $c"; [ "$c" = "$1" ] || ok=0
+    want=$1; [ "${p#/_services/}" != "$p" ] && want=${2:-$1}
+    echo "$m $p: $c"; [ "$c" = "$want" ] || ok=0
   done
-  [ $ok = 1 ] && echo "PASS: all 12 answer $1" || echo "FAIL: want $1 on every path"
+  [ $ok = 1 ] && echo "PASS: the routes answer $1, the download ${2:-$1}" || echo "FAIL: want $1 on every route, ${2:-$1} on the download"
 }
 
 case "${1:-}" in
-  on) { stamp; deploy --var GRAFTYARD_MIGRATIONS=1; sleep 20; echo "unauthenticated paths now (401 or 404 expected):"; paths 401 || true; } 2>&1 | log on ;;
+  on) { stamp; deploy --var GRAFTYARD_MIGRATIONS=1; sleep 20; echo "unauthenticated paths now:"; paths 401 404; } 2>&1 | log on ;;
   seed) { stamp; node "$here/seed.mjs" "$EDGE" "$H/bed.token" "$H/row"; } 2>&1 | log seed ;;
   drive) { stamp; python3 "$here/driver.py" "$EDGE" "$H/row"; } 2>&1 | log drive ;;
   off) { stamp; deploy; sleep 20; paths 404; } 2>&1 | log off ;;
