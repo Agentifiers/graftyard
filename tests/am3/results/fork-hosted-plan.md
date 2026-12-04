@@ -687,8 +687,10 @@ site day from main.
 **Days (2026-12-04, after F305 merged).** The lead: deploy fh5's edge from main, so it ships F305. Main `dd30f022`'s
 test-faults site build is sha256 `c5020200…` and the deployed sites' wasm is `8c879c93…` (main `12fce469`), so fh5
 runs a site day from main first (test-faults, `--insights`, every live flag kept, the shard image unchanged since
-`4d783748`), then an edge day from main with `ADDFMT` empty (every live var kept). The F297 condition holds before
-each: the copied vars match the deployed version. Builds of web, site and CLI from `dd30f022` are ready.
+`4d783748`), then an edge day from main with `ADDFMT` empty (every live var kept), so the trees do not mix. The F297
+condition holds before each: the copied vars match the deployed version. The lead: build web, site and CLI from main's
+head when graft-m4a frees, not `dd30f022`, so the sites carry F276's named-stream fix and the edge F291 too; the
+day replaces whatever build WP3's F284 left on the sites.
 
 Steps (`fork-row.sh fh5 <step>`):
 
