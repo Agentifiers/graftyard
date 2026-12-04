@@ -1,0 +1,15 @@
+2026-12-04T04:52:00Z
+3d862b94f
+row since 2026-12-04T04:42:05Z: graft-m4a $0.02, graft-agents-m4a- $0, graft-runners $0.0, total $0.02 (stop $1.50)
+kill-row init exit 0
+kill-row register exit 0
+kill-row keys exit 0
+kill-row infra exit 0
+kill-row taskbox exit 0
+kill-row controller exit 0
+kill-row front exit 0
+kill-row FRONTB taskbox exit 0
+kill-row controller exit 0
+kill-row probe-deploy exit 0
+kill-row install exit 0
+kill-row hook exit 0

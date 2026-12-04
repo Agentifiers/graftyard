@@ -1,0 +1,13 @@
+  graft-agents-m4a-AGENTS_APP_KEY_B: written to Secrets Store <runner-store-id>; no copy kept
+wrote ~/.graft-m4a/kill/agents/agents-rotate-graftyard-agent.request.json: the PutApp the agents account cannot commit; commit it as the operator
+bind both slots before the Rotate, with no version after it: "slots": {"AGENT_APP_KEY": ["graft-agents-m4a-AGENTS_APP_KEY_A", "graft-agents-m4a-AGENTS_APP_KEY_B
+the PutApp carries no webhook secret, so graftyard-agent's webhook is unsigned from its commit until the Rotate's last step sets it again through PATCH /app/hoo
+then sign Rotate {secret: AgentsAppKey, slot: 1}
+rotate graftyard-agent exit 0
+  graft-agents-m4a-WORKSPACE_APP_KEY_B: written to Secrets Store <runner-store-id>; no copy kept
+wrote ~/.graft-m4a/kill/agents/agents-rotate-graftyard-workspace.request.json: the PutApp the agents account cannot commit; commit it as the operator
+bind both slots before the Rotate, with no version after it: "slots": {"WORKSPACE_APP_KEY": ["graft-agents-m4a-WORKSPACE_APP_KEY_A", "graft-agents-m4a-WORKSPACE
+then sign Rotate {secret: WorkspaceAppKey, slot: 1}
+rotate graftyard-workspace exit 0
+PutApp (graftyard-agent) on authz:1: "ok"
+PutApp (graftyard-workspace) on authz:1: "ok"

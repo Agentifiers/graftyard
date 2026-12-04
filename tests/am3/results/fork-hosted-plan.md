@@ -445,7 +445,7 @@ ran before the window.
 
 The lead's ruling after fb2: BF-79 d and A3 fork each failed hosted (fh1 on F202, fh2 on F273) and their fixes are
 proven only natively, so fork mode's package closes on a hosted pass of both. GO on graft-m4a once WP3's BF-9 stand-in
-hands it back, from main `4d783748`. F274 stays open (ruled 2026-12-03); slice 2's takedown and purge refusal stay a
+hands it back, from main `eff267ff`. F274 stays open (ruled 2026-12-03); slice 2's takedown and purge refusal stay a
 later lead call.
 
 **Days.** A **site day** from `4d783748` with test-faults and `--insights` (`INSIGHTS=1`), every other live flag kept,
@@ -465,3 +465,62 @@ agents half, and `cost`.
 **Cost.** fh2 spent $0.33 up to A3, including both days and the agents half, and $0.81 in all, with ten forks and
 L0-12. fh3 adds the image push and runs no forks or L0-12: **$0.40 to $0.80**, **stop at $1.50** (`STOP=1.50`),
 teardown at $1.35, counted from graft-m4a's figure at the site day.
+
+## Results, row `fh3` (2026-12-04)
+
+The lead's GO: from main `eff267ff` (fork-fh3 rebased on it), after BF-9's stand-in handed graft-m4a back at 04:23:23Z.
+F297 (`tests/fanout/live.sh`) reached main at `26341f12` after the site day had started, so the days ran from
+`eff267ff` under the lead's two conditions instead. $1.50 stop from graft-m4a's figure at 04:42:05Z. Raw logs are in
+`tests/am3/raw/fork-fh3/` and `tests/am3/raw/kill-fh3/`; the days' logs are in `tests/m4/raw/wp3/fork/fh3/`.
+
+**Versions and the lead's conditions.**
+
+| Piece | Version | Condition |
+| --- | --- | --- |
+| Site day (04:42–04:43Z), test-faults, `--insights`, every live flag kept | sites a/b/c `48065420` / `d438d597` / `32462f02`; shard image `graft-m4a-gitshard:fh3@sha256:7efb8455…` (`containers/git` at `4d783748`, unchanged to `eff267ff`) | Before: site a's deployed `f2ffbc9d` and its `/settings` hold the same plain-text vars, by name and hash (diff empty). After: each site's new version equals its `/settings` |
+| Edge day (04:45–04:48Z), `ADDFMT` empty | edge `d5d9a249`, `FORMATS_ENABLED` 59, no fork format missing, `edgever` exit 0 | Before: the four vars the day copies (`FORMATS_ENABLED`, `RUN_SERVICE_PUBLIC`, `GRAFTYARD_CACHE_LIMIT`, `GRAFTYARD_ARTIFACTS`) are byte-identical in `ec060f16` and `/settings`; `/settings` alone held `GRAFTYARD_CELL`, `GRAFTYARD_CELLS` and `RATE_LIMITS`. After: `d5d9a249`'s `resources.bindings` hold none of `GRAFTYARD_CELL`, `GRAFTYARD_CELLS`, `RATE_LIMITS`, `RING_KEY`, and `/settings` now equals the version. The day's binding diff shows the three plain vars dropping: BF-9's leftovers in `/settings` going away |
+| Agents half (04:52–04:56Z), the kill row's steps under `fh3` | controller `9a930b4f`, front `da3fda4c`; then with both key slots (05:10–05:14Z): controller `c525742a`, front `ed0e9cd3` | |
+
+**Lines.**
+
+| Line | Verdict | Numbers |
+| --- | --- | --- |
+| BF-79 d (`cross`) | **PASS** | 5 of 5 GraphQL `createPullRequest` with `headRepositoryId` of `m3org/fork-fh3-x` answered `UNPROCESSABLE: the head repository is not in the base repository's network` (F202 fixed hosted; fh1 had 401) |
+| A3 in-repo control (`a3inrepo`) | **PASS** | the controller created the task from #1 (201); Shared lease held by `graftyard-workspace` (3866624); draft #2 with REST `head.repo` `m3org/fork-fh3` and GraphQL `headRepository` `m3org/fork-fh3`, owner `m3org`, `isCrossRepository: false`; the task completed, no lease after, no workspace fork (404) |
+| A3 fork (`a3`) | **not met: blocked, not a product verdict** | three runs, none reached the controller's create (below) |
+
+**A3 fork's three runs.**
+
+1. 04:59Z, issue #3: the controller had just read LF-19's `Rotate` of `AgentsAppKey` and `WorkspaceAppKey` to slot 1
+   from the front's pointer (`App key slots KeySlots { agent: 0, workspace: 0 } -> KeySlots { agent: 1, workspace: 1 }`
+   at 04:59:07Z), and the assignment delivery threw `no AGENT App key bound for slot AGENT_APP_KEY_1` (hookseq attempt
+   500). The kill row binds slot A only, and LF-19's teardown deleted the B secrets. The control passed at 04:57Z,
+   before that read.
+2. The lead's option (a) (05:08–05:14Z): `graftyard agents rotate` for both Apps staged `AGENTS_APP_KEY_B` and
+   `WORKSPACE_APP_KEY_B`; both `PutApp`s committed on `authz:1` (`ok`); front, taskbox and controller redeployed with
+   slots A and B bound (`AGENT_APP_KEY_1 -> AGENTS_APP_KEY_B`, `WORKSPACE_APP_KEY_1 -> WORKSPACE_APP_KEY_B`). No Release
+   entry was signed. Which slot a delivery signed with was **not confirmed** before the rerun: a signed ping through the
+   front answered 202, but a ping reads no slot and the controller logged none. Run 2 (05:18Z, #4): no delivery reached
+   the front. The rotate's `PutApp` lists both keys with `webhook: null` and no secret, and `app_targets` skips an App
+   with no webhook, so the App had no hook target from that commit until the hook step set it again
+   (`graftyard agents rotate` says so: "the PutApp carries no webhook secret ... until the Rotate's last step sets it
+   again"). LF-19's row set it again through its `Rotate`; option (a) signs no `Rotate`.
+3. The kill row's `hook` step at 05:23:43Z set the webhook again (`/hookget`: URL the front's, secret set, a signed
+   ping 202). Run 3 (05:24Z, #5): again no delivery reached the front in 8 minutes, and no site logged a `hookseq`
+   attempt for hook -3801088 after 05:00Z. Why is not traced. Per the lead's rule, the row stopped (option (c)).
+
+**Left on graft-m4a for LM-1's rerun.** The Release view is unchanged by fh3: `AgentsAppKey` and `WorkspaceAppKey` at
+slot 1 (LF-19), `ControllerPointer` pinned to LF-19's `1b3c315d` (the front logged its mismatch ALARM against
+`9a930b4f`; it did not block). The App records on `authz:1` are fh3's `PutApp`s: graftyard-agent (3801088) and
+graftyard-workspace (3866624) each list two public keys (A and B); graftyard-agent's webhook was set again by the
+`hook` step to the now-deleted `graft-agents-m4a-front` with a secret. The B private keys are deleted with every other
+`graft-agents-m4a-` secret. A new agents half needs both slots bound and graftyard-agent's webhook set again.
+
+**Teardown (05:35–05:38Z).** `fork-row.sh fh3 teardown` exit 0: `m3org/fork-fh3` and `m3org/fork-fh3-x` deleted
+(204), the org back to `in_repo`, m3-fork's PAT revoked, the row's token files shredded. Runner account: only
+`graft-runners`, no `graft-agents-m4a-` secrets (A and B), buckets or container apps (the taskbox app deleted), no
+`TaskBox` namespace, 0 Sandboxes. No shard container (sweep exit 0, shardkill deleted). At 05:38Z graft-m4a had 0
+containers running.
+
+**Cost.** By `fork-row.sh fh3 cost` from 04:42:05Z: graft-m4a **$0.57** after teardown, the agents prefix and
+`graft-runners` $0.00. Under the $1.50 stop.

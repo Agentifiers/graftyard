@@ -1,0 +1,8 @@
+2026-12-04T05:18:01Z
+3d862b94f
+row since 2026-12-04T04:42:05Z: graft-m4a $0.39, graft-agents-m4a- $0.0, graft-runners $0.0, total $0.39 (stop $1.50)
+2026-12-04T05:18:13.895Z {"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+2026-12-04T05:26:22.583Z {"timeout":"the controller's task","ms":480000}
+2026-12-04T05:26:22.584Z {"check":"the controller creates the task","ok":false}
+VERDICT a3 FAIL the controller creates the task
+a3 exit 1

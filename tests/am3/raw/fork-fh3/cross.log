@@ -1,0 +1,8 @@
+2026-12-04T04:51:20Z
+3d862b94f
+row since 2026-12-04T04:42:05Z: graft-m4a $0.01, graft-agents-m4a- $0, graft-runners $0.0, total $0.01 (stop $1.50)
+2026-12-04T04:51:41.189Z {"graphql_by_id":{"UNPROCESSABLE: the head repository is not in the base repository's network":5}}
+2026-12-04T04:51:41.196Z {"check":"a GraphQL pull request whose head is another network's repository is refused for its network (5 of 5): UNPROCESSABLE: the head repository is not in the base repository's network","ok":true}
+2026-12-04T04:51:41.196Z {"refusals":["UNPROCESSABLE: the head repository is not in the base repository's network","UNPROCESSABLE: the head repository is not in the base repository's network","UNPROCESSABLE: the head repository is not in the base repository's network","UNPROCESSABLE: the head repository is not in the base repository's network","UNPROCESSABLE: the head repository is not in the base repository's network"]}
+VERDICT cross PASS 
+cross exit 0

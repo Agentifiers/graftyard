@@ -1,0 +1,6 @@
+2026-12-04T05:04:51Z
+3d862b94f
+{"agentsFront":"da3fda4c-f488-45dd-9a7f-edaf5734a23c","counts":{"firstMismatch":null,"flushFails":0,"flushes":0,"lastFlushError":null,"lastMismatch":null,"mismatches":0,"peakFlushCalls":0,"pinned":0,"requests":0,"thrown":0},"default":null,"now":1796360694902,"view":{"controller":null,"failing":false,"fails":0,"fetchedAgoMs":null,"index":0,"lastError":null,"oks":0,"paged":0}}
+{"script":"graft-agents-m4a-controller","created_on":"2026-12-04T04:55:49.946496Z","versions":["9a930b4f 100"]}
+{"script":"graft-agents-m4a-front","created_on":"2026-12-04T04:55:34.9627Z","versions":["da3fda4c 100"]}
+front da3fda4c-f488-45dd-9a7f-edaf5734a23c CONTROLLER_DEFAULT: []
