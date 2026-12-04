@@ -1,0 +1,29 @@
+2026-12-04T20:09:29Z
+ff27ea26e
+{"at": 1796414765408, "line": "workspace_base: repository 65666 is no workspace fork: its network root is itself"}
+{"at": 1796414773156, "line": "workspace_base: repository 65666 is no workspace fork: its network root is itself"}
+{"at": 1796414780017, "line": "workspace_base: repository 5832709 is no workspace fork: its access rows hold no fork row; forming, retry"}
+{"at": 1796414780964, "line": "workspace_base: repository 5832709 is no workspace fork: its access rows hold no fork row; forming, retry"}
+{"at": 1796414813801, "line": "workspace_base: repository 65666 is no workspace fork: its network root is itself"}
+{"at": 1796414816372, "line": "workspace_base: repository 65666 is no workspace fork: its network root is itself"}
+{"at": 1796414872019, "line": "workspace_base: repository 65666 is no workspace fork: its network root is itself"}
+{"at": 1796414876718, "line": "workspace_base: repository 65666 is no workspace fork: its network root is itself"}
+{"at": 1796414878450, "line": "workspace_base: repository 65666 is no workspace fork: its network root is itself"}
+{"at": 1796414739936, "access_tokens": 201, "wall_ms": 3959}
+{"at": 1796414746490, "access_tokens": 201, "wall_ms": 2942}
+{"at": 1796414749833, "access_tokens": 201, "wall_ms": 1083}
+{"at": 1796414758660, "access_tokens": 201, "wall_ms": 1882}
+{"at": 1796414766263, "access_tokens": 201, "wall_ms": 2535}
+{"at": 1796414774187, "access_tokens": 201, "wall_ms": 1999}
+{"at": 1796414780116, "access_tokens": 503, "wall_ms": 4379}
+{"at": 1796414780964, "access_tokens": 503, "wall_ms": 7982}
+{"at": 1796414815333, "access_tokens": 201, "wall_ms": 3471}
+{"at": 1796414815673, "access_tokens": 201, "wall_ms": 3184}
+{"at": 1796414817740, "access_tokens": 201, "wall_ms": 2079}
+{"at": 1796414825320, "access_tokens": 201, "wall_ms": 3293}
+{"at": 1796414825384, "access_tokens": 201, "wall_ms": 2813}
+{"at": 1796414866639, "access_tokens": 201, "wall_ms": 4204}
+{"at": 1796414872816, "access_tokens": 201, "wall_ms": 2425}
+{"at": 1796414878276, "access_tokens": 201, "wall_ms": 2374}
+{"at": 1796414879181, "access_tokens": 201, "wall_ms": 1739}
+{"token_requests": 17, "refused_422": 0, "unavailable_503": 2, "forming_lines": 2, "forming_then_201_ms": [35316, 34369], "workspace_base_lines": 9, "unread_lines": 0, "reasons": ["its access rows hold no fork row; forming, retry", "its network root is itself"], "full_windows": 0, "verdict": "forming, then 201"}

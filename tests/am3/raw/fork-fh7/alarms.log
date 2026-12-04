@@ -1,0 +1,6 @@
+2026-12-04T20:10:41Z
+ff27ea26e
+{"unread_end": 1796414775209, "wall_ms": 3434, "status": 200, "alarm_end": 1796414780971, "next_alarm_after_alarm_end_ms": 29979, "next_alarm_after_read_ms": 35741, "f299": "FAIL"}
+{"unread_end": 1796414837750, "wall_ms": 3320, "status": 200, "alarm_end": null, "next_alarm_after_alarm_end_ms": null, "next_alarm_after_read_ms": null, "f299": "FAIL"}
+{"unread_end": 1796414874389, "wall_ms": 3182, "status": 200, "alarm_end": null, "next_alarm_after_alarm_end_ms": null, "next_alarm_after_read_ms": null, "f299": "FAIL"}
+{"alarms": 6, "pointer_reads": 6, "unread": 3, "excluded": 0, "gaps_le_6s": 3, "gaps_29_32s": 2, "gaps_other": [], "max_wall_ms": 3434, "full_windows": 0}

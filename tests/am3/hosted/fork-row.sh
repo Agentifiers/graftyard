@@ -341,10 +341,16 @@ for t, m in sorted(set(lines)): print(json.dumps({"at": t, "line": m}))
 for t, st, wall in sorted(set(reqs)): print(json.dumps({"at": t, "access_tokens": st, "wall_ms": wall}))
 refused = [r for r in reqs if r[1] == 422]
 reasons = sorted({m.split(": ", 2)[-1] for _, m in lines if m.startswith("workspace_base:")})
-print(json.dumps({"token_requests": len(reqs), "refused_422": len(refused), "workspace_base_lines": sum(
-    m.startswith("workspace_base:") for _, m in lines), "unread_lines": sum(m.startswith("graftyard_task:") for _, m in lines),
-    "reasons": reasons, "full_windows": full,
-    "verdict": "no 422" if not refused else ("422 named" if reasons else "422 with no reason line")}))
+# F305 (a), fh7: a forming fork's token answers 503 and logs "...; forming, retry"; the retry after it should be 201
+# within 90 s of the task's create. `forming` pairs each forming line with the first 201 after it.
+forming = [t for t, m in sorted(set(lines)) if m.endswith("; forming, retry")]
+retried = [next(((t2, w) for t2, st, w in sorted(set(reqs)) if st == 201 and t2 > t), None) for t in forming]
+print(json.dumps({"token_requests": len(reqs), "refused_422": len(refused), "unavailable_503": sum(r[1] == 503 for r in reqs),
+    "forming_lines": len(forming), "forming_then_201_ms": [r[0] - t if r else None for t, r in zip(forming, retried)],
+    "workspace_base_lines": sum(m.startswith("workspace_base:") for _, m in lines),
+    "unread_lines": sum(m.startswith("graftyard_task:") for _, m in lines), "reasons": reasons, "full_windows": full,
+    "verdict": ("422 named" if reasons else "422 with no reason line") if refused
+    else ("forming, then 201" if all(retried) else "forming, no 201 after") if forming else "no 422"}))
 PY
   } 2>&1 | log ;;
 alarms)

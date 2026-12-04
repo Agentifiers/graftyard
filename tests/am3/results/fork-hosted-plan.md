@@ -880,3 +880,86 @@ Total $0.14 of the $1.50 stop.
 `ControllerPointer` is **null**; its last entries are the roll (1557) and the `Abort` (1558). Both Apps on `authz:1` list
 keys A and B from fh6's `PutApp`s, whose B private keys are deleted; graftyard-agent's webhook points at the deleted
 front. m4a is handed back.
+
+## Results, row `fh7` (2026-12-04)
+
+The lead's GO for the F305 forming row: fh6's steps with an edge day carrying F305 (a). Driver and builds from main
+`ff27ea26` (branch `fork-fh7`); **stop $1.50** counted from 19:20:05Z. Raw logs are in `tests/am3/raw/fork-fh7/`,
+`tests/am3/raw/kill-fh7/` and `tests/m4/raw/wp3/fork/fh7/`.
+
+**Versions.**
+
+| Piece | Before → after | Condition |
+| --- | --- | --- |
+| Sites, no site day | a/b/c `040f4836` / `16678fad` / `de139973`, unchanged | WP6's site day from `5385102c` (18:35Z); `ff27ea26` changes no site behaviour the row reads, so the row ran on them |
+| Edge day (19:22–19:29Z) | edge `7a2b2b04` → **`5a1de79d`** | `readers.py check` ok for all eight ADDFMT formats on all three sites; deploy exit 0, `edgever` exit 0, 59 formats (all already enabled), plain-text binding diff empty. Built from `ff27ea26` with test-faults, so it carries F305 (a) (`32c845fc`) |
+| Agents half (`agents2`, 19:31–19:44Z) | controller `b773afd1`, front `6557f7d2`, ops `bd7c8b65` | Both rotate `PutApp`s `ok` on `authz:1`; ops cron fired 19:41:56Z; signed ping 202; c1 release `3075121c…` uploaded |
+
+The `edge` step's first `spend` call timed out on a TLS handshake to the API and printed a spurious `STOP` line; the
+step does not gate on it, and every later `spend` read the row's real total.
+
+**Roll and pin.** Before: count 647, `controller_pin` null. The `ControllerRoll` (intent `01M919S488953J7402G8J2KN8R`)
+committed at **index 1573** and the customer's `Abort` at **1574**. After: count 651, `current` false, `controller_pin`
+null, rolled `3075121c`; graft-ops deployed c1 as controller **`48460455` at 100%** (20:01:05Z, 16 min after the step
+began). `pin` **PASS**: view pin none, front pin none.
+
+**Repository.** `repo` made `m3org/fork-fh7` (201, id 65666), pushed `main` `96c40211` and 5 branches; workspace org
+`m3org-agents`, installation 7190005.
+
+**Line.**
+
+| Line | Verdict | Numbers |
+| --- | --- | --- |
+| A3 fork (`a3`) | **PASS, every clause** | Task `01a242a9…`; delivery mode `fork`, workspace 201 `m3org-agents/fork-fh7` (repo 5832709); Shared lease held by graftyard-agent (3801088); the workspace fork in the base's network; draft #2's head `m3org-agents/fork-fh7` on REST and on GraphQL (`isCrossRepository: true`, F273); task `completed`, no lease after |
+
+**F305 (a): "forming, then 201" [measured, Workers Logs].** `fork-row.sh fh7 f305` (the reader now also counts 503s
+and pairs each `forming, retry` line with the next 201): 17 token requests since `a3.t0`, **0 refused 422, 2 answered
+503**, 2 `forming, retry` lines, 9 `workspace_base:` lines in all, 0 `unread` lines. In order:
+
+- 20:05:52.5Z: the box stores the task Queued (its `created` is at or just before this).
+- 20:06:03.7Z: the controller logs `workspace of m3org/fork-fh7: 201 "m3org-agents/fork-fh7"`.
+- 20:06:11.9Z: Sandbox `-1` starts from Base.
+- 20:06:20.0Z and 20:06:21.0Z: the edge logs `workspace_base: repository 5832709 is no workspace fork: its access rows
+  hold no fork row; forming, retry` twice and answers both workspace tokens **503** (edge walls 4,379 and 7,982 ms);
+  the controller logs `WORKSPACE access_tokens: 503 "the workspace fork is still forming (…); retry"`. That is 16.3 s
+  after the fork's create answered 201 (fh6: 16.7 s) and about 28 s after the task was stored, inside the 90 s bound.
+- 20:06:55.3Z: the next workspace token is **201**, 35.3 s after the first 503, and so are the 10 after it.
+
+So the forming case answers 503 and the retry 201, as ruled; no token on this task was refused 422. The other seven
+`workspace_base:` lines are `repository 65666 … its network root is itself` (tokens on the base, answered 201).
+
+**What the 503 did to the task [measured, Workers Logs, runner account].** The controller treats a token 503 as an
+error, not a retry (`mint` answers `Err` for a 5xx, so the alarm ends on it): Sandbox `-1`'s `ls-remote` of the fork
+failed and the harness fell back to the base [inference from `harness.py`, as fh4], and the controller
+refused its 5 pushes (`ReceivePackBase`, 20:06:35–20:06:47Z; nothing reached the base). The box's next alarm, 30 s
+after its first alarm ended at 20:06:20.97Z, started Sandbox `-2` (20:06:52.2Z), whose tokens were 201: it took the
+lease (20:07:00.6Z), pushed the draft (200, 20:07:08.1Z) and finished the task (PATCH `completed` 200, 20:08:00.4Z).
+This is fh4's shape with the 422 replaced by a 503: the edge now says "retry", but no caller retried inside the
+Sandbox; the box's next alarm and a second Sandbox did. Whether the controller or the harness should retry a token
+503 within its `retry-after` is a new question (F318), not F305's.
+
+**F299: not judged, reader FAIL ×3 [measured, Workers Logs, runner account].** Six alarms and six pointer reads since
+`a3.t0`, three over `POINTER_READ_MS`, all answered 200:
+
+| Unread read ended | Wall | Its alarm | Next alarm | Reader | By hand |
+| --- | --- | --- | --- | --- | --- |
+| 20:06:15.2Z | 3,434 ms | 20:05:52.6–20:06:20.97Z (28,408 ms), ended by `alarm: WORKSPACE access_tokens: 503` | 29,979 ms after the alarm's end | FAIL | The alarm **errored** after the read (the 503 above): `alarm()` arms `HEARTBEAT` on any error from `heartbeat`, so `next_alarm` never ran. Not F299's re-arm; it is the error path |
+| 20:07:17.8Z | 3,320 ms | none matched | — | FAIL | The read's end falls after the alarms at 20:06:50.95–20:07:14.54Z and 20:07:14.58–15.66Z and before the next, so the reader finds no alarm holding it; why the front's read outlasts its alarm by 2 s is [unverified] (the two scripts' timestamps, or an alarm event stamped before its fetch returned). The next alarm started 20:07:20.6Z, 2.9 s after the read's end, inside `POINTER_TTL` |
+| 20:07:54.4Z | 3,182 ms | none matched | — | FAIL | Same: alarm 20:07:51.3–53.8Z, then 20:07:57.4–20:08:01.5Z (the last, PATCH `completed`). Next alarm 3.0 s after the read's end, inside `POINTER_TTL` |
+
+Gaps: 3 of 6 s or less, 2 of 29–32 s, none other. By hand the two later Unread reads were followed within
+`POINTER_TTL`, as F299 wants, but the reader as built could not pair them with an alarm, so the row does not count them
+as PASS; the first Unread's alarm took the error path. No pin was set, so the hold under a slow answer is still not
+hosted.
+
+**Teardown (20:11–20:16Z).** `fork-row.sh fh7 teardown` **rc 0**: the box namespaces (TaskBox, OrgSlots) deleted with
+the controller, 0 box alarm lines in the 60 s before; `m3org-agents/fork-fh7` and `m3org/fork-fh7` deleted (204), org
+back to `in_repo`; runner account only `graft-runners`, no `graft-agents-m4a-` secrets, buckets or apps; one shard
+container torn down (200); 0 Sandboxes; sweep and shardkill exit 0, shardkill deleted. graft-m4a had **0 containers**.
+
+**Cost.** By `fork-row.sh fh7 cost` from 19:20:05Z: graft-m4a **$0.16**, the agents prefix and `graft-runners`
+$0.00. Total $0.16 of the $1.50 stop; the graft-m4a prefix's day total was $4.73 at 20:16Z.
+
+**Left on graft-m4a.** Sites `040f4836` / `16678fad` / `de139973`, edge `5a1de79d`, ops `ac4cd9a5`, 59 formats, image
+`graft-m4a-gitshard@sha256:7efb8455…`. The Release view's `ControllerPointer` is **null**; its last entries are the roll
+(1573) and the `Abort` (1574). m4a was handed to WP3 (`T-01a23b8b-a466-7465-ba7f-6e8f0df509a6`) for its managed row.
