@@ -1,0 +1,9 @@
+08:33:04 PAGE graft-ops vcpu: reading /containers/usage: Get /containers/usage: HTTP 403: [{"code":10000,"message":"Authentication error"}]
+08:34:05 graft-ops pager: sent 210ee7b4f743faf0 (graft-ops)
+08:34:05 PAGE graft-ops vcpu: reading /containers/usage: Get /containers/usage: HTTP 403: [{"code":10000,"message":"Authentication error"}]
+08:35:05 graft-ops pager: sent bdc70262bda53371 (graft-ops)
+08:35:06 PAGE graft-ops vcpu: reading /containers/usage: Get /containers/usage: HTTP 403: [{"code":10000,"message":"Authentication error"}]
+08:35:07 graft-ops bucket location: site 0 graft-m2b-site-a-packs in ENAM
+08:35:07 graft-ops bucket location: site 1 graft-m2b-site-b-packs in WEUR
+08:35:08 graft-ops bucket location: site 2 graft-m2b-site-c-packs in APAC
+08:35:10 graft-ops place_learners: repo:65541 672 req/s: ["enam"]
