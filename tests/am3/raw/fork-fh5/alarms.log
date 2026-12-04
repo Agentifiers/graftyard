@@ -1,0 +1,4 @@
+2026-12-04T11:38:34Z
+e0a66e16f
+{"unread_at": 1796384098868, "wall_ms": 2840, "status": 200, "next_alarm_after_ms": 15313}
+{"alarms": 9, "pointer_reads": 6, "unread": 1, "gaps_le_6s": 3, "gaps_29_32s": 2, "gaps_other": [9667, 17759, 18062], "max_wall_ms": 2840, "full_windows": 0}

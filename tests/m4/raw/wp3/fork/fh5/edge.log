@@ -1,0 +1,10 @@
+2026-12-04T11:05:19Z
+e0a66e16f
+live_settings: WARNING (F297) graft-m4a-edge: /settings disagrees with the deployed version 79d8ccd6: {"settings_only":["GRAFTYARD_CELL","GRAFTYARD_CELLS","RATE_LIMITS","RING_KEY"],"deployed_only":[]}; reading the deployed version
+before {"script":"graft-m4a-edge","created_on":"2026-12-04T10:41:35.211304Z","versions":["79d8ccd6 100"]}
+deploy exit 0
+Current Version ID: 01211ab0-8281-4ac4-a2f0-00d66256d80d
+binding diff (plain text; only HOST and FORMATS_ENABLED by ADDFMT may change):
+after {"script":"graft-m4a-edge","created_on":"2026-12-04T11:09:33.604014Z","versions":["01211ab0 100"]}
+edge: graft-m4a-edge serves 01211ab0 at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/wt-fb1/tests/m4/raw/wp3/fork/fh5/edge-deploy.raw deployed
+edgever exit 0

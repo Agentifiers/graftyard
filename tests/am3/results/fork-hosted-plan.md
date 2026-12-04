@@ -712,3 +712,67 @@ Steps (`fork-row.sh fh5 <step>`):
 Pass: fh3's A3 fork clauses, as in fh4. At teardown the view's `ControllerPointer` is left as the roll leaves it,
 which names no version or c1's (the lead: a leftover pin is expected, and the next row rolls it). The report says
 which.
+
+## Results, row `fh5` (2026-12-04)
+
+The lead's GO after WP3's F284 freed graft-m4a. Driver and builds from main `9b607faf` (branch `fork-fh5b`, head
+`e0a66e16f`); **stop $1.50** counted from graft-m4a's day total of $3.67 at 10:46:13Z. Raw logs are in
+`tests/am3/raw/fork-fh5/`, `tests/am3/raw/kill-fh5/` and `tests/m4/raw/wp3/fork/fh5/`.
+
+**Versions and the F297 checks.**
+
+| Piece | Before → after | Condition |
+| --- | --- | --- |
+| Site day (11:01–11:03Z), test-faults, `--insights`, every live flag kept, shard image `7efb8455` unchanged | sites a/b/c `9ea179ed` → `5baf4ba2`, `924c0a21` → `0967244f`, `27a8f0d6` → `518d43c5` | F297 before: the deployed version and `/settings` differ only in `GRAFTYARD_SITES`, which `deploy.mjs` writes from `sites.json` (hash `d67d88b6` equals ours). After: each new version's plain-text vars hash-identical to the old one's, 39 other bindings kept. Site wasm sha256 `19bcb9d5…` (main's `workers/site`) |
+| Edge day (11:09Z), `ADDFMT` empty | edge `79d8ccd6` → `01211ab0` | F297 before: `GRAFTYARD_CELL`, `GRAFTYARD_CELLS`, `RATE_LIMITS`, `RING_KEY` are only in `/settings` (F284's), not copied, since `live_settings` reads the deployed version. After: plain-text diff empty, 59 formats, no fork format missing. Carries F305 and F291 |
+| Agents half (`agents2`, 11:15–11:21Z) | controller `73515d16`, front `5138b612`, ops `04dd4587` | Both rotate `PutApp`s `ok` on `authz:1`; every script binds slots A and B (`slots.log`); ops cron fired 11:20:12Z; hook set (200, secret `********`), signed ping 202; c1 release `cc34508d…` uploaded with `r9`'s `formats.txt` |
+
+**Roll and pin (F304).** Before: view count 635, `controller_pin` `31bb9bcb` (LF-19 r2's deleted c1). The
+`ControllerRoll` (intent `01M90CV9JAH82FHETAXQ33ZHC2`) committed at **index 1543** and the customer's `Abort` at
+**1544**. After: count 639, `current` false, **`controller_pin` null**, rolled `cc34508d`; graft-ops deployed c1 as
+controller **`9fe0123e` at 100%**, both slots bound, `HARNESS` `m3org/fork-fh5`. `pin` **PASS** (11:30:59Z): neither
+the view nor graft-agents-front's view names a pin. F304 is settled hosted.
+
+**Line.**
+
+| Line | Verdict | Numbers |
+| --- | --- | --- |
+| A3 fork (`a3`) | **PASS, every clause** | Task `01a240d5…` from `m3org/fork-fh5#1` (201); delivery mode `fork`, workspace 201 `m3org-agents/fork-fh5`; Shared lease held by graftyard-agent (3801088); the workspace fork in the base's network; draft #2's head `m3org-agents/fork-fh5` on REST and on GraphQL (owner `m3org-agents`, `isCrossRepository: true`, F273); task `completed` at 11:36:30Z, no lease after. Controller log `a3-controller.jsonl` (23 lines) |
+
+**F305 recurred hosted [measured].** Sandbox `-1` (started 11:34:56Z) got `WORKSPACE access_tokens: 422 "graftyard_task
+names no task of this repository"` twice (11:35:03.1Z and 11:35:03.7Z; edge walls 6,050 ms and 3,166 ms), then
+`open: no workspace token` and five `refused ReceivePackBase`; Sandbox `-2` started at 11:35:37.6Z and finished the
+task. The edge, which carries F305 (verified in the tree it was built from), logged **no** `graftyard_task: workspace
+fork … unread` line in the window, so `workspace_base` did not return `Err`: it answered `Ok(None)` and `task_claim`
+checked the fork's own id. The `Ok(None)` branches are a fork `RepoOwner` read that answered `NO_REPO_OWNER`, the
+fork's `network().root()` equal to the fork, a missing `fork_of` row in its `access` rows, and the names check
+(`workers/edge/src/api.rs`, `workspace_base`). Which one held is [unverified]: the edge logs nothing on them. The likely
+one [inference]: the fork's `repoNetwork` read is not yet written while its group forms, so `network()` falls back to
+the fork itself and the fork reads as no fork. F305's fix covers failed reads only, not reads that answer "no fork"
+early. Not fixed; the lead rules.
+
+**F299 hosted: exercised, PASS [measured, Workers Logs, runner account].** One pointer read was over
+`POINTER_READ_MS`: 2,840 ms, ended 11:34:58.9Z, inside the box's first alarm (11:34:36.6–11:35:04.5Z, wall 27,955 ms,
+the Sandbox start, then `open_task`'s token mints). `heartbeat` arms `next` at the alarm's end, after `push_log`,
+`open_task` and `report_base`, so the gap counts from there: the next alarm started **4,980 ms** after that alarm
+ended, inside `POINTER_TTL` (5 s); a `HEARTBEAT` would have been 30 s. The next two gaps were 4,976 and 4,980 ms too,
+with reads of 1,589 and 879 ms, which were under `POINTER_READ_MS`; why those re-armed at `POINTER_TTL` (an answer
+with `caughtUp: false` would) is not logged [unverified]. The last two gaps were 29,980 and 29,981 ms (reads 611 and
+233 ms). Six alarms, six pointer reads, no full query windows (`alarms-2.log`). The first `alarms` run
+(`alarms.log`) measured from the read, not the alarm's end, and dropped alarm events that share a timestamp with a console line; `fork-row.sh`'s `alarms` now counts from the
+alarm's end and keys events by message too. As measured from the read, the next alarm came 10.6 s later, which is the
+27.9 s alarm's remaining 5.6 s plus `POINTER_TTL`. F191's bound is only as tight as the alarm is short: an alarm that
+spends 28 s minting tokens defers the re-arm by as much [inference from `heartbeat`].
+
+**Teardown (11:45–11:49Z).** `fork-row.sh fh5 teardown` **exit 0**: the box namespace (1 object) and OrgSlots deleted with
+the controller, 0 box alarm lines in the 60 s before; `m3org/fork-fh5` and `m3org-agents/fork-fh5` deleted (204), org
+back to `in_repo`; runner account only `graft-runners`, no `graft-agents-m4a-` secrets, buckets or container apps;
+0 Sandboxes; sweep exit 0, shardkill deleted. At 11:49Z graft-m4a had 0 containers running.
+
+**Cost.** By `fork-row.sh fh5 cost` from 10:46:13Z: graft-m4a **$0.19**, the agents prefix and `graft-runners` $0.00.
+Total $0.19 of the $1.50 stop.
+
+**Left on graft-m4a.** Sites `5baf4ba2` / `0967244f` / `518d43c5`, edge `01211ab0`. The Release view's
+`ControllerPointer` is **null** after the roll (no pin to c1 or any version); its last entries are the roll (1543) and
+the `Abort` (1544). Both Apps on `authz:1` list keys A and B from fh5's `PutApp`s, whose B private keys are deleted;
+graftyard-agent's webhook points at the deleted front.

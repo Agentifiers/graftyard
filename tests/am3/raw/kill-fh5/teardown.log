@@ -1,0 +1,17 @@
+2026-12-04T11:47:35Z
+e0a66e16f
+2026-12-04T11:47:36.458Z delete m3org/kill-fh5: 404
+2026-12-04T11:47:38.575Z PATCH /orgs/m3org/agents: 200 {"agents_enabled":false,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}
+2026-12-04T11:47:38.965Z installation 7190003 uninstalled from m3org
+2026-12-04T11:47:39.344Z installation 7190004 uninstalled from m3org
+objects deleted: 7
+{"delete":"graft-agents-m4a-releases","ok":true,"errors":[]}
+row token and secret files shredded
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []
+agents container applications: [{"app":"graft-agents-m4a-controller-taskbox","running":0}]
+{"delete_app":true,"errors":[]}
+{"torn_down": 1, "codes": {"200": 1}}
+sweep: no shard container running
+agents apps after: []

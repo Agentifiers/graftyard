@@ -1,0 +1,37 @@
+2026-12-04T11:10:56Z
+e0a66e16f
+row since 2026-12-04T10:46:13Z: graft-m4a $0.02, graft-agents-m4a- $0, graft-runners $0.0, total $0.02 (stop $1.50)
+init exit 0
+register exit 0
+keys exit 0
+infra exit 0
+app ids 3801088 3866624
+  graft-agents-m4a-AGENTS_APP_KEY_B: written to Secrets Store <runner-store>; no copy kept
+rotate graftyard-agent exit 0
+  graft-agents-m4a-WORKSPACE_APP_KEY_B: written to Secrets Store <runner-store>; no copy kept
+rotate graftyard-workspace exit 0
+PutApp (graftyard-agent) on authz:1: "ok"
+PutApp (graftyard-workspace) on authz:1: "ok"
+taskbox exit 0
+controller exit 0
+front exit 0
+taskbox (front) exit 0
+{"slots":{"AGENT_APP_KEY":["graft-agents-m4a-AGENTS_APP_KEY_A","graft-agents-m4a-AGENTS_APP_KEY_B"],"WORKSPACE_APP_KEY":["graft-agents-m4a-WORKSPACE_APP_KEY_A","graft-agents-m4a-WORKSPACE_APP_KEY_B"]},"agents_front":"graft-agents-m4a-front","harness":["python3","/harness.py","graft-m4a-edge.<sub>.workers.dev","m3org/fork-fh5","2","15"]}
+controller (front) exit 0
+{"script":"graft-agents-m4a-ops","created_on":"2026-12-04T11:14:56.517122Z","versions":["04dd4587 100"]}
+{"graft-agents-m4a-ops":["* * * * *"]}
+{"at": "11:20:48Z", "fired": "11:20:12Z", "resets": 0}
+ops exit 0
+probe-deploy exit 0
+install exit 0
+hook exit 0
+e0a66e16f
+{"status":200,"url":"https://graft-agents-m4a-front.<runner-sub>.workers.dev/","secret":"********","events":null}
+signed ping 1: 202
+formats.txt from r9: 16.2 17.2 18.2 18.3 18.12 18.13 20.1 20.2 20.3 32.1 32.4 32.5 32.6 32.7 32.8 32.9 32.11 32.12 32.13 32.14 32.16 32.18 32.19 32.22 32.23 32.24 65000.1 
+c1 built --features test-faults
+{"release": "cc34508dd046261f0e257e0d8f528a0db9f1ac6a6724ef61f32144611b5a6b66", "files": 5}
+c1 uploaded under graft-agents-m4a-releases/killfh5-c1/
+{"script":"graft-agents-m4a-controller","created_on":null,"versions":[]}
+{"script":"graft-agents-m4a-front","created_on":null,"versions":[]}
+{"script":"graft-agents-m4a-ops","created_on":null,"versions":[]}

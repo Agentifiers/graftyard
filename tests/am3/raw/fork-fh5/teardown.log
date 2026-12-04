@@ -1,0 +1,34 @@
+2026-12-04T11:45:27Z
+e0a66e16f
+box namespaces before: [{"id":"<ns-orgslots>","name":"graft-agents-m4a-controller_OrgSlots","class":"OrgSlots"},{"id":"<ns-taskbox>","name":"graft-agents-m4a-controller_TaskBox","class":"TaskBox"}]
+  <ns-orgslots> objects: 0
+  <ns-taskbox> objects: 1
+box alarm lines in 60 s before: 0
+2026-12-04T11:46:33.628Z {"delete":"m3-fork/fork-fh5-stopped","status":404}
+2026-12-04T11:46:34.307Z {"delete":"m3-fork/fork-fh5-big","status":404}
+2026-12-04T11:46:34.873Z {"delete":"m3-fork/fork-fh5-big2","status":404}
+2026-12-04T11:46:41.257Z {"delete":"m3org-agents/fork-fh5","status":204}
+2026-12-04T11:46:42.723Z {"delete":"m3org/fork-fh5-x","status":404}
+2026-12-04T11:46:43.078Z {"delete":"m3org/fork-fh5-big","status":404}
+2026-12-04T11:46:43.336Z {"delete":"m3org/fork-fh5-big2","status":404}
+2026-12-04T11:46:45.965Z {"delete":"m3org/fork-fh5","status":204}
+2026-12-04T11:46:47.588Z {"mode":"in_repo","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}}
+2026-12-04T11:46:47.588Z {"wait_for_dir_ms":45000}
+2026-12-04T11:47:35.927Z {"policy":404}
+fork teardown exit 0
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []
+agents container applications: [{"app":"graft-agents-m4a-controller-taskbox","running":0}]
+{"delete_app":true,"errors":[]}
+{"torn_down": 1, "codes": {"200": 1}}
+sweep: no shard container running
+agents apps after: []
+kill-row teardown exit 0
+box namespaces after: []
+graft-runners Sandboxes running: 0
+shardkill deployed: https://graft-m4a-shardkill.<sub>.workers.dev
+{"torn_down": 0, "codes": {}}
+sweep: no shard container running
+shardkill deleted: True
+sweep exit 0
