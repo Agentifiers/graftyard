@@ -42,11 +42,17 @@ pub struct ManifestCode {
     pub description: Option<Box<str>>,
 }
 
-/// The owner's unspent codes: a trailing part of `SubstitutionRows`, so a fold that never held one keeps its bytes.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The owner's unspent codes: a trailing part of `TwoFactorRows`, so a fold that never held one keeps its bytes. Then
+/// M7-WP6's `legacy_id` rows (format 0x12.20) as a trailing part of their own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ManifestRows {
     pub codes: std::collections::BTreeMap<[u8; 32], ManifestCode>,
+    pub more: crate::legacy::LegacyRows,
 }
+
+crate::compat::tail_serde!(ManifestRows {
+    codes: std::collections::BTreeMap<[u8; 32], ManifestCode>,
+} more: crate::legacy::LegacyRows);
 
 /// A code's row key: SHA-256 of its text under its own tag, never the code.
 pub fn code_hash(code: &str) -> [u8; 32] {

@@ -13739,7 +13739,7 @@ state across tasks, so it is the only new failure domain.
 
 ### `import`: a GHES import is `RepoEvent::Imported` steps behind the `importing` row, and only `Search` among the consumers that fire anything reads it, 2026-12-03
 
-**Status.** M7-WP6, piece 1 (the repository side, the CLI and the plan preflight). Piece 2, accounts, orgs, teams, SSH and GPG keys and their `legacy_id` rows on `Authz` and `Identity`, and REST `/migrations`, follows it (the lead's split, 2026-12-03). `REPO_FORMAT_IMPORT` and the `Imported` tag take main's newest repository format plus one and main's last `RepoEvent` position plus one when they merge (`format-order`); they were built as 32.55 and tag 56, and renumbered to 32.56 and tag 57 when AM3-WP6's `Audit` (32.55, tag 56) merged first.
+**Status.** M7-WP6, piece 1 (the repository side, the CLI and the plan preflight). Piece 2a, accounts, orgs, teams, SSH and GPG keys and their `legacy_id` rows, is "`import-accounts`" below; piece 2b, REST `/migrations`, follows it (the lead's split, 2026-12-03). `REPO_FORMAT_IMPORT` and the `Imported` tag take main's newest repository format plus one and main's last `RepoEvent` position plus one when they merge (`format-order`); they were built as 32.55 and tag 56, and renumbered to 32.56 and tag 57 when AM3-WP6's `Audit` (32.55, tag 56) merged first.
 
 **Decision.**
 - **One repository event.** The design's `EntryBody::Imported(ImportBatch)` is `RepoEvent::Imported(ImportBatch)`, as `Split` and `Promoted` are repository events rather than `EntryBody` variants (`crates/git/src/repo.rs`). An `ImportBatch` is one step (`Begin`, `Items`, `Finish`) of one import; each `ImportItem` carries its event, the archive's id (`legacy`), `created`, `author` (`None` is `ghost`) and `merged`.
@@ -13893,3 +13893,30 @@ thread, so the cap's admitted bytes alone slow `capb` there; BF-86's 20% of base
   into the shard's admission as well (the network share is then too coarse).
 - If one counter round trip on a capped push's first request in a minute costs past 50 ms at p50 hosted, the first
   request admits against the full cap and asks in the background, as `rate-counter`'s Flip says for requests.
+
+### `import-accounts`: an import's accounts are signups the CLI stages, and its `legacy_id` rows for accounts, teams and repositories are one trailing table on the owner's `Authz` chain keyed by archive URL, 2026-12-04
+
+**Status.** M7-WP6, piece 2a (`build/BUILD-PLAN.md`, M7-WP6). Authz format 0x12.20 and Identity format 0x14.8, reserved by the lead.
+
+**Decision.**
+- **Stages.** `graftyard import ghes` writes the next stage from what it is given. While an archive user or org has no account here, `claims.json`: a `ClaimLogin` for each, users first, whose answers the driver records in the `--claimed` file. Then `accounts.json`: each new account's signup follow-ups (`edge::after_signup`, with the archive's `created_at`) and `Open`, a new user's emails, SSH keys (`AddSshKey` on `Tokens`, then `AddKey` with its text) and GPG keys, org memberships, and last the repository's `CreateRepoWith` with the archive's settings, whose answer is `--repo`. With `--repo`: `owner.json`, then piece 1's `requests.json`.
+- **Mapped accounts.** A login listed in `--accounts` is not claimed or created. An existing org gains only the import's new users as members, so no existing member's role changes. This is `ghe-migrator`'s `map` action, and its `source_url` is the record's URL [doc: GHES 3.17, "Migrating data to GitHub Enterprise Server"].
+- **`legacy_id` on `Authz` is keyed by URL.** `ghe-migrator` names users, orgs, teams and repositories by URL, not by number, so a row is `(LegacyKind::{Account, Team, Repo}, url) -> DbId`. The rows are `LegacyRows`, a trailing part of `ManifestRows`, written by `AuthzEvent::Legacy` (tag 27). `AuthzOp::Legacy` (48) is the operator's only. It skips a row already written with the same id, refuses one mapped to another id `Taken`, and requires a team row to name a team of the chain and a repository row a repository the chain names `Live`. A follower refuses a second row for one URL.
+- **Teams are `ImportTeam`, not `CreateTeam`.** `AuthzOp::ImportTeam` (49), the operator's on an org, creates the team, adds its members who are org members, grants it on repositories the chain names `Live`, and writes its `legacy_id` row, all in one entry. For a URL already imported it writes only what the team lacks. A re-sent request file therefore never makes a second team, and a later repository's import of the same team adds that repository's grant.
+- **GPG keys are `ImportGpg`.** `IdentityOp::ImportGpg` (24) is `GpgOp::Add`'s checks under the operator's credential, with a key already listed with the same text writing nothing. `GpgOp::Add` stays the account's own. SSH keys need no new op: `AddSshKey` and `AddKey` already take the operator.
+- **No secret comes over.** The archive's fields read here hold no token, OAuth grant, webhook or Actions secret, or runner registration, and the requests carry none [inference: SHARED, `rest:migrations`].
+
+**Why.** A login claim assigns the account id, so the accounts' rows can only be written once the claims' answers are back. That is why there are stages and not one file. A plain `CreateTeam` request takes the next id each time it is sent, so a driver that re-sends a file would make duplicate teams; `ImportTeam` is keyed by the archive URL instead. Keying by URL means nothing has to guess a numeric id the archive does not carry.
+
+**What it beat.**
+- **One request file with placeholders for ids.** The driver would have to substitute answers into later commands, which no driver does today (`tests/m7/wp4/bed.mjs` sends commands as written).
+- **`legacy_id` on each account's own chain.** SHARED puts it on the importing owner's core tier, where one read resolves every archive reference of the import.
+- **Numeric archive ids.** The documented records carry URLs, and a user's numeric id is not in them [inference: F253].
+
+**Evidence.** `crates/identity/tests/legacy.rs`: the rows on every member and only from the operator, a re-send writing nothing, `Taken` for a re-mapped URL within a command and across commands, `NoTeam`, `NoRepo` and `BadRecord`, a follower's refusal; `ImportTeam` as one entry, a re-send and a second repository's grant on the one team, a non-member left out, a user account refused; `ImportGpg` the operator's, a bad key refused, a re-send writing nothing; and `ManifestRows` with no row keeping 0x12.21's bytes. `cli/src/import/accounts.rs`: a whole archive (three new users, a mapped `Hubot`, a pending member, a new org, two teams, a collaborator, an email, an SSH key, a GPG key) through all three stages, each command decided by its chain's leader with its deps from the folds so far and checked as a follower checks, then stage 3 sent again changing nothing. `crates/git/tests/wire_tags.golden`: four new lines and `id::legacy::LegacyKind`, nothing changed. `tests/m0carried/plant409.py`: five mutants, each caught.
+
+**Activation.** No existing command's `decide` changed. A `Legacy` event exists only once `FormatsEnable` enables 0x12.20 and a driver sends the CLI's requests. Only the CLI's requests send `ImportGpg`, gated on 0x14.8.
+
+**Flip.**
+- **A real archive names keys, collaborators or member roles in other fields.** Fix `cli/src/import/accounts.rs` to the archive (F253).
+- **An operator route sends commands (R14).** The stages could then run as one command that reads each answer itself.
