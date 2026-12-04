@@ -421,8 +421,12 @@ use graftyard_identity::{NamesRead, RepoName};
 use graftyard_types::{PlacementName, PlacementRecord, SiteId};
 
 fn placed(w: &mut World, owner: AccountId, sites: [u8; 3]) -> PlacementRecord {
+    placed_as(w, owner, PlacementName::Tri, sites)
+}
+
+fn placed_as(w: &mut World, owner: AccountId, name: PlacementName, sites: [u8; 3]) -> PlacementRecord {
     let record = PlacementRecord {
-        name: PlacementName::Tri,
+        name,
         sites: sites.iter().map(|s| SiteId(*s)).collect(),
         home: SiteId(sites[0]),
         generation: 1,
@@ -697,4 +701,217 @@ fn user_records_are_the_accounts_own_kept_with_their_entry_and_the_counts_cursor
     assert_eq!(w.identity(u).fresh_leader().user().counts_cursor, Index(9), "never back");
     assert_eq!(graftyard_raft::Command::format(&cursor(1)), graftyard_identity::IDENTITY_FORMAT_V3);
     assert_eq!(graftyard_raft::Command::format(&set(u, star)), graftyard_identity::IDENTITY_FORMAT_V3);
+}
+
+// ---- M7-WP14 residency: `ReserveTransferResident` (Authz 0x12.22) ----
+
+use graftyard_identity::audit::{self, Owed};
+use graftyard_identity::{CredentialRefusal, RepoEntry};
+use graftyard_types::{NetworkId, RepoId};
+
+/// Owners on named placements, each org administered by `admin`, who is also a `Tri` user owning its own chain.
+struct Resident {
+    w: World,
+    admin: AccountId,
+    user2: AccountId,
+    tri: AccountId,
+    na: AccountId,
+    eu: AccountId,
+    eu2: AccountId,
+    /// An org with no placement record.
+    bare: AccountId,
+}
+
+fn user_on(w: &mut World, u: AccountId, place: PlacementName) {
+    account(w, u);
+    w.authz_cmd(u, AuthzCmd { cred: OPS, op: AuthzOp::Open { kind: AccountKind::User, enterprise: None } }).unwrap();
+    placed_as(w, u, place, [0, 1, 2]);
+}
+
+fn resident_world() -> Resident {
+    let mut w = World::default();
+    let (admin, user2) = (acct(0, 2, 1), acct(0, 2, 2));
+    user_on(&mut w, admin, PlacementName::Tri);
+    user_on(&mut w, user2, PlacementName::Tri);
+    let (tri, na, eu, eu2, bare) = (acct(0, 9, 1), acct(0, 9, 2), acct(0, 9, 3), acct(0, 9, 4), acct(0, 9, 5));
+    for (o, place) in [
+        (tri, Some(PlacementName::Tri)),
+        (na, Some(PlacementName::Na3)),
+        (eu, Some(PlacementName::Eu2w)),
+        (eu2, Some(PlacementName::Eu2w)),
+        (bare, None),
+    ] {
+        org(&mut w, o, admin);
+        if let Some(p) = place {
+            placed_as(&mut w, o, p, [3, 4, 5]);
+        }
+    }
+    Resident { w, admin, user2, tri, na, eu, eu2, bare }
+}
+
+/// A root repository's `RepoOwner` row, which places its network.
+fn root_owned(w: &mut World, root: RepoId, owner: AccountId) {
+    w.names_on(NameKey::Repo(root), NamesOp::RepoOwner { repo: root, owner }).unwrap();
+}
+
+fn resident(name: &str, repo: RepoId, from: AccountId, root: RepoId, network_owner: AccountId) -> AuthzOp {
+    AuthzOp::ReserveTransferResident {
+        name: RepoName::parse(name).unwrap(),
+        repo,
+        from,
+        network: NetworkId::of_root(root),
+        network_owner,
+    }
+}
+
+type Want = Result<(), AuthzErr>;
+
+/// M7-WP14 (`decisions/DECISIONS.md`, "`residency`"): a network's root moves only between owners of one residency or
+/// of none, whichever side is resident; a resident destination takes only a repository whose network is its own
+/// residency's; a fork leaving for a non-resident owner leaves its network where it is. The cases are picked so that
+/// checking only the destination, dropping the root clause, or reading the source's residency for the network's
+/// each commits a refused case or refuses a committed one. A refusal reserves nothing, a wrong network owner is
+/// `BadRecord`, a destination with no placement record fails closed, and a re-sent reservation answers `Done`.
+#[test]
+fn a_transfer_across_a_residency_boundary_is_refused_at_its_commit_point() {
+    let Resident { mut w, admin, user2, tri, na, eu, eu2, bare } = resident_world();
+    let (r_tri, r_eu, r_x) = (RepoId(DbId(9_001)), RepoId(DbId(9_002)), RepoId(DbId(9_005)));
+    root_owned(&mut w, r_tri, tri);
+    root_owned(&mut w, r_eu, eu);
+    root_owned(&mut w, r_x, tri);
+    // Forks: of the `Eu2w` network, owned by the `Tri` user and by an `Eu2w` org; of the `Tri` network, by an `Eu2w`
+    // org (as main let a resident org's fork join an outside network).
+    let (f_user, f_eu, f_in_tri) = (RepoId(DbId(9_011)), RepoId(DbId(9_013)), RepoId(DbId(9_012)));
+    let res = Err(AuthzErr::Residency);
+    // (why, destination, credential, op, the outcome).
+    let cases: Vec<(&str, AccountId, CredentialShard, AuthzOp, Want)> = vec![
+        (
+            "root of a Tri network to an Eu2w org",
+            eu,
+            as_user(admin),
+            resident("a", r_tri, tri, r_tri, tri),
+            res.clone(),
+        ),
+        (
+            "root of an Eu2w network to a Tri user",
+            admin,
+            as_user(admin),
+            resident("b", r_eu, eu, r_eu, eu),
+            res.clone(),
+        ),
+        ("root Eu2w to Eu2w", eu2, as_user(admin), resident("c", r_eu, eu, r_eu, eu), Ok(())),
+        ("root Tri to Na3, neither resident", na, as_user(admin), resident("d", r_tri, tri, r_tri, tri), Ok(())),
+        (
+            "a Tri user's fork of an Eu2w network to another Tri user",
+            user2,
+            OPS,
+            resident("e", f_user, admin, r_eu, eu),
+            Ok(()),
+        ),
+        (
+            "an Eu2w org's fork of an Eu2w network to a Tri user",
+            admin,
+            as_user(admin),
+            resident("f", f_eu, eu, r_eu, eu),
+            Ok(()),
+        ),
+        (
+            "an Eu2w org's fork of a Tri network to an Eu2w org",
+            eu,
+            as_user(admin),
+            resident("g", f_in_tri, eu2, r_tri, tri),
+            res.clone(),
+        ),
+        (
+            "the network root's owner is not the one named",
+            na,
+            as_user(admin),
+            resident("h", r_x, tri, r_x, na),
+            Err(AuthzErr::BadRecord),
+        ),
+        (
+            "a destination with no placement record",
+            bare,
+            as_user(admin),
+            resident("i", r_x, tri, r_x, tri),
+            Err(AuthzErr::Unauthorized(CredentialRefusal::NotRead(ChainId::Names(account_shard(bare))))),
+        ),
+    ];
+    for (why, to, cred, op, want) in cases {
+        let AuthzOp::ReserveTransferResident { name, repo, from, .. } = op.clone() else { unreachable!() };
+        let cmd = AuthzCmd { cred, op };
+        assert_eq!(graftyard_raft::Command::format(&cmd), graftyard_identity::AUTHZ_FORMAT_V22);
+        let got = w.authz_cmd(to, cmd);
+        let held = w.authz(to).fresh_leader().name(&name.key());
+        match want {
+            Ok(()) => {
+                let acked = got.unwrap_or_else(|e| panic!("{why}: {e:?}"));
+                assert_eq!(acked.out, AuthzOut::Done, "{why}");
+                assert_eq!(held, Some(RepoEntry::Reserved { repo, from }), "{why}");
+                // The finisher owes it as it owes `ReserveTransfer`'s.
+                let g = w.authz(to);
+                let entry = g.m(g.leader().unwrap()).entry_at(acked.index).unwrap().clone();
+                assert_eq!(audit::authz_owed(to, &entry), vec![Owed::Transfer { repo, from, to, key: name.key() }]);
+            }
+            Err(e) => {
+                assert_eq!(refused(got), e, "{why}");
+                assert_eq!(held, None, "{why}: a refusal reserves nothing");
+            }
+        }
+    }
+    // Re-sent after its commit: `Done`, and nothing new is committed.
+    let before = w.authz(eu2).committed_events(common::A).len();
+    let again = w.authz_cmd(eu2, AuthzCmd { cred: as_user(admin), op: resident("c", r_eu, eu, r_eu, eu) }).unwrap();
+    assert_eq!(again.out, AuthzOut::Done);
+    assert_eq!(w.authz(eu2).committed_events(common::A).len(), before);
+}
+
+/// The refusals are only in 0x12.22's ops, so committed history holds none: `ReserveTransfer` across the boundary (as
+/// main allowed it), then the new ops on the same chain, a refused one among them, all verify on a fresh follower in
+/// order, and the follower's fold is the leader's.
+#[test]
+fn committed_residency_history_verifies_on_a_fresh_follower() {
+    let Resident { mut w, admin, tri, eu, eu2, .. } = resident_world();
+    let (r_tri, r_eu, r_tri2) = (RepoId(DbId(9_001)), RepoId(DbId(9_002)), RepoId(DbId(9_003)));
+    root_owned(&mut w, r_tri, tri);
+    root_owned(&mut w, r_eu, eu2);
+    root_owned(&mut w, r_tri2, tri);
+    let old = AuthzOp::ReserveTransfer { name: RepoName::parse("old").unwrap(), repo: r_tri, from: tri };
+    w.authz_cmd(eu, AuthzCmd { cred: as_user(admin), op: old }).unwrap();
+    w.authz_cmd(eu, AuthzCmd { cred: as_user(admin), op: resident("new", r_eu, eu2, r_eu, eu2) }).unwrap();
+    let refusal = w.authz_cmd(eu, AuthzCmd { cred: as_user(admin), op: resident("no", r_tri2, tri, r_tri2, tri) });
+    assert_eq!(refused(refusal), AuthzErr::Residency);
+    let fork = AuthzOp::CreateDetachedFork { name: RepoName::parse("copy").unwrap(), init: "{}".into(), parent: r_tri };
+    w.authz_cmd(eu, AuthzCmd { cred: as_user(admin), op: fork }).unwrap();
+    let g = w.authz(eu);
+    let m = g.m(g.leader().unwrap());
+    let reads = g.reads.clone();
+    let mut fold = graftyard_raft::GroupFold::new(AuthzFold::new(eu));
+    assert_eq!(m.log_base().index.0, 0, "the whole log is in memory");
+    let mut v22 = Vec::new();
+    for (i, e) in m.log().iter().enumerate() {
+        let view = graftyard_raft::FoldView {
+            fold: &fold.fold,
+            id_block: fold.id_block(),
+            unapplied: &[],
+            index: e.index,
+            prev: if i == 0 { graftyard_raft::PREV_ZERO } else { m.digests()[i - 1] },
+            boot: m.digests()[0],
+            reads: &reads,
+            release: g.config(common::B).release,
+        };
+        graftyard_raft::verify(e, &view).unwrap_or_else(|r| panic!("entry {:?}: {r:?}", e.index));
+        fold.apply(e);
+        if e.format == graftyard_identity::AUTHZ_FORMAT_V22 {
+            v22.push(matches!(&e.body, graftyard_raft::EntryBody::Events(evs) if !evs.is_empty()));
+        }
+    }
+    // The refused op's entry carries no events: a refusal commits nothing but its entry.
+    assert_eq!(v22, [true, false, true], "the resident reservation, the refusal, and the detached fork");
+    let leader: AuthzFold = w.authz(eu).fresh_leader();
+    assert_eq!(fold.fold, leader);
+    assert!(matches!(leader.name(&RepoName::parse("old").unwrap().key()), Some(RepoEntry::Reserved { .. })));
+    assert!(matches!(leader.name(&RepoName::parse("new").unwrap().key()), Some(RepoEntry::Reserved { .. })));
+    assert!(matches!(leader.name(&RepoName::parse("copy").unwrap().key()), Some(RepoEntry::Live { .. })));
+    assert_eq!(leader.name(&RepoName::parse("no").unwrap().key()), None);
 }

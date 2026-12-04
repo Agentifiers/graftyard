@@ -47,11 +47,11 @@ impl Domain {
     pub const ALL: [Domain; 4] = [Domain::Default, Domain::Us, Domain::Eu, Domain::Apac];
 
     pub fn of(placement: PlacementName) -> Domain {
-        match placement {
-            PlacementName::Us2w => Domain::Us,
-            PlacementName::Eu2w => Domain::Eu,
-            PlacementName::Apac2w => Domain::Apac,
-            PlacementName::Tri | PlacementName::Na3 | PlacementName::Solo => Domain::Default,
+        match placement.residency() {
+            Some(PlacementName::Us2w) => Domain::Us,
+            Some(PlacementName::Eu2w) => Domain::Eu,
+            Some(PlacementName::Apac2w) => Domain::Apac,
+            _ => Domain::Default,
         }
     }
 

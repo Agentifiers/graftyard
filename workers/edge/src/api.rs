@@ -1837,22 +1837,23 @@ fn fork_or_retry<B>(found: std::result::Result<Option<B>, String>) -> std::resul
 /// before. A token with a `task` claim on the base may also name the base's own workspace fork, which its
 /// `graftyard-agent` token cannot read (`token_task` gives it the base alone): that is the controller's draft
 /// (`fork-mode-hosted`). Another network's repository is returned too: its `decide` refuses it with GHES's 422
-/// (`IssueOp::OpenPr`).
+/// (`IssueOp::OpenPr`). A detached fork's head on any other base is `Err(DetachedHead)`, which the caller answers with
+/// the residency rule's 422 (M7-WP14, `decisions/DECISIONS.md`, "`residency`").
 async fn fork_head_tip(
     c: &Ctx<'_>,
     who: &Principal,
     head: graphql::ForkHead,
     base: graftyard_types::RepoId,
     base_name: &str,
-) -> Result<Option<((RepoRef, graftyard_git::refs::RefName, graftyard_git::refs::ObjectId), bool)>> {
+) -> Result<std::result::Result<Option<ForkHeadTip>, DetachedHead>> {
     let (repo, branch) = match head {
         graphql::ForkHead::Id { repo, branch } => match crate::repo_by_id(c, repo).await {
             Ok(r) => (r, branch),
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(Ok(None)),
         },
         graphql::ForkHead::Owner { owner, branch } => match resolve(c, &owner, base_name).await? {
             Ok(Some(r)) => (r, branch),
-            _ => return Ok(None),
+            _ => return Ok(Ok(None)),
         },
     };
     let readable = matches!(
@@ -1864,21 +1865,41 @@ async fn fork_head_tip(
             && workspace_base(c, repo.id).await.is_ok_and(|w| w.is_some_and(|(b, _)| b.id == base))
     };
     if !readable && !own_workspace().await {
-        return Ok(None);
+        return Ok(Ok(None));
+    }
+    // Only a head that roots its own network can be a detached fork, so a fork in the base's network reads no rows.
+    if repo.id != base
+        && repo.network().root() == repo.id
+        && let Ok(Ok(rows)) = core_rows(c, &repo, "access").await
+        && graftyard_git::tiers::detached(&rows).is_some()
+    {
+        return Ok(Err(DetachedHead));
     }
     let Ok(name) = graftyard_git::refs::RefName::parse(format!("refs/heads/{branch}").as_bytes()) else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
-    let Some((login, repo_name, repo, a)) = repo_named(c, repo).await else { return Ok(None) };
+    let Some((login, repo_name, repo, a)) = repo_named(c, repo).await else { return Ok(Ok(None)) };
     let tip = match crate::refs_page(c, &repo, name.as_bytes(), None).await? {
         Ok((_, page)) => page.refs.into_iter().find(|(n, _)| n.as_bytes() == name.as_bytes()).map(|(_, o)| o),
         Err(_) => None,
     };
-    let Some(tip) = tip.and_then(|o| graftyard_git::refs::ObjectId::parse_hex(o.as_bytes())) else { return Ok(None) };
+    let Some(tip) = tip.and_then(|o| graftyard_git::refs::ObjectId::parse_hex(o.as_bytes())) else {
+        return Ok(Ok(None));
+    };
     let at = RepoRef { id: repo.id, owner: login, owner_id: repo.owner, name: repo_name };
     let org = graftyard_identity::AuthzRead::opened(&a) == Some(graftyard_identity::AccountKind::Org);
-    Ok(Some(((at, name, tip), org)))
+    Ok(Ok(Some(((at, name, tip), org))))
 }
+
+/// A fork head's repository, branch and tip, and whether its owner is an org.
+type ForkHeadTip = ((RepoRef, graftyard_git::refs::RefName, graftyard_git::refs::ObjectId), bool);
+
+/// `fork_head_tip`'s head is a detached fork, which opens no pull request outside its own network.
+struct DetachedHead;
+
+/// The residency rule's 422 for a detached fork's head (`decisions/DECISIONS.md`, "`residency`").
+const DETACHED_HEAD: &str = "The head repository is a fork kept in its owner's data residency region, outside the base \
+                             repository's network, so it cannot open a pull request to it";
 
 /// A merge's conflict, as `mergePullRequest` reports it [unverified: GitHub's text for a conflicting merge].
 fn conflict() -> graftyard_git::merge::RuleViolation {
@@ -2302,10 +2323,21 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
     // (`graphql::fork_head`). Only once forks are enabled; before then every head is the addressed repository's.
     if crate::forks::on(c)
         && let Some(h) = graphql::fork_head(&gq, rd.repo.id)
-        && let Some((found, org)) = fork_head_tip(c, &who, h, rd.repo.id, &rd.at.name).await?
     {
-        rd.dir.repos.borrow_mut().push((found.0.clone(), org));
-        rd.dir.heads.push(found);
+        match fork_head_tip(c, &who, h, rd.repo.id, &rd.at.name).await? {
+            Ok(Some((found, org))) => {
+                rd.dir.repos.borrow_mut().push((found.0.clone(), org));
+                rd.dir.heads.push(found);
+            }
+            Ok(None) => {}
+            Err(DetachedHead) => {
+                return Ok(Reply::json(
+                    200,
+                    json!({ "data": { "createPullRequest": null }, "errors": [{ "type": "UNPROCESSABLE",
+                        "path": ["createPullRequest"], "message": DETACHED_HEAD }] }),
+                ));
+            }
+        }
     }
     let r = rd.view(host);
     if !gq.is_mutation().unwrap_or(false) {
@@ -2830,10 +2862,16 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
             && let Some((_, branch)) = b["head"].as_str().and_then(|h| h.split_once(':'))
         {
             let h = graphql::ForkHead::Owner { owner: owner.to_owned(), branch: branch.to_owned() };
-            if let Some((found, org)) = fork_head_tip(c, w, h, rd.repo.id, &rd.at.name).await? {
+            match fork_head_tip(c, w, h, rd.repo.id, &rd.at.name).await? {
                 // The head's repository crosses with the render, so the leader's 201 names it (F273).
-                rd.dir.repos.borrow_mut().push((found.0.clone(), org));
-                rd.dir.heads.push(found);
+                Ok(Some((found, org))) => {
+                    rd.dir.repos.borrow_mut().push((found.0.clone(), org));
+                    rd.dir.heads.push(found);
+                }
+                Ok(None) => {}
+                Err(DetachedHead) => {
+                    return Ok(Reply::error(422, DETACHED_HEAD, "rest/pulls/pulls#create-a-pull-request"));
+                }
             }
         }
         Some(b)

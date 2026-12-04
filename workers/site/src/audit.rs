@@ -465,6 +465,20 @@ async fn repo_target(
     Ok((ChainId::Repo(repo), record, owner))
 }
 
+/// A repository's network from its `RepoOwner` row (`repoNetwork`, Names 0x10.4): a fork's, else its own id.
+async fn repo_network(
+    env: &Env,
+    repo: graftyard_types::RepoId,
+) -> std::result::Result<graftyard_types::NetworkId, String> {
+    let chain = ChainId::Names(id::name_shard(&id::NameKey::Repo(repo)));
+    let record = crate::release::system_record(env, chain).await?;
+    let q = json!({ "q": { "repoNetwork": repo.0.0 } });
+    let (v, _) = crate::lookup::call(env, chain, &record, "/read", &q).await?;
+    let n = v.pointer("/value/repoNetwork").cloned().unwrap_or(Value::Null);
+    let n: Option<graftyard_types::NetworkId> = serde_json::from_value(n).map_err(|e| e.to_string())?;
+    Ok(n.unwrap_or(graftyard_types::NetworkId::of_root(repo)))
+}
+
 /// A repository step: the group's move, one `/move` step on its leader until `Done`, or the transfer's `Settings`.
 async fn repo_step(
     env: &Env,
@@ -554,6 +568,40 @@ async fn repo_step(
             cmd.request = request_id(chain, &json!({ "fork": parent }));
             repo_commit(&b, chain, &record, graftyard_git::repo::RepoCmd::Lifecycle(cmd)).await
         }
+        // A detached fork's first touch (M7-WP14 residency): its group under the owner's record, the parent's branches
+        // and tags read now, their objects copied out of the parent's network into one pack in the fork's own
+        // buckets (`crate::archive::detach_copy`), then `Detach` with that pack (`graftyard_git::lifecycle`, Detach).
+        RepoStep::Detach { owner, parent, .. } => {
+            graftyard_lookup::create(&b, chain, &record, &json!({ "owner": owner })).await?;
+            let (cut, refs) = parent_refs(&b, env, *parent).await?;
+            let request = request_id(chain, &json!({ "detach": parent }));
+            let pack = if refs.is_empty() || refs.len() > graftyard_git::lifecycle::FORK_REFS_MAX {
+                None
+            } else {
+                let (parent_chain, parent_record, _) = repo_target(env, *parent).await?;
+                let network = repo_network(env, *parent).await?;
+                let mut roots: Vec<_> = refs.iter().map(|(_, o)| *o).collect();
+                roots.sort();
+                roots.dedup();
+                let pack = crate::archive::detach_copy(
+                    env,
+                    parent_chain,
+                    parent_record,
+                    network,
+                    &roots,
+                    chain,
+                    record.clone(),
+                    request,
+                )
+                .await?;
+                Some(pack)
+            };
+            let cmd = graftyard_git::lifecycle::detach_of_step(step, cut, refs, pack, request)
+                .expect("a detach step maps to a lifecycle command")?;
+            // Under the request id the copied pack's metadata names, so the sweeper finds the `request` row that
+            // names the pack and marks it; a copy whose `Detach` never commits is an orphan it deletes.
+            repo_commit_as(&b, chain, &record, request, graftyard_git::repo::RepoCmd::Lifecycle(cmd)).await
+        }
         RepoStep::Delete { .. } | RepoStep::Undelete { .. } => {
             let mut cmd = graftyard_git::lifecycle::of_step(step, RequestId(Ulid(0)))
                 .expect("a delete or undelete step maps to a lifecycle command")?;
@@ -571,8 +619,19 @@ async fn repo_commit(
     record: &graftyard_types::PlacementRecord,
     cmd: graftyard_git::repo::RepoCmd,
 ) -> std::result::Result<bool, String> {
+    let rid = request_id(chain, &serde_json::to_value(&cmd).map_err(|e| e.to_string())?);
+    repo_commit_as(b, chain, record, rid, cmd).await
+}
+
+/// `repo_commit` under the request id `rid`.
+async fn repo_commit_as(
+    b: &graftyard_lookup::Bindings<'_>,
+    chain: ChainId,
+    record: &graftyard_types::PlacementRecord,
+    rid: RequestId,
+    cmd: graftyard_git::repo::RepoCmd,
+) -> std::result::Result<bool, String> {
     let cmd = serde_json::to_value(&cmd).map_err(|e| e.to_string())?;
-    let rid = request_id(chain, &cmd);
     let done = graftyard_lookup::commit_as(b, chain, record, rid, cmd).await?;
     if done.get("ok").is_some() {
         Ok(false)

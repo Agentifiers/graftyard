@@ -224,6 +224,15 @@ impl PlacementName {
             PlacementName::Solo => &[Full],
         }
     }
+
+    /// The residency domain this placement keeps an owner's data in (`design/SHARED.md`, "Public service concerns",
+    /// Residency): each `*2w` placement is its own, and every other placement has none.
+    pub fn residency(self) -> Option<PlacementName> {
+        match self {
+            PlacementName::Us2w | PlacementName::Eu2w | PlacementName::Apac2w => Some(self),
+            PlacementName::Tri | PlacementName::Na3 | PlacementName::Solo => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

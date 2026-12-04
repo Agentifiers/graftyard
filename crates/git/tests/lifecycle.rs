@@ -6,11 +6,12 @@ use graftyard_git::issue_ops::call::{IssueCall, REPO_FORMAT_ISSUES};
 use graftyard_git::issue_ops::{IssueErr, IssueOp};
 use graftyard_git::issues::{MergeMethod, RepoSettings, Visibility};
 use graftyard_git::lifecycle::{
-    FORK_REFS_MAX, Lifecycle, LifecycleErr, LifecycleOp, LifecycleOut, REPO_FORMAT_LIFECYCLE, fork_of_step, of_step,
+    FORK_REFS_MAX, Lifecycle, LifecycleErr, LifecycleOp, LifecycleOut, REPO_FORMAT_DETACH, REPO_FORMAT_LIFECYCLE,
+    detach_of_step, fork_of_step, of_step,
 };
 use graftyard_git::refs::{ObjectId, RefName};
 use graftyard_git::repo::{
-    REPO_FORMAT_LEASES, REPO_FORMAT_REPOS, REPO_FORMAT_V1, RepoCmd, RepoErr, RepoFold, RepoOut, RepoScratch,
+    REPO_FORMAT_LEASES, REPO_FORMAT_REPOS, REPO_FORMAT_V1, RepoCmd, RepoErr, RepoEvent, RepoFold, RepoOut, RepoScratch,
 };
 use graftyard_git::tiers::{ForkRow, created, deleted, get_rec};
 use graftyard_identity::{
@@ -555,6 +556,30 @@ fn lifecycle_wire_shape() {
     let mapped = fork_of_step(&step, CUT, fork_refs(), request).expect("Fork maps").expect("valid settings JSON");
     assert_eq!(mapped, Lifecycle { op: fork_op(fork_refs()), request });
     assert!(of_step(&step, request).is_none(), "of_step has no parent refs");
+    assert!(detach_of_step(&step, CUT, fork_refs(), Some(copied()), request).is_none(), "a Fork is not a Detach");
+    let detach = RepoStep::Detach {
+        owner: OWNER,
+        enterprise: Some(ENTERPRISE),
+        init: init.clone(),
+        name: RepoName::parse("tool").unwrap(),
+        parent: ROOT,
+    };
+    let mapped = detach_of_step(&detach, CUT, fork_refs(), Some(copied()), request).expect("Detach maps").unwrap();
+    let want = LifecycleOp::Detach {
+        settings: settings("a fork"),
+        name: RepoName::parse("tool").unwrap(),
+        parent: ROOT,
+        cut: CUT,
+        refs: fork_refs(),
+        pack: Some(copied()),
+    };
+    assert_eq!(mapped, Lifecycle { op: want.clone(), request });
+    assert!(of_step(&detach, request).is_none(), "of_step has no parent refs");
+    let cmd = RepoCmd::Lifecycle(Lifecycle { op: want, request });
+    assert_eq!(cmd.format(), REPO_FORMAT_DETACH);
+    let value = serde_json::to_value(&cmd).unwrap();
+    assert_eq!(value["lifecycle"]["format"], serde_json::json!([32, 58]));
+    assert_eq!(serde_json::from_value::<RepoCmd>(value).unwrap(), cmd);
     let step = RepoStep::Init { owner: OWNER, enterprise: Some(ENTERPRISE), init };
     assert!(fork_of_step(&step, CUT, Vec::new(), request).is_none());
 }
@@ -886,4 +911,130 @@ fn committed_history_with_site_admin_entries_verifies_on_a_fresh_follower() {
         fold.apply(e);
     }
     assert_eq!(site_admin, 3, "the unlock, the bypassed write and the undelete");
+}
+
+// ---- M7-WP14 residency: a detached fork's first touch (32.58) ----
+
+fn detach_reads() -> Vec<Format> {
+    let mut r = formats();
+    r.extend([REPO_FORMAT_FORKS, REPO_FORMAT_DETACH]);
+    r
+}
+
+fn copied() -> graftyard_git::pack::PackRef {
+    graftyard_git::pack::PackRef::Stored {
+        id: graftyard_git::PackId(Ulid(0x77)),
+        checksum: graftyard_types::Digest([7; 32]),
+        bytes: 4_096,
+        sites: graftyard_types::SiteSet(3),
+    }
+}
+
+fn detach_op(refs: Vec<(RefName, ObjectId)>, pack: Option<graftyard_git::pack::PackRef>) -> LifecycleOp {
+    LifecycleOp::Detach {
+        settings: settings("a detached fork"),
+        name: RepoName::parse("tool").unwrap(),
+        parent: ROOT,
+        cut: CUT,
+        refs,
+        pack,
+    }
+}
+
+/// A detached fork is its own network's root: `detached` names the parent and cut, no `fork` row is written (so the
+/// chain never reads the parent's packs), and the copied refs are readable on every member.
+#[test]
+fn a_detached_forks_first_touch_is_its_own_network_with_the_copied_refs() {
+    let mut g = G::with_reads(detach_reads());
+    let op = detach_op(fork_refs(), Some(copied()));
+    assert_eq!(g.lifecycle(op.clone()), Ok(LifecycleOut { changed: true }));
+    g.pass(4_000);
+    for site in SITES {
+        let scratch: RepoScratch<'_> = g.m(site).group_fold().fold.scratch();
+        let core = scratch.core();
+        assert_eq!(graftyard_git::tiers::detached(core), Some((ROOT, CUT)), "{site:?}");
+        assert_eq!(graftyard_git::tiers::fork(core), None, "{site:?} has no fork row");
+        assert_eq!(graftyard_git::tiers::network(core, REPO), NetworkId::of_root(REPO));
+        assert!(created(core).is_some(), "{site:?} has the Created row");
+        for (name, oid) in fork_refs() {
+            assert_eq!(scratch.get(&name), Some(oid), "{site:?} reads {name:?}");
+        }
+    }
+    assert_eq!(g.lifecycle(op), Ok(LifecycleOut { changed: false }), "a re-sent first touch");
+}
+
+#[test]
+fn a_detached_first_touch_is_refused_off_its_rules() {
+    let mut g = G::with_reads(detach_reads());
+    assert_eq!(g.lifecycle(detach_op(fork_refs(), None)), Err(LifecycleErr::Invalid), "refs without their pack");
+    assert_eq!(g.lifecycle(detach_op(Vec::new(), Some(copied()))), Err(LifecycleErr::Invalid), "a pack without refs");
+    let LifecycleOp::Detach { settings, name, cut, refs, pack, .. } = detach_op(fork_refs(), Some(copied())) else {
+        unreachable!()
+    };
+    let own = LifecycleOp::Detach { settings, name, parent: REPO, cut, refs, pack };
+    assert_eq!(g.lifecycle(own), Err(LifecycleErr::Invalid), "a repository is never its own parent");
+    g.deps.name(None);
+    assert_eq!(g.lifecycle(detach_op(fork_refs(), Some(copied()))), Err(LifecycleErr::NotLive));
+    for site in SITES {
+        assert_eq!(g.created(site), None);
+        assert_eq!(g.settings(site), None);
+    }
+    // An empty parent detaches with no refs and no pack.
+    g.deps.name(Some(RepoEntry::Live { repo: REPO, epoch: NameEpoch(1) }));
+    assert_eq!(g.lifecycle(detach_op(Vec::new(), None)), Ok(LifecycleOut { changed: true }));
+}
+
+/// `Repo::check` refuses a `Genesis` on the chain's own network in an entry older than 32.58, so a follower never
+/// takes a 32.34 `Fork`-shaped entry as a detached fork; the same events at 32.58 record.
+#[test]
+fn a_genesis_on_its_own_network_records_only_at_32_58() {
+    let genesis = || RepoEvent::Genesis {
+        owner: OWNER,
+        network: NetworkId::of_root(REPO),
+        name: RepoName::parse("tool").unwrap(),
+        fork_of: Some((ROOT, CUT)),
+    };
+    let mut g = G::with_reads(detach_reads());
+    for (format, ok) in [(REPO_FORMAT_FORKS, false), (REPO_FORMAT_DETACH, true)] {
+        let rid = g.rid();
+        let r = g.on(SITES[0], |m, now| m.record(now, rid, format, vec![genesis()]));
+        g.pass(2_000);
+        let recorded =
+            g.resolutions.iter().any(|x| matches!(x, Resolution::Recorded { id, result: Ok(_) } if *id == rid));
+        assert_eq!(r.is_ok() && recorded, ok, "{format:?}: {r:?}");
+        let scratch: RepoScratch<'_> = g.m(SITES[1]).group_fold().fold.scratch();
+        assert_eq!(graftyard_git::tiers::detached(scratch.core()).is_some(), ok, "{format:?}");
+    }
+}
+
+/// Every entry the group committed, its 32.58 entry included, passes a fresh follower's `verify` in order.
+#[test]
+fn committed_history_with_a_detach_verifies_on_a_fresh_follower() {
+    let mut g = G::with_reads(detach_reads());
+    g.on(SITES[0], |m, now| m.id_block(now, graftyard_identity::IdBlock::whole(0, 77).unwrap())).unwrap();
+    g.pass(2_000);
+    assert_eq!(g.lifecycle(detach_op(fork_refs(), Some(copied()))), Ok(LifecycleOut { changed: true }));
+    let r = g.issue(open_issue("after the detach"));
+    assert!(r.is_ok(), "{r:?}");
+    let m = g.m(SITES[0]);
+    let reads = detach_reads();
+    let mut fold = graftyard_raft::GroupFold::new(RepoFold::new(REPO, OWNER));
+    assert_eq!(m.log_base().index.0, 0, "the whole log is in memory");
+    let mut detached = 0;
+    for (i, e) in m.log().iter().enumerate() {
+        let view = graftyard_raft::FoldView {
+            fold: &fold.fold,
+            id_block: fold.id_block(),
+            unapplied: &[],
+            index: e.index,
+            prev: if i == 0 { graftyard_raft::PREV_ZERO } else { m.digests()[i - 1] },
+            boot: m.digests()[0],
+            reads: &reads,
+            release: config(SITES[1], &reads).release,
+        };
+        graftyard_raft::verify(e, &view).unwrap_or_else(|r| panic!("entry {:?}: {r:?}", e.index));
+        detached += usize::from(e.format == REPO_FORMAT_DETACH);
+        fold.apply(e);
+    }
+    assert_eq!(detached, 1);
 }

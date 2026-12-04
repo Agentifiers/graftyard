@@ -18,6 +18,12 @@
 //!   the fork `Live` (`design/SHARED.md`, "Multi-chain operations", Fork). A chain that already has settings or
 //!   `Created` commits nothing.
 //!
+//! - `Detach` (repository format 32.58, `REPO_FORMAT_DETACH`) is a detached fork's first touch (`design/SHARED.md`,
+//!   "Multi-chain operations", Fork; `decisions/DECISIONS.md`, "`residency`"): `Genesis` on the fork's own network
+//!   with `fork_of`, the first settings and `Created`, and the parent's branches and tags as one `Refs` carrying the
+//!   pack the site copied them into, only while the owner's chain names the fork `Live`. It writes a `detached` row,
+//!   not a `fork` row, so the chain is its network's root and never reads the parent's chain or packs.
+//!
 //! A member reads 32.17 only after a site day put every member of the group on a release that lists it, and the
 //! finisher sends it only once `FormatsEnable` (the test edge's `FORMATS_ENABLED`) enabled it.
 
@@ -35,6 +41,9 @@ use crate::tiers::{created, deleted, get_rec};
 
 /// Versions 15 and 16 are other work's.
 pub const REPO_FORMAT_LIFECYCLE: Format = Format { family: 0x20, version: 17 };
+/// M7-WP14 residency: `LifecycleOp::Detach` (tag 4) and the `detached` row it writes. 32.57 is WP3's (the lead,
+/// 2026-12-04); an entry of an older format never holds a `Genesis` on the fork's own network, which `Fork` refuses.
+pub const REPO_FORMAT_DETACH: Format = Format { family: 0x20, version: 58 };
 
 /// The most refs a `Fork` copies from its parent [guess: 1,000 refs of about 100 bytes keep the entry under
 /// ENTRY_SOFT].
@@ -63,6 +72,17 @@ pub enum LifecycleOp {
     /// names the repository `Live` again (`AuthzOp::UndeleteRepo`, the commit point, which checked the admin and the
     /// name's `retain_until`). A chain not deleted commits nothing.
     Undelete { admin: AccountId, reason: Box<str> },
+    /// M7-WP14 residency, format 32.58 (`REPO_FORMAT_DETACH`): a detached fork's first touch (`RepoStep::Detach`). As
+    /// `Fork`, but its network is its own and its refs come with `pack`, the parent's objects at `cut` that the site
+    /// copied into the fork's own buckets.
+    Detach {
+        settings: RepoSettings,
+        name: graftyard_identity::RepoName,
+        parent: RepoId,
+        cut: Index,
+        refs: Vec<(RefName, ObjectId)>,
+        pack: Option<crate::pack::PackRef>,
+    },
 }
 
 /// One finisher step on the repository chain, under the finisher's request id.
@@ -103,6 +123,7 @@ impl Lifecycle {
             LifecycleOp::Init(_) | LifecycleOp::Delete { .. } => REPO_FORMAT_LIFECYCLE,
             LifecycleOp::Fork { .. } => REPO_FORMAT_FORKS,
             LifecycleOp::Undelete { .. } => crate::repo::REPO_FORMAT_SITE_ADMIN,
+            LifecycleOp::Detach { .. } => REPO_FORMAT_DETACH,
         }
     }
 
@@ -110,7 +131,9 @@ impl Lifecycle {
     /// and `Fork` those and its `fork` row and refs.
     pub fn tiers(&self) -> TierSet {
         match self.op {
-            LifecycleOp::Init(_) | LifecycleOp::Fork { .. } => TierSet::CORE.union(TierSet::METADATA),
+            LifecycleOp::Init(_) | LifecycleOp::Fork { .. } | LifecycleOp::Detach { .. } => {
+                TierSet::CORE.union(TierSet::METADATA)
+            }
             LifecycleOp::Delete { .. } | LifecycleOp::Undelete { .. } => TierSet::CORE,
         }
     }
@@ -118,7 +141,9 @@ impl Lifecycle {
     /// The owner whose `Authz` chain authorizes the step.
     fn owner(&self, fold: &RepoFold) -> Option<AccountId> {
         match &self.op {
-            LifecycleOp::Init(s) | LifecycleOp::Fork { settings: s, .. } => Some(s.owner),
+            LifecycleOp::Init(s) | LifecycleOp::Fork { settings: s, .. } | LifecycleOp::Detach { settings: s, .. } => {
+                Some(s.owner)
+            }
             LifecycleOp::Delete { .. } | LifecycleOp::Undelete { .. } => fold.authz_owner(),
         }
     }
@@ -163,45 +188,17 @@ impl Lifecycle {
                 Ok((smallvec![RepoEvent::Settings(settings.clone()), RepoEvent::Created { actor: None }], done))
             }
             LifecycleOp::Fork { settings, name, network, parent, cut, refs } => {
-                if deleted(s.core()).is_some() {
-                    return Err(LifecycleErr::Gone);
-                }
-                if created(s.core()).is_some() || get_rec::<RepoSettings>(s.core(), "settings", &[]).is_some() {
-                    return none;
-                }
-                if !live(authz, repo) {
-                    return Err(LifecycleErr::NotLive);
-                }
                 if network.root() == repo {
                     return Err(LifecycleErr::Invalid);
                 }
-                if Some(settings.owner) != s.authz_owner() || settings.enterprise != authz.enterprise() {
-                    return Err(LifecycleErr::WrongOwner);
-                }
-                if !in_range(settings) || refs.len() > FORK_REFS_MAX {
+                self.first_touch(s, authz, repo, settings, name, *network, (*parent, *cut), refs, None)
+            }
+            LifecycleOp::Detach { settings, name, parent, cut, refs, pack } => {
+                if refs.is_empty() != pack.is_none() || *parent == repo {
                     return Err(LifecycleErr::Invalid);
                 }
-                let mut names = std::collections::BTreeSet::new();
-                for (r, _) in refs {
-                    let b = r.as_bytes();
-                    if !(b.starts_with(b"refs/heads/") || b.starts_with(b"refs/tags/")) || !names.insert(r) {
-                        return Err(LifecycleErr::Invalid);
-                    }
-                }
-                let genesis = RepoEvent::Genesis {
-                    owner: settings.owner,
-                    network: *network,
-                    name: name.clone(),
-                    fork_of: Some((*parent, *cut)),
-                };
-                let mut events: SmallVec<[RepoEvent; 4]> =
-                    smallvec![genesis, RepoEvent::Settings(settings.clone()), RepoEvent::Created { actor: None }];
-                if !refs.is_empty() {
-                    let updates =
-                        refs.iter().map(|(n, o)| RefUpdate { name: n.clone(), expect: None, new: Some(*o) }).collect();
-                    events.push(RepoEvent::Refs { push: self.request, actor: None, updates, pack: None });
-                }
-                Ok((events, done))
+                let network = NetworkId::of_root(repo);
+                self.first_touch(s, authz, repo, settings, name, network, (*parent, *cut), refs, pack.clone())
             }
             LifecycleOp::Delete { retain_until } => {
                 if deleted(s.core()).is_some() {
@@ -234,6 +231,54 @@ impl Lifecycle {
                 Ok((smallvec![ev], done))
             }
         }
+    }
+
+    /// A fork's or detached fork's first touch: `Genesis` on `network` cut from `fork_of`, the first settings and
+    /// `Created`, and `refs` as one `Refs` with `pack` (none for a fork, whose packs are the network's).
+    #[allow(clippy::too_many_arguments)]
+    fn first_touch(
+        &self,
+        s: &RepoScratch<'_>,
+        authz: &AuthzFold,
+        repo: RepoId,
+        settings: &RepoSettings,
+        name: &graftyard_identity::RepoName,
+        network: NetworkId,
+        fork_of: (RepoId, Index),
+        refs: &[(RefName, ObjectId)],
+        pack: Option<crate::pack::PackRef>,
+    ) -> Result<(SmallVec<[RepoEvent; 4]>, LifecycleOut), LifecycleErr> {
+        if deleted(s.core()).is_some() {
+            return Err(LifecycleErr::Gone);
+        }
+        if created(s.core()).is_some() || get_rec::<RepoSettings>(s.core(), "settings", &[]).is_some() {
+            return Ok((SmallVec::new(), LifecycleOut { changed: false }));
+        }
+        if !live(authz, repo) {
+            return Err(LifecycleErr::NotLive);
+        }
+        if Some(settings.owner) != s.authz_owner() || settings.enterprise != authz.enterprise() {
+            return Err(LifecycleErr::WrongOwner);
+        }
+        if !in_range(settings) || refs.len() > FORK_REFS_MAX {
+            return Err(LifecycleErr::Invalid);
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for (r, _) in refs {
+            let b = r.as_bytes();
+            if !(b.starts_with(b"refs/heads/") || b.starts_with(b"refs/tags/")) || !names.insert(r) {
+                return Err(LifecycleErr::Invalid);
+            }
+        }
+        let genesis = RepoEvent::Genesis { owner: settings.owner, network, name: name.clone(), fork_of: Some(fork_of) };
+        let mut events: SmallVec<[RepoEvent; 4]> =
+            smallvec![genesis, RepoEvent::Settings(settings.clone()), RepoEvent::Created { actor: None }];
+        if !refs.is_empty() {
+            let updates =
+                refs.iter().map(|(n, o)| RefUpdate { name: n.clone(), expect: None, new: Some(*o) }).collect();
+            events.push(RepoEvent::Refs { push: self.request, actor: None, updates, pack });
+        }
+        Ok((events, LifecycleOut { changed: true }))
     }
 
     pub fn replay(&self, events: &[RepoEvent]) -> LifecycleOut {
@@ -275,8 +320,30 @@ pub fn of_step(step: &graftyard_identity::finish::RepoStep, request: RequestId) 
         RepoStep::Undelete { admin, reason } => {
             Some(Ok(Lifecycle { op: LifecycleOp::Undelete { admin: *admin, reason: reason.clone() }, request }))
         }
-        RepoStep::Move { .. } | RepoStep::Settings { .. } | RepoStep::DropActions | RepoStep::Fork { .. } => None,
+        RepoStep::Move { .. }
+        | RepoStep::Settings { .. }
+        | RepoStep::DropActions
+        | RepoStep::Fork { .. }
+        | RepoStep::Detach { .. } => None,
     }
+}
+
+/// The repository command for a detached fork's first touch: `RepoStep::Detach` with the parent's branches and tags
+/// at `cut` and the pack the site copied their objects into. `None` for every other step.
+pub fn detach_of_step(
+    step: &graftyard_identity::finish::RepoStep,
+    cut: Index,
+    refs: Vec<(RefName, ObjectId)>,
+    pack: Option<crate::pack::PackRef>,
+    request: RequestId,
+) -> Option<Result<Lifecycle, String>> {
+    let graftyard_identity::finish::RepoStep::Detach { owner, enterprise, init, name, parent } = step else {
+        return None;
+    };
+    Some(init_settings(init, *owner, *enterprise).map(|settings| Lifecycle {
+        op: LifecycleOp::Detach { settings, name: name.clone(), parent: *parent, cut, refs, pack },
+        request,
+    }))
 }
 
 /// The repository command for a fork's first touch: `RepoStep::Fork` with the parent's branches and tags at `cut`,

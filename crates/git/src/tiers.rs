@@ -206,6 +206,9 @@ pub const CORE: Schema = Schema {
         t("insight", &["ref"]),
         // M7-WP6 (`crate::import`): the import running on the repository, the design's `importing` flag.
         t("importing", &[]),
+        // M7-WP14 residency (`crate::lifecycle::REPO_FORMAT_DETACH`): a detached fork's parent and cut; its network is
+        // its own, so it has no `fork` row.
+        t("detached", &[]),
     ],
 };
 
@@ -312,6 +315,10 @@ pub fn network(core: &(impl Read + ?Sized), repo: RepoId) -> NetworkId {
 /// The fork's row, `None` for a root.
 pub fn fork(core: &(impl Read + ?Sized)) -> Option<ForkRow> {
     get_rec(core, "fork", &[])
+}
+/// A detached fork's parent and the index it was cut at (`crate::lifecycle`, `Detach`); `None` for every other chain.
+pub fn detached(core: &(impl Read + ?Sized)) -> Option<(RepoId, Index)> {
+    get_rec(core, "detached", &[])
 }
 
 /// The repository's `Deleted` tombstone: kept until this time, and who deleted it.
@@ -1119,6 +1126,12 @@ impl RepoTiers {
             RepoEvent::Genesis { network, fork_of, .. } => {
                 if network.root() != self.repo {
                     put_rec(w, "fork", Vec::new(), &ForkRow { network: *network, fork_of: *fork_of })
+                } else if let Some(cut) = fork_of
+                    && format.version >= crate::lifecycle::REPO_FORMAT_DETACH.version
+                {
+                    // A detached fork (`LifecycleOp::Detach`): only 32.58 writes a `Genesis` on the chain's own
+                    // network, and an older entry's writes no row, as before.
+                    put_rec(w, "detached", Vec::new(), cut)
                 }
             }
             RepoEvent::Split(x) => crate::split::write_core(w, x, at),

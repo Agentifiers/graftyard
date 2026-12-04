@@ -23,7 +23,7 @@ use crate::credential::{
 use crate::enc;
 use crate::ids::{IdBlock, IdCursor};
 use crate::legacy::{LEGACY_ROWS_MAX, LEGACY_URL_MAX, LegacyKind, LegacyRow, LegacyRows};
-use crate::names::{ClientRoute, NameKey, NamesRead, RepoName, RepoNameKey, SlugRow, name_shard};
+use crate::names::{ClientRoute, NameKey, NamesRead, RepoName, RepoNameKey, SlugRow, account_shard, name_shard};
 use crate::org::{
     self, INVITATION_TTL, InstanceAuth, InvitationEvent, InvitationGrant, InvitationId, InvitationRow, Invitee,
     OrgPolicy, TeamEvent, TeamId, TeamRow, is_install_account,
@@ -34,7 +34,7 @@ use crate::tokens::RepoScope;
 use crate::{
     AUTHZ_FORMAT, AUTHZ_FORMAT_V2, AUTHZ_FORMAT_V3, AUTHZ_FORMAT_V4, AUTHZ_FORMAT_V11, AUTHZ_FORMAT_V12,
     AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17, AUTHZ_FORMAT_V18,
-    AUTHZ_FORMAT_V19, AUTHZ_FORMAT_V20, AUTHZ_FORMAT_V21,
+    AUTHZ_FORMAT_V19, AUTHZ_FORMAT_V20, AUTHZ_FORMAT_V21, AUTHZ_FORMAT_V22,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1224,6 +1224,50 @@ fn free_for(prev: Option<RepoEntry>, repo: RepoId) -> bool {
     }
 }
 
+/// The `Names` shards `ReserveTransferResident` reads: the placement records of the destination `to`, the source, and
+/// the network root's owner, and the root's `RepoOwner` row.
+fn residency_chains(
+    to: Option<AccountId>,
+    from: AccountId,
+    network: graftyard_types::NetworkId,
+    network_owner: AccountId,
+) -> impl Iterator<Item = ChainId> {
+    let owners = to.into_iter().chain([from, network_owner]).map(|a| ChainId::Names(account_shard(a)));
+    owners.chain([ChainId::Names(name_shard(&NameKey::Repo(network.root())))])
+}
+
+/// `ReserveTransferResident`'s residency rule (`decisions/DECISIONS.md`, "`residency`"): a network's root moves only
+/// between owners of the same residency, or between two owners of none; a resident destination takes a repository
+/// only from a network of its own residency. Every record it reads must be there, so a missing one refuses.
+fn check_residency(
+    to: AccountId,
+    repo: RepoId,
+    from: AccountId,
+    network: graftyard_types::NetworkId,
+    network_owner: AccountId,
+    deps: &[(ChainId, IdentityDep)],
+) -> Result<(), AuthzErr> {
+    let names = |chain: ChainId| match deps.iter().find(|(c, _)| *c == chain) {
+        Some((_, IdentityDep::Names(f))) => Ok(f),
+        _ => Err(AuthzErr::Unauthorized(CredentialRefusal::NotRead(chain))),
+    };
+    let root = ChainId::Names(name_shard(&NameKey::Repo(network.root())));
+    if names(root)?.repo_owner(network.root()) != Some(network_owner) {
+        return Err(AuthzErr::BadRecord);
+    }
+    let residency = |a: AccountId| {
+        let chain = ChainId::Names(account_shard(a));
+        names(chain)?
+            .placement(a)
+            .map(|p| p.name.residency())
+            .ok_or(AuthzErr::Unauthorized(CredentialRefusal::NotRead(chain)))
+    };
+    let (r_to, r_from, r_net) = (residency(to)?, residency(from)?, residency(network_owner)?);
+    let root_crosses = repo == network.root() && r_from != r_to && (r_from.is_some() || r_to.is_some());
+    let network_outside = r_to.is_some() && r_net != r_to;
+    if root_crosses || network_outside { Err(AuthzErr::Residency) } else { Ok(()) }
+}
+
 impl Scratch for AuthzScratch<'_> {
     type Event = AuthzEvent;
     fn apply(&mut self, ev: &AuthzEvent) {
@@ -1707,6 +1751,26 @@ pub enum AuthzOp {
         members: Vec<UserId>,
         grants: Vec<(RepoId, RepoPermission)>,
     },
+    // ---- M7-WP14 residency, format 22 ----
+    /// `ReserveTransfer` with the repository's network and the network root's owner, which the edge read: refused
+    /// `Residency` when the repository is its network's root and the two owners' residencies differ while either is
+    /// resident, or when the destination is resident and the network's is not the destination's
+    /// (`decisions/DECISIONS.md`, "`residency`"). The leader reads both owners' and the network root owner's
+    /// placement records and the root's `RepoOwner` row.
+    ReserveTransferResident {
+        name: RepoName,
+        repo: RepoId,
+        from: AccountId,
+        network: graftyard_types::NetworkId,
+        network_owner: AccountId,
+    },
+    /// `CreateFork` for a resident owner's fork of a network outside its residency: the fork's network is its own id,
+    /// so it joins no network, and its chain's first touch copies the parent's objects (`RepoStep::Detach`).
+    CreateDetachedFork {
+        name: RepoName,
+        init: Box<str>,
+        parent: RepoId,
+    },
 }
 
 /// `SetActionsSubstitution.pin_map` in a text format: `null` keeps, a digest approves, and `"withdraw"` withdraws.
@@ -1794,6 +1858,9 @@ pub enum AuthzErr {
     NotDeleted,
     /// 409: a delete of an account that is already deleted.
     AlreadyDeleted,
+    /// 422: the transfer or fork would cross a residency boundary (design/SHARED.md, Public service concerns,
+    /// Residency).
+    Residency,
 }
 
 impl Record for AuthzCmd {
@@ -2038,6 +2105,19 @@ impl Record for AuthzCmd {
                     e.u8(perm(*p));
                 }
             }
+            AuthzOp::ReserveTransferResident { name, repo, from, network, network_owner } => {
+                // `ReserveTransfer`'s fields as tag 21 writes them, then the network and its root's owner.
+                e.u8(50);
+                e.str(name.as_str());
+                enc::repo(&mut e, *repo);
+                enc::account(&mut e, *from);
+                enc::db(&mut e, network.0);
+                enc::account(&mut e, *network_owner);
+            }
+            AuthzOp::CreateDetachedFork { name, init, parent } => {
+                e.u8(51);
+                graftyard_fold::canon::write(e.0, &(name, init, parent));
+            }
         }
     }
 }
@@ -2077,7 +2157,7 @@ impl AuthzCmd {
 
     /// The other chains this op reads beyond the credential: the claim a registration follows, the `Names` shard of an
     /// email invitation's email (named by the fold's pending row), and a transfer's source owner.
-    fn extra_deps(&self, fold: &AuthzFold) -> SmallVec<[ChainId; 2]> {
+    fn extra_deps(&self, fold: &AuthzFold) -> SmallVec<[ChainId; 6]> {
         let mut d = SmallVec::new();
         d.extend(self.claim_chain());
         match &self.op {
@@ -2087,6 +2167,12 @@ impl AuthzCmd {
                 }
             }
             AuthzOp::ReserveTransfer { from, .. } if self.cred.account.is_some() => d.push(ChainId::Authz(*from)),
+            AuthzOp::ReserveTransferResident { from, network, network_owner, .. } => {
+                if self.cred.account.is_some() {
+                    d.push(ChainId::Authz(*from));
+                }
+                d.extend(residency_chains(fold.owner, *from, *network, *network_owner));
+            }
             // The Actions App's installation follows no route and reads no record (`check_install`).
             AuthzOp::Install { row, .. } if row.app == crate::stateless::ACTIONS_APP => {}
             AuthzOp::Install { id, app_owner, .. } => {
@@ -2290,7 +2376,11 @@ impl AuthzCmd {
         Some(r)
     }
 
-    fn decide_op(&self, s: &AuthzScratch<'_>) -> Result<(SmallVec<[AuthzEvent; 4]>, AuthzOut), AuthzErr> {
+    fn decide_op(
+        &self,
+        s: &AuthzScratch<'_>,
+        deps: &[(ChainId, IdentityDep)],
+    ) -> Result<(SmallVec<[AuthzEvent; 4]>, AuthzOut), AuthzErr> {
         if let AuthzOp::Open { kind, enterprise } = &self.op {
             if !self.cred.is_operator() {
                 return Err(AuthzErr::Forbidden);
@@ -2356,7 +2446,7 @@ impl AuthzCmd {
                     AuthzOut::Repo { repo, epoch: next },
                 ))
             }
-            AuthzOp::CreateFork { name, init, parent, network } => {
+            AuthzOp::CreateFork { name, init, parent, .. } | AuthzOp::CreateDetachedFork { name, init, parent } => {
                 if init.len() > CREATE_INIT_MAX {
                     return Err(AuthzErr::BadRecord);
                 }
@@ -2365,10 +2455,13 @@ impl AuthzCmd {
                     return Err(AuthzErr::Taken);
                 }
                 let repo = RepoId(s.ids.peek().ok_or(AuthzErr::NeedIdBlock)?);
-                // Impossible in practice, but a fork must never name itself its network's root.
-                if repo == network.root() {
-                    return Err(AuthzErr::BadRecord);
-                }
+                let network = match &self.op {
+                    // Impossible in practice, but a fork must never name itself its network's root.
+                    AuthzOp::CreateFork { network, .. } if repo == network.root() => return Err(AuthzErr::BadRecord),
+                    AuthzOp::CreateFork { network, .. } => *network,
+                    // A detached fork roots its own network.
+                    _ => graftyard_types::NetworkId::of_root(repo),
+                };
                 let entry = RepoEntry::Live { repo, epoch: next };
                 Ok((
                     smallvec![
@@ -2379,7 +2472,7 @@ impl AuthzCmd {
                             repo,
                             init: init.clone(),
                             parent: *parent,
-                            network: *network,
+                            network,
                         },
                     ],
                     AuthzOut::Repo { repo, epoch: next },
@@ -2532,7 +2625,8 @@ impl AuthzCmd {
                 }
                 Ok((smallvec![AuthzEvent::Enterprise { enterprise: *enterprise }], AuthzOut::Done))
             }
-            AuthzOp::ReserveTransfer { name, repo, from } => {
+            AuthzOp::ReserveTransfer { name, repo, from }
+            | AuthzOp::ReserveTransferResident { name, repo, from, .. } => {
                 let key = name.key();
                 match s.name(&key) {
                     Some(RepoEntry::Reserved { repo: r, .. }) if r == *repo => {
@@ -2540,6 +2634,10 @@ impl AuthzCmd {
                     }
                     e if !free_for(e, *repo) => return Err(AuthzErr::Taken),
                     _ => {}
+                }
+                if let AuthzOp::ReserveTransferResident { network, network_owner, .. } = &self.op {
+                    let to = s.owner().ok_or(AuthzErr::NotOpened)?;
+                    check_residency(to, *repo, *from, *network, *network_owner, deps)?;
                 }
                 let entry = RepoEntry::Reserved { repo: *repo, from: *from };
                 Ok((smallvec![AuthzEvent::RepoName { key, entry: Some(entry) }], AuthzOut::Done))
@@ -2899,6 +2997,7 @@ impl Command for AuthzCmd {
             AuthzOp::SetAppHook { .. } => AUTHZ_FORMAT_V13,
             AuthzOp::SetActionsSubstitution { .. } => AUTHZ_FORMAT_V15,
             AuthzOp::CreateFork { .. } => AUTHZ_FORMAT_V16,
+            AuthzOp::ReserveTransferResident { .. } | AuthzOp::CreateDetachedFork { .. } => AUTHZ_FORMAT_V22,
             AuthzOp::SetCodeMode { .. } => AUTHZ_FORMAT_V17,
             AuthzOp::DeleteAccount { .. } | AuthzOp::UndeleteAccount { .. } | AuthzOp::UndeleteRepo { .. } => {
                 AUTHZ_FORMAT_V18
@@ -2956,7 +3055,9 @@ impl Command for AuthzCmd {
         if let Some(r) = self.decide_site_admin(s, deps) {
             return r;
         }
-        if let (AuthzOp::ReserveTransfer { from, .. }, Some(a)) = (&self.op, self.cred.account) {
+        if let (AuthzOp::ReserveTransfer { from, .. } | AuthzOp::ReserveTransferResident { from, .. }, Some(a)) =
+            (&self.op, self.cred.account)
+        {
             let chain = ChainId::Authz(*from);
             match deps.iter().find(|(c, _)| *c == chain) {
                 Some((_, IdentityDep::Authz(f))) if f.owner() == Some(*from) && f.is_admin(UserId(a)) => {}
@@ -2964,7 +3065,7 @@ impl Command for AuthzCmd {
                 None => return Err(AuthzErr::Unauthorized(CredentialRefusal::NotRead(chain))),
             }
         }
-        self.decide_op(s)
+        self.decide_op(s, deps)
     }
     fn replay(&self, events: &[AuthzEvent]) -> AuthzOut {
         match events.first() {

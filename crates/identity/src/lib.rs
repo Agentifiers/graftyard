@@ -149,6 +149,10 @@ pub const AUTHZ_FORMAT_V20: Format = Format { family: 0x12, version: 20 };
 /// AM3-WP6: the GitHub App manifest flow (`crate::manifest`), `AuthzOp::PutManifestApp` and `ConvertManifest` and the
 /// one-hour code's row, `AuthzEvent::ManifestCode`. Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V21: Format = Format { family: 0x12, version: 21 };
+/// M7-WP14 residency (`decisions/DECISIONS.md`, "`residency`"): `AuthzOp::ReserveTransferResident`, a transfer's
+/// commit point refused `AuthzErr::Residency` across a residency boundary, and `AuthzOp::CreateDetachedFork`, a fork
+/// whose network is its own id. Read and enabled on the same terms as version 2.
+pub const AUTHZ_FORMAT_V22: Format = Format { family: 0x12, version: 22 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.
 pub const NAMES_FORMAT_V3: Format = Format { family: 0x10, version: 3 };

@@ -341,6 +341,7 @@ impl ArchiveHost for SiteHost<'_> {
             warm,
             roll: false,
             gc: None,
+            into: None,
         };
         in_band(&self.h.env, &p).await
     }
@@ -366,6 +367,7 @@ impl ArchiveHost for SiteHost<'_> {
             warm: true,
             roll: true,
             gc: None,
+            into: None,
         };
         in_band(&self.h.env, &p).await
     }
@@ -435,6 +437,7 @@ impl ArchiveHost for SiteHost<'_> {
             warm: false,
             roll: false,
             gc: Some((name.to_owned(), body.clone())),
+            into: None,
         };
         let Some(live) = in_band(&self.h.env, &part("live")).await? else { return Ok(None) };
         let cruft = in_band(&self.h.env, &part("cruft")).await?;
@@ -531,6 +534,42 @@ struct Promote {
     /// rather than a promotion or a roll. Not warm: the run's leader starts the network's shard, as a due range does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gc: Option<(String, String)>,
+    /// M7-WP14 residency: a detached fork's copy (`detach_copy`). The shard calls go to `chain`'s network, the
+    /// parent's, and the pack is placed under this chain's own network in its record's buckets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    into: Option<(ChainId, graftyard_types::PlacementRecord)>,
+}
+
+/// A detached fork's copy of its parent (`graftyard_git::lifecycle`, `Detach`): the parent network's shard builds one
+/// complete pack of every object `roots` reach (`/gc`'s `live` part, after a catch-up), validated on that shard and
+/// placed in the fork's record's buckets under the fork's own network, as a promotion's pack is. `request` is the
+/// fork's lifecycle command's, whose `request` row names the pack once it commits, so the sweeper marks it; a copy
+/// that never commits is an orphan the sweeper deletes past `ORPHAN_AFTER`.
+#[allow(clippy::too_many_arguments)]
+pub async fn detach_copy(
+    env: &Env,
+    parent: ChainId,
+    parent_record: graftyard_types::PlacementRecord,
+    parent_network: NetworkId,
+    roots: &[git::refs::ObjectId],
+    fork: ChainId,
+    fork_record: graftyard_types::PlacementRecord,
+    request: RequestId,
+) -> std::result::Result<PackRef, String> {
+    let body: String = roots.iter().map(|o| format!("root {}\n", o.hex())).collect();
+    let p = Promote {
+        chain: parent,
+        record: parent_record,
+        network: Some(parent_network),
+        sums: Vec::new(),
+        request,
+        range: None,
+        warm: false,
+        roll: false,
+        gc: Some(("live".to_owned(), body)),
+        into: Some((fork, fork_record)),
+    };
+    in_band(env, &p).await?.ok_or_else(|| "the copy found every shard of the parent's network stopped".into())
 }
 
 /// Runs a promotion's shard calls and its placement in a new invocation of this site script, through its own `SITE`
@@ -604,14 +643,18 @@ async fn promote(env: &Env, p: &Promote) -> std::result::Result<Option<PackRef>,
     // but a 200 or the pack's 422 (`git::promote_sites`, `git::promote_moves_on`): after a reset this site's shard
     // rehydrates the tail for half an hour, and every promotion meanwhile answered 503 warming, so archiving
     // stopped behind it (`tests/am1/results/hot-shards.md`).
-    let raw: Vec<(SiteId, git::host::R2)> = p
-        .record
+    // A detached fork's copy reads the parent's shards and places the pack in the fork's buckets, under its network.
+    let (to_chain, to_record) = p.into.clone().unwrap_or((p.chain, p.record.clone()));
+    let ChainId::Repo(to_repo) = to_chain else { return Err("not a repository chain".into()) };
+    let to_network =
+        if p.into.is_some() { NetworkId::of_root(to_repo) } else { p.network.unwrap_or(NetworkId::of_root(repo)) };
+    let raw: Vec<(SiteId, git::host::R2)> = to_record
         .sites
         .iter()
         .map(|s| Ok((*s, git::host::R2(env.bucket(&format!("BUCKET_{}", s.0)).map_err(|e| e.to_string())?))))
         .collect::<std::result::Result<_, String>>()?;
     let refs: Vec<(SiteId, &git::host::R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
-    let store = git::PackStore { sites: &site.sites, buckets: &refs, copies: git::Copies::of(&p.record) };
+    let store = git::PackStore { sites: &site.sites, buckets: &refs, copies: git::Copies::of(&to_record) };
     let (mut last, mut skipped) = (String::new(), 0);
     let sites = git::promote_sites(&p.record, site.id);
     for (i, at) in sites.iter().copied().enumerate() {
@@ -621,9 +664,9 @@ async fn promote(env: &Env, p: &Promote) -> std::result::Result<Option<PackRef>,
         rand.copy_from_slice(&p.request.0.0.to_be_bytes()[6..]);
         rand[0] ^= i as u8;
         let s = git::Streamed {
-            network: p.network.unwrap_or(NetworkId::of_root(repo)),
+            network: to_network,
             id: git::PackId(Ulid::new(Timestamp(now_ms()), rand)),
-            meta: git::ObjectMeta { chain: p.chain, request: p.request },
+            meta: git::ObjectMeta { chain: to_chain, request: p.request },
             part: git::PART_SIZE,
         };
         match promote_on(env, &site, p, at, &body, i + 1 < sites.len(), &store, s).await {

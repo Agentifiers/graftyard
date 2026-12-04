@@ -474,9 +474,12 @@ impl Obj for Repository<'_> {
                 leaf(s.as_ref().is_none_or(|s| s.merge_methods.contains(&m)))
             }
             _ if !self.home() => return None,
-            // Renovate's `repoInfoQuery` (M7-WP11, BF-83): a fork is a repository with a `fork` row. Dependabot
-            // alerts (`rest:dependabot`, T2) and merge queues are not served, so they read as an install without them.
-            "isFork" => leaf(graftyard_git::tiers::fork(r.core).is_some()),
+            // Renovate's `repoInfoQuery` (M7-WP11, BF-83): a fork is a repository with a `fork` row, or a detached
+            // fork's `detached` row (M7-WP14 residency). Dependabot alerts (`rest:dependabot`, T2) and merge queues
+            // are not served, so they read as an install without them.
+            "isFork" => {
+                leaf(graftyard_git::tiers::fork(r.core).is_some() || graftyard_git::tiers::detached(r.core).is_some())
+            }
             "isArchived" => leaf(s.as_ref().is_some_and(|s| s.archived)),
             "autoMergeAllowed" => leaf(s.as_ref().is_some_and(|s| s.allow_auto_merge)),
             "hasVulnerabilityAlertsEnabled" => leaf(false),
