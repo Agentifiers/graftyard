@@ -1,0 +1,21 @@
+2026-12-04T14:54:36Z
+1b59092ed
+{"at": 1796395963292, "line": "workspace_base: repository 65665 is no workspace fork: its network root is itself"}
+{"at": 1796395976481, "line": "workspace_base: repository 65665 is no workspace fork: its network root is itself"}
+{"at": 1796395978217, "line": "workspace_base: repository 5832708 is no workspace fork: its access rows hold no fork row"}
+{"at": 1796396025331, "line": "workspace_base: repository 65665 is no workspace fork: its network root is itself"}
+{"at": 1796396030782, "line": "workspace_base: repository 65665 is no workspace fork: its network root is itself"}
+{"at": 1796396032143, "line": "workspace_base: repository 65665 is no workspace fork: its network root is itself"}
+{"at": 1796395942398, "access_tokens": 201, "wall_ms": 2616}
+{"at": 1796395946110, "access_tokens": 201, "wall_ms": 1125}
+{"at": 1796395957826, "access_tokens": 201, "wall_ms": 2230}
+{"at": 1796395964229, "access_tokens": 201, "wall_ms": 2710}
+{"at": 1796395977973, "access_tokens": 201, "wall_ms": 2595}
+{"at": 1796395979200, "access_tokens": 422, "wall_ms": 2898}
+{"at": 1796395981187, "access_tokens": 201, "wall_ms": 1587}
+{"at": 1796395985126, "access_tokens": 201, "wall_ms": 3810}
+{"at": 1796396020840, "access_tokens": 201, "wall_ms": 3974}
+{"at": 1796396026282, "access_tokens": 201, "wall_ms": 1973}
+{"at": 1796396032547, "access_tokens": 201, "wall_ms": 2706}
+{"at": 1796396034607, "access_tokens": 201, "wall_ms": 3900}
+{"token_requests": 12, "refused_422": 1, "workspace_base_lines": 6, "unread_lines": 0, "reasons": ["its access rows hold no fork row", "its network root is itself"], "full_windows": 0, "verdict": "422 named"}

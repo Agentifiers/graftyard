@@ -1,0 +1,34 @@
+2026-12-04T14:59:53Z
+1b59092ed
+box namespaces before: [{"id":"<ns-orgslots>","name":"graft-agents-m4a-controller_OrgSlots","class":"OrgSlots"},{"id":"<ns-taskbox>","name":"graft-agents-m4a-controller_TaskBox","class":"TaskBox"}]
+  <ns-orgslots> objects: 0
+  <ns-taskbox> objects: 1
+box alarm lines in 60 s before: 0
+2026-12-04T15:00:59.446Z {"delete":"m3-fork/fork-fh6-stopped","status":404}
+2026-12-04T15:00:59.834Z {"delete":"m3-fork/fork-fh6-big","status":404}
+2026-12-04T15:01:00.186Z {"delete":"m3-fork/fork-fh6-big2","status":404}
+2026-12-04T15:01:06.651Z {"delete":"m3org-agents/fork-fh6","status":204}
+2026-12-04T15:01:08.776Z {"delete":"m3org/fork-fh6-x","status":404}
+2026-12-04T15:01:09.048Z {"delete":"m3org/fork-fh6-big","status":404}
+2026-12-04T15:01:09.387Z {"delete":"m3org/fork-fh6-big2","status":404}
+2026-12-04T15:01:14.436Z {"delete":"m3org/fork-fh6","status":204}
+2026-12-04T15:01:16.219Z {"mode":"in_repo","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}}
+2026-12-04T15:01:16.219Z {"wait_for_dir_ms":45000}
+2026-12-04T15:02:05.636Z {"policy":404}
+fork teardown exit 0
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []
+agents container applications: [{"app":"graft-agents-m4a-controller-taskbox","running":0}]
+{"delete_app":true,"errors":[]}
+{"torn_down": 0, "codes": {}}
+sweep: no shard container running
+agents apps after: []
+kill-row teardown exit 0
+box namespaces after: []
+graft-runners Sandboxes running: 0
+  File "/usr/lib/python3.14/subprocess.py", line 1819, in _posix_spawn
+    self.pid = os.posix_spawn(executable, args, env, **kwargs)
+               ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '~/wt-fh6/tests/m0/node_modules/.bin/wrangler'
+sweep exit 1

@@ -1,0 +1,6 @@
+2026-12-04T14:47:15Z
+1b59092ed
+view: {"count":645,"current":false,"controller_pin":null,"rolled":"4d4cfd8c"}
+controller deployment: [["35cba4b1-82aa-4018-9d45-e7976be22623",100]]
+front: {"agentsFront":"a61d849f-f1c7-4bd3-983b-e05b689aeb59","view":{"controller":null,"index":0,"failing":false}}
+pin PASS: controller 35cba4b1-82aa-4018-9d45-e7976be22623 at 100%, view pin none, front pin none

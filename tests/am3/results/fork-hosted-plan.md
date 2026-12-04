@@ -804,3 +804,79 @@ passes when the next alarm starts by the read's end plus `POINTER_TTL`, or as it
 On fh5's window, with a controller from before the fix, it gives FAIL: the read ended at 11:34:58.9Z and its 27,955 ms
 alarm at 11:35:04.5Z, and the next alarm came 4,980 ms after that. The next row on m4a after an edge day from
 `dc812845` or later runs `f305` after `a3`, and `alarms` when its agents half is built from the same tree.
+
+## Results, row `fh6` (2026-12-04)
+
+The lead's GO for the first fork row on an edge with F305's logging. Driver and builds from main `1b59092e` (branch
+`fork-fh6`); **stop $1.50** counted from 14:13:30Z, when graft-m4a's day total was $4.04. Raw logs are in
+`tests/am3/raw/fork-fh6/`, `tests/am3/raw/kill-fh6/` and `tests/m4/raw/wp3/fork/fh6/`.
+
+**Versions and the F297 checks.**
+
+| Piece | Before → after | Condition |
+| --- | --- | --- |
+| Sites, no site day | a/b/c `5baf4ba2` / `0967244f` / `518d43c5`, unchanged | The test-faults site wasm built from `1b59092e` is sha256 `19bcb9d5…`, byte-identical to fh5's deployed site, so a site day would ship nothing. F297 before: version and vars diffs empty |
+| Edge day (14:13–14:18Z), `ADDFMT` empty | edge `01211ab0` → `732c05b5` | Deploy exit 0, `edgever` exit 0, 59 formats, plain-text binding diff empty; F297 after clean. Carries F305's `workspace_base:` lines |
+| Agents half (`agents2`, 14:19–14:31Z) | controller `d1ea6f96`, front `a61d849f`, ops `216526e1` | Both rotate `PutApp`s `ok` on `authz:1`; every script binds slots A and B; ops cron `* * * * *`; hook exit 0, signed ping 202; c1 release `4d4cfd8c…` uploaded. Controller built from `1b59092e`, so it carries F299's count from the read |
+
+**Roll and pin.** Before: count 641, `controller_pin` null (fh5's roll left none). The `ControllerRoll` (intent
+`01M90QQ7VK9KBPVK7Y6HXTA45B`) committed at **index 1557** and the customer's `Abort` at **1558**. After: count 645,
+`current` false, **`controller_pin` null**, rolled `4d4cfd8c`; graft-ops deployed c1 as controller **`35cba4b1` at
+100%**. `pin` **PASS** (14:47:15Z): view pin none, graft-agents-front's view pin none.
+
+**Repository.** `repo` made `m3org/fork-fh6` (201, id 65665), pushed `main` `ca312c9d` and 5 heads. A 55 s shell cap
+cut the step off before the workspace org's install; that tail alone (`openOrg`, `RegisterInstallation`, `Install` on
+`m3org-agents`, all idempotent through `must`) was then run once, giving `ws_org m3org-agents, installation 7190005`
+(`repo.jsonl`, three lines). The repository was not made twice.
+
+**Line.**
+
+| Line | Verdict | Numbers |
+| --- | --- | --- |
+| A3 fork (`a3`) | **PASS, every clause** | Task `01a2418a…` from `m3org/fork-fh6#1` (201); delivery mode `fork`, workspace 201 `m3org-agents/fork-fh6` (repo 5832708); Shared lease held by graftyard-agent (3801088); the workspace fork in the base's network; draft #2's head `m3org-agents/fork-fh6` on REST and on GraphQL (owner `m3org-agents`, `isCrossRepository: true`, F273); task `completed` (PATCH 200 at 14:53:54.8Z), no lease after |
+
+**F305: "422 named" [measured, Workers Logs].** `fork-row.sh fh6 f305`: 12 token requests since `a3.t0`, **1 refused
+422**, 6 `workspace_base:` lines, 0 `unread` lines. The refusal was the task's first workspace token:
+
+- 14:52:41.5Z: the controller logs `workspace of m3org/fork-fh6: 201 "m3org-agents/fork-fh6"`.
+- 14:52:55.2Z: Sandbox `-1` starts from Base.
+- 14:52:58.2Z: the edge logs `workspace_base: repository 5832708 is no workspace fork: its access rows hold no fork row`.
+- 14:52:59.0Z: the controller logs `WORKSPACE access_tokens: 422 "graftyard_task names no task of this repository"`,
+  then `open: no workspace token` (edge wall 2,898 ms).
+- 14:53:01.2Z: the next workspace token is 201, and every later one too (10 more, walls 1,125–3,974 ms).
+
+The reason line names the check: the fork's `access` rows held **no `fork` row** 16.7 s after the controller's
+create answered 201, so fh5's guess (the network root still the fork itself) was wrong for this case. The five other
+`workspace_base:` lines are `repository 65665 … its network root is itself`: tokens on the base, which is not a fork,
+logged as built and answered 201. This time Sandbox `-1` went on: it took the lease, pushed the draft (200) and
+finished the task; no `ReceivePackBase` refusal in the run. The fork's group formation time was not measured,
+since the 422 was named. The fix is the lead's call (F305).
+
+**F299: one Unread read PASS, one not judged [measured, Workers Logs, runner account].** Five alarms and five pointer
+reads since `a3.t0`, two over `POINTER_READ_MS`:
+
+| Unread read ended | Wall | Its alarm ended | Next alarm | Verdict |
+| --- | --- | --- | --- | --- |
+| 14:52:57.2Z | 2,020 ms | 14:52:59.989Z | 4,058 ms after the read, 1,238 ms after the alarm's end; due by the read's end + 5 s, met | **PASS** |
+| 14:53:52.2Z | 2,664 ms | none (the box's last alarm ran 14:53:49.6–14:53:56.7Z, wall 7,103 ms, ending the task: `PATCH completed: 409`) | none | the reader prints FAIL; not a missed re-arm |
+
+The second read came inside the alarm that finished the task. No controller event at all follows 14:53:57Z, and
+teardown counted 0 box alarm lines in its 60 s window; a finished box arms no alarm, so there was no re-arm to measure.
+The reader prints FAIL because it matched no alarm: the read's start (its end less its wall, 14:53:49.579Z) falls 23 ms
+before that alarm's start as computed from its event (14:53:49.602Z), and with no alarm it finds no next one either. Gaps: 3 of 6 s or less, 1 of 29–32 s, none other. F299's re-arm from the read is
+**hosted in one case**; the hold under a slow answer with a pin set is still not hosted.
+
+**Teardown (14:59–15:05Z).** `fork-row.sh fh6 teardown`: the box namespaces (OrgSlots and TaskBox) deleted with the
+controller, 0 box alarm lines in the 60 s before; `m3org-agents/fork-fh6` and `m3org/fork-fh6` deleted (204), org back
+to `in_repo`; runner account only `graft-runners`, no `graft-agents-m4a-` secrets, buckets or apps; 0 Sandboxes; box
+namespaces after: none. Its sweep failed to start (`exit 1`: this worktree had no `tests/m0/node_modules`, so no
+wrangler), so the step exited 2. After `npm ci` in `tests/m0`, `teardown.py --sweep --shardkill` ran alone: **exit 0**,
+no shard container running, shardkill deleted (`sweep-2.log`). At 15:05Z graft-m4a had **0 containers running**.
+
+**Cost.** By `fork-row.sh fh6 cost` from 14:13:30Z: graft-m4a **$0.14**, the agents prefix and `graft-runners` $0.00.
+Total $0.14 of the $1.50 stop.
+
+**Left on graft-m4a.** Sites `5baf4ba2` / `0967244f` / `518d43c5`, edge `732c05b5`. The Release view's
+`ControllerPointer` is **null**; its last entries are the roll (1557) and the `Abort` (1558). Both Apps on `authz:1` list
+keys A and B from fh6's `PutApp`s, whose B private keys are deleted; graftyard-agent's webhook points at the deleted
+front. m4a is handed back.
