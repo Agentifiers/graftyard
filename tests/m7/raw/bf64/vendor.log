@@ -1,0 +1,12 @@
+2026-12-04T00:41:31Z
+c512b7a9
+spend: graft-m7ev $0.41 since 2026-12-04T00:16:57Z (stop $10)
+{"count":2,"evaluation":true,"sites":[0],"current":null}
+leave-evaluation: intent 01M8Z7ZKCDZ1ZJNAMB7C586MYN to Tri on [0, 1, 2], home 0, adding sites [1, 2]
+{"intent":"01M8Z7ZKCDZ1ZJNAMB7C586MYN","record":{"at":1796344892813,"generation":1,"home":0,"moving_from":null,"name":"Tri","sites":[0,1,2]},"wrote":"~/.graft-m7ev/bf64/leave.customer.signed"}
+signed Intent with a15a4c313affd0b2c3aa386293586190b3958292c868c40e1a8247d0bd166ee4: wrote ~/.graft-m7ev/bf64/leave.vendor.signed (540 bytes), prev 7d168e19433b2911d96ffc739695a6c768ec7773a92ec2c20526fe4a9d7b29e0, digest 4cdb20c8c3b694cf594c8eadfd3ad503bad076104cdf8f340d245f30db7b1916
+vendor-signed post: {"message":"Intent is not signed by the key or keys its kind takes","refusal":"WrongSigner","status":422}
+PASS: the vendor-signed LeaveEvaluation answered 422 WrongSigner
+{"count":2,"evaluation":true,"sites":[0],"placements":{"Ids":{"generation":1,"home":0,"moving_from":null,"name":"Solo","sites":[0]},"Names":{"generation":1,"home":0,"moving_from":null,"name":"Solo","sites":[0]},"Release":{"generation":1,"home":0,"moving_from":null,"name":"Solo","sites":[0]},"Tokens":{"generation":1,"home":0,"moving_from":null,"name":"Solo","sites":[0]}},"current":null}
+PASS: nothing moved: the flag is set and every system chain is Solo
+2026-12-04T00:41:38Z

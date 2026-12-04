@@ -1,0 +1,34 @@
+2026-12-04T01:31:21Z
+c512b7a9
+Service bf64-writer stopped.
+writes: 8061, acked 8061
+{"acked":8061,"comments":7717,"pushes":344,"found":8061,"lost":[]}
+verify exit 0
+{"count":9,"current":null,"evaluation":false,"sites":[0,1,2],"placements":{"Ids":{"generation":2,"home":0,"moving_from":null,"name":"Tri","sites":[0,1,2]},"Names":{"generation":2,"home":0,"moving_from":null,"name":"Tri","sites":[0,1,2]},"Release":{"generation":2,"home":0,"moving_from":null,"name":"Tri","sites":[0,1,2]},"Tokens":{"generation":2,"home":0,"moving_from":null,"name":"Tri","sites":[0,1,2]}}}
+[{"index":2,"at":1796344912137,"kind":"Intent","sigs":["1ea428"],"entry":"LeaveEvaluation(LeaveEvaluation { sites: [Site { id: SiteId("},{"index":3,"at":1796345434054,"kind":"IntentStep","sigs":["7dddf1"],"entry":"step 0"},{"index":4,"at":1796345731899,"kind":"IntentStep","sigs":["7dddf1"],"entry":"step 1"},{"index":5,"at":1796346331525,"kind":"IntentStep","sigs":["7dddf1"],"entry":"step 2"},{"index":6,"at":1796347535675,"kind":"IntentStep","sigs":["7dddf1"],"entry":"step 3"},{"index":7,"at":1796347832213,"kind":"IntentStep","sigs":["7dddf1"],"entry":"step 4"},{"index":8,"at":1796347834285,"kind":"IntentDone","sigs":["7dddf1"],"entry":"IntentDone id 01M8Z804FZRMEF8XZQ6XE2DRWZ"}]
+counted window: 2026-12-04T00:41:52Z to 2026-12-04T01:30:34Z
+{"writes":6635,"acked":6635,"failed":0,"by_kind":{"comment":6343,"push":292},"failures":[]}
+date: invalid date ‘2026-12-04T00:38:01Z\n2026-12-04T00:41:18Z’
+step-3 window (not counted): 2026-12-04T00:34:58Z to 2026-12-04T00:38:01Z
+2026-12-04T00:41:18Z
+jq: invalid JSON text passed to --argjson
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs at https://jqlang.org
+{"owner":"1","record":{"name":"Tri","sites":[0,1,2],"home":0,"generation":2,"moving_from":null}}
+{"owner":"7640001","record":{"name":"Tri","sites":[0,1,2],"home":0,"generation":2,"moving_from":null}}
+{"owner":"7640002","record":{"name":"Tri","sites":[0,1,2],"home":0,"generation":2,"moving_from":null}}
+{"owner":"7640003","record":{"name":"Tri","sites":[0,1,2],"home":0,"generation":2,"moving_from":null}}
+{"chains":4107,"by_sites":{"[0,1,2]":1,"[0]":4106},"not_three":["authz:1","authz:7640001","authz:7640002","authz:7640003","identity:7640003","ids","names:0","names:1","names:10","names:100","names:1000","names:1001","names:1002","names:1003","names:1004","names:1005","names:1006","names:1007","names:1008","names:1009"]}
+{"chain":"authz:1","index":null,"voters":[],"home":null}
+{"chain":"authz:7640003","index":null,"voters":[],"home":null}
+{"chain":"authz:7640001","index":null,"voters":[],"home":null}
+{"chain":"ids","index":null,"voters":[],"home":null}
+{"chain":"authz:7640002","index":null,"voters":[],"home":null}
+{"chain":"release","index":null,"voters":[],"home":null}
+{"chain":"repo:196608","index":null,"voters":[],"home":null}
+{"chain":"repo:65536","index":null,"voters":[],"home":null}
+{"chain":"repo:327680","index":null,"voters":[],"home":null}
+placement set solo: graftyard: refused: a Solo placement needs the install's signed evaluation flag
+a second LeaveEvaluation, customer-signed: {"message":"LeaveEvaluation needs the evaluation flag","refusal":"Rejected","status":422}
+spend: graft-m7ev $2.49 since 2026-12-04T00:16:57Z (stop $10)
+2026-12-04T01:33:38Z

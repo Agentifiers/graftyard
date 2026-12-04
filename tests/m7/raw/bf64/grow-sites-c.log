@@ -1,0 +1,18 @@
+  graft-m7ev-site-a binds the new sites on its next site day, before the LeaveEvaluation
+  graft-m7ev-site-b binds the new sites on its next site day, before the LeaveEvaluation
+  graft-m7ev-site-c binds the new sites on its next site day, before the LeaveEvaluation
+graftyard: join on site 0: HTTP 500: <!DOCTYPE html>
+  if (!navigator.cookieEnabled) {
+    window.addEventListener('DOMContentLoaded', function () {
+      var cookieEl = document.getElementById('cookie-alert');
+      cookieEl.style.display = 'block';
+    })
+  }
+        Your IP:
+the new sites are recorded and some existing sites may bind them: rerun the same command, which converges
+  graft-m7ev-site-c is already site 2: converging its script and bindings
+  graft-m7ev-site-a binds the new sites on its next site day, before the LeaveEvaluation
+  graft-m7ev-site-b binds the new sites on its next site day, before the LeaveEvaluation
+  graft-m7ev-site-c binds the new sites on its next site day, before the LeaveEvaluation
+  rtt 0 -> 1: 74 ms
+  rtt 0 -> 2: 214 ms
