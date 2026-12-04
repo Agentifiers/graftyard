@@ -633,3 +633,123 @@ The before build is not main less this fix (it predates c329dfa6, and its edge d
 writes read their dump and then answered 503), but it reads the same state with the same dump path. The fix passes the
 lead's bed line: 0 narrow reads shed and no follower over about 70 MiB. With one dump allowed, a dump the follower
 already streams declines the next; local workerd held each dump about 0.4 s, so most dump loops met one in flight.
+
+## Fifth run (2026-12-04, main `320e568b`): F310 and F312 hold hosted; BF-62 fails on two new causes
+
+**Result: FAIL on two BF-62 lines, each from a new cause; F310 and F312 pass hosted.** Under the split's load, 18,987
+of 19,132 answers were the write's own answer (2xx, or the 409 and 422 a moved base and a branch not created give), and
+0 were the follower sheds of the fourth run (28,910 there). 145 merges answered 503 from the git cache container (new
+cause A, below). The pre-split feed cursor got 410 because its serving follower became the leader (new cause B, below).
+LF-17's check run appeared on the `after-slim` head. $3.72 on the prefix meter at 15:56Z, plus about $0.09 for the
+orphaned container in the same window.
+
+### Steps (fifth run)
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| Builds from `320e568b` | 14:24 to 14:36 | CLI; site with `test-faults`; image `graft-m7w4-gitshard:320e568b` |
+| Row start | 14:24:15 | $0 on `graft-m7w4-` |
+| `init`, `sites add` a, b, c | 14:36 to 14:41 | The first `init`'s site a failed three times (a settings 404 just after its deploy, then the bucket's 409 on retry) after b and c had been recorded; b's and c's scripts, container applications and buckets were deleted and `init` ran again. Then a, b, c added as ids 0, 1, 2 (rtt 2 -> 0 186 ms, 2 -> 1 171 ms) |
+| `apps init`, site day, genesis, edge, `install --genesis` | 14:42 to 14:47 | Same flags and 70-format list as the fourth run; genesis `e0fc6b0a…` at `Release` index 3; precreate loop stopped |
+| Apps, tools edge, hook sink, mint key, `graft-m7w4-ops`, edge with `--ops` | 14:50 to 14:55 | App 65536 and 131072, all seven commands `ok`; `PutVerifyingKey` ok |
+| Seed, agent heads `pre1`, F275 probe `small` | 14:55 to 15:01 | Every route 200 or 201 |
+| Comment seed, F276 poll (`f276.mjs`, 1,500 s) | 15:02:13 to 15:03:11 | 140,000 rows; 422,051,840, 421,998,592 and 421,998,592 bytes; digests equal (`tests/m7/raw/bf62r5/seedrows.json`) |
+| F275 probe `seeded` | 15:03:40, 15:04:18 | The first try's `ls-remote` answered 503 "the leader answered no member's read index: overloaded (unanswered)" during an election (below; `f275-seeded-try1.log`); the second, every route 200 or 201 |
+| `before` | 15:05:03 | 100 of 100 bodies; feed 200 with a cursor at index 973; clusters PRs #1 and #2 `overlap:1`, #3 none |
+| `split` | 15:05:10 to 15:35:51 | `splitAt` 421,305,792 on each member, `force` on the leader (site b); slim from 15:06:27, done at 15:35:35 (30.4 min). The service was stopped at the summary line, so no restart ran |
+| `after` | 15:37:11 | Below |
+| F310's route map (`f310.mjs 3`) | 15:45 to 15:47 | Below |
+
+### Leaders (fifth run)
+
+From the F276 poll (`tests/m7/raw/bf62r5/poll.jsonl`, every 5 s to 15:27): site a led term 2 through the seed; at
+15:03:43 the group had no leader, and site b led term 3 from 15:03:56; at 15:08:52, under the split's load, site a led
+term 4 to the end. No member's instance reset (`heapPeak` never fell, 262 polls each), at most 66.9, 97.8 and
+80.7 MiB of Wasm memory on sites a, b and c, and 0 shed reads on every member. Why the leader moved twice is not traced
+[unverified: site a is the group's home, so the second move may be the preferred-leader transfer].
+
+### Split line (fifth run)
+
+`row.mjs split` sent 19,132 commands in 30.7 min (10.4 a second), to the slim end, under the $9 stop
+(`tests/m7/raw/bf62r5/bf62.jsonl`, the `summary` line):
+
+| Kind | 2xx | 503 | Other |
+| --- | --- | --- | --- |
+| comment | 13,500 | 0 | 2 no answer (client) |
+| ref | 3,720 | 0 | |
+| commit (tree, commit, ref update) | 3,720 | 0 | |
+| pr | 2,984 | 0 | 736 422 (a head branch whose load write had not landed) |
+| release | 1,910 | 0 | |
+| issue | 100 | 0 | |
+| merge | 319 | **145** | 1,772 409 (base moved) |
+
+Every 503 is a merge's, and every one is the git cache's answer to `merge_plan` (`workers/edge/src/api.rs`): 31 "the
+git cache: 503 {"warming":true}" (14 from 15:19 to 15:20, the rest from 15:30), and 114 "the git cache: 422 Error:
+There are more than 4096 concurrent connections inbound to the container, surpassing the limit", all from 15:30 to
+15:35. Site a's Workers Logs for 15:31 to 15:33 show its `GitShard` object's `POST https://shard/validate` calls, 152
+canceled and 72 errors in two minutes. The container behind the leader's site took the load's pushes' validates, its
+catch-ups and the merges' plans at once [inference: the load opens about 1.6 PR branches a second, each with a
+commit, and the 4096-connection count is the container runtime's, not ours].
+
+### `after` (fifth run)
+
+| Line | Result |
+| --- | --- |
+| 100 seeded bodies by key | 100 of 100 equal |
+| Feed cursor from `before` | **410**, `oldest_cursor` at index 8,836; the `before` cursor was at index 973. `feed.gone` (each voter's `/status`): site a, now the leader, boot `2762049…`, ring floor 973 through 8,836; sites b and c, followers, floors 8,836 through 8,836. So the cursor is still in the ring of the member that issued it (site a, a follower at `before`), and that member leads now, so it serves no poll (`feed_role`); the other two rings started at their first poll, this one (`Ring::start`, LM-1 round 7), so each answers 410, and the edge returns 410 when every member it tried does (`graftyard_git::feed::route`). No member restarted. Two more polls at 15:44 gave 410 and 503 (the 503: a read index during the same answer) |
+| Hook deliveries | **Pass.** 100 pairs (issue opened, then its first comment), 100 in order, 0 bad |
+| Clusters | Unchanged: PRs #1 and #2 `overlap:1`, #3 none; `/overlaps` the same two refs |
+| LF-17 | **Pass.** The `after-slim` head `50428762…` on `graftyard/a1/work` (pushed 15:36:56) got its `graftyard/overlap` check run, `neutral`, "1 overlapping ref(s), worst conflict"; `/overlaps` for a1 answered a2 `conflict` at its `pre1` head (F312 holds). The load's own PRs are on `load/` branches with no `path_set` row, so they get no insights job (`insights::jobs`) |
+| `sqliteFull` | 0, 0, 0 |
+| Split state | Slim done on all three members (table 5, `last` empty); 458.8, 456.9 and 455.9 MB |
+
+### F310's route map (fifth run)
+
+`f310.mjs 3` after the load (`tests/m7/raw/bf62r5/f310.jsonl`): every route answered 200 or 201 three times, and none
+moved a voter's whole-tier `rows` count: `POST issues/{n}/comments`, `POST issues`, `POST releases`, `POST git/refs`,
+`POST git/trees`, `POST git/commits`, `PATCH git/refs/{ref}`, `POST pulls`, `GET issues/{n}` and `GET git/ref/{ref}`,
+each 0 of 3. In the fourth run `POST git/trees` and `POST git/commits` read 2 to 5 dumps each and answered 503 every time.
+
+### BF-62 by line (fifth run)
+
+| Line | Result |
+| --- | --- |
+| Zero `SQLITE_FULL` | Pass (0, 0, 0) |
+| No metadata write gets 503 | **Fail**: 145 merges of 2,236 (6.5% of merges, 0.76% of the load) answered 503 from the git cache container (cause A). Every other write kind had 0 |
+| `MetaHalf` within 60 s, none lost or doubled | Not measured by `row.mjs`, as in the earlier runs |
+| Comment never delivered before its issue, 100 of 100 | Pass (100 of 100) |
+| Pre-split feed cursors continue with no 410 | **Fail**: 410 after the cursor's follower became the leader (cause B) |
+
+**Cause A, the merge 503s.** `merge_plan` asks the leader's site's git cache shard; under the load that container
+passed its runtime's 4,096 inbound connections and answered `warming` while catching up. A merge's command is not sent,
+so nothing is half-written; the client gets 503 with `Retry-After`. Not F310: no read was shed.
+
+**Cause B, the feed 410.** A follower's ring starts at its first poll, so a cursor lives only on the follower that
+served it, and a leader change that makes that follower the leader leaves no member able to continue it. The design's
+ring rule (`design/AGENT-LAYER.md`, "Activity feed": "An install or a first poll ... restarts the ring") allows the 410,
+but BF-62's line does not. The fourth run's 410 had a different cause (resets from F310's dumps).
+
+### Spend (fifth run)
+
+`PREFIX=graft-m7w4- tests/fanout/acctcost.py 2026-12-04T14:24:15Z` (`tests/m7/raw/bf62r5/spend.jsonl`):
+
+| Read | `graft-m7w4-` |
+| --- | --- |
+| 14:24:15Z, start | $0 |
+| 15:01:39Z, before the comment seed | $0.07 |
+| 15:10:21Z, split (the row's own read) | $1.70 |
+| 15:35:35Z, slim end | about $3.10 |
+| 15:56:53Z, after `after` and the route map | **$3.72** |
+
+The orphaned site-b container from the fourth run is not under the prefix meter; it cost about $0.09 from 14:24Z to
+15:56Z and $0.17 since 12:46Z (`tests/m7/raw/bf62r5/orphan.txt`). Five runs: $7.40 + $3.72 = $11.12 on the prefix,
+plus the orphan.
+
+### The orphaned site-b container (readings to 15:50Z)
+
+| Read at | Last 15-minute bucket with usage | Rate | Since 12:46Z |
+| --- | --- | --- | --- |
+| 14:17Z | 14:15Z, `fbdebe6c` | 0.64 CPU-s and 6 GiB a minute | $0.087 |
+| 15:02Z | 14:45Z, `fbdebe6c` | 0.65 CPU-s and 6 GiB a minute | $0.129 |
+| 15:20Z | 15:15Z, `fbdebe6c` | the same | $0.147 |
+| 15:50Z | 15:45Z, `fbdebe6c` | the same | $0.174 |
