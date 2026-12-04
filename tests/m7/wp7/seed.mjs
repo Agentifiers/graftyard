@@ -4,7 +4,8 @@
 //   node tests/m7/wp7/seed.mjs b <edge> <bed token file> <out dir>   set B, after the cutoff
 // Set A: users `m7ra` and `m7rb`, each with a login, `Placement`, `Authz`, `Identity` and two PATs (`keep`, `late`);
 // an org `m7rorg` with `m7ra` as admin; `m7ra`'s user-owned repository `own` with two pushes over HTTPS; the org's
-// repository `orgrepo` with one push; and two SSH keys on `m7ra` through `POST /user/keys` (`keep`, `late`). Set B:
+// repository `orgrepo` with one push; `m7ra`'s `big` with six inline pushes of 900 KB (BIG_PUSHES, 0 to leave it out);
+// and two SSH keys on `m7ra` through `POST /user/keys` (`keep`, `late`). Set B:
 // `m7ra`'s `late` PAT revoked and its `late` SSH key removed (`DELETE /user/keys/{id}`), one more push to `own`, a
 // new repository `after`, and `m7rb`'s login renamed nowhere (left as is). Writes <out>/seed.json (ids, heads, key
 // ids) and <out>/<login>-<name>.pat and <out>/<name>.key (0600). Tokens go in headers and a credential helper only.
@@ -20,6 +21,8 @@ const OP = { account: null, key: null };
 const TRI = { name: "Tri", sites: [0, 1, 2], home: 0, generation: 1, moving_from: null, at: 1 };
 const USERS = [[7310001, "m7ra"], [7310002, "m7rb"]];
 const ORG = [7310010, "m7rorg"];
+// `big`'s pushes; BIG_PUSHES=0 leaves it out, as the first pair ran.
+const BIG_PUSHES = Number(process.env.BIG_PUSHES ?? 6), BIG_BYTES = 900_000;
 mkdirSync(OUT, { recursive: true, mode: 0o700 });
 const state = existsSync(`${OUT}/seed.json`) ? JSON.parse(readFileSync(`${OUT}/seed.json`)) : { users: {}, keys: {}, repos: {} };
 const save = () => writeFileSync(`${OUT}/seed.json`, JSON.stringify(state, null, 2), { mode: 0o600 });
@@ -73,8 +76,9 @@ async function api(method, path, pat, body) {
 
 const pat = (login, name) => readFileSync(`${OUT}/${login}-${name}.pat`, "utf8").trim();
 
-/** One commit pushed over HTTPS to `full` (`owner/name`) as `login`'s keep PAT; the new head. */
-function push(full, login, file) {
+/** One commit pushed over HTTPS to `full` (`owner/name`) as `login`'s keep PAT; the new head. `bytes` writes that many
+ * random bytes as the file, which git cannot compress: under `INLINE_MAX` (1 MiB) the pack rides inline in its entry. */
+function push(full, login, file, bytes) {
   const d = mkdtempSync(join(tmpdir(), "m7r-git-"));
   writeFileSync(join(d, "tok"), pat(login, "keep"), { mode: 0o600 });
   writeFileSync(join(d, "cred.sh"), `#!/bin/sh\n[ "$1" = get ] || exit 0\necho username=x\necho "password=$(cat "${d}/tok")"\n`, { mode: 0o700 });
@@ -85,7 +89,7 @@ function push(full, login, file) {
   for (let i = 0; i < 5 && !cloned; i++) {
     try { g(["clone", "-q", url, join(d, "wt")], d); cloned = true; } catch (e) { if (i === 4) throw new Error(`clone ${full}: ${e.stderr}`); execFileSync("sleep", ["3"]); }
   }
-  writeFileSync(join(d, "wt", file), `${file} ${new Date().toISOString()} ${randomBytes(8).toString("hex")}\n`);
+  writeFileSync(join(d, "wt", file), bytes ? randomBytes(bytes) : `${file} ${new Date().toISOString()} ${randomBytes(8).toString("hex")}\n`);
   g(["add", file]);
   g(["commit", "-q", "-m", `m7r ${file}`]);
   g(["push", "-q", "origin", "HEAD:refs/heads/main"]);
@@ -133,6 +137,17 @@ if (STEP === "a") {
     state.repos[name].heads.push(push(state.repos[name].full, "m7ra", file));
     save();
     log(`push ${state.repos[name].full} ${file}: ${state.repos[name].heads.at(-1)}`);
+  }
+  // `big` (the restore-time row, `tests/m7/results/m7-wp7-restore-time-plan.md`): BIG_PUSHES inline pushes of BIG_BYTES
+  // random bytes, about 5.3 MiB of rows, so the restore posts its chain in pages at `PAGE_BYTES` (4 MiB) and the run
+  // measures `restore-pages` hosted.
+  if (BIG_PUSHES > 0) {
+    await repo("/api/v3/user/repos", "big");
+    for (let i = state.repos.big.heads.length; i < BIG_PUSHES; i++) {
+      state.repos.big.heads.push(push(state.repos.big.full, "m7ra", `big${i}.bin`, BIG_BYTES));
+      save();
+      log(`push ${state.repos.big.full} big${i}.bin (${BIG_BYTES} B): ${state.repos.big.heads.at(-1)}`);
+    }
   }
   for (const name of ["keep", "late"]) {
     const key = `${OUT}/${name}.key`;
