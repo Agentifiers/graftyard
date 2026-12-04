@@ -464,6 +464,9 @@ struct RttRow {
 struct CommitReq<F: Family> {
     rid: String,
     cmd: F::C,
+    /// A restore's re-apply command (`crate::lifeboat::ReapplyReq`): a gated voter takes only this, and only as signed.
+    #[serde(default)]
+    restore: Option<crate::lifeboat::ReapplyReq>,
     /// The edge's admission for a command it classed other than Human (AM1-WP2): `Member::commit_as` takes it. Absent,
     /// the command goes through `Member::commit` as Human with no actor, as before.
     #[serde(default)]
@@ -485,6 +488,12 @@ struct CommitReq<F: Family> {
     /// outcome, instead of COMMIT_HOLD, and past it answers its ticket as before (`commit_hold`).
     #[cfg(any(test, feature = "test-faults"))]
     hold_ms: Option<u64>,
+}
+
+/// A gated restored voter's answer to a write (step 5, `restore-open`): an error the caller returns at once, as a
+/// held chain's is.
+fn gated() -> Value {
+    json!({ "error": { "gated": { "restore": "writes open only once every restored chain reached its index" } } })
 }
 
 /// How long a test install's `/commit` or `/commit_many` holds its commands for their outcome: the body's `hold_ms`,
@@ -584,6 +593,9 @@ impl DurableObject for Member {
         }
         if let (Method::Post, "/restore") = (req.method(), url.path()) {
             return self.restore(req).await;
+        }
+        if let (Method::Post, "/restore_open") = (req.method(), url.path()) {
+            return self.restore_open(req).await;
         }
         if let (Method::Post, "/join") = (req.method(), url.path()) {
             let body: Value = req.json().await?;
@@ -777,6 +789,10 @@ impl Member {
         let h = self.hosts.borrow().clone().expect("built above");
         let v = each!(&h, x => {
             let before = crate::lifeboat::held(x);
+            // Step 5: the gate closes before the first row is stored, so no write lands between the rows and it.
+            if before == 0 {
+                crate::lifeboat::set_restore_gated(x, true)?;
+            }
             let mut v = crate::lifeboat::import(x, rows).await?;
             // Past the index once the group elected: its first `Noop` follows the rows.
             if v["held"].as_u64().is_some_and(|h| h >= index)
@@ -785,9 +801,39 @@ impl Member {
                 crate::lifeboat::set_restore_held(x, set)?;
             }
             v["restoreHeld"] = json!(crate::lifeboat::restore_held(x));
+            v["restoreGated"] = json!(crate::lifeboat::restore_gated(x));
             Ok::<Value, Error>(v)
         })?;
         Response::from_json(&v)
+    }
+
+    /// `POST /restore_open` (`crate::lifeboat::OpenReq`; step 5, `decisions/DECISIONS.md`, "`restore-open`"): opens a
+    /// restored voter's write gate under the customer's open statement over its manifest, once the voter holds the
+    /// manifest's rows for its chain. Answers `{"gated": false}`, or 409 naming why not.
+    async fn restore_open(&self, mut req: Request) -> Result<Response> {
+        let body: crate::lifeboat::OpenReq = req.json().await?;
+        let site = SiteEnv::read(&self.env)?;
+        let Some(anchor) = crate::release::anchor(&self.env) else {
+            return Response::error("this site script has no trust anchor", 409);
+        };
+        let b = graftyard_lookup::Bindings { env: &self.env, sites: &site.sites };
+        let cutoff = match graftyard_lookup::genesis(&b, &anchor).await {
+            Ok(g) => match g.restore {
+                Some(r) => r.cutoff,
+                None => return Response::error("this install's genesis is no restore genesis", 409),
+            },
+            Err(e) => return Response::error(format!("no genesis: {e}"), 503),
+        };
+        let Some(h) = self.hosts.borrow().clone() else { return Response::error("member not joined", 409) };
+        each!(&h, x => {
+            let chain = x.core.borrow().as_ref().map(|c| c.join.chain);
+            let Some(chain) = chain else { return Response::error("member not joined", 409) };
+            if let Err(e) = crate::lifeboat::opens(&body, chain, crate::lifeboat::held(x), &anchor, cutoff) {
+                return Response::error(e, 409);
+            }
+            crate::lifeboat::set_restore_gated(x, false)?;
+            Response::from_json(&json!({ "gated": false }))
+        })
     }
 }
 
@@ -1513,6 +1559,25 @@ impl<F: Family> Routes<F> {
             // writes are: an error the caller returns at once.
             (Method::Post, "/commit" | "/commit_many") if crate::lifeboat::restore_held(&self.host) => {
                 self.reply(json!({ "error": { "held": { "restore": "a pack the restored rows name is missing" } } }))
+            }
+            // A restored voter whose gate is still closed (step 5, `restore-open`): `/commit_many` is refused, and a
+            // `/commit` is taken only as a re-apply command its manifest signed, under the request id it draws.
+            (Method::Post, "/commit_many") if crate::lifeboat::restore_gated(&self.host) => self.reply(gated()),
+            (Method::Post, "/commit") if crate::lifeboat::restore_gated(&self.host) => {
+                let bytes = req.bytes().await?;
+                let body = match self.decode::<CommitReq<F>>(&bytes) {
+                    Ok(b) => b,
+                    Err(r) => return r,
+                };
+                let Some(r) = &body.restore else { return self.reply(gated()) };
+                if let Err(why) = self.reapply_ok(r, &body.rid, &bytes).await {
+                    return self.reply(json!({ "error": { "gated": { "restore": why } } }));
+                }
+                self.ready_or(|| async {
+                    let mut r = self.commit_all_held(vec![body], raft::COMMIT_HOLD).await?;
+                    self.reply(r.pop().expect("one result"))
+                })
+                .await
             }
             // Stale mode: writes return 503. Answered as an error the caller returns at once (`commit_hedged`), not
             // as a missed call it would send again for a minute.
@@ -2260,6 +2325,29 @@ impl<F: Family> Routes<F> {
         res.headers_mut().set("content-type", "application/octet-stream")?;
         res.headers_mut().set(crate::clock::STAMP, &self.host.now().to_string())?;
         Ok(res)
+    }
+
+    /// Whether a gated voter takes `/commit` `bytes` as a re-apply command: `r` names the manifest's signed commands
+    /// for this chain, and the body's `rid` and `cmd` are the `k`th of them and the request id it draws.
+    async fn reapply_ok(
+        &self,
+        r: &crate::lifeboat::ReapplyReq,
+        rid: &str,
+        bytes: &[u8],
+    ) -> std::result::Result<(), String> {
+        let anchor = crate::release::anchor(&self.host.env).ok_or("no trust anchor")?;
+        let site = SiteEnv::read(&self.host.env).map_err(|e| e.to_string())?;
+        let b = graftyard_lookup::Bindings { env: &self.host.env, sites: &site.sites };
+        let g = graftyard_lookup::genesis(&b, &anchor).await?;
+        let cutoff = g.restore.map(|r| r.cutoff).ok_or("this install's genesis is no restore genesis")?;
+        let chain = self.host.core.borrow().as_ref().map(|c| c.join.chain).ok_or("member not joined")?;
+        let (cmd, want) = crate::lifeboat::reapply_cmd(r, chain, &anchor, cutoff)?;
+        let sent: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        let signed: Value = serde_json::from_str(&cmd).map_err(|e| e.to_string())?;
+        if rid != want.to_string() || sent["cmd"] != signed {
+            return Err("not the signed re-apply command at its request id".into());
+        }
+        Ok(())
     }
 
     /// `commit` for each command in order, each its own input, with no await between them; each is held up to

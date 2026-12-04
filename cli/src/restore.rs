@@ -460,7 +460,9 @@ impl Sites {
 }
 
 fn send(signed: Signed, method: &str, body: Option<&[u8]>) -> Result<ureq::Response, Box<ureq::Error>> {
-    let mut req = ureq::request(method, &signed.url);
+    // `identity`: ureq asks for gzip by default and drops `content-length` from a compressed answer, which `put_new`'s
+    // `HEAD` reads.
+    let mut req = ureq::request(method, &signed.url).set("accept-encoding", "identity");
     for (k, v) in &signed.headers {
         req = req.set(k, v);
     }
@@ -555,6 +557,8 @@ pub struct ApplyOpts<'a> {
     pub tokens: bool,
     /// The new signing key's `MintWrapKey` text (step 4).
     pub mint_key: Option<&'a Path>,
+    /// Sign and send the open statement once every chain answered at its index (step 5).
+    pub open: bool,
 }
 
 /// `graftyard restore apply`: plans the restore from the vault to the cutoff the held restore genesis names, signs the
@@ -562,7 +566,7 @@ pub struct ApplyOpts<'a> {
 /// each chain's answer to `out` as it goes. A chain already restored answers again from what its members hold, so a
 /// failed run is run again.
 pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
-    let ApplyOpts { genesis, key, edge, out, tokens, mint_key: mint_key_path } = *o;
+    let ApplyOpts { genesis, key, edge, out, tokens, mint_key: mint_key_path, open } = *o;
     let t = InstallToml::load(config)?;
     let anchor = t.anchor()?;
     let g = accept_genesis(&anchor, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
@@ -592,7 +596,8 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
         }
     };
     let m = manifest(&p, anchor.install, cutoff, held.keys().copied().collect(), &again)?;
-    let signed = hex(&m.sign(&seed));
+    let signed_bytes = m.sign(&seed);
+    let signed = hex(&signed_bytes);
     let owners = owners(&p);
     let edge = edge.map(String::from).unwrap_or_else(|| format!("https://{}", t.zone));
     let mut order: Vec<(&ChainId, &graftyard_vault::restore::ChainPlan)> = p.chains.iter().collect();
@@ -611,32 +616,50 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
             )),
         ),
     ]);
-    let mut failed = 0;
-    for (c, cp) in order {
-        let owner = match c {
-            ChainId::Repo(r) | ChainId::RepoMeta(r) => owners.get(r).copied(),
-            ChainId::Network(n) => owners.get(&n.root()).copied(),
-            _ => None,
-        };
-        let body = json!({
-            "chain": c,
-            "manifest": signed,
-            "rows": cp.rows.iter().map(|r| hex(r)).collect::<Vec<_>>(),
-            "owner": owner,
-            "reapply": again.get(c).cloned().unwrap_or_default(),
-        });
-        let (status, v) = post(&format!("{}{RESTORE_PATH}", edge.trim_end_matches('/')), &body)?;
-        if status != 200 {
-            failed += 1;
+    // Step 5: every chain's rows and re-apply commands first, its voters' write gates closed; then, only once every
+    // chain answered 200 at its index, the customer's open statement over this manifest, which opens every chain the
+    // manifest does not hold for a missing pack.
+    let url = format!("{}{RESTORE_PATH}", edge.trim_end_matches('/'));
+    let pass = |open: Option<&str>, report: &mut serde_json::Map<String, Value>| -> Res<usize> {
+        let mut failed = 0;
+        for (c, cp) in &order {
+            let owner = match c {
+                ChainId::Repo(r) | ChainId::RepoMeta(r) => owners.get(r).copied(),
+                ChainId::Network(n) => owners.get(&n.root()).copied(),
+                _ => None,
+            };
+            let body = json!({
+                "chain": c,
+                "manifest": signed,
+                "rows": cp.rows.iter().map(|r| hex(r)).collect::<Vec<_>>(),
+                "owner": owner,
+                "reapply": again.get(c).cloned().unwrap_or_default(),
+                "open": open,
+            });
+            let (status, v) = post(&url, &body)?;
+            if status != 200 {
+                failed += 1;
+            }
+            println!("{c}: {status} index {} leader {} opened {}", cp.index().0, v["leader"], v["opened"]);
+            report.insert(c.to_string(), json!({ "status": status, "answer": v }));
+            fs::write(out, serde_json::to_vec_pretty(&*report).expect("json"))
+                .map_err(|e| format!("{}: {e}", out.display()))?;
         }
-        println!("{c}: {status} index {} leader {}", cp.index().0, v["leader"]);
-        report.insert(c.to_string(), json!({ "status": status, "answer": v }));
-        fs::write(out, serde_json::to_vec_pretty(&report).expect("json"))
-            .map_err(|e| format!("{}: {e}", out.display()))?;
+        Ok(failed)
+    };
+    let mut failed = pass(None, &mut report)?;
+    if failed == 0 && !open {
+        println!("--no-open: every chain is at its index and its writes stay closed; run apply again without it");
+        return Ok(());
+    }
+    if failed == 0 {
+        let open = hex(&graftyard_release::restore::sign_open(&seed, anchor.install, cutoff, &signed_bytes));
+        report.insert("open".into(), json!(open));
+        failed = pass(Some(&open), &mut report)?;
     }
     if failed > 0 {
         return Err(format!(
-            "{failed} of {} chains are not restored yet; {} lists them, run apply again",
+            "{failed} of {} chains are not restored and open yet; {} lists them, run apply again",
             p.chains.len(),
             out.display()
         ));

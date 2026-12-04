@@ -262,6 +262,10 @@ enum RestoreCmd {
         /// rerun: step 4 rotates the key whenever `tokens:0` is restored.
         #[arg(long)]
         mint_key: Option<PathBuf>,
+        /// Leave every restored chain's writes closed once it reached its index (beds and drills); a later run without
+        /// it signs the open statement and opens them.
+        #[arg(long)]
+        no_open: bool,
     },
 }
 
@@ -1033,7 +1037,9 @@ fn run(cli: Cli) -> Res<()> {
             };
             restore::plan_cmd(&src, restore::parse_cutoff(&cutoff)?, &out)
         }
-        Cmd::Restore { cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens, mint_key } } => {
+        Cmd::Restore {
+            cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens, mint_key, no_open },
+        } => {
             let src = match dir {
                 Some(d) => restore::Source::Dir(d),
                 None => restore::Source::s3_from_env(&bucket)?,
@@ -1048,6 +1054,7 @@ fn run(cli: Cli) -> Res<()> {
                     out: &out,
                     tokens: !no_tokens,
                     mint_key: mint_key.as_deref(),
+                    open: !no_open,
                 },
             )
         }

@@ -15,7 +15,13 @@
 //! one the manifest signed for the chain. Once a voter leads, it commits each as the operator under a request id drawn
 //! from that digest (`reapply_rid`), so a rerun joins each committed row instead of committing it again.
 //!
-//! Answers 200 `{"chain", "index", "voters": [..], "leader", "held", "reapplied": [..]}` once a voter leads and every
+//! Step 5 too (`decisions/DECISIONS.md`, "`restore-open`"): every restored voter keeps its write gate closed, refusing
+//! all but those re-apply commands, until `"open"`, the customer's open statement over this manifest, comes with a
+//! later call. Then, once the chain leads and every re-apply command has an outcome, the edge sends it to each voter's
+//! `/restore_open`, which checks it and that the voter holds the manifest's index, and answers `"opened": true` when
+//! every voter opened. A chain the manifest holds for a missing pack stays closed, `"opened": false`.
+//!
+//! Answers 200 `{"chain", "index", "voters": [..], "leader", "held", "reapplied": [..], "opened"}` once a voter leads and every
 //! re-apply command has an outcome (`ok` or `refused`, such as a token already revoked), `held` when the manifest holds
 //! the chain read-only for a missing pack (`decisions/DECISIONS.md`, "`restore-packs`"); 202 with the same and no
 //! leader when every voter holds the rows but no election finished inside the call (run it again); 422 for a manifest,
@@ -48,6 +54,9 @@ struct Body {
     /// Step 4's commands for this chain, each its JSON text, in commit order.
     #[serde(default)]
     reapply: Vec<String>,
+    /// Step 5's open statement, hex (`graftyard_release::restore::sign_open`).
+    #[serde(default)]
+    open: Option<String>,
 }
 
 pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
@@ -114,22 +123,43 @@ pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     let mut reapplied = Vec::new();
     if leader.is_some() {
         for (k, cmd) in cmds.into_iter().enumerate() {
-            let rid = RequestId(reapply_rid(cutoff, &digest, k));
-            reapplied.push(match graftyard_lookup::commit_as(&b, body.chain, &record, rid, cmd).await {
+            let rid = RequestId(reapply_rid(cutoff, &digest, k)).to_string();
+            // The manifest goes with each command: a voter whose gate is closed takes nothing it did not sign.
+            let restore = json!({ "manifest": body.manifest, "reapply": body.reapply, "k": k });
+            let call = json!({ "rid": rid, "cmd": cmd, "restore": restore });
+            reapplied.push(match graftyard_lookup::commit_body(&b, body.chain, &record, call).await {
                 Ok(done) => done,
                 Err(e) => json!({ "error": e }),
             });
         }
     }
     let missed = reapplied.iter().any(|d| d.get("ok").is_none() && d.get("refused").is_none());
-    let status = match (leader, missed) {
+    let mut status = match (leader, missed) {
         (None, _) => 202,
         (Some(_), true) => 503,
         (Some(_), false) => 200,
     };
+    let mut opened = Value::Null;
+    if let (200, Some(open), false) = (status, &body.open, held) {
+        let req = json!({ "manifest": body.manifest, "open": open }).to_string();
+        let calls =
+            voters.iter().map(|m| post_within(&b, m.site, &m.do_name, "/restore_open", req.as_bytes(), FEED_FOR));
+        let answers: Vec<Option<(u16, Value)>> = futures_util::future::join_all(calls).await;
+        let all = answers.iter().all(|a| matches!(a, Some((200, v)) if v["gated"] == json!(false)));
+        if !all {
+            status = 503;
+        }
+        opened = if all {
+            json!(true)
+        } else {
+            json!({ "refused": answers.into_iter().map(|a| json!(a)).collect::<Vec<_>>() })
+        };
+    } else if body.open.is_some() && held {
+        opened = json!(false);
+    }
     answer(
         status,
-        json!({ "chain": body.chain, "index": index.0, "voters": names, "leader": leader, "held": held, "reapplied": reapplied }),
+        json!({ "chain": body.chain, "index": index.0, "voters": names, "leader": leader, "held": held, "reapplied": reapplied, "opened": opened }),
     )
 }
 

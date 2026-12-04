@@ -2062,11 +2062,21 @@ pub async fn commit_as(
     rid: RequestId,
     cmd: Value,
 ) -> std::result::Result<Value, String> {
-    let rid = rid.to_string();
+    commit_body(b, chain, record, json!({ "rid": rid.to_string(), "cmd": cmd })).await
+}
+
+/// `commit_as` with the whole `/commit` body, `rid` and `cmd` and whatever else the member reads: a restore's
+/// re-apply command carries the manifest that signed it (`decisions/DECISIONS.md`, "`restore-open`").
+pub async fn commit_body(
+    b: &Bindings<'_>,
+    chain: ChainId,
+    record: &PlacementRecord,
+    body: Value,
+) -> std::result::Result<Value, String> {
     let end = now_ms() + LOOKUP_FOR.as_millis() as u64 * 2;
     let mut last = String::new();
     while now_ms() < end {
-        match call(b, chain, record, "/commit", &json!({ "rid": rid, "cmd": cmd })).await {
+        match call(b, chain, record, "/commit", &body).await {
             Ok((v, _)) => {
                 if let Some(done) = v.get("done") {
                     if done.get("notLeader").is_some() {

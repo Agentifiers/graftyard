@@ -167,11 +167,7 @@ pub fn restore_rows(
     anchor: &graftyard_release::Anchor,
     cutoff: graftyard_types::Timestamp,
 ) -> std::result::Result<(Vec<Vec<u8>>, bool), String> {
-    let m = unhex(&req.manifest).ok_or("the manifest is not hex")?;
-    let m = graftyard_release::restore::RestoreManifest::verify(&m, &anchor.customer)?;
-    if m.install != anchor.install || m.cutoff != cutoff {
-        return Err("the manifest is for another install or cutoff".into());
-    }
+    let (_, m) = manifest_for(&req.manifest, anchor, cutoff)?;
     let (index, sum) = m.chain(req.chain).ok_or_else(|| format!("the manifest names no {}", req.chain))?;
     let rows: Vec<Vec<u8>> =
         req.rows.iter().map(|r| unhex(r).ok_or("a row is not hex")).collect::<std::result::Result<_, _>>()?;
@@ -183,31 +179,122 @@ pub fn restore_rows(
 }
 
 const RESTORE_HELD_KEY: &str = "restore_held";
+const RESTORE_GATE_KEY: &str = "restore_gate";
 
-/// Whether this restored voter refuses writes (`decisions/DECISIONS.md`, "`restore-packs`"): a pack its rows name was
-/// not copied to two regions. Read from storage once per object and kept.
-pub fn restore_held<F: Family>(h: &Host<F>) -> bool {
-    if let Some(v) = h.restore_held.get() {
+/// A flag row in `me`, read from storage once per object and kept in `cell`.
+fn me_flag<F: Family>(h: &Host<F>, key: &str, cell: &std::cell::Cell<Option<bool>>) -> bool {
+    if let Some(v) = cell.get() {
         return v;
     }
     let q = "SELECT v FROM me WHERE k = ?";
-    let v = crate::host::rows(&h.state.storage().sql(), q, vec![RESTORE_HELD_KEY.into()]).is_ok_and(|r| !r.is_empty());
-    h.restore_held.set(Some(v));
+    let v = crate::host::rows(&h.state.storage().sql(), q, vec![key.into()]).is_ok_and(|r| !r.is_empty());
+    cell.set(Some(v));
     v
+}
+
+fn set_me_flag<F: Family>(h: &Host<F>, key: &str, cell: &std::cell::Cell<Option<bool>>, on: bool) -> Result<()> {
+    let sql = h.state.storage().sql();
+    if on {
+        sql.exec("INSERT OR REPLACE INTO me (k, v) VALUES (?, '1')", vec![key.into()])?;
+    } else {
+        sql.exec("DELETE FROM me WHERE k = ?", vec![key.into()])?;
+    }
+    cell.set(Some(on));
+    Ok(())
+}
+
+/// Whether this restored voter refuses writes (`decisions/DECISIONS.md`, "`restore-packs`"): a pack its rows name was
+/// not copied to two regions.
+pub fn restore_held<F: Family>(h: &Host<F>) -> bool {
+    me_flag(h, RESTORE_HELD_KEY, &h.restore_held)
 }
 
 /// The hold after a `/restore` call (`restore_hold`): set when the voter first takes its rows under a manifest that
 /// holds the chain, and cleared only by a manifest that does not, so a replayed older manifest never holds a chain
 /// a later one opened.
 pub fn set_restore_held<F: Family>(h: &Host<F>, hold: bool) -> Result<()> {
-    let sql = h.state.storage().sql();
-    if hold {
-        sql.exec("INSERT OR REPLACE INTO me (k, v) VALUES (?, '1')", vec![RESTORE_HELD_KEY.into()])?;
-    } else {
-        sql.exec("DELETE FROM me WHERE k = ?", vec![RESTORE_HELD_KEY.into()])?;
+    set_me_flag(h, RESTORE_HELD_KEY, &h.restore_held, hold)
+}
+
+/// Whether this restored voter's write gate is closed (step 5, `decisions/DECISIONS.md`, "`restore-open`"): it took
+/// its rows and no open statement has reached it yet. Closed, it refuses every write but the re-apply commands its
+/// manifest signed.
+pub fn restore_gated<F: Family>(h: &Host<F>) -> bool {
+    me_flag(h, RESTORE_GATE_KEY, &h.restore_gate)
+}
+
+/// Closes the gate (a voter's first rows) or opens it (an open statement).
+pub fn set_restore_gated<F: Family>(h: &Host<F>, gated: bool) -> Result<()> {
+    set_me_flag(h, RESTORE_GATE_KEY, &h.restore_gate, gated)
+}
+
+/// A restored manifest for this install and the cutoff its restore genesis names, under the anchor's customer key.
+fn manifest_for(
+    hex: &str,
+    anchor: &graftyard_release::Anchor,
+    cutoff: graftyard_types::Timestamp,
+) -> std::result::Result<(Vec<u8>, graftyard_release::restore::RestoreManifest), String> {
+    let bytes = unhex(hex).ok_or("the manifest is not hex")?;
+    let m = graftyard_release::restore::RestoreManifest::verify(&bytes, &anchor.customer)?;
+    if m.install != anchor.install || m.cutoff != cutoff {
+        return Err("the manifest is for another install or cutoff".into());
     }
-    h.restore_held.set(Some(hold));
-    Ok(())
+    Ok((bytes, m))
+}
+
+/// `/commit`'s `restore` field: a re-apply command, which a gated voter takes only as the `k`th of the commands the
+/// manifest signed for its chain, under the request id that position draws (`reapply_rid`).
+#[derive(Deserialize)]
+pub struct ReapplyReq {
+    pub manifest: String,
+    pub reapply: Vec<String>,
+    pub k: usize,
+}
+
+/// The signed command and request id a `ReapplyReq` names for `chain`, or why it names none.
+pub fn reapply_cmd(
+    r: &ReapplyReq,
+    chain: ChainId,
+    anchor: &graftyard_release::Anchor,
+    cutoff: graftyard_types::Timestamp,
+) -> std::result::Result<(String, graftyard_types::RequestId), String> {
+    use graftyard_release::restore::{reapply_digest, reapply_rid};
+    let (_, m) = manifest_for(&r.manifest, anchor, cutoff)?;
+    let texts: Vec<Vec<u8>> = r.reapply.iter().map(|c| c.as_bytes().to_vec()).collect();
+    if texts.is_empty() || !m.reapplies(chain, &texts) {
+        return Err(format!("not the re-apply commands the manifest signed for {chain}"));
+    }
+    let cmd = r.reapply.get(r.k).ok_or("no such re-apply command")?;
+    Ok((cmd.clone(), graftyard_types::RequestId(reapply_rid(cutoff, &reapply_digest(&texts), r.k))))
+}
+
+/// `POST /restore_open`'s body: the open statement the customer signed over this manifest (`restore::sign_open`).
+#[derive(Deserialize)]
+pub struct OpenReq {
+    pub manifest: String,
+    pub open: String,
+}
+
+/// Whether `req` opens a voter of `chain` that holds `held` rows: the manifest is the customer's for this install and
+/// cutoff, names the chain at an index the voter holds and does not hold it for a missing pack, and the open
+/// statement is the customer's over that manifest.
+pub fn opens(
+    req: &OpenReq,
+    chain: ChainId,
+    held: u64,
+    anchor: &graftyard_release::Anchor,
+    cutoff: graftyard_types::Timestamp,
+) -> std::result::Result<(), String> {
+    let (bytes, m) = manifest_for(&req.manifest, anchor, cutoff)?;
+    let (index, _) = m.chain(chain).ok_or_else(|| format!("the manifest names no {chain}"))?;
+    if held < index.0 {
+        return Err(format!("this voter holds {held} of the manifest's {} rows", index.0));
+    }
+    if m.held(chain) {
+        return Err(format!("the manifest holds {chain} for a missing pack"));
+    }
+    let sig = unhex(&req.open).ok_or("the open statement is not hex")?;
+    graftyard_release::restore::verify_open(&sig, &anchor.customer, m.install, cutoff, &bytes)
 }
 
 /// What a `/restore` call does to the hold, from what the voter held before it, the manifest's index, and whether the
@@ -237,7 +324,7 @@ mod tests {
     use graftyard_types::{ChainId, Digest, Index, Timestamp, TokenShard, Ulid};
     use sha2::{Digest as _, Sha256};
 
-    use super::{RestoreReq, restore_hold, restore_rows};
+    use super::{OpenReq, ReapplyReq, RestoreReq, opens, reapply_cmd, restore_hold, restore_rows};
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -289,5 +376,50 @@ mod tests {
         assert_eq!(restore_hold(4, 4, true), None, "a replayed held manifest on a voter that holds the rows");
         assert_eq!(restore_hold(4, 4, false), Some(false), "a later manifest opens it");
         assert_eq!(restore_hold(0, 4, false), Some(false));
+    }
+
+    /// Step 5's gate opens a voter only under the customer's open statement over the manifest it took its rows under,
+    /// once it holds the manifest's index for its chain, and never for a chain the manifest holds for a missing pack. A
+    /// gated voter takes a re-apply command only as the manifest signed it for its chain, at the request id its
+    /// position draws.
+    #[test]
+    fn the_gate_opens_only_under_the_customers_statement_and_takes_only_signed_reapplies() {
+        use graftyard_release::restore::{reapply_digest, reapply_rid, sign_open};
+        let (seed, chain, other) = ([5u8; 32], ChainId::Tokens(TokenShard(7)), ChainId::Tokens(TokenShard(8)));
+        let anchor = Anchor { install: InstallId(Ulid(9 << 80)), customer: public_key(&seed) };
+        let cutoff = Timestamp(1_800_000_000_000);
+        let cmds = vec![r#"{"a":1}"#.to_string(), r#"{"b":2}"#.to_string()];
+        let texts: Vec<Vec<u8>> = cmds.iter().map(|c| c.as_bytes().to_vec()).collect();
+        let m = RestoreManifest {
+            install: anchor.install,
+            cutoff,
+            chains: vec![(chain, Index(6), Digest([1; 32])), (other, Index(2), Digest([2; 32]))],
+            held: vec![other],
+            reapply: vec![(chain, reapply_digest(&texts))],
+        };
+        let signed = m.sign(&seed);
+        let open = |key: &[u8; 32], bytes: &[u8]| OpenReq {
+            manifest: hex(&signed),
+            open: hex(&sign_open(key, anchor.install, cutoff, bytes)),
+        };
+        assert_eq!(opens(&open(&seed, &signed), chain, 6, &anchor, cutoff), Ok(()));
+        assert_eq!(opens(&open(&seed, &signed), chain, 9, &anchor, cutoff), Ok(()), "past the index: it took writes");
+        assert!(opens(&open(&seed, &signed), chain, 5, &anchor, cutoff).is_err(), "short of the index");
+        assert!(opens(&open(&seed, &signed), other, 2, &anchor, cutoff).is_err(), "held for a missing pack");
+        assert!(opens(&open(&[6; 32], &signed), chain, 6, &anchor, cutoff).is_err(), "another key's statement");
+        let elsewhere = RestoreManifest { held: Vec::new(), ..m.clone() }.sign(&seed);
+        assert!(
+            opens(&open(&seed, &elsewhere), chain, 6, &anchor, cutoff).is_err(),
+            "a statement over another manifest"
+        );
+        assert!(opens(&open(&seed, &signed), chain, 6, &anchor, Timestamp(cutoff.0 + 1)).is_err(), "another cutoff");
+
+        let req = |k, reapply: Vec<String>| ReapplyReq { manifest: hex(&signed), reapply, k };
+        let want = graftyard_types::RequestId(reapply_rid(cutoff, &reapply_digest(&texts), 1));
+        assert_eq!(reapply_cmd(&req(1, cmds.clone()), chain, &anchor, cutoff), Ok((cmds[1].clone(), want)));
+        assert!(reapply_cmd(&req(2, cmds.clone()), chain, &anchor, cutoff).is_err(), "past the signed commands");
+        assert!(reapply_cmd(&req(0, cmds[..1].to_vec()), chain, &anchor, cutoff).is_err(), "a list it did not sign");
+        assert!(reapply_cmd(&req(0, cmds.clone()), other, &anchor, cutoff).is_err(), "signed for another chain");
+        assert!(reapply_cmd(&req(0, Vec::new()), other, &anchor, cutoff).is_err(), "no commands is no re-apply");
     }
 }
