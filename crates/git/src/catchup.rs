@@ -343,6 +343,10 @@ pub struct Report {
     pub until: IngestCursor,
     /// `ShardIo::make_room` calls this call made.
     pub room_calls: usize,
+    /// F282's backstop: page ranges retried after `Unresolved` once the network's other chains loaded, 0 or 1 a run
+    /// (the catch-up's, plus the rehydrate tail's when it rehydrated). The shard's log lines carry it, so a hosted row
+    /// counts the hits: a chain whose fork merges carry whole packs never needs one.
+    pub backstop: usize,
 }
 
 /// A catch-up's or a rehydrate tail's time per part of applying its log pages, summed over the pages: `make_room`
@@ -1029,6 +1033,7 @@ pub async fn catch_up<I: ShardIo, S: Saved, L: ChainLog>(
     let mut to = IngestCursor::new(network);
     let all_ends: Vec<(ChainId, Index)> = chains.iter().zip(&ends).map(|(c, (e, _))| (*c, *e)).collect();
     let mut backstop = chains.len() > 1;
+    let mut retried = 0;
     for (chain, (end, head)) in chains.iter().zip(ends) {
         // A fork whose join failed has no cursor entry: it waits for the next run's join.
         if *chain != root && !cursor.chains.iter().any(|(c, _)| c == chain) {
@@ -1061,6 +1066,7 @@ pub async fn catch_up<I: ShardIo, S: Saved, L: ChainLog>(
         // F282's backstop, once a run, as the rehydrate's tail has it (`rehydrate`): the other chains catch up as far as
         // they can, then this chain's range is tried again from its cursor, whole.
         if matches!(r, Err(Stop::Unresolved(_))) && std::mem::take(&mut backstop) {
+            retried += 1;
             for (other, oend) in all_ends.iter().filter(|(c, _)| c != chain) {
                 let Some(or) = cursor.behind(*other, *oend) else { continue };
                 let mut mode = Mode::CatchUp { cursor: &mut cursor, seen: &mut seen, repack: true, chains };
@@ -1146,6 +1152,7 @@ pub async fn catch_up<I: ShardIo, S: Saved, L: ChainLog>(
     }
     Ok(Report {
         room_calls: t.room_calls,
+        backstop: retried,
         behind,
         until: to,
         rehydrated: None,
@@ -1486,6 +1493,7 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
     let mut applied = Vec::with_capacity(chains.len());
     let mut heads = Vec::with_capacity(chains.len());
     let mut backstop = chains.len() > 1;
+    let mut retried = 0;
     for (chain, promoted) in &last {
         let head = log.head(*chain).await?;
         applied.push(head.applied);
@@ -1500,6 +1508,7 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
         // fork merge written before its pack carried the fork head's objects) loads after every other chain's tail
         // has loaded as far as it can. Still missing, the tail fails as before; the disk never serves part of it.
         if matches!(res, Err(Stop::Unresolved(_))) && std::mem::take(&mut backstop) {
+            retried += 1;
             for (other, op) in last.iter().filter(|(c, _)| c != chain) {
                 let Ok(oh) = log.head(*other).await else { continue };
                 let ofrom = Index(tail_start(op.as_ref()).0.max(state.tail.at(*other).0 + 1));
@@ -1658,6 +1667,7 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
     pages_ms.add(&c.ms);
     Ok(Report {
         room_calls: t.room_calls + c.room_calls,
+        backstop: retried,
         behind: false,
         until: cursor.clone(),
         entries: c.entries,
