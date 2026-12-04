@@ -1,0 +1,13 @@
+2026-12-04T19:45:17Z
+ff27ea26e
+row since 2026-12-04T19:20:05Z: graft-m4a $0.03, graft-agents-m4a- $0, graft-runners $0.0, total $0.03 (stop $1.50)
+c1 release 3075121c17f7436d2a006078a7712865c628bcd9fe224c272fe383f1a85392b7
+uploads hold c1: true
+before: {"count":647,"current":false,"controller_pin":null,"rolled":"4d4cfd8c"}
+deploy token blocked
+release roll: intent 01M919S488953J7402G8J2KN8R ControllerRoll { release: ReleaseId([48, 117, 18, 28, 23, 247, 67, 109, 42, 0, 96, 120, 167, 113, 40, 101, 198, 40, 188, 217, 254, 34, 76, 39, 47, 227, 131, 241, 168, 83, 146, 183]) }, 1 undo(s)
+{"answer":{"digest":"05ef4d308f32f0cd482467632a2506be21052f6e06a29f55d62d023369a2e930","index":1573,"status":201},"intent":"01M919S488953J7402G8J2KN8R"}
+Abort: {"digest":"618e00bcda4e503ee2c389a2325b14ed65314f0c2f9dbff9eb4874b6ead0ffcc","index":1574,"status":201}
+deploy token unblocked
+after: {"count":651,"current":false,"controller_pin":null,"rolled":"3075121c"}
+{"script":"graft-agents-m4a-controller","created_on":"2026-12-04T20:01:05.732292Z","versions":["48460455 100"]}

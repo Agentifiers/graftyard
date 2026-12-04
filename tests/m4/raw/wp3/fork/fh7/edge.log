@@ -1,0 +1,37 @@
+2026-12-04T19:22:48Z
+ff27ea26e
+18.16 graft-m4a-site-a build 5385102cd: reader 41475c941 ok
+18.16 graft-m4a-site-b build 5385102cd: reader 41475c941 ok
+18.16 graft-m4a-site-c build 5385102cd: reader 41475c941 ok
+16.4 graft-m4a-site-a build 5385102cd: reader 25b0bcac0 ok
+16.4 graft-m4a-site-b build 5385102cd: reader 25b0bcac0 ok
+16.4 graft-m4a-site-c build 5385102cd: reader 25b0bcac0 ok
+33.1 graft-m4a-site-a build 5385102cd: reader 41475c941 ok
+33.1 graft-m4a-site-b build 5385102cd: reader 41475c941 ok
+33.1 graft-m4a-site-c build 5385102cd: reader 41475c941 ok
+32.34 graft-m4a-site-a build 5385102cd: reader 38016495c ok
+32.34 graft-m4a-site-b build 5385102cd: reader 38016495c ok
+32.34 graft-m4a-site-c build 5385102cd: reader 38016495c ok
+32.39 graft-m4a-site-a build 5385102cd: reader ace757655 ok
+32.39 graft-m4a-site-b build 5385102cd: reader ace757655 ok
+32.39 graft-m4a-site-c build 5385102cd: reader ace757655 ok
+18.17 graft-m4a-site-a build 5385102cd: reader 24aca66e4 ok
+18.17 graft-m4a-site-b build 5385102cd: reader 24aca66e4 ok
+18.17 graft-m4a-site-c build 5385102cd: reader 24aca66e4 ok
+20.4 graft-m4a-site-a build 5385102cd: reader 61d1bf7df ok
+20.4 graft-m4a-site-b build 5385102cd: reader 61d1bf7df ok
+20.4 graft-m4a-site-c build 5385102cd: reader 61d1bf7df ok
+17.4 graft-m4a-site-a build 5385102cd: reader 61d1bf7df ok
+17.4 graft-m4a-site-b build 5385102cd: reader 61d1bf7df ok
+17.4 graft-m4a-site-c build 5385102cd: reader 61d1bf7df ok
+readers ok
+before {"script":"graft-m4a-edge","created_on":"2026-12-04T18:23:08.146453Z","versions":["7a2b2b04 100"]}
+deploy exit 0
+   Compiling thiserror v2.0.21
+   Compiling thiserror v1.0.69
+   Compiling thiserror-impl v1.0.69
+Current Version ID: 5a1de79d-aca2-46bb-afbc-3c0b32da42a9
+binding diff (plain text; only HOST and FORMATS_ENABLED by ADDFMT may change):
+after {"script":"graft-m4a-edge","created_on":"2026-12-04T19:29:36.024152Z","versions":["5a1de79d 100"]}
+edge: graft-m4a-edge serves 5a1de79d at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/wt-fh7/tests/m4/raw/wp3/fork/fh7/edge-deploy.raw deployed
+edgever exit 0
