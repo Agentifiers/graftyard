@@ -218,6 +218,10 @@ pub enum Signer {
     Drain,
 }
 
+fn paging(key: impl Into<Box<str>>, why: impl Into<Box<str>>) -> Action {
+    Action::Page { key: key.into(), why: why.into() }
+}
+
 /// The one thing to do now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -231,8 +235,9 @@ pub enum Action {
     Undo(Box<SignedEntry>),
     /// Run again later: a dwell, a pending gate, or a deployment the API did not report.
     Wait { until: Option<Timestamp>, why: Box<str> },
-    /// Write a page and move nothing.
-    Page(Box<str>),
+    /// Write a page and move nothing. `key` names the action and its cause without the parts of `why` that change from
+    /// run to run (a count, a gate's numbers), so the run pages it once and then hourly while it lasts (`page`).
+    Page { key: Box<str>, why: Box<str> },
     /// Run `step` of a `Rotate` to `slot` on the host; once it succeeds, commit the current step's `IntentStep`.
     Rotate { secret: SecretName, slot: u8, step: RotateStep },
     /// Start the coordinator Workflow instance named by `intent` (idempotent: an instance of that name that exists is
@@ -265,18 +270,22 @@ fn rotate_next(fold: &ReleaseFold, c: &Current, secret: SecretName, slot: u8, w:
     // Refused by name, never skipped: it stays current, paging, until the customer signs an `Abort` (R45).
     let steps = match rotate_steps(secret) {
         Ok(s) => s,
-        Err(why) => return Action::Page(format!("intent {}: graft-ops refuses Rotate {secret:?}: {why}", id.0).into()),
+        Err(why) => {
+            let why = format!("intent {}: graft-ops refuses Rotate {secret:?}: {why}", id.0);
+            return paging(format!("intent {} refuses Rotate", id.0), why);
+        }
     };
     // The agents account's secrets have a step list for the agents `graft-ops` only: the install's binds neither slot,
     // so it refuses them by name, as `rotate-probe` has it page there.
     if w.account == Account::Install && crate::group::agents_intent(&c.intent.intent) {
         let why =
             format!("intent {}: graft-ops refuses Rotate {secret:?}: the agents account's graft-ops rotates it", id.0);
-        return Action::Page(why.into());
+        return paging(format!("intent {} agents Rotate", id.0), why);
     }
     if c.next == 0 && active_slot(fold, secret, w) == slot {
-        return Action::Page(
-            format!("intent {}: graft-ops refuses Rotate {secret:?} to slot {slot}, the active slot", id.0).into(),
+        return paging(
+            format!("intent {} active slot", id.0),
+            format!("intent {}: graft-ops refuses Rotate {secret:?} to slot {slot}, the active slot", id.0),
         );
     }
     let step = ReleaseEntry::IntentStep { intent: id, step: c.next };
@@ -611,7 +620,7 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
     let id = c.intent.id;
     let steps = match steps(fold, c, dwell) {
         Ok(s) => s,
-        Err(why) => return Action::Page(format!("intent {}: {why}", id.0).into()),
+        Err(why) => return paging(format!("intent {} steps", id.0), format!("intent {}: {why}", id.0)),
     };
     let k = usize::from(c.next);
     let Some(step) = steps.get(k) else {
@@ -627,8 +636,9 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
         let from = fold.drained.get(&d).map_or(c.since, |x| Timestamp(x.since.0.max(c.since.0)));
         let until = Timestamp(from.0.saturating_add(STUCK_DAY));
         if w.now >= until {
-            return Action::Page(
-                format!("intent {}: {why} for STUCK_DAY; it needs site {d}'s Normal or an Abort", id.0).into(),
+            return paging(
+                format!("intent {} waits on site {d}", id.0),
+                format!("intent {}: {why} for STUCK_DAY; it needs site {d}'s Normal or an Abort", id.0),
             );
         }
         Action::Wait { until: None, why: why.into() }
@@ -661,7 +671,8 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
             None => done,
             Some(d) if d.by_drain_key => undrain(*s),
             Some(_) => {
-                Action::Page(format!("site {} was drained by an intent key; its Normal is a human's", s.0).into())
+                let why = format!("site {} was drained by an intent key; its Normal is a human's", s.0);
+                paging(format!("intent {} undrain {}", id.0, s.0), why)
             }
         },
         Step::Hold(d) => {
@@ -680,7 +691,9 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
                 why: format!("intent {}: groups move from site {} to {}", id.0, spec.from.0, spec.to.0).into(),
             },
             MoveRun::Done => done,
-            MoveRun::Failed(why) => Action::Page(format!("intent {}: the move Workflow failed: {why}", id.0).into()),
+            MoveRun::Failed(why) => {
+                paging(format!("intent {} move", id.0), format!("intent {}: the move Workflow failed: {why}", id.0))
+            }
         },
         Step::Leave(spec) => match &w.moves {
             MoveRun::Absent => Action::StartLeave { intent: id, step: c.next, spec: spec.clone() },
@@ -690,7 +703,8 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
             },
             MoveRun::Done => done,
             MoveRun::Failed(why) => {
-                Action::Page(format!("intent {}: step {}'s move Workflow failed: {why}", id.0, c.next).into())
+                let why = format!("intent {}: step {}'s move Workflow failed: {why}", id.0, c.next);
+                paging(format!("intent {} step {} move", id.0, c.next), why)
             }
         },
         Step::Shards { pct, dwell } => {
@@ -731,8 +745,9 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
                 let v = split[0].0;
                 let others: Vec<VersionId> = have.iter().map(|(x, _)| *x).filter(|x| *x != v).collect();
                 let [n] = others.as_slice() else {
-                    return Action::Page(
-                        format!("intent {}: no N for {script:?}'s {pct}% step in {have:?}", id.0).into(),
+                    return paging(
+                        format!("intent {} no N {script:?} {pct}", id.0),
+                        format!("intent {}: no N for {script:?}'s {pct}% step in {have:?}", id.0),
                     );
                 };
                 split = vec![(v, *pct), (*n, 100 - pct)];
@@ -766,13 +781,13 @@ pub fn next(fold: &ReleaseFold, w: &World, dwell: Dwell) -> Action {
                     if w.now < cap {
                         return Action::Wait { until: Some(cap), why: "STEP_MIN_ENTRIES".into() };
                     }
-                    return Action::Page(
+                    return paging(
+                        format!("intent {} starved {script:?} {pct}", id.0),
                         format!(
                             "intent {}: {script:?}'s {pct}% step applied {n} entries in 2 x its dwell, under \
                              STEP_MIN_ENTRIES; it needs a Halt, an Abort, or traffic",
                             id.0
-                        )
-                        .into(),
+                        ),
                     );
                 }
             }
@@ -834,8 +849,9 @@ fn auto_drain(fold: &ReleaseFold, w: &World) -> Option<Action> {
     Some(match fold.drained.iter().next() {
         None => mode(*sick, crate::types::Mode::Drain),
         Some((s, d)) if d.by_drain_key && day == Some(SiteId(*s)) => mode(*s, crate::types::Mode::Normal),
-        Some((s, _)) => Action::Page(
-            format!("site {sick} burns DRAIN_BURN, but site {s} is drained, so the drain key cannot drain it").into(),
+        Some((s, _)) => paging(
+            format!("burns {sick} drained {s}"),
+            format!("site {sick} burns DRAIN_BURN, but site {s} is drained, so the drain key cannot drain it"),
         ),
     })
 }
@@ -864,16 +880,17 @@ fn auto_replace(fold: &ReleaseFold, w: &World) -> Option<Action> {
     let lost = g.sites.iter().filter(|s| !s.spare).map(|s| s.id).find(|s| due(&s.0))?;
     let table = graftyard_types::SiteTable(g.sites.to_vec());
     let Some(spare) = table.spare_for(lost) else {
-        return Some(Action::Page(format!("site {} is lost and its continent has no spare", lost.0).into()));
+        let why = format!("site {} is lost and its continent has no spare", lost.0);
+        return Some(paging(format!("lost {} no spare", lost.0), why));
     };
     let reads = fold.site_release.get(&spare.0).and_then(|r| fold.uploads.get(&r.0)).map(|u| &u.reads);
     if let Some(f) = fold.enabled.iter().find(|f| !reads.is_some_and(|r| r.contains(f))) {
-        return Some(Action::Page(
+        return Some(paging(
+            format!("lost {} spare {} format {f}", lost.0, spare.0),
             format!(
                 "site {} is lost, but spare {}'s release cannot read format {f}: no ReplaceMember",
                 lost.0, spare.0
-            )
-            .into(),
+            ),
         ));
     }
     let at = fold.drained.get(&lost.0).map_or(w.now, |d| d.since);
@@ -895,8 +912,9 @@ fn breach(fold: &ReleaseFold, c: &Current, why: &str) -> Action {
     if let Some((u, sig)) = c.undo.iter().find(|(u, _)| !c.used.contains(u)) {
         return Action::Undo(Box::new(undo_entry(install, c.intent.id, u, c.undo_key, *sig)));
     }
-    Action::Page(
-        format!("intent {}: gate breach ({why}) and no undo left; it needs a Halt or an Abort", c.intent.id.0).into(),
+    paging(
+        format!("intent {} breach, no undo", c.intent.id.0),
+        format!("intent {}: gate breach ({why}) and no undo left; it needs a Halt or an Abort", c.intent.id.0),
     )
 }
 
@@ -1276,6 +1294,8 @@ pub trait Exec {
     async fn submit(&mut self, bytes: &[u8]) -> Submit;
     fn sign(&self, signer: Signer, e: &mut SignedEntry) -> Result<(), String>;
     fn page(&mut self, why: &str);
+    /// When this isolate last paged each executor page, by key (`page`, `status::due`): the host keeps it across runs.
+    fn paged(&mut self) -> &mut BTreeMap<String, u64>;
     /// The first release in the bucket that the group holds no `ReleaseUploaded` for.
     async fn bundle(&mut self, fold: &ReleaseFold) -> Result<Option<RawBundle>, String>;
     /// The versions an earlier run uploaded with `tag` (`version_tag`).
@@ -1312,6 +1332,8 @@ pub enum Ran {
         variant: Box<str>,
     },
     Paged(Box<str>),
+    /// A page this isolate sent within the last `status::REPEAT_MS` under the same key: logged, not paged again.
+    PagedBefore(Box<str>),
     Wait {
         until: Option<Timestamp>,
         why: Box<str>,
@@ -1345,8 +1367,7 @@ pub async fn run<E: Exec>(e: &mut E, dwell: Dwell) -> Vec<Ran> {
         if pass == 0 && e.account() == Account::Install {
             for h in silent_lifeboats(&fold, e.now(), dwell.lifeboat_silent) {
                 let why = format!("lifeboat {h} has sent no LifeboatDecoder for {} ms", dwell.lifeboat_silent);
-                e.page(&why);
-                log.push(Ran::Paged(why.into()));
+                page(e, &format!("lifeboat {h} silent"), why.into(), &mut log);
             }
         }
         if uploads {
@@ -1404,9 +1425,8 @@ pub async fn run<E: Exec>(e: &mut E, dwell: Dwell) -> Vec<Ran> {
                 log.push(Ran::Wait { until, why });
                 break;
             }
-            Action::Page(why) => {
-                e.page(&why);
-                log.push(Ran::Paged(why));
+            Action::Page { key, why } => {
+                page(e, &key, why, &mut log);
                 break;
             }
             Action::Deploy { script, split } => {
@@ -1459,8 +1479,7 @@ pub async fn run<E: Exec>(e: &mut E, dwell: Dwell) -> Vec<Ran> {
             Action::Rotate { secret, slot, step } => {
                 if let Err(x) = e.rotate(&fold, secret, slot, step).await {
                     let why = format!("Rotate {secret:?} to slot {slot}, {step:?}: {x}");
-                    e.page(&why);
-                    log.push(Ran::Paged(why.into()));
+                    page(e, &format!("Rotate {secret:?} {slot} {step:?}"), why.into(), &mut log);
                     break;
                 }
                 let c = fold.current.as_deref().expect("a Rotate is current");
@@ -1479,6 +1498,20 @@ pub async fn run<E: Exec>(e: &mut E, dwell: Dwell) -> Vec<Ran> {
         }
     }
     log
+}
+
+/// Pages `why` under `key` once, then once every `status::REPEAT_MS` while its cause lasts, per isolate
+/// (`Exec::paged`), as `graft-ops`' status pages do: the executor runs every 5 minutes and meets a cause that lasts,
+/// such as a site an intent key drained, on every run. A page held back is still logged.
+fn page<E: Exec>(e: &mut E, key: &str, why: Box<str>, log: &mut Vec<Ran>) {
+    let a = crate::status::Alarm { key: key.into(), line: why.to_string(), repeat: true };
+    let now = e.now().0;
+    if crate::status::due(e.paged(), &a, now) {
+        e.page(&why);
+        log.push(Ran::Paged(why));
+    } else {
+        log.push(Ran::PagedBefore(why));
+    }
 }
 
 fn signed<E: Exec>(e: &E, fold: &ReleaseFold, body: ReleaseEntry, signer: Signer) -> Result<Vec<u8>, Ran> {
@@ -1503,8 +1536,7 @@ async fn submitted<E: Exec>(e: &mut E, bytes: &[u8], kind: &'static str, log: &m
         Submit::Refused { variant, message } => {
             if crate::pages(&variant) {
                 let why = format!("{kind} refused, {variant}: {message}");
-                e.page(&why);
-                log.push(Ran::Paged(why.into()));
+                page(e, &format!("{kind} refused {variant}"), why.into(), log);
             }
             log.push(Ran::Refused { kind, variant });
             false

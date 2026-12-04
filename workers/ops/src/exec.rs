@@ -243,6 +243,19 @@ pub struct Live<'a> {
     /// `OPS_KILL`'s draw for this run: calls left before the kill.
     #[cfg(feature = "test-faults")]
     kill_after: Option<usize>,
+    /// `EXEC_PAGED`, taken for this run and put back on drop.
+    paged: BTreeMap<String, u64>,
+}
+
+thread_local! {
+    /// When this isolate last sent each executor page, by key (`Exec::paged`).
+    static EXEC_PAGED: std::cell::RefCell<BTreeMap<String, u64>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+impl Drop for Live<'_> {
+    fn drop(&mut self) {
+        EXEC_PAGED.with(|p| *p.borrow_mut() = std::mem::take(&mut self.paged));
+    }
 }
 
 pub(crate) async fn secret(env: &Env, binding: &str) -> std::result::Result<String, String> {
@@ -311,6 +324,7 @@ impl<'a> Live<'a> {
             },
             token_slot: deploy_slot,
             executor: seed(env, "EXECUTOR_KEY").await?,
+            paged: EXEC_PAGED.with(|p| std::mem::take(&mut *p.borrow_mut())),
             // A drain key is needed only at a site day's drain and undrain; a missing one fails those steps alone.
             drain: seed(env, "DRAIN_KEY").await.ok(),
             #[cfg(feature = "test-faults")]
@@ -700,6 +714,10 @@ impl Exec for Live<'_> {
 
     fn page(&mut self, why: &str) {
         graftyard_lookup::page(self.env, "graft-ops", &format!("PAGE graft-ops: {why}"));
+    }
+
+    fn paged(&mut self) -> &mut BTreeMap<String, u64> {
+        &mut self.paged
     }
 
     async fn bundle(&mut self, fold: &ReleaseFold) -> std::result::Result<Option<RawBundle>, String> {

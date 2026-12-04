@@ -325,7 +325,7 @@ fn graft_ops_drains_a_burning_site_with_the_drain_key_and_undrains_it_once_calm(
     let b = o.g.drain(0, Mode::Drain, &CUSTOMER);
     o.g.ok(b);
     o.health = health(&[(0, CALM), (2, BURNING)]);
-    assert!(matches!(next(&o), Action::Page(why) if why.contains("site 0 is drained")));
+    assert!(matches!(next(&o), Action::Page { why, .. } if why.contains("site 0 is drained")));
 }
 
 /// Journey 5: an automatic drain preempts a site day. `graft-ops` stops the deploy steps, appends `Normal` for the
@@ -411,7 +411,9 @@ fn a_site_drained_during_a_day_undrains_on_the_other_voters_calm_and_a_long_wait
     o.g.at = Timestamp(since + gate::STUCK_DAY - 1);
     assert!(matches!(next(&o), Action::Wait { until: None, .. }));
     o.g.at = Timestamp(since + gate::STUCK_DAY);
-    assert!(matches!(next(&o), Action::Page(why) if why.contains("site 2 is drained") && why.contains("STUCK_DAY")));
+    assert!(
+        matches!(next(&o), Action::Page { why, .. } if why.contains("site 2 is drained") && why.contains("STUCK_DAY"))
+    );
     // Site 2's calm arrives: it undrains, and the day runs to its end.
     o.health = gate::verdict(&voters, &[], &slow, gate::lead_limited(&o.g.f));
     o.act();
@@ -436,7 +438,9 @@ fn a_day_waiting_stuck_day_to_drain_its_site_pages() {
     o.g.at = Timestamp(since + gate::STUCK_DAY - 1);
     assert!(matches!(next(&o), Action::Wait { until: None, why } if why.contains("waits to drain")));
     o.g.at = Timestamp(since + gate::STUCK_DAY);
-    assert!(matches!(next(&o), Action::Page(why) if why.contains("waits to drain") && why.contains("STUCK_DAY")));
+    assert!(
+        matches!(next(&o), Action::Page { why, .. } if why.contains("waits to drain") && why.contains("STUCK_DAY"))
+    );
 }
 
 /// `STUCK_DAY`: a site day that cannot advance for an hour, on an unreadable deployment or a gate that stays pending,
@@ -512,7 +516,9 @@ fn a_starved_1pct_step_pools_its_floor_into_10pct_which_dwells_twice_its_dwell_t
         Action::Wait { until: Some(Timestamp(start.0 + 2 * ops::STEP_DWELL)), why: "STEP_MIN_ENTRIES".into() }
     );
     o.g.at = Timestamp(start.0 + 2 * ops::STEP_DWELL);
-    assert!(matches!(next(&o), Action::Page(why) if why.contains("10% step") && why.contains("STEP_MIN_ENTRIES")));
+    assert!(
+        matches!(next(&o), Action::Page { why, .. } if why.contains("10% step") && why.contains("STEP_MIN_ENTRIES"))
+    );
     // The entries arrive before the cap: the step passes.
     o.g.at = Timestamp(start.0 + 3 * ops::STEP_DWELL / 2);
     o.gate = Gate::Pass;

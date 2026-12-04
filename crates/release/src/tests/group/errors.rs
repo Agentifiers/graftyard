@@ -272,7 +272,7 @@ fn a_front_or_mcp_rolls_100pct_step_holds_and_is_judged_against_n_from_the_inten
     };
     assert_eq!(cap, Timestamp(start.0 + 2 * ops::STEP_DWELL));
     o.g.at = cap;
-    assert!(matches!(ops::next(&o.g.f, &o.world(), Dwell::default()), Action::Page(_)));
+    assert!(matches!(ops::next(&o.g.f, &o.world(), Dwell::default()), Action::Page { .. }));
     // Enough answers, passing: the 100% step commits and the intent ends on release 2.
     o.gate = gate::judge_roll(&window, &errs(&[whole_n]), v2, Some(v1));
     o.finish();
@@ -306,7 +306,7 @@ fn a_front_or_mcp_rolls_100pct_step_holds_and_is_judged_against_n_from_the_inten
     assert!(undo.is_empty());
     past_1pct(&mut o);
     o.gate = Gate::Breach("GATE_ERRORS".into());
-    let Action::Page(why) = ops::next(&o.g.f, &o.world(), Dwell::default()) else { panic!("no page") };
+    let Action::Page { why, .. } = ops::next(&o.g.f, &o.world(), Dwell::default()) else { panic!("no page") };
     assert!(why.contains("no undo left"), "{why}");
 }
 

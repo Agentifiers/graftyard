@@ -42,8 +42,9 @@ MUTANTS = [
      '            if w.now < until {\n                Action::Wait { until: Some(until), why: format!("{secret:?}\'s new slot is announced").into() }',
      '            if false && w.now < until {\n                Action::Wait { until: Some(until), why: format!("{secret:?}\'s new slot is announced").into() }', REL),
     ("a refused Rotate is skipped to IntentDone instead of paging", OPS,
-     '        Err(why) => return Action::Page(format!("intent {}: graft-ops refuses Rotate {secret:?}: {why}", id.0).into()),',
-     '        Err(_) => return done,', REL),
+     '            let why = format!("intent {}: graft-ops refuses Rotate {secret:?}: {why}", id.0);\n'
+     '            return paging(format!("intent {} refuses Rotate", id.0), why);',
+     '            let _ = why;\n            return done;', REL),
     ("a Rotate to the active slot runs", OPS,
      '    if c.next == 0 && active_slot(fold, secret, w) == slot {',
      '    if false && c.next == 0 && active_slot(fold, secret, w) == slot {', REL),

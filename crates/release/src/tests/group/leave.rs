@@ -200,7 +200,7 @@ fn graft_ops_moves_each_system_chain_then_the_owners_one_step_each() {
         assert!(matches!(next(&o), Action::Wait { until: Some(_), .. }));
         if k == 2 {
             o.moves = MoveRun::Failed("names:7 never caught up".into());
-            assert!(matches!(next(&o), Action::Page(w) if w.contains("names:7")));
+            assert!(matches!(next(&o), Action::Page { why: w, .. } if w.contains("names:7")));
         }
         o.moves = MoveRun::Done;
         assert_eq!(

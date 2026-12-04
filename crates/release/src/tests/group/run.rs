@@ -22,6 +22,7 @@ struct Fake {
     uploads: Vec<Script>,
     deploys: Vec<(Script, Split)>,
     pages: Vec<String>,
+    paged: BTreeMap<String, u64>,
     /// The next `view` answers the fold as it was before the last commit, once.
     lag: Option<ReleaseFold>,
     /// The next `submit` is lost after it committed: the run sees no answer.
@@ -64,6 +65,7 @@ impl Fake {
             uploads: Vec::new(),
             deploys: Vec::new(),
             pages: Vec::new(),
+            paged: BTreeMap::new(),
             lag: None,
             lose_next: false,
             api_down: false,
@@ -190,6 +192,10 @@ impl Exec for Fake {
 
     fn page(&mut self, why: &str) {
         self.pages.push(why.to_string());
+    }
+
+    fn paged(&mut self) -> &mut BTreeMap<String, u64> {
+        &mut self.paged
     }
 
     async fn bundle(&mut self, fold: &ReleaseFold) -> Result<Option<RawBundle>, String> {
@@ -628,8 +634,12 @@ fn bf46_a_failed_probe_pages_and_never_switches() {
     f.rotate_fails = Some(crate::RotateStep::Probe);
     for _ in 0..3 {
         let log = block_on(ops::run(&mut f, Dwell::default()));
-        assert!(matches!(log.last(), Some(Ran::Paged(why)) if why.contains("DeployToken")), "{log:?}");
+        assert!(
+            matches!(log.last(), Some(Ran::Paged(why) | Ran::PagedBefore(why)) if why.contains("DeployToken")),
+            "{log:?}"
+        );
     }
+    assert_eq!(f.pages.len(), 1, "one page within the hour: {:?}", f.pages);
     assert_eq!(f.g.f.slot(SecretName::DeployToken), 0);
     assert_eq!(f.g.f.current.as_deref().unwrap().next, 0, "no step committed");
     f.rotate_fails = None;
@@ -840,8 +850,12 @@ fn bf46_the_install_graft_ops_leaves_the_agents_secrets_to_the_agents_account() 
         for _ in 0..3 {
             let log = block_on(ops::run(&mut f, Dwell::default()));
             let refused = |why: &str| why.contains("refuses") && why.contains("agents account");
-            assert!(matches!(log.last(), Some(Ran::Paged(why)) if refused(why)), "{secret:?}: {log:?}");
+            assert!(
+                matches!(log.last(), Some(Ran::Paged(why) | Ran::PagedBefore(why)) if refused(why)),
+                "{secret:?}: {log:?}"
+            );
         }
+        assert_eq!(f.pages.len(), 1, "{secret:?}: one page within the hour: {:?}", f.pages);
         assert!(f.rotated.is_empty(), "{secret:?}: the install's graft-ops ran a host step");
         assert_eq!((f.g.f.current.as_deref().unwrap().next, f.g.f.slot(secret)), (0, 0), "{secret:?}");
         let b = f.g.entry(ReleaseEntry::IntentStep { intent: id(n), step: 0 }, &[&AGENTS]);
@@ -911,8 +925,12 @@ fn am3_a_failed_agents_key_probe_pages_and_commits_nothing() {
     let entries = f.g.log.len();
     for _ in 0..3 {
         let log = block_on(ops::run(&mut f, Dwell::default()));
-        assert!(matches!(log.last(), Some(Ran::Paged(why)) if why.contains("WorkspaceAppKey")), "{log:?}");
+        assert!(
+            matches!(log.last(), Some(Ran::Paged(why) | Ran::PagedBefore(why)) if why.contains("WorkspaceAppKey")),
+            "{log:?}"
+        );
     }
+    assert_eq!(f.pages.len(), 1, "one page within the hour: {:?}", f.pages);
     assert_eq!(f.g.log.len(), entries, "nothing committed");
     assert_eq!((f.g.f.slot(SecretName::WorkspaceAppKey), f.g.f.current.as_deref().unwrap().next), (0, 0));
     f.rotate_fails = None;
@@ -995,7 +1013,8 @@ fn a_lifeboat_silent_for_seven_days_pages_and_a_decoder_or_removal_clears_it() {
     f.g.at = Timestamp(added.0 + silent);
     assert_eq!(run(&mut f), 0, "exactly 7 days is not yet silent");
     f.g.at = Timestamp(added.0 + silent + 1);
-    assert_eq!(run(&mut f), 1, "past 7 days pages, once a run");
+    assert_eq!(run(&mut f), 1, "past 7 days pages");
+    assert_eq!(run(&mut f), 0, "and not again within the hour");
     super::ops::upload_all(&mut f.g, 1);
     let b = f.g.entry(ReleaseEntry::LifeboatDecoder { host: host.into(), release: rel(1).0 }, &[&lb]);
     f.g.ok(b);
@@ -1006,6 +1025,37 @@ fn a_lifeboat_silent_for_seven_days_pages_and_a_decoder_or_removal_clears_it() {
     f.g.ok(b);
     assert!(f.g.f.lifeboat_seen.is_empty());
     assert_eq!(run(&mut f), 0, "a removed lifeboat never pages");
+}
+
+/// The executor pages a cause that lasts once, then hourly (`status::REPEAT_MS`), not on every 5-minute run: a site an
+/// intent key drained holds its site day at undrain, and 30 minutes of runs send the one page from the start.
+#[test]
+fn a_drain_held_by_an_intent_key_pages_once_then_hourly() {
+    let mut f = Fake::new(G::new());
+    super::ops::upload_all(&mut f.g, 1);
+    let b = f.g.drain(0, Mode::Drain, &CUSTOMER);
+    f.g.ok(b);
+    assert!(roll(&mut f, rel(1).0, 40));
+    let undrain = |p: &String| p.contains("drained by an intent key");
+    let mut first = None;
+    for _ in 0..60 {
+        f.cron(1);
+        if f.pages.iter().any(undrain) {
+            first = Some(f.g.at.0 - 60_000);
+            break;
+        }
+    }
+    let first = first.expect("no undrain page");
+    let log = f.cron(30);
+    assert_eq!(f.pages.iter().filter(|p| undrain(p)).count(), 1, "{:?}", f.pages);
+    assert!(log.iter().any(|r| matches!(r, Ran::PagedBefore(why) if why.contains("intent key"))), "{log:?}");
+    assert!(f.g.f.drained.contains_key(&0), "the drain still holds");
+    f.g.at = Timestamp(first + crate::status::REPEAT_MS - 60_000);
+    f.cron(1);
+    assert_eq!(f.pages.iter().filter(|p| undrain(p)).count(), 1, "a minute short of the hour");
+    f.g.at = Timestamp(first + crate::status::REPEAT_MS);
+    f.cron(1);
+    assert_eq!(f.pages.iter().filter(|p| undrain(p)).count(), 2, "{:?}", f.pages);
 }
 
 /// R57: an upload is configured as the deployed version is, not as the newest upload. The deployment serves N at 99%

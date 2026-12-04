@@ -94,7 +94,7 @@ impl Ops {
             }
             Action::Wait { until: Some(t), .. } => self.g.at = Timestamp(self.g.at.0.max(t.0)),
             Action::Wait { until: None, why } => panic!("waits with no time: {why}"),
-            Action::Page(why) => panic!("paged: {why}"),
+            Action::Page { why, .. } => panic!("paged: {why}"),
             Action::Rotate { .. } => panic!("a roll runs no Rotate step"),
             Action::StartMove { spec, .. } => {
                 self.started.push(*spec);
@@ -498,7 +498,7 @@ fn a_site_an_intent_key_drained_is_left_for_a_human_to_undrain() {
     assert!(matches!(o.roll(1), Roll::Next { .. }));
     for _ in 0..50 {
         match ops::next(&o.g.f, &o.world(), Dwell::default()) {
-            Action::Page(why) => {
+            Action::Page { why, .. } => {
                 assert!(why.contains("intent key"), "{why}");
                 assert_eq!(o.g.f.current.as_deref().unwrap().next, 5, "paged at undrain");
                 assert!(o.g.f.drained.contains_key(&0));
@@ -552,7 +552,7 @@ fn a_front_roll_breach_pages_because_it_carries_no_undo() {
     o.g.ok(b);
     o.act();
     o.gate = Gate::Breach("mint errors".into());
-    assert!(matches!(ops::next(&o.g.f, &o.world(), Dwell::default()), Action::Page(_)));
+    assert!(matches!(ops::next(&o.g.f, &o.world(), Dwell::default()), Action::Page { .. }));
 }
 
 /// A bundle in the release bucket: `formats.txt`, the site, edge, and ops modules, and `release.json` listing each

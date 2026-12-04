@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """M7-WP12's status pull (`decisions/DECISIONS.md`, "`status-pull`"): how `graft-ops` judges the vault's and
-`graft-runners`' `GET /status` (`crates/release/src/status.rs`), and how `graft-runners`' `status` object keeps a vCPU
-stop (`workers/runners/box.mjs`). The Workers hosts that read and serve the status are wasm only: wasm clippy builds
+`graft-runners`' `GET /status` (`crates/release/src/status.rs`), how `graft-runners`' `status` object keeps a vCPU
+stop (`workers/runners/box.mjs`), and how the executor bounds its own pages by the same rule (`crates/release/src/ops.rs`,
+`page`; DECISIONS "`exec-pages`"). The Workers hosts that read and serve the status are wasm only: wasm clippy builds
 them, no plant reaches them. Uses plant121's `run`. Run from the repository root:
 
     python3 tests/m0carried/plant453.py          # every mutant
@@ -17,6 +18,8 @@ BOX = 'workers/runners/box.mjs'
 VLIB = 'workers/vault/src/lib.rs'
 VAULT = ['cargo', 'test', '-q', '-p', 'graftyard-vault', '--test', 'vault', 'only_a_pass']
 REL = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', 'status']
+OPS = 'crates/release/src/ops.rs'
+RUN = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', 'group::run']
 NODE = ['node', '--test', 'workers/runners/tests/box.test.mjs']
 MUTANTS = [
     ("a token compare that admits a prefix of the token", STATUS,
@@ -43,6 +46,10 @@ MUTANTS = [
     ("the sweep after a webhook pass's stop hides it", BOX,
      'await o.ctx.storage.put(STATUS, s.stop || !prev?.stop ? s : { ...s, stop: prev.stop });',
      'await o.ctx.storage.put(STATUS, s);', NODE),
+    ("the executor pages a lasting cause on every run", OPS,
+     '    if crate::status::due(e.paged(), &a, now) {', '    if crate::status::due(e.paged(), &a, now) || true {', RUN),
+    ("the executor pages a lasting cause once and never again", OPS,
+     'line: why.to_string(), repeat: true };', 'line: why.to_string(), repeat: false };', RUN),
 ]
 
 if __name__ == '__main__':

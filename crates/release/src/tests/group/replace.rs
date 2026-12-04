@@ -98,7 +98,7 @@ fn a_site_lost_replaces_at_once_but_never_onto_a_spare_that_cannot_read_every_en
     upload_all(&mut o.g, 2);
     o.g.f.site_release.insert(3, rel(2).0);
     match next(&o) {
-        Action::Page(why) => assert!(why.contains("spare 3") && why.contains("32.3"), "{why}"),
+        Action::Page { why, .. } => assert!(why.contains("spare 3") && why.contains("32.3"), "{why}"),
         a => panic!("signed onto a spare that cannot read 32.3: {a:?}"),
     }
     o.g.f.site_release.insert(3, rel(3).0);
@@ -112,7 +112,7 @@ fn a_lost_site_with_no_spare_on_its_continent_pages() {
     let b = o.g.entry(ReleaseEntry::SiteLost { site: SiteId(2) }, &[&CUSTOMER]);
     o.g.ok(b);
     match next(&o) {
-        Action::Page(why) => assert!(why.contains("site 2") && why.contains("no spare"), "{why}"),
+        Action::Page { why, .. } => assert!(why.contains("site 2") && why.contains("no spare"), "{why}"),
         a => panic!("{a:?}"),
     }
 }
@@ -275,7 +275,7 @@ fn a_failed_move_workflow_pages() {
     o.act();
     o.moves = MoveRun::Failed("group repo:9 never caught up".into());
     match next(&o) {
-        Action::Page(why) => assert!(why.contains("repo:9"), "{why}"),
+        Action::Page { why, .. } => assert!(why.contains("repo:9"), "{why}"),
         a => panic!("{a:?}"),
     }
 }
