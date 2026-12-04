@@ -684,8 +684,15 @@ it is also F299's hosted proof. **Stop at $1.50**, counted from graft-m4a's day 
 day if the deployed sites' wasm still equals a test-faults build of main's `workers/site` (as fh4 checked); else one
 site day from main.
 
+**Days (2026-12-04, after F305 merged).** The lead: deploy fh5's edge from main, so it ships F305. Main `dd30f022`'s
+test-faults site build is sha256 `c5020200…` and the deployed sites' wasm is `8c879c93…` (main `12fce469`), so fh5
+runs a site day from main first (test-faults, `--insights`, every live flag kept, the shard image unchanged since
+`4d783748`), then an edge day from main with `ADDFMT` empty (every live var kept). The F297 condition holds before
+each: the copied vars match the deployed version. Builds of web, site and CLI from `dd30f022` are ready.
+
 Steps (`fork-row.sh fh5 <step>`):
 
+0. `site`, `edge` (`ADDFMT=`), and `state`: all three sites and the edge on the new versions.
 1. `agents2`: the agents half as LF-19 r2's, for `m3org/fork-fh5`: slot B staged and both rotate `PutApp`s committed,
    every script bound to slots A and B, the agents graft-ops with its cron, `hook` last, then c1 (this checkout's
    TaskBox controller, signed with the release key, `formats.txt` from `r9`) uploaded to the agents bucket.
