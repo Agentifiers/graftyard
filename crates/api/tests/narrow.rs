@@ -1814,3 +1814,72 @@ fn a_write_answer_is_its_rows_not_the_tiers() {
     assert!(v.get("whole").is_some() || v.get("index").is_some(), "{v}");
     assert_eq!(write_member(&c, rest_write("POST", "hooks", json!({})), false), json!({ "whole": true }));
 }
+
+/// A tier whose every read answers at most `NAMING_PAGE` rows and panics past that, as a member's Wasm memory did at
+/// ~422 MB when one read held the whole `comment` table (F276, `tests/m7/results/m7-wp4-bf62.md`, "F276's trigger").
+struct Paged(MemStore);
+
+impl graftyard_fold::Store for Paged {
+    fn get(&self, t: &str, k: &[graftyard_fold::Val]) -> Option<graftyard_fold::Stored> {
+        graftyard_fold::Store::get(&self.0, t, k)
+    }
+    fn put(&mut self, t: &str, k: graftyard_fold::Key, r: graftyard_fold::Stored) {
+        self.0.put(t, k, r)
+    }
+    fn delete(&mut self, t: &str, k: &[graftyard_fold::Val]) {
+        self.0.delete(t, k)
+    }
+    fn scan(&self, t: &str, f: &[graftyard_fold::Val], l: usize) -> Vec<(graftyard_fold::Key, graftyard_fold::Stored)> {
+        let rows = graftyard_fold::Store::scan(&self.0, t, f, l);
+        assert!(rows.len() <= graftyard_api::hosted::NAMING_PAGE, "one read of {t} held {} rows", rows.len());
+        rows
+    }
+    fn prefix(&self, t: &str, p: &[graftyard_fold::Val]) -> Vec<(graftyard_fold::Key, graftyard_fold::Stored)> {
+        let rows = graftyard_fold::Store::prefix(&self.0, t, p);
+        assert!(rows.len() <= graftyard_api::hosted::NAMING_PAGE, "one read of {t} held {} rows", rows.len());
+        rows
+    }
+}
+
+/// The accounts a tier names come from pages of rows, never one read of a whole naming table. 700 comments (well past
+/// a page), the last page's last row the only one by OWNER, give the accounts and per-account counts that `apply`
+/// keeps row by row (`Kept`, which never reads a table), so no row is lost or counted twice at a page's edge.
+#[test]
+fn named_accounts_page_through_a_table_larger_than_a_page() {
+    use graftyard_types::Tier;
+    let mut c = Chain::new(1);
+    c.push("refs/heads/main", oid(1));
+    c.commit(OWNER, IssueOp::Settings(settings())).unwrap();
+    let open =
+        IssueOp::OpenIssue { title: "t".into(), body: "b".into(), labels: SmallVec::new(), assignees: SmallVec::new() };
+    c.commit(READER, open).unwrap();
+    let on = CommentTarget::Issue(IssueNumber(1));
+    let n = 700;
+    assert!(n > 2 * graftyard_api::hosted::NAMING_PAGE);
+    for i in 0..n {
+        let by = if i == n - 1 {
+            OWNER
+        } else if i % 2 == 0 {
+            READER
+        } else {
+            WRITER
+        };
+        c.commit(by, IssueOp::Comment { on: on.clone(), body: format!("c{i}").into(), reply_to: None }).unwrap();
+    }
+    let at = Index(c.log_len);
+    // The expected counts, kept through apply from the empty tiers.
+    let (mut core, mut meta) = (Kept::default(), Kept::default());
+    core.named = graftyard_api::hosted::NamedIndex::build(&core.rows, Tier::Core, Index(0));
+    meta.named = graftyard_api::hosted::NamedIndex::build(&meta.rows, Tier::Metadata, Index(0));
+    for e in &c.log {
+        graftyard_fold::apply(&tiers(), &mut core, Tier::Core, e).unwrap();
+        graftyard_fold::apply(&tiers(), &mut meta, Tier::Metadata, e).unwrap();
+    }
+    let (pc, pm) = (Paged(core.rows.clone()), Paged(meta.rows.clone()));
+    assert_eq!(graftyard_api::hosted::NamedIndex::build(&pc, Tier::Core, at), core.named);
+    assert_eq!(graftyard_api::hosted::NamedIndex::build(&pm, Tier::Metadata, at), meta.named, "the same counts");
+    let paged = graftyard_api::hosted::accounts(&pc, &pm);
+    let kept: std::collections::BTreeSet<AccountId> = core.named.accounts().chain(meta.named.accounts()).collect();
+    assert_eq!(paged, kept);
+    assert!(paged.contains(&AccountId(DbId(OWNER))), "the last page's only author");
+}

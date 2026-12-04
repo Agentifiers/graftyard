@@ -364,14 +364,41 @@ fn row_account(table: &str, key: &[Val], cols: &[Val]) -> Option<AccountId> {
     }
 }
 
+/// Rows read per page of a `NAMING` table (`each_named`).
+pub const NAMING_PAGE: usize = 256;
+
+/// Calls `f` with the account each row of `table` names, reading `NAMING_PAGE` rows at a time with `Read::scan`, so
+/// only one page is ever held: a whole-table `prefix` read of `comment` at ~422 MB a member ran a site's Wasm memory
+/// past the isolate's 128 MB and terminated the leader (F276, `tests/m7/results/m7-wp4-bf62.md`, "F276's trigger").
+fn each_named(r: &dyn Read, table: &str, mut f: impl FnMut(Option<AccountId>)) {
+    let mut from: Key = Vec::new();
+    let mut last: Option<Key> = None;
+    loop {
+        let page = r.scan(table, &from, NAMING_PAGE);
+        let full = page.len() == NAMING_PAGE;
+        for (k, v) in page {
+            // `scan` starts at `from` itself, which the page before already counted.
+            if last.as_ref() == Some(&k) {
+                continue;
+            }
+            f(row_account(table, &k, &v));
+            last = Some(k);
+        }
+        match (&last, full) {
+            (Some(k), true) => from = k.clone(),
+            _ => return,
+        }
+    }
+}
+
 /// Every account a repository's tiers name, so the edge can read their logins before it renders (F50): authors,
 /// assignees, reviewers, mergers, status creators, release authors, asset uploaders, and lock owners. Each comes from
-/// the typed row `Repo` reads, so a reply names no account outside this set. One scan of each `NAMING` table.
+/// the typed row `Repo` reads, so a reply names no account outside this set. One paged read of each `NAMING` table.
 pub fn accounts(core: &dyn Read, meta: &dyn Read) -> std::collections::BTreeSet<AccountId> {
     let mut out = std::collections::BTreeSet::new();
     for (tier, table) in NAMING {
         let r = if tier == graftyard_types::Tier::Core { core } else { meta };
-        out.extend(r.prefix(table, &[]).iter().filter_map(|(k, v)| row_account(table, k, v)));
+        each_named(r, table, |a| out.extend(a));
     }
     out
 }
@@ -392,9 +419,7 @@ impl NamedIndex {
     pub fn build(r: &dyn Read, tier: graftyard_types::Tier, at: Index) -> NamedIndex {
         let mut n = NamedIndex { at: Some(at), counts: BTreeMap::new() };
         for (_, table) in NAMING.iter().filter(|(t, _)| *t == tier) {
-            for (k, v) in r.prefix(table, &[]) {
-                n.add(row_account(table, &k, &v), 1);
-            }
+            each_named(r, table, |a| n.add(a, 1));
         }
         n
     }

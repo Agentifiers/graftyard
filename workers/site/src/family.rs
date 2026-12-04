@@ -551,9 +551,10 @@ pub fn narrow_bytes(fold: &git::repo::RepoFold, q: &Value, floor: u64) -> Option
 }
 
 /// Every account `fold`'s whole tiers name (`graftyard_api::hosted::accounts`), which a narrow API answer needs to
-/// tell the edge the logins a whole-tier read knew: each tier's derived index, kept by `apply` (`TierSql::named`).
+/// tell the edge the logins a whole-tier read knew, and a hook delivery's directory (`crate::hookseq::directory`):
+/// each tier's derived index, kept by `apply` (`TierSql::named`).
 /// A fold over other stores (the unit tests' `MemStore`) scans.
-fn named_accounts(fold: &git::repo::RepoFold) -> std::collections::BTreeSet<AccountId> {
+pub(crate) fn named_accounts(fold: &git::repo::RepoFold) -> std::collections::BTreeSet<AccountId> {
     let sql = |t: &dyn graftyard_fold::TierStore| t.as_any().downcast_ref::<crate::tier::TierSql>().map(|h| h.named());
     match (sql(&*fold.core), sql(&*fold.meta)) {
         (Some(c), Some(m)) => c.into_iter().chain(m).collect(),
