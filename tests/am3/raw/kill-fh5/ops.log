@@ -1,0 +1,7 @@
+2026-12-04T11:14:03Z
+e0a66e16f
+{"scripts":{"agents-front":"graft-agents-m4a-front","controller":"graft-agents-m4a-controller"},"releases":"graft-agents-m4a-releases","step_dwell_ms":60000,"first_day_ms":300000,"cron":"* * * * *","gate":null}
+Current Version ID: 04dd4587-837d-4daa-be3e-9de353a97d30
+{"script":"graft-agents-m4a-ops","created_on":"2026-12-04T11:14:56.517122Z","versions":["04dd4587 100"]}
+{"graft-agents-m4a-ops":["* * * * *"]}
+{"at": "11:20:48Z", "fired": "11:20:12Z", "resets": 0}

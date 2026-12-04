@@ -48,11 +48,11 @@ source "${REPO}/tests/fanout/live.sh"
 rapi() { curl -s -H "Authorization: Bearer $CLOUDFLARE_RUNNER_API_TOKEN" "$1" "${@:2}"; }
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CLOUDFLARE_RUNNER_ACCOUNT_ID/<runner-account>/g" \
   -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" -e "s/$CF_RUNNER_WORKERS_SUBDOMAIN/<runner-sub>/g" -e "s/$CF_SECRETS_STORE_ID/<install-store>/g" \
-  -e "s#$HOME/#~/#g" -e "s#$REPO/#<checkout>/#g"; }
+  -e "s/$(cat "$HOME/.graft-m4a/runner-store")/<runner-store>/g" -e "s#$HOME/#~/#g" -e "s#$REPO/#<checkout>/#g"; }
 N=$(ls "$O" | grep -c "^$STEP" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
-deployment() { api "$B/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
+deployment() { ${3:-api} "${2:-$B}/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
 spend() {  # graft-m4a and the runner account (graft-agents-m4a- and graft-runners) since `site`
   local from; from=$(date -u -d @"$(cat "$O/cost.from")" +%FT%TZ)
   a=$(PREFIX=graft-m4a python3 tests/fanout/acctcost.py "$from" | head -1 | jq -r '.prefix_usd // 0')
@@ -303,7 +303,8 @@ alarms)
   # fh5, F299 hosted: every TaskBox alarm of the controller and every `/_agents_front/pointer` call since `a3.t0`, from
   # Workers Logs on the runner account. A pointer call over POINTER_READ_MS (2 s) or not answered 200 is a read the box
   # took as `Pointer::Unread`; F299 then wants the box's next alarm within POINTER_TTL (5 s), and HEARTBEAT (30 s)
-  # after every answered read. Prints each Unread with the gap to the next alarm, and the gap distribution.
+  # after every answered read, both counted from the end of the alarm that read it. Prints each Unread with the gap to
+  # the next alarm, and the distribution of gaps between one alarm's end and the next one's start.
   { FROM=$(cat "$O/a3.t0") TO=${ALARMS_TO:-$(date +%s%3N)} CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID \
       CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN AP=$AP python3 - <<'PY'
 import json, os, urllib.request
@@ -322,19 +323,26 @@ def events(script, a, b):
         if len(ev) >= 100:
             if y - x > 1000: todo += [(x, (x + y) // 2), ((x + y) // 2, y)]; continue
             full += 1
-        for e in ev: out[(e["timestamp"], e.get("$workers", {}).get("requestId"))] = e
+        # A request's console lines share its end timestamp and request id with its invocation event, so the key
+        # names the message too.
+        for e in ev: out[(e["timestamp"], e.get("$workers", {}).get("requestId"), (e.get("$metadata") or {}).get("message"))] = e
     return sorted(out.values(), key=lambda e: e["timestamp"]), full
 frm, to = int(os.environ["FROM"]), int(os.environ["TO"])
 ctl, f1 = events(f"{ap}-controller", frm, to)
-alarms = sorted({e["timestamp"] for e in ctl if e.get("$workers", {}).get("eventType") == "alarm"})
+# An invocation's event is stamped at its end and carries its wall time; console lines carry none and are skipped.
+# The box arms its next alarm at the end of the alarm (`heartbeat`), so a gap runs from one alarm's end to the next's start.
+alarms = sorted({(e["timestamp"] - e["$workers"]["wallTimeMs"], e["timestamp"]) for e in ctl
+                 if e.get("$workers", {}).get("eventType") == "alarm" and e["$workers"].get("wallTimeMs") is not None})
 fr, f2 = events(f"{ap}-front", frm, to)
 reads = [(e["timestamp"], e["$workers"].get("wallTimeMs"), ((e["$workers"].get("event") or {}).get("response") or {}).get("status"))
          for e in fr if (e.get("$workers", {}).get("event") or {}).get("path") == "/_agents_front/pointer"]
 unread = [r for r in reads if r[2] != 200 or (r[1] or 0) > 2000]
 for t, wall, st in unread:
-    nxt = next((a for a in alarms if a > t + (wall or 0)), None)
-    print(json.dumps({"unread_at": t, "wall_ms": wall, "status": st, "next_alarm_after_ms": nxt and nxt - t}))
-gaps = [b - a for a, b in zip(alarms, alarms[1:])]
+    end = next((b for a, b in alarms if a <= t - (wall or 0) <= b), None)
+    nxt = next((a for a, _ in alarms if end is not None and a > end), None)
+    print(json.dumps({"unread_end": t, "wall_ms": wall, "status": st, "alarm_end": end,
+                      "next_alarm_after_alarm_end_ms": nxt and nxt - end, "next_alarm_after_read_ms": nxt and nxt - t}))
+gaps = [c - b for (_, b), (c, _) in zip(alarms, alarms[1:])]
 print(json.dumps({"alarms": len(alarms), "pointer_reads": len(reads), "unread": len(unread),
                   "gaps_le_6s": sum(g <= 6000 for g in gaps), "gaps_29_32s": sum(29000 <= g <= 32000 for g in gaps),
                   "gaps_other": sorted(g for g in gaps if not (g <= 6000 or 29000 <= g <= 32000))[:20],
