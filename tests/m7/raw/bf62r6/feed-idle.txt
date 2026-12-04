@@ -1,0 +1,4 @@
+410 The cursor is older than the activity feed keeps 9030
+0 leader 2 boot 17770867483501914166 [ 0, 0 ] applied 9030 {"events":0,"floor":9030,"following":true,"gap":false,"held":0,"installing":false,"lagMs":0,"lastResume":null,"lastStop":null,"leaderPolls":1,"missPolls":1,"peak":0,"polls":1,"refused":0,"stops":0,"through":9030}
+1 follower 2 boot 3964681357300633117 [ 0, 0 ] applied 9030 {"events":0,"floor":9030,"following":true,"gap":false,"held":0,"installing":false,"lagMs":0,"lastResume":null,"lastStop":null,"leaderPolls":0,"missPolls":0,"peak":0,"polls":1,"refused":0,"stops":0,"through":9030}
+2 follower 2 boot 8439331399961329686 [ 0, 0 ] applied 9030 {"events":0,"floor":9030,"following":true,"gap":false,"held":0,"installing":false,"lagMs":0,"lastResume":null,"lastStop":null,"leaderPolls":0,"missPolls":0,"peak":0,"polls":1,"refused":0,"stops":0,"through":9030}

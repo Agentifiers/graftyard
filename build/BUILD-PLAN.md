@@ -2079,6 +2079,8 @@ It also builds managed mode's agents account per cell with per-tenant App keys (
 
 **F315 and F316's fixes (2026-12-04, branch `f315-f316`, at $0):** F315: the edge aborts a shard call it gives up (`shard_call`), the site sets `enable_request_signal` and its container calls end with their caller, unread container answers are cancelled, and a shard object runs at most 26 merges at once, the rest waiting within `MERGE_WAIT` (`decisions/DECISIONS.md`, "`container-calls-end`"; plant 450, 4 of 4). In `tests/connbed` with the site's own build, 20 given-up shard calls left 20 container connections open on main and 0 on this build. F316: a cursor below a member's ring floor is a miss, the edge tries every member and then the leader, and answers 410 only when every member is above the cursor (`feed-ring-miss`; plant 445, 7 of 7). Both site halves ship only through a site day. Next: BF-62's sixth run on a fresh graft-m7w4 once this is on main (the lead's GO, $10).
 
+**BF-62's sixth run (2026-12-04, main `4e52e2b0`, `tests/m7/results/m7-wp4-bf62.md`, "Sixth run"):** the four lines `row.mjs` measures pass hosted: 0 `SQLITE_FULL`, 0 of 18,826 commands answered 503 (merges included), 100 of 100 deliveries in order, and the `before` cursor continued with no 410; LF-17's check run appeared on the `after-slim` head. $3.41, torn down. The `MetaHalf` line is still not measured by the row. After the row, idle members restarted about every minute and each restart restarted its feed ring, so the same cursor got 410 from two minutes after the row (F302, F316 in `decisions/OPEN-QUESTIONS.md`).
+
 **Acceptance.**
 
 | Row | Measurement | Pass | Fail |
