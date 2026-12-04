@@ -1486,3 +1486,324 @@ fn named_from_the_kept_index_reads_no_row() {
     let scanned = || graftyard_api::hosted::accounts(&m.core, &m.meta);
     assert_eq!(kept, answer(&m.core, Some(&m.meta), 9, &serde_json::to_value(spec).unwrap(), &scanned));
 }
+
+// ---- F107: a write's plan over the rows it read ----
+
+/// What the member answers for a write over member 0's tiers, with 32.37 as `milestones`.
+fn write_member(c: &Chain, write: graftyard_api::narrow::Write, milestones: bool) -> Value {
+    let m = &c.members[0];
+    let spec = graftyard_api::narrow::WriteSpec { at: Dir::new(WRITER).home(), milestones, write };
+    let named = || graftyard_api::hosted::accounts(&m.core, &m.meta);
+    graftyard_api::narrow::write_answer(&m.core, Some(&m.meta), 9, &serde_json::to_value(spec).unwrap(), &named)
+}
+
+fn rest_write(method: &str, tail: &str, body: Value) -> graftyard_api::narrow::Write {
+    graftyard_api::narrow::Write::Rest {
+        method: method.into(),
+        tail: tail.split('/').map(str::to_owned).collect(),
+        body,
+    }
+}
+
+/// What a plan gave, as bytes: the command's JSON, or the refusal on the wire.
+fn planned(p: &graftyard_api::narrow::Planned) -> String {
+    match p {
+        Ok(op) => format!("{op:?}"),
+        Err(r) => String::from_utf8_lossy(&wire(r)).into_owned(),
+    }
+}
+
+/// The plan of `write` over both whole tiers and over the member's answer: the same command or refusal, the same
+/// `lease::marks` and review `AgentMeta`, and only the rows the plan read. Returns the answer's metadata rows.
+fn same_write(c: &Chain, write: graftyard_api::narrow::Write, milestones: bool) -> MemStore {
+    use graftyard_api::narrow::{Write, rest_write_plan};
+    let h = host();
+    struct Flag<'a>(&'a dyn graftyard_api::view::Directory, bool);
+    let plan = |r: &Repo<'_>| -> graftyard_api::narrow::Planned {
+        match &write {
+            Write::Rest { method, tail, body } => {
+                let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
+                rest_write_plan(r, method, &tail, body).expect("a served write")
+            }
+            Write::Mutation { query, variables, op } => {
+                let req = graftyard_api::exec::Request::parse(query, variables.clone(), op.clone()).unwrap();
+                match graftyard_api::graphql::plan(&req, r) {
+                    Ok(p) => match p.plan {
+                        graftyard_api::graphql::Plan::Issue(op) => Ok(*op),
+                        other => Err(graftyard_wire::Reply::json(200, json!(format!("{other:?}")))),
+                    },
+                    Err(e) => Err(graftyard_wire::Reply::json(200, e)),
+                }
+            }
+        }
+    };
+    let side = |op: &graftyard_api::narrow::Planned, core: &dyn graftyard_fold::Read| match op {
+        Ok(op) => (
+            graftyard_git::lease::marks(op, core),
+            match op {
+                IssueOp::Review { n, .. } => graftyard_git::tiers::agent_meta(core, *n).is_some(),
+                _ => false,
+            },
+        ),
+        Err(_) => (false, false),
+    };
+    let base = Dir::new(WRITER);
+    let whole_dir = Flag(&base, milestones);
+    let whole_r = Repo { dir: &whole_dir, ..c.repo(0, &h, &base) };
+    let whole = plan(&whole_r);
+    let v = write_member(c, write.clone(), milestones);
+    assert!(v.get("whole").is_none() && v.get("error").is_none(), "{write:?} is answered narrowly: {v}");
+    let (core, meta, picks) = edge_side(&v);
+    let edge = Edge { base: Dir::new(WRITER), picks: &picks };
+    let dir = Flag(&edge, milestones);
+    let r = Repo { host: &h, at: Dir::new(WRITER).home(), core: &core, meta: &meta, dir: &dir };
+    let narrow = plan(&r);
+    assert_eq!(planned(&narrow), planned(&whole), "{write:?}: the plan over the narrow rows differs");
+    assert_eq!(side(&narrow, &core), side(&whole, &c.members[0].core), "{write:?}: lease marks or AgentMeta differ");
+    // The reply renders on the leader with the logins a whole-tier read knew: every account the tiers name.
+    let mut got = picks.login_accounts(None, AccountId(DbId(OWNER))).unwrap();
+    got.sort();
+    let mut want: Vec<AccountId> = graftyard_api::hosted::accounts(&c.members[0].core, &c.members[0].meta)
+        .into_iter()
+        .filter(|a| *a != AccountId(DbId(OWNER)))
+        .collect();
+    want.sort();
+    assert_eq!(got, want, "{write:?}: the logins differ from a whole-tier read's");
+    return meta;
+
+    impl graftyard_api::view::Directory for Flag<'_> {
+        fn login(&self, id: AccountId) -> Option<String> {
+            self.0.login(id)
+        }
+        fn name(&self, id: AccountId) -> Option<String> {
+            self.0.name(id)
+        }
+        fn is_org(&self, id: AccountId) -> bool {
+            self.0.is_org(id)
+        }
+        fn by_login(&self, l: &str) -> Option<AccountId> {
+            self.0.by_login(l)
+        }
+        fn permission(&self, id: AccountId) -> Option<graftyard_identity::RepoPermission> {
+            self.0.permission(id)
+        }
+        fn repo(&self, id: graftyard_types::RepoId) -> Option<graftyard_api::view::RepoRef> {
+            self.0.repo(id)
+        }
+        fn ref_of(
+            &self,
+            r: graftyard_types::RepoId,
+            n: &graftyard_git::refs::RefName,
+        ) -> Option<graftyard_git::refs::ObjectId> {
+            self.0.ref_of(r, n)
+        }
+        fn team(&self, id: DbId) -> Option<(String, String, String)> {
+            self.0.team(id)
+        }
+        fn viewer(&self) -> Option<AccountId> {
+            self.0.viewer()
+        }
+        fn compare(
+            &self,
+            a: graftyard_git::refs::ObjectId,
+            b: graftyard_git::refs::ObjectId,
+        ) -> graftyard_api::view::Compare {
+            self.0.compare(a, b)
+        }
+        fn milestones(&self) -> bool {
+            self.1
+        }
+        fn pick(&self, key: &str, select: &mut dyn FnMut() -> graftyard_api::view::Pick) -> graftyard_api::view::Pick {
+            self.0.pick(key, select)
+        }
+    }
+}
+
+/// `big()` with what the writes below plan over: a milestone, a tag, and a draft whose body declares a plan block,
+/// whose lease makes `lease::marks` true for an edit of that body only.
+fn write_world() -> Chain {
+    let mut c = big();
+    c.commit(
+        WRITER,
+        IssueOp::DefineMilestone { n: None, title: "m1".into(), description: None, open: true, due_on: None },
+    )
+    .unwrap();
+    c.push("refs/tags/v1", oid(9));
+    c.push("refs/heads/plan", oid(77));
+    let body = "Plan\n\n```graftyard-plan\npaths: pkg/**\n```\n";
+    let main = c.repo(0, &host(), &Dir::new(WRITER)).ref_value(&name("refs/heads/main")).unwrap();
+    let n = match c
+        .commit_all(vec![(
+            WRITER,
+            IssueOp::OpenPr {
+                head: graftyard_git::issues::HeadSpec { repo: REPO, branch: name("refs/heads/plan") },
+                base: name("refs/heads/main"),
+                title: "plan".into(),
+                body: body.into(),
+                draft: true,
+                head_sha: oid(77),
+                base_sha: main,
+            },
+        )])
+        .pop()
+        .unwrap()
+        .unwrap()
+    {
+        IssueOut::Number(n) => n,
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(n, IssueNumber(41));
+    // The draft's plan lease, as the leader's entry for a 32.14 open records it.
+    let lease = graftyard_git::lease::Lease {
+        id: graftyard_git::lease::LeaseId(graftyard_types::Ulid(5)),
+        holder: graftyard_git::lease::LeaseHolder {
+            actor: graftyard_git::lease::ActorId::User(graftyard_identity::UserId(AccountId(DbId(WRITER)))),
+            app: None,
+            session: None,
+        },
+        scope: graftyard_git::lease::LeaseScope {
+            paths: smallvec![graftyard_identity::glob::PathGlob::parse("pkg/**").unwrap()],
+            refs: SmallVec::new(),
+        },
+        mode: graftyard_git::lease::LeaseMode::Shared,
+        intent: "".into(),
+        granted: c.now,
+        expires: Timestamp(c.now.0 + 3_600_000),
+    };
+    let ev = graftyard_git::repo::RepoEvent::LeaseAcquire { lease, plan: Some(n) };
+    let tag = graftyard_git::tiers::tier_of(&ev);
+    c.entry(graftyard_raft::EntryBody::Events(vec![ev]), tag);
+    c
+}
+
+/// F107: each REST write BF-62's load sends, and GraphQL's mutations, plan over the rows the member recorded as they
+/// plan over both whole tiers: the same command or refusal byte for byte, the same lease marks, and the logins a
+/// whole-tier read knew. An asymmetric fixture: 40 items, labels, comments and review comments, so a plan that read
+/// the wrong item, missed a label, or took its refusal from a row the member never sent would differ.
+#[test]
+fn a_write_plans_over_its_rows_as_over_the_whole_tiers() {
+    let c = write_world();
+    let cases: Vec<(graftyard_api::narrow::Write, bool)> = vec![
+        (rest_write("POST", "issues/7/comments", json!({ "body": "hi" })), false),
+        (rest_write("POST", "issues/999/comments", json!({ "body": "hi" })), false),
+        (rest_write("POST", "issues/7/comments", json!({})), false),
+        (rest_write("POST", "issues", json!({ "title": "t", "labels": ["UI", "bug"], "assignees": ["alice"] })), false),
+        (rest_write("POST", "issues", json!({ "title": "t", "labels": ["nope"] })), false),
+        (rest_write("POST", "issues", json!({ "title": "t", "assignees": ["nobody"] })), false),
+        (rest_write("POST", "issues", json!({ "title": "t", "milestone": 1 })), true),
+        // With 32.37 the milestone splits off and the labels plan; without it the body is refused before them.
+        (rest_write("POST", "issues", json!({ "title": "t", "labels": ["bug"], "milestone": 1 })), true),
+        (rest_write("POST", "issues", json!({ "title": "t", "milestone": 9 })), true),
+        (rest_write("POST", "issues", json!({ "title": "t", "milestone": 1 })), false),
+        (rest_write("POST", "issues/2/labels", json!({ "labels": ["bug"] })), false),
+        (rest_write("PUT", "issues/1/labels", json!({ "labels": ["ui"] })), false),
+        (rest_write("DELETE", "issues/1/labels", Value::Null), false),
+        (rest_write("DELETE", "issues/1/labels/ui", Value::Null), false),
+        (rest_write("DELETE", "issues/3/labels/ui", Value::Null), false),
+        (rest_write("POST", "issues/2/labels", json!({ "labels": ["nope"] })), false),
+        (rest_write("POST", "releases", json!({ "tag_name": "v2", "target_commitish": "main" })), false),
+        (rest_write("POST", "releases", json!({ "tag_name": "v1" })), false),
+        (rest_write("POST", "releases", json!({ "tag_name": "v3" })), false),
+        (rest_write("POST", "releases", json!({ "tag_name": "v3", "target_commitish": "nope" })), false),
+        (rest_write("POST", "git/refs", json!({ "ref": "refs/heads/new", "sha": oid(5).hex() })), false),
+        (rest_write("POST", "git/refs", json!({ "ref": "refs/heads/main", "sha": oid(5).hex() })), false),
+        (rest_write("PATCH", "git/refs/heads/b2", json!({ "sha": oid(5).hex() })), false),
+        (rest_write("PATCH", "git/refs/heads/gone", json!({ "sha": oid(5).hex() })), false),
+        (rest_write("POST", "pulls", json!({ "title": "p", "head": "b4", "base": "main" })), false),
+        (rest_write("POST", "pulls", json!({ "title": "p", "head": "o:gone", "base": "main" })), false),
+    ];
+    let node = |ty, id: i64| graftyard_wire::NodeId::scoped(ty, REPO, id).encode();
+    let (h, d) = (host(), Dir::new(WRITER));
+    let r = c.repo(0, &h, &d);
+    let id = |n| r.item(IssueNumber(n)).unwrap().row.id.0;
+    let (issue15, issue7, pr41) = (id(15), id(7), id(41));
+    assert_eq!(r.assignees_of(IssueNumber(15)), [AccountId(DbId(WRITER))], "#15 has an assignee to remove");
+    let gql = |q: &str, v: Value| graftyard_api::narrow::Write::Mutation {
+        query: q.into(),
+        variables: v.as_object().cloned(),
+        op: None,
+    };
+    let mutations = vec![
+        gql(
+            "mutation($s: ID!) { addComment(input: {subjectId: $s, body: \"x\"}) { clientMutationId } }",
+            json!({ "s": node(graftyard_wire::NodeType::PullRequest, issue7) }),
+        ),
+        gql(
+            "mutation($s: ID!) { addComment(input: {subjectId: $s, body: \"x\"}) { clientMutationId } }",
+            json!({ "s": node(graftyard_wire::NodeType::Issue, 999_999) }),
+        ),
+        // An edit of the draft's body, whose plan lease makes `lease::marks` true only over the `lease_plan` row.
+        gql(
+            "mutation($p: ID!) { updatePullRequest(input: {pullRequestId: $p, body: \"none\"}) { clientMutationId } }",
+            json!({ "p": node(graftyard_wire::NodeType::PullRequest, pr41) }),
+        ),
+        gql(
+            "mutation($p: ID!) { addPullRequestReview(input: {pullRequestId: $p, event: APPROVE}) { clientMutationId } }",
+            json!({ "p": node(graftyard_wire::NodeType::PullRequest, pr41) }),
+        ),
+        gql(
+            "mutation($p: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $p}) { clientMutationId } }",
+            json!({ "p": node(graftyard_wire::NodeType::PullRequest, pr41) }),
+        ),
+        // The assignees are read only once the login resolved: a member that left it unresolved would send none, and
+        // the edge would plan no removal of #5's assignee.
+        gql(
+            r#"mutation($a: ID!) { replaceActorsForAssignable(input: {assignableId: $a, actorLogins: ["bob"]}) { clientMutationId } }"#,
+            json!({ "a": node(graftyard_wire::NodeType::Issue, issue15) }),
+        ),
+        gql(
+            r#"mutation($r: ID!) { createIssue(input: {repositoryId: $r, title: "t"}) { clientMutationId } }"#,
+            json!({ "r": graftyard_wire::NodeId::top(graftyard_wire::NodeType::Repository, REPO.0.0).encode() }),
+        ),
+    ];
+    for (w, m) in cases.into_iter().chain(mutations.into_iter().map(|w| (w, false))) {
+        same_write(&c, w, m);
+    }
+    // The body edit marks leases over the whole tiers, so the narrow rows must hold its `lease_plan` row.
+    let edit: IssueOp =
+        IssueOp::Change { n: IssueNumber(41), change: graftyard_git::issues::IssueChange::Body("none".into()) };
+    assert!(graftyard_git::lease::marks(&edit, &c.members[0].core), "the fixture's draft holds a plan lease");
+}
+
+/// A write's answer holds only the rows its plan read, not the tiers: a comment on one issue of a repository whose
+/// metadata tier is far over `ROWS_BYTES_MAX` answers a few rows, while the whole-tier dump of the same tiers is cut
+/// short (F275). And a plan that reads what only the edge's directory holds answers `whole`.
+#[test]
+fn a_write_answer_is_its_rows_not_the_tiers() {
+    use graftyard_api::hosted::{Budget, ROWS_BYTES_MAX, TierRows};
+    let mut c = wide(40);
+    let text: Box<str> = "x".repeat(1_800).into();
+    for i in 0..5_000u32 {
+        let on = CommentTarget::Issue(IssueNumber(1 + i % 40));
+        c.commit(READER, IssueOp::Comment { on, body: text.clone(), reply_to: None }).unwrap();
+    }
+    let m = &c.members[0];
+    let mut budget = Budget::READ;
+    let (_, core_ok) = TierRows::dump(&m.core, &graftyard_git::tiers::CORE, &mut budget);
+    let (_, meta_ok) = TierRows::dump(&m.meta, &graftyard_git::tiers::METADATA, &mut budget);
+    assert!(core_ok && !meta_ok, "the whole-tier read is cut short at ROWS_BYTES_MAX");
+    let v = write_member(&c, rest_write("POST", "issues/7/comments", json!({ "body": "hi" })), false);
+    let bytes = serde_json::to_vec(&v).unwrap().len();
+    assert!(bytes < ROWS_BYTES_MAX / 100, "a comment's write answer is {bytes} bytes");
+    let rows = TierRows::from_value(&v).unwrap();
+    let meta = rows.meta.unwrap();
+    assert!(
+        meta.iter().all(|(t, _, _)| t != "comment"),
+        "no comment row: {:?}",
+        meta.iter().map(|r| &r.0).collect::<Vec<_>>()
+    );
+    // A fork's head (`heads_by_owner`) and the owner's `Authz` are the edge's: the member cannot plan them.
+    let fork = rest_write("POST", "pulls", json!({ "title": "p", "head": "someone:b1", "base": "main" }));
+    assert_eq!(write_member(&c, fork, false), json!({ "whole": true }));
+    let merge = graftyard_api::narrow::Write::Mutation {
+        query: "mutation($p: ID!) { mergePullRequest(input: {pullRequestId: $p}) { clientMutationId } }".into(),
+        variables:
+            json!({ "p": graftyard_wire::NodeId::scoped(graftyard_wire::NodeType::PullRequest, REPO, 1).encode() })
+                .as_object()
+                .cloned(),
+        op: None,
+    };
+    let v = write_member(&c, merge, false);
+    assert!(v.get("whole").is_some() || v.get("index").is_some(), "{v}");
+    assert_eq!(write_member(&c, rest_write("POST", "hooks", json!({})), false), json!({ "whole": true }));
+}

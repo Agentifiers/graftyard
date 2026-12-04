@@ -459,7 +459,10 @@ async fn leases(
             Ok(q) => q,
             Err(r) => return Ok(r),
         };
-        let rd = match crate::api::read(c, owner, repo, Some(&who)).await? {
+        // The poll renders each event from the event itself and the owner's `Authz`: it reads the read gate's rows
+        // alone (`Rows::Command`), not the whole tiers, which answered 503 on a large repository (F275).
+        let spec = graftyard_api::hosted::CommandSpec::default();
+        let rd = match crate::api::read_command(c, owner, repo, Some(&who), spec).await? {
             Ok(r) => r,
             Err(r) => return Ok(r),
         };
