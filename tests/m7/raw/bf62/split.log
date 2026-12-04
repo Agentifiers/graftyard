@@ -1,0 +1,7 @@
+2026-12-04T03:18:49.319Z {"splitAt":0,"v":{"meta":{"configIndex":1,"leader":null,"term":6},"splitAt":421801408}}
+2026-12-04T03:18:49.520Z {"splitAt":1,"v":{"meta":{"configIndex":1,"leader":0,"term":6},"splitAt":421801408}}
+2026-12-04T03:18:49.679Z {"splitAt":2,"v":{"meta":{"configIndex":1,"leader":0,"term":6},"splitAt":421801408}}
+2026-12-04T03:19:21.299Z {"force":0,"v":{"forced":1,"meta":{"admit":{"retryAfterS":1,"waitMs":250},"configIndex":1,"leader":0,"term":6}},"dbBytes":[422854656,422801408,422801408]}
+2026-12-04T03:19:39.654Z {"step":{"child":false,"childLoaded":false,"slim":null,"state":{"child":["repo-meta:196608",1796354333087],"dropped":false,"seed":[4,"snapshot/repo:196608/metadata/00000000000000000000-00000000000000000004-c6c2e53e73c14d7e099a73f46137170a6bc7260e4f38530429143c925db91375"]}},"dbBytes":422883328,"lead":0,"sqliteFull":0,"min":0.3}
+2026-12-04T03:24:43.952Z {"spend":1.61,"counts":{"comment 503":872,"issue 503":100,"ref 503":139,"release 503":120,"commit 503":119,"pr 503":114},"s503":1464}
+2026-12-04T03:29:55.609Z {"spend":1.66,"counts":{"comment 503":1620,"issue 503":100,"ref 503":357,"release 503":230,"commit 503":340,"pr 503":333},"s503":2980}

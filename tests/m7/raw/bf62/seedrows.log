@@ -1,0 +1,14 @@
+2026-12-04T02:41:53.179Z applied 926,926,926, dbBytes 2314240,2260992,2260992, written 926
+2026-12-04T02:41:53.306Z hold 0: {"held":true,"meta":{"admit":{"retryAfterS":1,"waitMs":98},"configIndex":1,"leader":0,"term":4}}
+2026-12-04T02:41:53.557Z hold 1: {"held":true,"meta":{"configIndex":1,"leader":0,"term":4}}
+2026-12-04T02:41:53.704Z hold 2: {"held":true,"meta":{"configIndex":1,"leader":0,"term":4}}
+2026-12-04T02:42:05.033Z site 2 50000 rows, db 152 MB
+2026-12-04T02:42:09.462Z site 0 50000 rows, db 152 MB
+2026-12-04T02:42:09.965Z site 1 50000 rows, db 152 MB
+2026-12-04T02:42:17.408Z site 2 100000 rows, db 302 MB
+2026-12-04T02:42:26.571Z site 0 100000 rows, db 302 MB
+2026-12-04T02:42:28.576Z site 1 100000 rows, db 302 MB
+2026-12-04T02:42:42.499Z release 0: {"held":false,"meta":{"configIndex":1,"leader":null,"term":4}}
+2026-12-04T02:42:42.809Z release 1: {"held":false,"meta":{"configIndex":1,"leader":0,"term":4}}
+2026-12-04T02:42:43.068Z release 2: {"held":false,"meta":{"configIndex":1,"leader":null,"term":4}}
+2026-12-04T02:42:43.069Z seeded {"chain":"repo:196608","rows":140000,"bytesPerRow":1800,"written":926,"dbBytes":[422055936,422002688,422002688],"digests":["a11c0170c210d21c6d255cb5d8bc5a0ea4db52e563bf873dfedc5250f5f2a149","a11c0170c210d21c6d255cb5d8bc5a0ea4db52e563bf873dfedc5250f5f2a149","a11c0170c210d21c6d255cb5d8bc5a0ea4db52e563bf873dfedc5250f5f2a149"],"equal":true,"at":"2026-12-04T02:42:43.069Z"}
