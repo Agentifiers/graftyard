@@ -2,7 +2,8 @@
 
 The lead asked for what is left of M7-WP3's gate at $0, and for a plan for the first hosted managed row: a cell's edge
 with `MANAGED=on`, its controller with `TENANT_KEYS=on`, and managedbed's and tenantbed's checks run against the
-hosted cell. Nothing here has run. The hosted half waits on the lead's GO, and on graft-m4a being free.
+hosted cell. The lead approved the plan (2026-12-04, "What the lead ruled" below). The three $0 items are built and
+pass ("The $0 items, run"). The hosted half waits on graft-m4a being handed over.
 
 ## What is left of M7-WP3
 
@@ -91,7 +92,8 @@ the orb's real address. The checks change only where managedbed faked an address
 - No 5xx outside the checks that expect one. A 5xx that the $0 rehearsal (below) does not reproduce is the row's
   stop, and the row reverts at once.
 
-**Before the GO, at $0.** These are built and run first. Plant ids come from 448 and up if a plant is needed.
+**Before the GO, at $0.** These are built and run first. Plant ids come from 450 and up and F ids from 319 if needed
+(the lead's id shifts of 2026-12-04).
 
 1. **A cell rehearsal in local workerd.** cellbed's cell 1 with `MANAGED=on`, the controller and the ops stand-in, and
    the driver's checks run through cellbed's front. Every check above runs, with `x-bed-ip` in place of the orb's two
@@ -118,6 +120,64 @@ $3 on graft-m4a and $1 on the vault account's `graft-cell` prefix**, counted fro
 F284. Both sit under the row's $10 and each install's $40 a day. The row also stops on any graft-m4a member that has
 not re-elected 10 minutes after the site day.
 
+## The $0 items, run (2026-12-04)
+
+**1. The rehearsal, `tests/m7/managed/bed.sh`: every check passes, 0 wasm traps.** It is cellbed (`tests/cellbed/run.sh`,
+read as text and edited, as managedbed edits coldwrite's bed) with cell 1 run as the hosted cell will be: `MANAGED=on`
+without `RATE_LIMITS`, `OPS` bound to `tests/m7/managed/ops.mjs`, its sites' `RateCounter` bound to the edge and to
+`tests/m7/managed/ratebed.mjs`, and the controller's test-faults build with `TENANT_KEYS=on` in its own process. The
+front's zone sets `cf-connecting-ip` from `x-bed-ip`. `driver.mjs` is the same file the hosted row runs, with
+`mode: "bed"`:
+
+| Check | Result |
+| --- | --- |
+| The cell's repositories (created through the front by `POST /user/repos`) carry cell bits 1 | yes |
+| Anonymous advertisements at 598 of 600 | 200, 200, 429; the 429 has `Retry-After` and a plain-text body, no git byte |
+| The other address; an authenticated fetch from the spent one; the front's `/meta` from it | 200, 200, 200 |
+| With 8 leases held, an anonymous POST; then with one free | 429 `retry-after: 5`; 200, and 7 leases held after (its own given back) |
+| Creations into one owner at 49 of 50; a fork into it | 201, 429 (`Retry-After` 158); 429 |
+| A new account's 22 labels in a minute behind the front (measured) | all 201: the content limits do not run behind a front, as ruled (option (c)) |
+| A second `agents tenant` for ta | the same keys |
+| Each tenant's JWT on its own installation; on the other's | 201; 401 (both tenants) |
+| The row App's own key on ta, tb and tc | 401 each |
+| `GET /orgs/{org}/installation` | the tenant's own key 200 with its id; the other's and the App's 401 |
+| The non-agent App with its record's key | 201 |
+| The tenant route without the token; tc's JWT (never drawn) | 503, no key; 404 |
+| F245: tb's `OrgSlots` wiped | its JWT 404 at once; a JWT signed before the wipe still minted (201) until the new key committed, then 401 |
+| F245 timing (local, so the floor) | wipe to `agents tenant` 4.7 s, the commit 1.6 s, to the next 201 mint 3.6 s: 10.0 s in all |
+| F243: five label writes through the front; pages at `per_page=2` | 201 each; 3 pages, each 200, by id after the first, the five labels once each |
+| Undo: `DeleteAgentApp` for both row Apps; the workspace App's record key on tc (no tenant key) | committed; 201, where the run answered 401 |
+
+What the rehearsal proves that no bed ran before: the managed rules behind a front (the cell sees the front-signed
+client address); an installation registered on the front's `Names` and installed on a cell owner's `Authz`, minted
+through the front; and the cell edge's read of the install's `AgentApp` rows on the front's install `Authz`, over ring
+calls. The plan called that last one an inference; it holds.
+
+One finding for F245, not a failure: a JWT the lost key signed keeps minting until the new key commits, because the
+edge verifies against the committed `TenantAppKey`, not the controller's storage. So a lost `OrgSlots` stops new JWTs
+(the tenant's tasks cannot mint) but revokes nothing. The hosted run times the same steps.
+
+**2. The wipe route.** `POST /_controller/tenant-wipe/{org}` (test-faults, `STATUS_TOKEN`, `TENANT_KEYS=on`) deletes
+the org's `OrgSlots` storage (`workers/controller/src/worker.rs`, `orgslots.rs` `/tenant/wipe`). tenantbed checks it:
+without the token it does nothing; with it the org's JWT is 404 until `agents tenant` draws new, different keys.
+ctlboot passes in both modes, and the controller's wasm clippy with and without test-faults.
+
+**3. `tests/m7/managed/row.sh` and `driver.mjs`.** row.sh is F284's `row.sh` with its steps kept and these added:
+`ops`, `ratebed` and `controller` (the vault account's three new scripts), `MANAGED=on` and `--ops` on `celledge`, the
+driver's `run` and `undo`, and the new scripts and their Durable Object namespaces in `teardown`. Its secrets on
+graft-m4a are `graft-mrow-`. `bash -n` passes. The `state` step's dry run waits for the GO: it saves the row's start
+(spend and revert targets) on its first run, so it runs on the day the row runs.
+
+**What `agents init` would add that the minimal controller leaves out, and why no check reads it.** `deploy.mjs
+--taskbox` would add the `TaskBox`'s Sandbox container application and image, `WEBHOOK_SECRET`, `AGENT_APP_KEY`,
+`WORKSPACE_APP_KEY` and `MODEL_KEY` from a store, `AGENTS_FRONT`, the App ids, `HARNESS`, `GRAFTYARD_HOST` and
+`ROUTE_OTHERS`; `agents init` itself the agents `graft-ops`, `graft-agents-front`, a release bucket and the store. The
+row's controller routes, `/_controller/tenant/{org}`, `tenant-jwt` and `tenant-wipe`, read only `STATUS_TOKEN`,
+`TENANT_KEYS` and the `ORGSLOTS` binding (`workers/controller/src/worker.rs`, `fetch`), and the edge's checks read the
+committed `TenantAppKey` rows and the install's `AgentApp` rows, which the driver seeds. The `TaskBox` class is bound
+because `entry.mjs` exports it; no task starts, so no box runs, and no container application exists to start one. A
+webhook answers 503 without `WEBHOOK_SECRET`, which the `controller` step checks.
+
 ## Out of this row
 
 - **Signup limits.** The front serves signup, so its limits would need `MANAGED=on` on graft-m4a's edge. graft-m4a
@@ -126,7 +186,21 @@ not re-elected 10 minutes after the site day.
   The orb also has one autonomous system, so a hosted per-ASN check could not show a second network.
 - **A real cell `graft-ops`.** See "What runs where".
 
-## Decisions for the lead
+## What the lead ruled (2026-12-04)
+
+1. GO once the $0 items pass, with the stops and revert triggers as written. graft-m4a goes to WP6 (F254 piece 5),
+   then the fork thread's F305 row, then this row; the lead says when it is ours. The vault account is the cell and
+   its agents account.
+2. The row App records and slugs may stay in graft-m4a's install `Authz` history. The results name them as row debris:
+   `mrow-<tag>-agent`, `mrow-<tag>-workspace` and `mrow-<tag>-ci`, with their ids (`driver.mjs undo` prints them).
+3. A minimal controller in the vault account, carrying everything tenant keys and `OrgSlots` need (listed above).
+4. Content limits behind a front: (c) for now. They stay off; the row measures the miss (check 4), and after it the
+   lead gets the measured miss and a costed (a) versus (b).
+
+Pieces 3 and 4 keep repository 32.60, tag 59 and network 33.2 and follow this row, with BF-89's local bed row. The DLS
+spend (piece 6, F300) is the operator's.
+
+## Decisions for the lead (as asked, now ruled above)
 
 1. **GO for the row as planned:** graft-m4a as the front, the vault account as the cell and its agents account, the
    stops above, after the three $0 items pass. Is graft-m4a free, or is it still WP6's for F254 piece 5?

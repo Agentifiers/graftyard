@@ -9,7 +9,9 @@
 //!   the isolate's counts, and its last `RECENT_MAX` accepted deliveries. Without it the route does not exist.
 //!   Under `TENANT_KEYS=on` (M7-WP3), `POST /_controller/tenant/{org}` with it answers the org's tenant keys' public
 //!   halves from its `OrgSlots` (`orgslots.rs`, `/tenant/keys`), drawing them the first time, for `graftyard agents
-//!   tenant`; without `TENANT_KEYS` it does not exist either.
+//!   tenant`; without `TENANT_KEYS` it does not exist either. A test-faults build also answers
+//!   `POST /_controller/tenant-jwt/{org}` (a JWT the org's keys signed, as a `TaskBox` gets one) and
+//!   `POST /_controller/tenant-wipe/{org}` (the org's `OrgSlots` storage deleted, F245), each with the token.
 //!
 //! Every `POST` is a webhook: 202 `{"accepted": event}`, 200 `{"duplicate": true}`, or the refusal's status. A
 //! `graftyard_task` delivery answers as its task's `TaskBox` does (`taskbox::deliver`). An `issues.edited` or
@@ -192,6 +194,15 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             let mut init = RequestInit::new();
             init.with_method(Method::Post).with_body(Some(req.clone()?.text().await?.into()));
             stub.fetch_with_request(Request::new_with_init("https://orgslots/tenant/jwt", &init)?).await?
+        }
+        // F245's row: the org's `OrgSlots` storage deleted, as a lost object's would be.
+        #[cfg(feature = "test-faults")]
+        Method::Post if tenant_keys && req.path().starts_with("/_controller/tenant-wipe/") && operator(&env, &req)? => {
+            let org = req.path()["/_controller/tenant-wipe/".len()..].to_ascii_lowercase();
+            let stub = env.durable_object("ORGSLOTS")?.get_by_name(&org)?;
+            let mut init = RequestInit::new();
+            init.with_method(Method::Post).with_body(Some("{}".into()));
+            stub.fetch_with_request(Request::new_with_init("https://orgslots/tenant/wipe", &init)?).await?
         }
         Method::Post => webhook(req, &env).await?,
         _ => reply(405, json!({ "message": "Method Not Allowed" }))?,

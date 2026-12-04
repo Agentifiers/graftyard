@@ -23,6 +23,8 @@
 //! - `POST /tenant/jwt` `{"app", "id"}`: an App JWT of App `id` signed with the org's key for `app`, 404 before
 //!   `/tenant/keys` drew it. Lost storage loses the keys: `/tenant/keys` draws new ones, and the operator commits
 //!   them again (OPEN-QUESTIONS F245).
+//! - `POST /tenant/wipe` (test-faults only): the object's whole storage deleted, as a lost object's would be, so a row
+//!   times F245's recovery.
 
 use graftyard_git::orgslots::{OrgSlots as Ledger, Slot};
 use graftyard_identity::AppId;
@@ -162,6 +164,13 @@ impl OrgSlots {
                     return reply(404, json!({ "message": "no tenant key; run graftyard agents tenant" }));
                 };
                 reply(200, json!({ "jwt": sign_app_jwt(&k, AppId(DbId(id)), Timestamp(now_ms())) }))
+            }
+            // F245's row, test installs only: the object's storage lost, as an instance fault would lose it.
+            #[cfg(feature = "test-faults")]
+            "/tenant/wipe" => {
+                self.state.storage().delete_all().await?;
+                console_log!("graft-controller: org slots: storage wiped (test-faults)");
+                reply(200, json!({ "wiped": true }))
             }
             _ => reply(404, json!({ "message": "Not Found" })),
         }
