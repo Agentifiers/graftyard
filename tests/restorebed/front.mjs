@@ -76,6 +76,11 @@ export default {
     if (path.startsWith("/_s3/")) return s3(req, url, env);
     if (path === "/_s3stats") return Response.json(counts);
     if (path === "/call" || path === "/raw" || path === "/bucket") return env.SITE.fetch(req);
+    // The edge serves its REST API only on its `HOST` (`graftyard_wire::Host`), as graft-front passes it on.
+    if (path.startsWith("/api/v3/")) {
+      url.hostname = "restorebed.example";
+      req = new Request(url, req);
+    }
     const r = await env.EDGE.fetch(req);
     return new Response(r.body, { status: r.status, headers: r.headers });
   },

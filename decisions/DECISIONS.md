@@ -14281,3 +14281,20 @@ owner is alone.
 **Evidence.** `crates/release/src/traffic.rs`, `an_idle_isolate_sends_its_last_minute`: a burst then idle sends 200 of 200, and a two-minute run across minute ends and timers sends each count once; `tests/m0carried/plant362.py` mutants 28 to 30 (a flush that sends nothing, one that sends twice, no timer) [measured, native]. `tests/edgeboot/run.sh` binds `SLO_STREAM` to a counting worker: 30 reads then 25 s idle deliver 30, in both builds, and 0 on main's edge [measured, local workerd].
 
 **Flip.** A hosted load minute whose Basin SQL total stays below Analytics Engine's by more than the isolates evicted inside 20 s explain, which would move SLO counting to the `TRAFFIC` points.
+
+### `restore-reapply-identity`: `restore apply` re-applies an `Identity` chain's credential removals, grant revocations and sign-outs past the cutoff, after the `Tokens` chains, 2026-12-04
+
+**Status.** M7-WP7, finding 3 of the hosted vault restore pair (`tests/m7/results/m7-wp7-restore.md`), at $0 on branch `f-restore-identity`. No format version, R number or row id was taken: every command is one `Identity` already decides from the operator.
+
+**Decision.**
+- **What is re-applied.** Each restored `Identity` chain's rows past the cutoff map as `Tokens` and `Authz` rows do (`restore-reapply`): `CredentialEvent::Removed` to `RemoveCredential`, `McpGrant { revoked: true }` to `RevokeMcpGrant`, and `SessionEvent::Ended` to `SignOut`. `DELETE /user/keys/{id}` and a token's deletion commit the `Tokens` row's removal and then this one, which takes the credential off the list `GET /user/keys` and the token pages read.
+- **The order.** `Identity` chains restore in the last class, with the repositories, after every `Tokens` chain. `RemoveCredential` reads the credential's `Tokens` row and is refused while it is live, so the `Tokens` chain's re-applied revocation must commit first.
+- **What is not re-applied.** A GPG key's removal (`GpgOp::Remove`) and an address's (`EmailOp::Remove`) take the account's own credential, a second factor's removal (`RemoveFactor`) takes a proof, and an SSO unlink has no op. Each would need an operator op or a wider `decide`, which is a format change. Until then, a restore to a cutoff before one of them lists the GPG key, address or factor again, and keeps the SSO link.
+
+**Why.** On the hosted pair, the `late` SSH key removed after the cutoff could not authenticate, because its `Tokens` row was gone, but `GET /user/keys` listed it again: the list is the `Identity` fold's, and nothing re-applied its removal. The re-applied commands go through `decide` as today's writes do, so nothing new reaches committed history.
+
+**What it beat.** Leaving `Identity` in class 1 with the `Tokens` chains: chains in a class are posted 32 at a time, so a `RemoveCredential` could run before its `Tokens` row's revocation and be refused `Forbidden`, an outcome the edge reports as 200 and never retries. A separate class only for `Identity`: the repository class already runs after every `Tokens` chain, and neither family reads the other.
+
+**Evidence.** `cli/src/restore.rs`, `revocations_past_the_cutoff_are_reapplied_and_the_signing_key_rotates`: an `Identity` chain's removal, revocation and sign-out become their commands in log order, an added credential, a grant moved a generation, a started session, a GPG removal and an SSO unlink become none, and `Identity` restores after `Tokens`; it fails with the mapping removed. `tests/restorebed`: an account with a PAT and two SSH keys, the `late` key removed after the cutoff on `tokens:7` and on its `Identity` chain; on the destination `GET /user/keys` under the PAT lists the kept key alone.
+
+**Flip.** An operator op for the GPG, address, factor or SSO removals joins the mapping and the test. If `RemoveCredential` stopped reading the `Tokens` row, the order would no longer matter.
