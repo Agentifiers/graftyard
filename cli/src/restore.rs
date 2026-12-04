@@ -23,7 +23,7 @@
 //! retired at the cutoff. The customer signs each chain's commands in the manifest, and the edge commits them after the
 //! chain's rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -715,14 +715,17 @@ pub struct ApplyOpts<'a> {
     pub open: bool,
     /// The most row bytes in one call; a larger chain goes in pages (`PAGE_BYTES`).
     pub page_bytes: usize,
+    /// Post every chain, even one an earlier run under the same signed manifest left at its index (`earlier`).
+    pub all: bool,
 }
 
 /// `graftyard restore apply`: plans the restore from the vault to the cutoff the held restore genesis names, signs the
 /// manifest with the customer key, and posts each chain's rows to the edge, `Names` first and repositories last. Writes
-/// each chain's answer to `out` as it goes. A chain already restored answers again from what its members hold, so a
-/// failed run is run again.
+/// each chain's answer to `out` as it goes. A failed run is run again: it posts only the chains `out` does not show at
+/// their index under the same signed manifest, then opens only the chains not opened yet (`earlier`); a chain posted
+/// again answers from what its members hold.
 pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
-    let ApplyOpts { genesis, key, edge, out, tokens, mint_key: mint_key_path, open, page_bytes } = *o;
+    let ApplyOpts { genesis, key, edge, out, tokens, mint_key: mint_key_path, open, page_bytes, all } = *o;
     let t = InstallToml::load(config)?;
     let anchor = t.anchor()?;
     let g = accept_genesis(&anchor, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
@@ -754,6 +757,21 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
     let m = manifest(&p, anchor.install, cutoff, held.keys().copied().collect(), &again, page_bytes)?;
     let signed_bytes = m.sign(&seed);
     let signed = hex(&signed_bytes);
+    // What the voters answered an earlier run under this same manifest, which names every chain's index: a chain the
+    // edge answered 200 is at its index and is not posted again, and one it answered opened is not opened again (M7-WP7's
+    // hosted rerun posted all 4,106 chains for 2 that failed, F239). A run that reached the open pass had every chain at
+    // its index, though a chain whose open failed now shows that answer instead.
+    let before = if all { serde_json::Map::new() } else { earlier(out, &signed) };
+    let (mut done_rows, mut done_open) = (BTreeSet::new(), BTreeSet::new());
+    for c in p.chains.keys() {
+        let a = before.get(&c.to_string()).unwrap_or(&Value::Null);
+        if a["status"] == json!(200) || (before.contains_key("open") && a.is_object()) {
+            done_rows.insert(*c);
+        }
+        if a["status"] == json!(200) && a["answer"]["opened"] == json!(true) {
+            done_open.insert(*c);
+        }
+    }
     let owners = owners(&p);
     let edge = edge.map(String::from).unwrap_or_else(|| format!("https://{}", t.zone));
     let mut order: Vec<(&ChainId, &graftyard_vault::restore::ChainPlan)> = p.chains.iter().collect();
@@ -785,6 +803,22 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
             )),
         ),
     ]);
+    for c in &done_rows {
+        report.insert(c.to_string(), before[&c.to_string()].clone());
+    }
+    if let Some(o) = before.get("open").filter(|_| !done_rows.is_empty()) {
+        report.insert("open".into(), o.clone());
+    }
+    if !done_rows.is_empty() {
+        println!(
+            "{} of {} chains are at their index from an earlier run ({}), {} of them opened: posting the rest; --all \
+             posts every chain",
+            done_rows.len(),
+            p.chains.len(),
+            out.display(),
+            done_open.len()
+        );
+    }
     // Step 5: every chain's rows and re-apply commands first, its voters' write gates closed; then, only once every
     // chain answered 200 at its index, the customer's open statement over this manifest, which opens every chain the
     // manifest does not hold for a missing pack.
@@ -800,6 +834,7 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let failed = AtomicUsize::new(0);
         let shared = Mutex::new((std::mem::take(report), None::<String>));
+        let done = if open.is_some() { &done_open } else { &done_rows };
         for class in order.chunk_by(|a, b| restore_order(a.0) == restore_order(b.0)) {
             let next = AtomicUsize::new(0);
             std::thread::scope(|s| {
@@ -808,6 +843,9 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
                         while let Some((c, cp)) = class.get(next.fetch_add(1, Ordering::Relaxed)) {
                             if shared.lock().expect("no thread panics holding it").1.is_some() {
                                 return;
+                            }
+                            if done.contains(c) {
+                                continue;
                             }
                             let owner = match c {
                                 ChainId::Repo(r) | ChainId::RepoMeta(r) => owners.get(r).copied(),
@@ -890,6 +928,15 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
         ));
     }
     Ok(())
+}
+
+/// The report an earlier `restore apply` wrote to `out`, when it is under this same signed manifest; empty otherwise,
+/// so a run for another manifest (other packs held, other re-apply commands) posts every chain.
+fn earlier(out: &Path, signed: &str) -> serde_json::Map<String, Value> {
+    match fs::read(out).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+        Some(Value::Object(m)) if m.get("manifest") == Some(&json!(signed)) => m,
+        _ => serde_json::Map::new(),
+    }
 }
 
 /// One restore call. The edge feeds the voters for up to a minute and then elects (`workers/edge/src/restore.rs`,
@@ -1357,6 +1404,131 @@ mod tests {
         }
         assert!(!m.reapplies(t5, &bytes_of(&again[&org])));
         assert_eq!(m.reapply.len(), 4);
+    }
+
+    /// F239: a rerun posts only the chains the last run's report does not show at their index under the same signed
+    /// manifest, then opens only the chains it does not show opened; `--all` posts every chain. Run 1: two of five
+    /// chains answer 503, so no chain opens. Run 2: exactly those two, then all five opened, one of which answers 503.
+    /// Run 3: that one's open alone. Run 4 (`--all`): all five, twice. Run 5, with a sixth chain in the vault and so
+    /// another manifest: all six, twice.
+    #[test]
+    fn a_rerun_posts_only_the_chains_not_at_their_index_and_all_posts_every_one() {
+        use std::sync::{Arc, Mutex};
+
+        use graftyard_release::{RestoreFrom, RestoreSource};
+        use graftyard_types::NameShard;
+
+        use crate::genesis::tests::{install_toml, key_file};
+        let dir = scratch();
+        let vault = dir.join("vault");
+        let chains = [
+            ChainId::Ids,
+            ChainId::Names(NameShard(5)),
+            ChainId::Tokens(TokenShard(3)),
+            ChainId::Tokens(TokenShard(5)),
+            ChainId::Tokens(TokenShard(6)),
+        ];
+        let o = ExportObject {
+            batch: ChangeBatch { minute: 1, seq: 0, chains: chains.iter().map(|c| (*c, Index(1))).collect() },
+            entries: chains.iter().map(|c| (*c, Index(1), vec![row(1, 60_000)])).collect(),
+        };
+        fs::create_dir_all(vault.join("feed/000000000001")).unwrap();
+        fs::write(vault.join("feed/000000000001/0000000000"), export::encode_object(&o)).unwrap();
+        fs::create_dir_all(vault.join(STATE_KEY).parent().unwrap()).unwrap();
+        fs::write(vault.join(STATE_KEY), VaultState::default().encode()).unwrap();
+        // The new install's restore genesis to a cutoff past every row, signed with its customer key.
+        let customer = [7; 32];
+        let config = install_toml(&dir, &customer);
+        let unsigned = dir.join("restore.unsigned");
+        let from = RestoreFrom { source: RestoreSource::Vault { account: "v".into() }, cutoff: Timestamp(120_000) };
+        let args = crate::genesis::GenesisArgs {
+            out: &unsigned,
+            release_key: &key_file(&dir, "release.pub", &[3; 32], true),
+            vendor_key: None,
+            sites: None,
+            offline_keys: true,
+            restore: Some(from),
+        };
+        crate::genesis::genesis(&config, args).unwrap();
+        let (genesis, key) = (dir.join("restore.signed"), key_file(&dir, "customer.key", &customer, false));
+        crate::genesis::sign(&unsigned, &genesis, &key, None).unwrap();
+        // The edge: what each call posted, and a 503 for the chains `fail` names on the pass it names.
+        type Fail = Vec<(&'static str, bool)>;
+        let fail: Arc<Mutex<Fail>> = Arc::new(Mutex::new(vec![("names:5", false), ("tokens:5", false)]));
+        let posted: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let (f, p) = (fail.clone(), posted.clone());
+        let (url, _seen) = serve(64, move |s| {
+            let b: Value = serde_json::from_slice(&s.body).unwrap();
+            let (c, open) = (b["chain"].as_str().unwrap().to_string(), !b["open"].is_null());
+            p.lock().unwrap().push((c.clone(), open));
+            if f.lock().unwrap().contains(&(c.as_str(), open)) {
+                return (503, json!({ "chain": c, "index": 1, "fed": [] }).to_string());
+            }
+            (
+                200,
+                json!({ "chain": c, "index": 1, "leader": 0, "held": false, "opened": open.then_some(true) })
+                    .to_string(),
+            )
+        });
+        let out = dir.join("restore-apply.json");
+        let apply_run = |all: bool| {
+            posted.lock().unwrap().clear();
+            let o = ApplyOpts {
+                genesis: &genesis,
+                key: &key,
+                edge: Some(&url),
+                out: &out,
+                tokens: false,
+                mint_key: None,
+                open: true,
+                page_bytes: PAGE_BYTES,
+                all,
+            };
+            let r = apply(&config, &Source::Dir(vault.clone()), &o);
+            let mut sent = posted.lock().unwrap().clone();
+            sent.sort();
+            (r, sent)
+        };
+        let both = |names: &[&str], open: bool| names.iter().map(|c| (c.to_string(), open)).collect::<Vec<_>>();
+        let every = ["ids", "names:5", "tokens:3", "tokens:5", "tokens:6"];
+        let (r, sent) = apply_run(false);
+        assert!(r.is_err_and(|e| e.contains("2 of 5 chains")));
+        assert_eq!(sent, both(&every, false), "run 1 posts every chain and opens none");
+        *fail.lock().unwrap() = vec![("tokens:3", true)];
+        let (r, sent) = apply_run(false);
+        assert!(r.is_err_and(|e| e.contains("1 of 5 chains")));
+        let mut want = both(&["names:5", "tokens:5"], false);
+        want.extend(both(&every, true));
+        want.sort();
+        assert_eq!(sent, want, "run 2 posts the two not at their index, then opens all five");
+        fail.lock().unwrap().clear();
+        let (r, sent) = apply_run(false);
+        r.unwrap();
+        assert_eq!(sent, both(&["tokens:3"], true), "run 3 opens only the one not opened");
+        let report: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+        for c in every {
+            assert_eq!(report[c]["answer"]["opened"], json!(true), "{c} stays in the report as opened");
+        }
+        let (r, sent) = apply_run(true);
+        r.unwrap();
+        let mut want = both(&every, false);
+        want.extend(both(&every, true));
+        want.sort();
+        assert_eq!(sent, want, "--all posts and opens every chain");
+        let six = ChainId::Tokens(TokenShard(7));
+        let o = ExportObject {
+            batch: ChangeBatch { minute: 1, seq: 1, chains: vec![(six, Index(1))] },
+            entries: vec![(six, Index(1), vec![row(1, 60_000)])],
+        };
+        fs::write(vault.join("feed/000000000001/0000000001"), export::encode_object(&o)).unwrap();
+        let (r, sent) = apply_run(false);
+        r.unwrap();
+        let mut want = both(&every, false);
+        want.extend(both(&every, true));
+        want.extend([("tokens:7".to_string(), false), ("tokens:7".to_string(), true)]);
+        want.sort();
+        assert_eq!(sent, want, "under another manifest the last report counts for nothing");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `restore-pages`: a chain over the page size goes in pages, each ending at a row the manifest signed, with entry 1
