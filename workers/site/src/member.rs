@@ -1438,6 +1438,9 @@ fn lifeboat_route(path: &str) -> Lifeboat {
         // The lifeboat's git copy reads its committed entries with `local=1` (`decisions/DECISIONS.md`,
         // "`lifeboat-clone`"), the same read a git cache shard makes on its own site's member.
         "/entries" => Lifeboat::Pass,
+        // `graftyard lifeboat export` reads each copy's stored rows through the puller's localhost admin socket, the
+        // read the vault makes of an install's followers, for a restore from the lifeboat (M7-WP7).
+        "/log_rows" => Lifeboat::Pass,
         _ => Lifeboat::Refuse,
     }
 }
@@ -4353,7 +4356,7 @@ mod tests {
             assert_eq!(lifeboat_route(p), Lifeboat::Refuse, "{p}");
         }
         // `/view`: the `Release` learner's signed entries, which the lifeboat edge's view reads.
-        for p in ["/raft", "/status", "/stats", "/ping", "/trace", "/view"] {
+        for p in ["/raft", "/status", "/stats", "/ping", "/trace", "/view", "/log_rows"] {
             assert_eq!(lifeboat_route(p), Lifeboat::Pass, "{p}");
         }
     }

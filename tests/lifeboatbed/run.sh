@@ -510,6 +510,40 @@ ss -ltnp 2>/dev/null | grep -q "127.0.0.1:$GP .*shard-server" && ! ss -ltnp 2>/d
 [ "$(cat "$B/git/GIT_VERSION")" = "$("$B/graft-git/usr/local/bin/git" --version)" ] && pass "the git directory records the bundle's pinned git" \
   || fail "no pinned git in the git directory"
 
+echo "== 9. the lifeboat export (M7-WP7, a restore after a Cloudflare-wide loss)"
+# With the install's edge blocked, the copy is written as a vault bucket on disk and planned from, as `restore plan
+# --dir` reads one. Step 6's halted chain fails the export by name, after it is written to its last held row.
+u "$F/_edge?block=1" >/dev/null; u "$F/_feed?stop=1" >/dev/null
+ex=$("$CLI" lifeboat export --admin 127.0.0.1:$AP --blob http://127.0.0.1:$BP --out "$B/export" 2>&1); erc=$?
+echo "$ex" | sed 's/^/  /'
+[ $erc != 0 ] && echo "$ex" | grep -q "halted.*$NAMES" && pass "the export names the halted $NAMES and fails" \
+  || fail "the export (exit $erc) did not name the halted $NAMES"
+"$CLI" restore plan --cutoff "$(($(date +%s) * 1000))" --dir "$B/export" --out "$B/export-plan.json" | sed 's/^/  /' \
+  || fail "restore plan over the export"
+python3 - "$(status)" "$B/export-plan.json" "$B/export" "$GRID" "$CONSUMED" <<'PY' && pass "the export plans every copy at the index the lifeboat holds, none stuck; each pack is exported or a roll's consumed one" || ok=0
+import json, os, sys
+st, plan, root, grid, consumed = json.loads(sys.argv[1]), json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4], set(sys.argv[5].split())
+bad = []
+for c, held in st["held"].items():
+    if c == "release" or held == 0:
+        continue
+    p = plan["chains"].get(c)
+    if not p or p["index"] != held or p["stuck"]:
+        bad.append(f"{c}: held {held}, planned {p and (p['index'], p['stuck'])}")
+    for k in (p or {}).get("packs", []):
+        there = os.path.exists(f"{root}/pack/{k['network']}/{k['id']}.pack")
+        if not there and k["id"] not in p["rolled"]:
+            bad.append(f"{c}: pack {k['id']} neither exported nor rolled")
+rolled = set(plan["chains"].get(f"repo:{grid}", {}).get("rolled", []))
+if not consumed or consumed - rolled:
+    bad.append(f"repo:{grid}'s consumed packs {sorted(consumed)} not all planned as rolled ({sorted(rolled)})")
+print(f"  {len(plan['chains'])} chains planned, {len(st['held'])} held by the copy, plan stuck {plan['stuck']}")
+for b in bad:
+    print("FAIL  " + b)
+sys.exit(1 if bad else 0)
+PY
+u "$F/_edge?block=0" >/dev/null; u "$F/_feed?stop=0" >/dev/null
+
 n=$(cat "$B/dev.log" "$B/workerd.log" | grep -c 'out of bounds\|RuntimeError'); echo "wasm traps: $n"; [ "$n" = 0 ] || ok=0
 grep -E "lifeboat_pass" "$B/workerd.log" | tail -2 | cut -c1-400 | sed 's/^/log: /'
 [ $ok = 1 ] && echo PASS || { echo FAIL; exit 1; }

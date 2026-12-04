@@ -41,6 +41,10 @@ pub struct ChainPlan {
     /// The rows, `first` on, each at or before the cutoff.
     pub rows: Vec<Vec<u8>>,
     pub packs: Vec<PackNeed>,
+    /// The packs among `packs` that a roll in these rows consumed (`Compacted.consumed`): the roll's produced pack
+    /// serves them, so a source without them (a lifeboat never pulls one, `graftyard_lifeboat::pass::rolled_off`) holds
+    /// no chain for them.
+    pub rolled: Vec<PackId>,
     /// Every row the vault holds past the cutoff, in index order, gaps and all: step 4 re-applies the revocation-class
     /// entries among them (`decisions/DECISIONS.md`, "`restore-reapply`").
     pub after: Vec<Vec<u8>>,
@@ -117,6 +121,7 @@ pub fn plan(
             first: Index(1),
             rows: Vec::new(),
             packs: Vec::new(),
+            rolled: Vec::new(),
             after: Vec::new(),
             stuck: None,
         };
@@ -176,10 +181,17 @@ pub fn plan(
                 for (id, checksum, bytes) in stored_packs(evs) {
                     p.packs.push(PackNeed { network, id, checksum, bytes, index: e.index });
                 }
+                for ev in evs {
+                    if let RepoEvent::Compacted(c) = ev {
+                        p.rolled.extend(c.consumed.iter().copied());
+                    }
+                }
             }
             // One need per pack, at the first row that names it.
             p.packs.sort();
             p.packs.dedup_by_key(|n| (n.network, n.id));
+            p.rolled.sort();
+            p.rolled.dedup();
         }
         out.chains.insert(chain, p);
     }
