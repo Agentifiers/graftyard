@@ -1,0 +1,25 @@
+2026-12-04T10:41:29Z
+7a35071d
+rollback graft-m4a-edge to 79d8ccd6
+rollback exit 0
+after {"script":"graft-m4a-edge","created_on":"2026-12-04T10:41:35.211304Z","versions":["79d8ccd6 100"]}
+live_settings: WARNING (F297) graft-m4a-edge: /settings disagrees with the deployed version 79d8ccd6: {"settings_only":["GRAFTYARD_CELL","GRAFTYARD_CELLS","RATE_LIMITS","RING_KEY"],"deployed_only":[]}; reading the deployed version
+  vars as before the row: yes
+rollback graft-m4a-site-a to 9ea179ed
+rollback exit 0
+after {"script":"graft-m4a-site-a","created_on":"2026-12-04T10:41:39.439395Z","versions":["9ea179ed 100"]}
+  vars as before the row: yes
+rollback graft-m4a-site-b to 924c0a21
+rollback exit 0
+after {"script":"graft-m4a-site-b","created_on":"2026-12-04T10:41:43.660542Z","versions":["924c0a21 100"]}
+  vars as before the row: yes
+rollback graft-m4a-site-c to 27a8f0d6
+rollback exit 0
+after {"script":"graft-m4a-site-c","created_on":"2026-12-04T10:41:47.688477Z","versions":["27a8f0d6 100"]}
+  vars as before the row: yes
+graft-m4a-site-a workers.dev {"enabled":true,"previews_enabled":false}
+graft-m4a-site-b workers.dev {"enabled":true,"previews_enabled":false}
+graft-m4a-site-c workers.dev {"enabled":true,"previews_enabled":false}
+GET /api/v3/meta on m4a: 0 x-ratelimit headers
+graft-m4a today $3.66; the row $0.12 since $3.54 (stop $3)
+graft-cell today $0.02; the row $0.02 since $0 (stop $1)

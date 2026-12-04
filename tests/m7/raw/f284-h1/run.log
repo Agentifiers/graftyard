@@ -1,0 +1,37 @@
+2026-12-04T10:30:52Z
+7a35071d
+graft-m4a today $3.63; the row $0.09 since $3.54 (stop $3)
+graft-cell today $0.0; the row $0.0 since $0 (stop $1)
+seeded f284-h1 (account 35184379088833) on the front's Names and Tokens, Placement on sites [3, 4, 5]
+created f284-h1/cellrepo in the cell: repo 35184372154368
+ok    the cell's repository id carries cell bits 1: 35184372154368
+ok    label f284-a created through the front: 201 {'archived_at': None, 'archived_by': None, 'color': 'ededed', 'default': False, 'description': None, 'id': 35184372219904, 'name': 'f284-a', 'node_id': 'LA_kwDP
+ok    label f284-b created through the front: 201 {'archived_at': None, 'archived_by': None, 'color': 'ededed', 'default': False, 'description': None, 'id': 35184372219905, 'name': 'f284-b', 'node_id': 'LA_kwDP
+ok    label f284-c created through the front: 201 {'archived_at': None, 'archived_by': None, 'color': 'ededed', 'default': False, 'description': None, 'id': 35184372219906, 'name': 'f284-c', 'node_id': 'LA_kwDP
+ok    label f284-d created through the front: 201 {'archived_at': None, 'archived_by': None, 'color': 'ededed', 'default': False, 'description': None, 'id': 35184372219907, 'name': 'f284-d', 'node_id': 'LA_kwDP
+ok    label f284-e created through the front: 201 {'archived_at': None, 'archived_by': None, 'color': 'ededed', 'default': False, 'description': None, 'id': 35184372219908, 'name': 'f284-e', 'node_id': 'LA_kwDP
+ok    each link names the front's host: https://graft-m4a-edge.<sub>
+ok    each link names the front's host: https://graft-m4a-edge.<sub>
+ok    every page answered 200: [200, 200, 200]
+ok    pages after the first are /repositories/{id}: ['/api/v3/repositories/35184372154368/labels?per_page=2&page=2', '/api/v3/repositories/35184372154368/labels?per_page=2&page=3']
+ok    the pages hold the owner's five labels once each: ['f284-a', 'f284-b', 'f284-c', 'f284-d', 'f284-e']
+FAIL  the front counts each routed page in one window: [5, 6, 3]
+ok    /user by the owner's token, through the front: 200 {'avatar_url': 'https://graft-m4a-edge.<sub>.workers.dev/identicons/f284-h1.png', 'bio': None, 'blog': None,
+ok    the front serves /meta: 200
+ok    an m4a owner's repository answers from m4a: 404
+ok    an unknown owner is the front's 404: 404
+ok    a call signed with the front's key is served as the client's: 200 [{'archived_at': None, 'archived_by': None, 'color': 'ededed', 'default': False,
+ok    a key the cell does not list is refused: 401
+ok    a client address the front did not sign is refused: 401
+ok    a signed call for another host is refused: 401
+ok    cell headers with no signature are refused: 401
+ok    graft-m4a-site-a: / is 404 and an unsigned ring call 401: 404 401
+ok    graft-m4a-site-b: / is 404 and an unsigned ring call 401: 404 401
+ok    graft-m4a-site-c: / is 404 and an unsigned ring call 401: 404 401
+cell tail: 18 verified front calls
+ok    the cell saw each /repositories page: ['/_graftyard/cell/view', '/api/v3/repos/f284-h1/cellrepo/labels', '/api/v3/repositories/35184372154368/labels', '/api/v3/user']
+ok    the cell saw no front-owned or m4a-owner call
+FAIL
+driver exit 1
+graft-m4a today $3.64; the row $0.1 since $3.54 (stop $3)
+graft-cell today $0.0; the row $0.0 since $0 (stop $1)
