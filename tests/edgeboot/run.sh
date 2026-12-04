@@ -117,6 +117,19 @@ for r in "PUT /users/o/suspended" "DELETE /users/o/suspended" "POST /admin/users
   echo "$m /api/v3$p: $c $(head -c 100 "$B/body" | tr -d '\n')"
   [ "$c" = 404 ] || { echo "  FAIL: want 404 before 0x14.9"; ok=0; }
 done
+# M7-WP6 piece 2b's `rest:migrations`, and its archive download: 404 as before while `GRAFTYARD_MIGRATIONS` is unset,
+# never a 500 or a trap.
+for r in "GET /api/v3/orgs/o/migrations" "POST /api/v3/orgs/o/migrations" "GET /api/v3/orgs/o/migrations/1" \
+  "GET /api/v3/orgs/o/migrations/1/archive" "DELETE /api/v3/orgs/o/migrations/1/archive" \
+  "DELETE /api/v3/orgs/o/migrations/1/repos/r/lock" "GET /api/v3/orgs/o/migrations/1/repositories" \
+  "GET /api/v3/user/migrations" "POST /api/v3/user/migrations" "GET /api/v3/user/migrations/1/archive" \
+  "GET /api/v3/user/migrations/1/repositories" "GET /_services/migration/100/1/00000000000000000000000000000000"; do
+  m=${r%% *}; p=${r#* }
+  c=$(curl -s -m 30 -X $m -o "$B/body" -w '%{http_code}' -H 'host: edgeboot.example' -H 'accept: application/json' \
+    "http://127.0.0.1:$P$p")
+  echo "$m $p: $c $(head -c 100 "$B/body" | tr -d '\n')"
+  [ "$c" = 404 ] || { echo "  FAIL: want 404 while GRAFTYARD_MIGRATIONS is unset"; ok=0; }
+done
 # BF-85's retention hook: a product edge refuses `x-graft-test-retain-ms` with 400 before any read, so a driver pointed
 # at it never deletes for 90 days by mistake; a test-faults edge takes it with the bed token and goes on (401 here, no
 # token for the delete itself).

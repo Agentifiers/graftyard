@@ -418,7 +418,7 @@ pub async fn user_invitation(c: &Ctx<'_>, req: &mut Request, id: Option<&str>) -
 
 // ---- the org's chain ----
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     let mut s = String::new();
     for ch in name.chars() {
         if ch.is_ascii_alphanumeric() {

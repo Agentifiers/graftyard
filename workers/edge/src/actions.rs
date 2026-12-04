@@ -108,6 +108,10 @@ pub async fn serve(c: &Ctx<'_>, mut req: Request, rest: &str) -> Result<Response
     {
         return Ok(r);
     }
+    // A `rest:migrations` archive (M7-WP6), whose ticket in the URL is the capability: no bearer token.
+    if let Some(tail) = rest.strip_prefix("migration/") {
+        return crate::migrations::download(c, &req, tail).await;
+    }
     let Some(public) = public_key(c) else { return service_error(503) };
     let grant = bearer(&req).and_then(|t| runsvc::verify_token(&t, &public, crate::now()));
     let method = req.method();

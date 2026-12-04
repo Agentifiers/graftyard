@@ -102,6 +102,12 @@ impl Bucket for MemBucket {
         Ok(PutNew::Created)
     }
 
+    async fn put(&self, key: &str, body: &[u8]) -> Result<(), StoreError> {
+        self.put_failing(key)?;
+        self.plant(key, body, Timestamp(self.now.get()), &[]);
+        Ok(())
+    }
+
     async fn head(&self, key: &str) -> Result<Option<ObjectInfo>, StoreError> {
         self.readable()?;
         Ok(self.objects.borrow().get(key).map(|(_, i)| i.clone()))

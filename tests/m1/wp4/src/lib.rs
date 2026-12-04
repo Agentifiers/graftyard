@@ -178,6 +178,9 @@ impl Bucket for Killed<'_> {
         }
         self.inner.put_new(key, body, sha256, meta).await
     }
+    async fn put(&self, key: &str, body: &[u8]) -> std::result::Result<(), StoreError> {
+        self.inner.put(key, body).await
+    }
     async fn head(&self, key: &str) -> std::result::Result<Option<graftyard_git::ObjectInfo>, StoreError> {
         self.inner.head(key).await
     }
