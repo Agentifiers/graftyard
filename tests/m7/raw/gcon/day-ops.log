@@ -1,0 +1,9 @@
+2026-12-04T11:17:27Z
+c329dfa6
+{"usd":2.71,"containers_usd":1.29,"do_requests":1239543}
+before {"script":"graft-m2b-ops","created_on":"2026-12-04T09:03:04.690342Z","versions":["c53e4459 100"]}
+{"pages":"graft_m2b_pages","traffic":"graft_m2b_traffic","cron":null,"exec_every_min":1440,"daily_every_min":5,"test_faults":true,"scripts":{"site/0":"graft-m2b-site-a","site/1":"graft-m2b-site-b","site/2":"graft-m2b-site-c","edge":"graft-m2b-edge","ops":"graft-m2b-ops"}}
+deploy exit 0
+Current Version ID: 886dfaa2-3082-4a78-9fd5-9eae836ee471
+after {"script":"graft-m2b-ops","created_on":"2026-12-04T11:18:14.613601Z","versions":["886dfaa2 100"]} {"OPS_DAILY_EVERY_MIN":"5","OPS_EXEC_EVERY_MIN":"1440","OPS_SCRIPTS":"{\"site/0\":\"graft-m2b-site-a\",\"site/1\":\"graft-m2b-site-b\",\"site/2\":\"graft-m2b-site-c\",\"edge\":\"graft-m2b-edge\",\"ops\":\"graft-m2b-ops\"}","PAGES_DATASET":"graft_m2b_pages","TRAFFIC_DATASET":"graft_m2b_traffic"}
+crons: ["* * * * *"]

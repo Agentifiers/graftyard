@@ -1,0 +1,4 @@
+{"at":"2026-12-04T12:10:56.883Z","phase":"clone","ref":"oid e616a2be2806","ms":2180,"objects":1,"doomed_received":1,"err":null}
+{"at":"2026-12-04T12:34:58.363Z","phase":"clone","ref":"oid e616a2be2806","ms":1920,"objects":1,"doomed_received":1,"err":null}
+{"at":"2026-12-04T12:34:59.936Z","phase":"clone","ref":"oid e62a3b5c11d1","ms":1511,"objects":309,"doomed_received":0,"err":null}
+{"at":"2026-12-04T12:35:01.048Z","phase":"clone","ref":"main","ms":1051,"objects":7,"doomed_received":0,"err":null}

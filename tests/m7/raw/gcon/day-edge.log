@@ -1,0 +1,13 @@
+2026-12-04T11:12:48Z
+c329dfa6
+{"usd":2.71,"containers_usd":1.29,"do_requests":1234121}
+live_settings: WARNING (F297) graft-m2b-edge: /settings disagrees with the deployed version ce30b589: {"settings_only":["PUSH_CAPS"],"deployed_only":["SLO_STREAM"]}; reading the deployed version
+FORMATS_ENABLED adds: 
+before {"script":"graft-m2b-edge","created_on":"2026-12-04T09:36:52.025392Z","versions":["ce30b589 100"]}
+deploy exit 0
+Current Version ID: f4fa453b-28c8-4cf0-af85-741cc3855c82
+plain-text diff (only FORMATS_ENABLED may change):
+bindings: [{"name":"PAGES","type":"analytics_engine"},{"name":"SLO_STREAM","type":"pipelines"},{"name":"TRAFFIC","type":"analytics_engine"}]
+after {"script":"graft-m2b-edge","created_on":"2026-12-04T11:16:14.220665Z","versions":["f4fa453b 100"]}
+edge: graft-m2b-edge serves f4fa453b at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/workspace/repo/tests/m7/raw/gcon/edge-deploy.raw deployed
+edgever exit 0

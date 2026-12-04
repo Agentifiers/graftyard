@@ -45,8 +45,15 @@ Each new site or edge version, newest last. A site day resets the members (AGENT
 | 2026-12-04 02:50 | Edge (M7-WP12, BF-84) | `733bf271` | `graft-m2b-edge` `ce30b589` (was `d0e4363f`) | `FORMATS_ENABLED` gained `32.53`; bound `PAGES`, `TRAFFIC` and `SLO_STREAM` (`tests/m7/raw/bf84/day-edge.log`) |
 | 2026-12-04 02:58 | Site (M7-WP12, BF-84) | `733bf271`, same build | a `23c3a78a`, b `8f06686b`, c `9b3e3542` | Added `GRAFTYARD_GC_EXPIRE=1` (`tests/m7/raw/bf84/day-site2.log`) |
 | 2026-12-04 03:53 | Site (M7-WP12, BF-84 teardown) | `733bf271`, same build | a `71515c18`, b `86b40d89`, c `edca94ea` | Dropped every GC variable; `GRAFTYARD_AUDIT` and `SHARD_INSTANCE` kept (`tests/m7/raw/bf84/day-siteoff.log`) |
+| 2026-12-04 11:12 | Site (M7-WP12, GC-on row) | main `c329dfa6` | a `c3e218ae` (was `d6e53583`), b `01e94951` (was `9d5465e3`), c `f4f42d64` (was `41a78d21`) | Added `GRAFTYARD_GC=1`, `GRAFTYARD_ROLLUP=1` and `GRAFTYARD_GC_CHAINS=65541`; image `e0dac143`; the two F295 crons (`tests/m7/raw/gcon/day-site1.log`) |
+| 2026-12-04 11:16 | Edge (M7-WP12, GC-on row) | main `c329dfa6` | `graft-m2b-edge` `f4fa453b` (was `ce30b589`) | `SLO_STREAM` bound to a new stream; no plain-text change (`tests/m7/raw/gcon/day-edge.log`) |
+| 2026-12-04 11:17 | Site (M7-WP12, GC-on row) | `c329dfa6`, same build | a `3dcd102a`, b `e4f3fd41`, c `7b7e4749` | Added `GRAFTYARD_GC_EXPIRE=1` (`tests/m7/raw/gcon/day-site2.log`) |
+| 2026-12-04 12:40 | Edge (M7-WP12, GC-on row teardown) | rollback | `graft-m2b-edge` `ce30b589` (was `f4fa453b`) | `wrangler rollback` (`tests/m7/raw/gcon/rollback.log`) |
+| 2026-12-04 12:41 | Site (M7-WP12, GC-on row teardown) | `c329dfa6`, same build | a `34c23895`, b `fbe9a7ca`, c `f4bbcb65` | Dropped every GC variable; `GRAFTYARD_AUDIT` and `SHARD_INSTANCE` kept (`tests/m7/raw/gcon/day-siteoff.log`) |
 
 `graft-m2b-ops` ran `46cd412d` with the pager and daily jobs from 02:58 to 03:52 on 2026-12-04 and is back on `c53e4459` with no trigger. The edge stays on `ce30b589`; its `SLO_STREAM` binding names a deleted stream, whose sends are logged and never fail a request (`tests/m7/results/bf84.md`, Teardown).
+
+M7-WP12's GC-on row ran `graft-m2b-ops` `886dfaa2` with the pager, the daily jobs and the vCPU alarm from 11:18 to 12:38 on 2026-12-04; it is back on `c53e4459` with no trigger. The row's SLO stream, sink, pipeline, bucket, tokens and secrets are deleted (`tests/m7/results/gcon.md`).
 
 BF-85's accounts (7850001 to 7850009, logins `bf85-*`) are suspended and the site admin is out of `authz:1`. Its repositories are listed in `tests/m7/results/bf85.md` for a later purge.
 

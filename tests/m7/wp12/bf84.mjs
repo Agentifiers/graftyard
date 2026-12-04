@@ -23,6 +23,8 @@
 //                    GET /user again (200 expected); then suspended again
 //   load <secs> <rps>  reads of m2b/bf84 at about rps for secs through the edge (TRAFFIC journey 'read')
 //   learners         repo:65541's leader config: voters and learners
+//   ctip | ctipback  the GC-on row's compose case: 300 blobs on `main`, fetched depth-1 so the chain steps to that tip,
+//                    then `main` force-pushed back to its parent
 //   page             trips a PAGE from graft-ops' executor: see bf84.md (a Rotate the view refuses)
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -247,6 +249,47 @@ const phases = {
     out({ phase: "clone", ref: oid ? `oid ${oid.slice(0, 12)}` : ref, ms: Date.now() - t0, objects: have.size, doomed_received: hit, err });
   },
 
+  // F290's follow-up (the GC-on row, tests/m7/results/gcon.md): a composed-miss chain built on a tip that is later
+  // force-pushed away. `ctip` commits 300 blobs on `main` and pushes it, so the builder's catch-up steps the chain to
+  // that tip, then fetches it `--depth=1` (a composable request) a few times; `ctipback` force-pushes `main` back to the
+  // parent, which leaves the 300 blobs, the tree and the commit unreachable. `caches` then reads every `compose/` file
+  // for them as well.
+  async ctip() {
+    const dir = `${HOME}/work`;
+    git(dir, "checkout", "-q", "main");
+    const parent = git(dir, "rev-parse", "HEAD").trim();
+    mkdirSync(`${dir}/ctip`, { recursive: true });
+    for (let i = 0; i < 300; i++) writeFileSync(`${dir}/ctip/${i}`, randomBytes(2048));
+    git(dir, "add", "ctip"); git(dir, "commit", "-qm", "ctip: 300 blobs on main, force-pushed away later");
+    const commit = git(dir, "rev-parse", "HEAD").trim();
+    const objects = git(dir, "rev-list", "--objects", commit, "--not", parent).trim().split("\n").map((l) => l.split(" ")[0]);
+    execFileSync("git", ["-C", dir, "push", remote(), "main"], { stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+    state.ctip = { parent, commit, objects, pushed: Date.now() };
+    save();
+    const fetches = [];
+    for (let i = 0; i < 3; i++) {
+      await sleep(20_000);
+      const d = `${HOME}/ctip-${Date.now()}`;
+      execFileSync("git", ["init", "-q", d]);
+      const t0 = Date.now();
+      let n = 0, err = null;
+      try { git(d, "fetch", "-q", "--depth=1", remote(), "main"); n = git(d, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").trim().split("\n").length; } catch (e) { err = String(e.stderr ?? e).slice(0, 160); }
+      rmSync(d, { recursive: true, force: true });
+      fetches.push({ ms: Date.now() - t0, objects: n, err });
+    }
+    out({ phase: "ctip", parent: parent.slice(0, 12), commit: commit.slice(0, 12), objects: objects.length, fetches });
+  },
+  async ctipback() {
+    const dir = `${HOME}/work`;
+    git(dir, "checkout", "-q", "main");
+    git(dir, "reset", "-q", "--hard", state.ctip.parent);
+    const t0 = Date.now();
+    const r = execFileSync("git", ["-C", dir, "push", "--force", remote(), "main"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+    state.ctip.back = t0;
+    save();
+    out({ phase: "ctipback", main: state.ctip.parent.slice(0, 12), ms: Date.now() - t0, git: r.trim().slice(-160) });
+  },
+
   // F290's rerun: each bucket's cached answers for the network (`clone/`, `archive-cache/`) with their upload times
   // against the cut (the expiring run's time plus `consumed_keep_ms`, `GcRead::answers_cut`), and the composed-miss
   // chain (`compose/`), which GC keeps: every chain `.idx` is read for the doomed objects and the head for the doomed
@@ -258,6 +301,7 @@ const phases = {
       save();
     }
     const doomed = new Set(state.doomed);
+    const ctip = new Set(state.ctip?.objects ?? []);
     const gc = await gcRead();
     const run = gc?.expired == null ? null : gc.runs.find((r) => r.index === gc.expired);
     const cut = run ? run.at + gc.windows.consumed_keep_ms : null;
@@ -290,20 +334,26 @@ const phases = {
         if (name.endsWith(".idx")) {
           const buf = await get(b, o.key);
           const n = buf.readUInt32BE(8 + 255 * 4);
-          let hit = 0;
-          for (let i = 0; i < n; i++) if (doomed.has(buf.subarray(8 + 1024 + i * 20, 8 + 1024 + (i + 1) * 20).toString("hex"))) hit++;
-          Object.assign(row, { objects: n, doomed: hit });
+          let hit = 0, chit = 0;
+          for (let i = 0; i < n; i++) {
+            const id = buf.subarray(8 + 1024 + i * 20, 8 + 1024 + (i + 1) * 20).toString("hex");
+            if (doomed.has(id)) hit++;
+            if (ctip.has(id)) chit++;
+          }
+          Object.assign(row, { objects: n, doomed: hit, ctip: chit });
         } else if (name === "head") {
           const text = (await get(b, o.key)).toString("utf8");
-          Object.assign(row, { doomed: state.doomed.filter((x) => text.includes(x)).length });
+          Object.assign(row, { doomed: state.doomed.filter((x) => text.includes(x)).length, ctip: [...ctip].filter((x) => text.includes(x)).length });
         }
         if (name.includes(state.push.doomedCommit)) row.names_doomed_commit = true;
+        if (state.ctip && name.includes(state.ctip.commit)) row.names_ctip_commit = true;
         compose.push(row);
       }
       per[b] = { cached, compose };
     }
     const anyDoomed = Object.values(per).some((p) => p.compose.some((c) => c.doomed || c.names_doomed_commit));
-    out({ phase: "caches", cut: cut && new Date(cut).toISOString(), now: new Date().toISOString(), doomed_total: doomed.size, compose_holds_doomed: anyDoomed, buckets: per });
+    const anyCtip = Object.values(per).some((p) => p.compose.some((c) => c.ctip || c.names_ctip_commit));
+    out({ phase: "caches", cut: cut && new Date(cut).toISOString(), now: new Date().toISOString(), doomed_total: doomed.size, compose_holds_doomed: anyDoomed, ctip_total: ctip.size, compose_holds_ctip: anyCtip, buckets: per });
   },
 
   // F231 and the push guard: a commit on `main` pushed with `x-graft-shard: N` (the bed's pin), so the stopped shard N

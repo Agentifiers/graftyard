@@ -1,0 +1,14 @@
+{"mint": "graft-m2b-bf84-read", "kept": true}
+{"mint": "graft-m2b-bf84-catalog", "kept": true}
+{"secret": "graft-m2b-bf84-read-token", "kept": true}
+{"secret": "graft-m2b-bf84-pager-dest", "kept": true}
+{"secret": "graft-m2b-bf84-executor-trip", "kept": true}
+Note: You will need a Cloudflare API token with 'Basin Catalog' permission to authenticate your client with this catalog.
+For more details, refer to: https://developers.cloudflare.com/r2/api/s3/tokens/
+  Type:                   parquet
+  Compression:            zstd
+  Target Row Group Size:  1024MB
+Then send events:
+  await env.GRAFT_M2B_SLO_STREAM.send([{"minute":"9223372036854775807","journey":"sample_journey","region":"sample_region","total":"9223372036854775807","bad":"9223372036854775807"}]);
+Docs: https://developers.cloudflare.com/pipelines/
+stream id: written
