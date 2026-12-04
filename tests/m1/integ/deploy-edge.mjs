@@ -90,6 +90,9 @@ const cfg = {
   name,
   main: join(out, "index.js"),
   compatibility_date: "2026-10-01",
+  // A front edge's call to a cell edge on the same account's `workers.dev` answers Cloudflare's error 1042 without
+  // this flag, as graft-mcp's CIMD fetch did (`decisions/DECISIONS.md`, m3fa2's finding).
+  ...(extra.GRAFTYARD_CELLS ? { compatibility_flags: ["global_fetch_strictly_public"] } : {}),
   workers_dev: true,
   preview_urls: false,
   // An `Https` site lives in another account: the edge reaches it through `RING_KEY` (`--ring-key`), not a binding.
