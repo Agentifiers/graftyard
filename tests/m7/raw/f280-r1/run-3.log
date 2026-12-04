@@ -1,0 +1,63 @@
+2026-12-04T20:26:12Z
+ff27ea26
+graft-m2b today $5.03; the row $0.44 since $4.59 (stop $1); 3822 s of 5400 s
+{"t":"2026-12-04T20:26:31.826Z","check":"c2 f280tri3 forks f280eu/home: 202, joins its network","ok":false,"status":202,"fork":false,"listed":true,"ms":12060}
+{"t":"2026-12-04T20:27:01.596Z","check":"c3 ordinary fork 202 and pull request 201","ok":true,"fork":202,"ready_ms":15129,"pr":201,"number":1}
+node:internal/errors:999
+  const err = new Error(message);
+              ^
+
+Error: Command failed: git -c credential.helper= -c credential.helper=/tmp/f280c-BFM6Tp/cred.sh -c user.name=f280 -c user.email=f280@x push -q origin HEAD:refs/heads/bucket
+To https://graft-m2b-edge.<sub>.workers.dev/f280eu/home.git
+ ! [rejected]        HEAD -> bucket (non-fast-forward)
+error: failed to push some refs to 'https://graft-m2b-edge.<sub>.workers.dev/f280eu/home.git'
+hint: Updates were rejected because a pushed branch tip is behind its remote
+hint: counterpart. If you want to integrate the remote changes, use 'git pull'
+hint: before pushing again.
+hint: See the 'Note about fast-forwards' in 'git push --help' for details.
+
+    at genericNodeError (node:internal/errors:999:15)
+    at wrappedFn (node:internal/errors:544:14)
+    at checkExecSyncError (node:child_process:990:11)
+    at execFileSync (node:child_process:1026:15)
+    at Object.run (file://~/workspace/repo/.worktrees/f280row/tests/m7/f280/cases.mjs:50:36)
+    at pushCommit (file://~/workspace/repo/.worktrees/f280row/tests/m7/f280/cases.mjs:70:7)
+    at file://~/workspace/repo/.worktrees/f280row/tests/m7/f280/cases.mjs:205:3
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  status: 1,
+  signal: null,
+  output: [
+    null,
+    Buffer(0) [Uint8Array] [],
+    Buffer(492) [Uint8Array] [
+       84, 111,  32, 104, 116, 116, 112, 115,  58,  47,  47, 103,
+      114,  97, 102, 116,  45, 109,  50,  98,  45, 101, 100, 103,
+      101,  46, 103, 114,  97, 102, 116, 121,  97, 114, 100,  45,
+      109,  48,  45,  98, 101,  50,  97,  46, 119, 111, 114, 107,
+      101, 114, 115,  46, 100, 101, 118,  47, 102,  50,  56,  48,
+      101, 117,  47, 104, 111, 109, 101,  46, 103, 105, 116,  10,
+       32,  33,  32,  91, 114, 101, 106, 101,  99, 116, 101, 100,
+       93,  32,  32,  32,  32,  32,  32,  32,  32,  72,  69,  65,
+       68,  32,  45,  62,
+      ... 392 more items
+    ]
+  ],
+  pid: 2466520,
+  stdout: Buffer(0) [Uint8Array] [],
+  stderr: Buffer(492) [Uint8Array] [
+     84, 111,  32, 104, 116, 116, 112, 115,  58,  47,  47, 103,
+    114,  97, 102, 116,  45, 109,  50,  98,  45, 101, 100, 103,
+    101,  46, 103, 114,  97, 102, 116, 121,  97, 114, 100,  45,
+    109,  48,  45,  98, 101,  50,  97,  46, 119, 111, 114, 107,
+    101, 114, 115,  46, 100, 101, 118,  47, 102,  50,  56,  48,
+    101, 117,  47, 104, 111, 109, 101,  46, 103, 105, 116,  10,
+     32,  33,  32,  91, 114, 101, 106, 101,  99, 116, 101, 100,
+     93,  32,  32,  32,  32,  32,  32,  32,  32,  72,  69,  65,
+     68,  32,  45,  62,
+    ... 392 more items
+  ]
+}
+
+Node.js v26.12.0
+cases exit 1
+graft-m2b today $5.03; the row $0.44 since $4.59 (stop $1); 3877 s of 5400 s

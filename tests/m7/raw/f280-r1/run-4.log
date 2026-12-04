@@ -1,0 +1,9 @@
+2026-12-04T20:27:55Z
+ff27ea26
+graft-m2b today $5.06; the row $0.47 since $4.59 (stop $1); 3925 s of 5400 s
+{"t":"2026-12-04T20:29:01.355Z","check":"bucket line: no object of an Eu2w owner in the Witness site's bucket (enam, site 0)","ok":false,"by_site":{"0":{"pack/17235968/":2,"committed/pack/17235968/":1},"1":{"pack/17235968/":6,"committed/pack/17235968/":4,"pack/17235969/":2,"committed/pack/17235969/":1,"pack/17301504/":4,"committed/pack/17301504/":2,"snapshot/repo:17235968/":2,"archive/repo:17235968/":1,"snapshot/repo:17235969/":2,"archive/repo:17235969/":1,"snapshot/repo:17301504/":2,"archive/repo:17301504/":1},"2":{"pack/17235968/":7,"committed/pack/17235968/":5,"pack/17235969/":2,"committed/pack/17235969/":1,"pack/17301504/":4,"committed/pack/17301504/":2,"snapshot/repo:17235968/":2,"archive/repo:17235968/":1,"snapshot/repo:17235969/":2,"archive/repo:17235969/":1,"snapshot/repo:17301504/":2,"archive/repo:17301504/":1}}}
+{"t":"2026-12-04T20:29:01.365Z","check":"bucket line: f280eu/home's packs are in both Full buckets","ok":true,"weur":6,"apac":7}
+{"t":"2026-12-04T20:29:11.567Z","g36_derived_cache_objects_by_site":{"0":0,"1":11,"2":9}}
+VERDICT FAIL bucket line: no object of an Eu2w owner in the Witness site's bucket (enam, site 0)
+cases exit 1
+graft-m2b today $5.07; the row $0.48 since $4.59 (stop $1); 4001 s of 5400 s

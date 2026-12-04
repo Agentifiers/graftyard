@@ -1,0 +1,17 @@
+2026-12-04T20:32:22Z
+ff27ea26
+site fault off: 200
+git#1#net:17301504 200
+git#1#net:17170432 200
+git#1#net:17235969 200
+git#1#net:17235968 200
+git#0#net:17235968 200
+git#0#net:17170432 200
+{"torn_down": 6, "codes": {"200": 6}}
+sweep: no shard container running
+sweep exit 0
+f280tri: revoked; GET /user 401
+f280tri2: revoked; GET /user 401
+f280tri3: revoked; GET /user 401
+revoke exit 0
+graft-m2b today $5.12; the row $0.53 since $4.59 (stop $1); 4236 s of 5400 s
