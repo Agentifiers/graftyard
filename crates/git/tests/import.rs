@@ -553,6 +553,7 @@ fn an_import_exports_the_archive_it_came_from() {
         "pull_request_review_comments",
         "releases",
         "milestones",
+        "protected_branches",
     ] {
         let (got, w) = (back(kind), want(kind));
         assert_eq!(got.len(), w.len(), "{kind}: {got:#?}");
