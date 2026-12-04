@@ -1,0 +1,36 @@
+2026-12-04T18:03:24Z
+39f22382
+row since 2026-12-04T18:00:52Z: graft-m4a $0.0 (stop $2.00)
+32.56 graft-m4a-site-a build 5385102cd: reader fffa97c0b ok
+32.56 graft-m4a-site-b build 5385102cd: reader fffa97c0b ok
+32.56 graft-m4a-site-c build 5385102cd: reader fffa97c0b ok
+32.59 graft-m4a-site-a build 5385102cd: reader d21447f38 ok
+32.59 graft-m4a-site-b build 5385102cd: reader d21447f38 ok
+32.59 graft-m4a-site-c build 5385102cd: reader d21447f38 ok
+18.20 graft-m4a-site-a build 5385102cd: reader 0642720b8 ok
+18.20 graft-m4a-site-b build 5385102cd: reader 0642720b8 ok
+18.20 graft-m4a-site-c build 5385102cd: reader 0642720b8 ok
+20.8 graft-m4a-site-a build 5385102cd: reader 0642720b8 ok
+20.8 graft-m4a-site-b build 5385102cd: reader 0642720b8 ok
+20.8 graft-m4a-site-c build 5385102cd: reader 0642720b8 ok
+20.5 graft-m4a-site-a build 5385102cd: reader f41ea5a8d ok
+20.5 graft-m4a-site-b build 5385102cd: reader f41ea5a8d ok
+20.5 graft-m4a-site-c build 5385102cd: reader f41ea5a8d ok
+21.12 graft-m4a-site-a build 5385102cd: reader 39152d831 ok
+21.12 graft-m4a-site-b build 5385102cd: reader 39152d831 ok
+21.12 graft-m4a-site-c build 5385102cd: reader 39152d831 ok
+readers ok
+before {"script":"graft-m4a-edge","created_on":"2026-12-04T14:18:17.158169Z","versions":["732c05b5 100"]}; edge from TREE 5385102c
+deploy exit 0
+   Compiling thiserror-impl v2.0.21
+   Compiling thiserror v1.0.69
+   Compiling thiserror-impl v1.0.69
+Current Version ID: ab4a2d4f-21c2-42dc-8dc5-07c916b1dac6
+binding diff (plain text):
+<   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,3
+>   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,18.3,32.18,3
+>   "GRAFTYARD_MIGRATIONS": "1",
+after {"script":"graft-m4a-edge","created_on":"2026-12-04T18:09:19.15851Z","versions":["ab4a2d4f 100"]}, FORMATS_ENABLED 65
+edge: graft-m4a-edge serves ab4a2d4f at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/workspace/repo/tests/m7/raw/bf65-m4a/edge.deploy.raw deployed
+edgever exit 0
+2026-12-04T18:09:18Z

@@ -1,0 +1,23 @@
+2026-12-04T18:34:29Z
+e5c28c4b
+6
+1
+2026-12-04T18:34:29Z
+5385102c
+before {"script":"graft-m4a-site-a","created_on":"2026-12-04T18:02:07.724555Z","versions":["9053ca87 100"]}
+before {"script":"graft-m4a-site-b","created_on":"2026-12-04T18:02:23.419342Z","versions":["4e414bb8 100"]}
+before {"script":"graft-m4a-site-c","created_on":"2026-12-04T18:02:37.482114Z","versions":["ed924c6c 100"]}
+deploy exit 0
+Current Version ID: dc852247-a3f1-4ee6-9795-cfeb2ee3a1a5
+Current Version ID: 96a6e11f-adc3-4500-a7fa-0ad1fb6302eb
+Current Version ID: f6505470-e5a5-4904-80e9-211174e355ff
+Current Version ID: 040f4836-9828-4eba-934d-6fe3bca6c38f
+Current Version ID: 16678fad-fd2a-4b13-9510-9a3496e4ae5f
+Current Version ID: de139973-be06-44e6-bdbe-5e2d0e804f43
+recorded 5385102cd for graft-m4a-site-a, graft-m4a-site-b, graft-m4a-site-c
+{"graft-m4a-site-a":[]}
+after {"script":"graft-m4a-site-a","created_on":"2026-12-04T18:35:14.526108Z","versions":["040f4836 100"]} ["GRAFTYARD_ACTIONS_CACHE=1","GRAFTYARD_ACTIVITY=1","GRAFTYARD_APP_HOOKS=1","GRAFTYARD_ARTIFACTS_V4=1","GRAFTYARD_AUDIT=1","GRAFTYARD_HOST=graft-m4a-edge.<sub>.workers.dev","GRAFTYARD_JOB_TOKENS=1","GRAFTYARD_OIDC_CLAIMS=1","GRAFTYARD_OIDC_HEAD_REF=1","GRAFTYARD_PR_TRIGGER=1","GRAFTYARD_REUSABLE=1"]
+{"graft-m4a-site-b":[]}
+after {"script":"graft-m4a-site-b","created_on":"2026-12-04T18:35:24.768348Z","versions":["16678fad 100"]} ["GRAFTYARD_ACTIONS_CACHE=1","GRAFTYARD_ACTIVITY=1","GRAFTYARD_APP_HOOKS=1","GRAFTYARD_ARTIFACTS_V4=1","GRAFTYARD_AUDIT=1","GRAFTYARD_HOST=graft-m4a-edge.<sub>.workers.dev","GRAFTYARD_JOB_TOKENS=1","GRAFTYARD_OIDC_CLAIMS=1","GRAFTYARD_OIDC_HEAD_REF=1","GRAFTYARD_PR_TRIGGER=1","GRAFTYARD_REUSABLE=1"]
+{"graft-m4a-site-c":[]}
+after {"script":"graft-m4a-site-c","created_on":"2026-12-04T18:35:35.218716Z","versions":["de139973 100"]} ["GRAFTYARD_ACTIONS_CACHE=1","GRAFTYARD_ACTIVITY=1","GRAFTYARD_APP_HOOKS=1","GRAFTYARD_ARTIFACTS_V4=1","GRAFTYARD_AUDIT=1","GRAFTYARD_HOST=graft-m4a-edge.<sub>.workers.dev","GRAFTYARD_JOB_TOKENS=1","GRAFTYARD_OIDC_CLAIMS=1","GRAFTYARD_OIDC_HEAD_REF=1","GRAFTYARD_PR_TRIGGER=1","GRAFTYARD_REUSABLE=1"]
