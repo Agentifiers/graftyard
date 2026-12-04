@@ -2307,6 +2307,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **(2) built (2026-12-04, branch `m7-status`, $0), the lead's ruling (d)** (`decisions/DECISIONS.md`, "`status-pull`"). The vault writes each invocation's lag, totals and error to `state/status`, and `graft-runners` each pass's vCPU stop to the `RunnerBox` named `status`; each answers a `GET /status` gated by a `STATUS_TOKEN` that `vault init` / `runners init --status-token-file` set. `graft-ops`' minute cron reads both and pages an unread or stale status, a vault that trails the feed with pages left unread (never an idle install), a failed vault pass and a vCPU stop hourly, and each new missed or undecodable total once (`tests/m0carried/plant453.py`). Not hosted.
 
+**The executor's pages bounded (2026-12-04, branch `m7-exec-pages`, $0), the lead's ruling** (`decisions/DECISIONS.md`, "`exec-pages`"). `ops::run` pages each `Action::Page`, silent lifeboat, failed host step and paging refusal under a key of its action and cause, once and then hourly per isolate while it lasts (`status::due`), and logs a page held back as `Ran::PagedBefore`: a site an intent key drained, held at undrain for 30 minutes of runs, pages once at the start and again after the hour (`tests/m0carried/plant453.py` mutants 12 and 13). Not hosted.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

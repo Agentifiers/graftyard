@@ -36,8 +36,8 @@ MUTANTS = [
      '        200 if body.get("secret").is_some() => Ok(()),\n', '        200 => Ok(()),\n', OPST),
     ("the agents graft-ops still pages every Rotate it runs", OPS, NEXT,
      '    if let (Account::Agents, Intent::Rotate { secret, .. }) = (w.account, &c.intent.intent) {\n'
-     '        return Action::Page(format!("intent {}: the agents graft-ops does not rotate {secret:?}", c.intent.id.0)'
-     '.into());\n    }\n' + NEXT, REL),
+     '        return paging("agents rotate", format!("intent {}: the agents graft-ops does not rotate {secret:?}", c.intent.id.0)'
+     ');\n    }\n' + NEXT, REL),
     ("the install's graft-ops runs an agents App key's Rotate", OPS,
      '    if w.account == Account::Install && crate::group::agents_intent(&c.intent.intent) {\n',
      '    if false && w.account == Account::Install && crate::group::agents_intent(&c.intent.intent) {\n', REL),
