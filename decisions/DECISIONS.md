@@ -14210,6 +14210,22 @@ owner is alone.
 - **A workers-rs or wasm-bindgen upgrade that changes the shim reopens this.** That covers `criticalError`, the proxy's reinit at entry, and how objects are rebuilt. Rerun edgeboot and `tests/f276bed` on the upgrade before it ships.
 - **Upstream fixes the reset.** If workers-rs or wasm-bindgen starts cancelling the old instance's pending timers and continuations at a reinit, or stops reinitializing inside a call, drop our handler and keep worker's.
 
+### `fork-read-retry`: a `graftyard_task` token whose workspace fork does not answer is a 503 to retry, 2026-12-04
+
+**Status.** Code-only, on branch `f305-fork-read` (F305, the lead's ruling). Ships with the next graft-m4a edge day.
+
+**Decision.** `workspace_base` (`workers/edge/src/api.rs`) answers three ways: `Ok(Some(base))` for a workspace fork, `Ok(None)` for a repository proved absent by a fresh leader read (`NO_REPO_OWNER`, F169) or proved no workspace fork (a root, no `fork_of`, or names that do not match), and `Err` naming the read that did not answer. `task_claim` logs `graftyard_task: workspace fork <id> unread: <read>` and answers `Err` with its existing 503 and `retry-after: 5` (`fork_or_retry`). `fork_head_tip` takes an unread fork as not the caller's own workspace, as before.
+
+**Why.** fh4's first Sandbox asked for its `graftyard-workspace` token about 20 s after the controller created the fork, while the fork's group was forming. A read in `workspace_base` failed, it answered `None`, `task_claim` checked the task on the fork itself, and `token_task`'s `NoTask` answered 422 "graftyard_task names no task of this repository" twice (8.5 s and 11.6 s); the same request 35 s later answered 201 in 2.6 s [measured, Workers Logs, `tests/am3/results/fork-hosted-plan.md`, "A3 fork's Sandbox -1 after fh4"]. A 422 tells the client its request is wrong. The box retries a token at each alarm, but the harness had already pushed to the base.
+
+**What it beat.**
+- **Retrying the reads inside `workspace_base`.** A forming group takes tens of seconds; the edge's request would hold that long, and the box already retries at its next alarm.
+- **Logging only.** The 422 stays wrong for any client that does not retry.
+
+**Evidence.** `workers/edge/src/api.rs`, `a_workspace_fork_that_does_not_answer_is_a_retry_not_a_refusal`: a fork whose `RepoOwner` read did not answer is 503 with `retry-after` and the read named; one proved absent goes on to the task check. `tests/m0carried/plant434.py`: 4 of 4 caught, mutant 0 main's rule. edgeboot in both modes.
+
+**Flip.** If a fork whose group never forms keeps a box retrying, add a cap at the box (its open step's `OPEN_TRIES` already ends the lease and draft tries) rather than turn the 503 back into a 422.
+
 ### `pointer-rearm`: a `TaskBox` alarm whose pointer read timed out re-arms within `POINTER_TTL`, 2026-12-04
 
 **Status.** Code-only, on branch `f299-pointer-rearm` (F299, the lead's ruling (a)). Ships with the next agents half's controller; the next m4a slot proves it hosted.

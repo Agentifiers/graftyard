@@ -1680,9 +1680,14 @@ pub(crate) async fn task_claim(
     };
     // A token on a workspace fork names the fork, and its task lives on the base (`fork-mode`): checked there, with
     // the base owner's `Authz`.
-    let (repo, fork, base_authz) = match workspace_base(c, first).await {
-        Some((base, a)) => (base, Some(first), Some(a)),
-        None => {
+    let found = workspace_base(c, first).await;
+    if let Err(why) = &found {
+        worker::console_log!("graftyard_task: workspace fork {} unread: {why}", first.0.0);
+    }
+    let (repo, fork, base_authz) = match fork_or_retry(found) {
+        Err(reply) => return Ok(Err(reply)),
+        Ok(Some((base, a))) => (base, Some(first), Some(a)),
+        Ok(None) => {
             let Ok(Some(record)) = crate::placement(c, owner).await else {
                 return Ok(Err(Reply::error(422, "no such repository", doc)));
             };
@@ -1717,22 +1722,47 @@ pub(crate) async fn task_claim(
 }
 
 /// `fork`'s base and the base owner's `Authz`, when `fork` is a workspace fork once 32.39 is enabled (`fork-mode`):
-/// a repository of `<login>-agents` whose `fork` row names a base of `<login>` with the same name. `None` otherwise.
-async fn workspace_base(c: &Ctx<'_>, fork: graftyard_types::RepoId) -> Option<(Repo, AuthzFold)> {
+/// a repository of `<login>-agents` whose `fork` row names a base of `<login>` with the same name. `Ok(None)` when it
+/// is not one; `Err` names the read that did not answer, such as a fork whose group is still forming (F305), which is
+/// not proof that it is no workspace fork.
+async fn workspace_base(
+    c: &Ctx<'_>,
+    fork: graftyard_types::RepoId,
+) -> std::result::Result<Option<(Repo, AuthzFold)>, String> {
     if !c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_FORK_MODE) {
-        return None;
+        return Ok(None);
     }
-    let f = crate::repo_by_id(c, fork).await.ok()?;
+    let f = match crate::repo_by_id(c, fork).await {
+        Ok(f) => f,
+        Err(e) => return unread_unless_absent(&e),
+    };
     if f.network().root() == fork {
-        return None;
+        return Ok(None);
     }
-    let rows = core_rows(c, &f, "access").await.ok()?.ok()?;
-    let (base, _) = graftyard_git::tiers::fork(&rows)?.fork_of?;
-    let base = crate::repo_by_id(c, base).await.ok()?;
-    let (fork_named, base_named) = futures_util::future::join(repo_named(c, f), repo_named(c, base)).await;
-    let ((fl, fname, _, _), (bl, bname, base, a)) = (fork_named?, base_named?);
+    let rows = core_rows(c, &f, "access")
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+        .map_err(|e| format!("the fork's access rows: {e}"))?;
+    let Some((base, _)) = graftyard_git::tiers::fork(&rows).and_then(|r| r.fork_of) else { return Ok(None) };
+    let base = crate::repo_by_id(c, base).await.map_err(|e| format!("the base's RepoOwner: {e}"))?;
+    let (fork_named, base_named) = futures_util::future::join(repo_named_why(c, f), repo_named_why(c, base)).await;
+    let (fl, fname, _, _) = fork_named.map_err(|e| format!("the fork's name: {e}"))?;
+    let (bl, bname, base, a) = base_named.map_err(|e| format!("the base's name: {e}"))?;
     let ok = fl.eq_ignore_ascii_case(&format!("{bl}-agents")) && fname.eq_ignore_ascii_case(&bname);
-    ok.then_some((base, a))
+    Ok(ok.then_some((base, a)))
+}
+
+/// `workspace_base`'s answer to a `RepoOwner` read of the fork that failed: no such repository, which only a fresh
+/// leader read proves (`NO_REPO_OWNER`, F169), is no workspace fork; any other failure is a read that did not answer.
+fn unread_unless_absent<T>(e: &str) -> std::result::Result<Option<T>, String> {
+    if e.ends_with(crate::NO_REPO_OWNER) { Ok(None) } else { Err(format!("the fork's RepoOwner: {e}")) }
+}
+
+/// `task_claim`'s answer to `workspace_base` (F305): a fork it could not read is a 503 to retry, never the base-less
+/// check whose `NoTask` is GitHub's 422, which a client takes as a request that will never pass.
+fn fork_or_retry<B>(found: std::result::Result<Option<B>, String>) -> std::result::Result<Option<B>, Reply> {
+    found.map_err(|why| unavailable(&format!("the workspace fork could not be read ({why}); retry")))
 }
 
 /// The repository a `createPullRequest` head names and the head branch's tip, read fresh on that repository's own
@@ -1765,7 +1795,8 @@ async fn fork_head_tip(
         Ok(graftyard_identity::Decision::Allow)
     );
     let own_workspace = || async {
-        graftyard_git::task::claim(who).is_some() && workspace_base(c, repo.id).await.is_some_and(|(b, _)| b.id == base)
+        graftyard_git::task::claim(who).is_some()
+            && workspace_base(c, repo.id).await.is_ok_and(|w| w.is_some_and(|(b, _)| b.id == base))
     };
     if !readable && !own_workspace().await {
         return Ok(None);
@@ -3847,6 +3878,28 @@ async fn codeload(c: &Ctx<'_>, req: &Request, host: &Host, owner: &str, name: &s
 
 #[cfg(test)]
 mod tests {
+    /// F305: a token request whose workspace fork could not be read answers 503 with `retry-after`, never the 422 of a
+    /// task check on the fork alone; only a fork proved absent, or proved no workspace fork, goes on to that check.
+    /// fh4's first Sandbox asked while the fork's group was forming and got 422 "graftyard_task names no task of this
+    /// repository" twice.
+    #[test]
+    fn a_workspace_fork_that_does_not_answer_is_a_retry_not_a_refusal() {
+        let unread: std::result::Result<Option<u8>, String> =
+            super::unread_unless_absent("RepoId(DbId(5832706)): the group answered no leader");
+        let why = unread.clone().unwrap_err();
+        assert!(why.contains("the fork's RepoOwner") && why.contains("no leader"), "{why}");
+        let r = super::fork_or_retry(unread).unwrap_err();
+        assert_eq!(r.status, 503);
+        assert!(r.headers.iter().any(|(k, v)| *k == "retry-after" && v == "5"), "{:?}", r.headers);
+        let graftyard_wire::Body::Json(body) = &r.body else { panic!("{:?}", r.body) };
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(message.ends_with("retry") && message.contains("no leader"), "{message}");
+        // A fresh read that proved no such repository is not a fork, as before: the task check on it decides.
+        let absent = super::unread_unless_absent::<u8>(&format!("RepoId(DbId(9)) {}", crate::NO_REPO_OWNER));
+        assert_eq!(super::fork_or_retry(absent).ok(), Some(None));
+        assert_eq!(super::fork_or_retry(Ok(Some(7u8))).ok(), Some(Some(7)));
+    }
+
     /// `write-identity`'s audit as the edge applies it: only the REST writes that commit one credential-checked
     /// command on the repository's chain, with nothing done first, take the token row from `rcache`; a merge (git
     /// cache plan first), a run's cancel (no credential in `decide`), a read, and every route `collab`, `repos`,
