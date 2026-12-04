@@ -30,6 +30,9 @@ interval = float(sys.argv[4]) if len(sys.argv) > 4 else 15
 # AM4's A5 row: a path every push also rewrites (its first line names the Sandbox and push), so X's work overlaps and
 # conflicts with another agent's edit of the same file.
 touch = sys.argv[5] if len(sys.argv) > 5 else None
+# LF-19's rotation cell: a held task also pushes one more commit every `hold_every` seconds while held, so the row
+# reads an acked push after each key switch. 0 or absent: no pushes while held, as before.
+hold_every = float(sys.argv[6]) if len(sys.argv) > 6 else 0
 sandbox = os.environ["GRAFTYARD_SANDBOX"]
 start = os.environ.get("GRAFTYARD_START", "")
 test = os.environ.get("GRAFTYARD_TEST", "")
@@ -39,6 +42,15 @@ CA = "/etc/cloudflare/certs/cloudflare-containers-ca.crt"
 env = dict(os.environ, GIT_SSL_CAINFO=CA, GIT_TERMINAL_PROMPT="0", GIT_AUTHOR_NAME="lm3-harness",
            GIT_AUTHOR_EMAIL="lm3@graftyard.invalid", GIT_COMMITTER_NAME="lm3-harness",
            GIT_COMMITTER_EMAIL="lm3@graftyard.invalid")
+# LF-19 runs tasks on several repositories under one controller: `<owner>/<repo>` may list several, comma-separated,
+# and the harness takes the first the router lets it read, which is the task's base (it refuses every other).
+if "," in repo:
+    for r in repo.split(","):
+        if subprocess.run(["git", "ls-remote", f"https://{host}/{r}.git", "HEAD"], env=env, capture_output=True,
+                          timeout=120).returncode == 0:
+            repo = r
+            break
+    print(f"base {repo}", flush=True)
 url = f"https://{host}/{repo}.git"
 
 
@@ -104,8 +116,9 @@ if start:
     git("checkout", "-q", start)
 done = int(git("rev-list", "--count", "HEAD")) - int(git("rev-list", "--count", "origin/HEAD"))
 print(f"{sandbox} from {start or 'base'}: {done} of {pushes} pushes done", flush=True)
-while done < pushes:
-    time.sleep(interval)
+def push_one():
+    """One commit of 256 KiB of noise, tested when the base names a test command, pushed with up to 5 tries."""
+    global done
     done += 1
     os.makedirs("/work/r/work", exist_ok=True)
     # 256 KiB of noise per push, so a push lasts long enough for the row to kill a Sandbox during one.
@@ -134,12 +147,18 @@ while done < pushes:
         time.sleep(3)
     else:
         raise SystemExit(f"push {done} failed")
+
+
+while done < pushes:
+    time.sleep(interval)
+    push_one()
 # LM-3's in-repo row holds a task live while `refs/heads/hold/<task>` exists on the base (the row pushes and deletes
 # it), at most 50 minutes. Each read goes through the router, so it counts as the Sandbox's activity (SILENT_MAX).
 # While held it reads its verdicts between steps, as a harness wrapper would between turns (F146, OPEN-QUESTIONS A65):
 # `GET /verdicts` every 20 s, each verdict printed and kept for the session log's plan.
 hold, t0 = f"refs/heads/hold/{task}", time.time()
 seen = []
+last = t0
 while time.time() - t0 < 50 * 60:
     r = subprocess.run(["git", "ls-remote", url, hold], env=env, capture_output=True, text=True)
     if r.returncode == 0 and not r.stdout.strip():
@@ -149,6 +168,9 @@ while time.time() - t0 < 50 * 60:
         seen.append(v)
         print(f"verdict {v.get('name')} on {v.get('refname')} at {v.get('head_sha')}: {v.get('title')}", flush=True)
     print(f"held by {hold} ({r.returncode}); verdicts {status}, {len(seen)} read", flush=True)
+    if hold_every and time.time() - last >= hold_every:
+        last = time.time()
+        push_one()
     time.sleep(20)
 # The session log, once: the host adds the acked pushes and one `graftyard/verdict` step per verdict read.
 plan = "".join(f"read {v.get('name')} on {v.get('refname')}: {v.get('title')}\n" for v in seen)

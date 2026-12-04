@@ -151,7 +151,7 @@ edge)
 init)
   { ( cd "$K" && rm -rf agents && mkdir agents
       runner "$G" --config "$W/install.toml" agents init --host "$EDGE_HOST" --account "$CLOUDFLARE_RUNNER_ACCOUNT_ID" \
-        --store $RSTORE --secret-prefix $P- --out "$K/agents" )
+        --store $RSTORE --secret-prefix $P- ${WEBHOOK_URL:+--webhook-url "$WEBHOOK_URL"} --out "$K/agents" )
     # The controller checks HMACs with the secret's string, so the sampler must hold it: a value drawn here, kept 0600.
     ( umask 077; python3 -c 'import os; print(os.urandom(32).hex())' >"$K/webhook.secret"
       jq -Rc '{value: .}' <"$K/webhook.secret" >"$K/webhook.value" )
@@ -200,7 +200,7 @@ front)
   { read -r app _ <"$K/app-ids"
     (export PATH=$HOME/.cargo/bin:$PATH && unset CARGO_TARGET_DIR &&
       runner node workers/agents-front/deploy.mjs $FRONT --controller $CTRL --anchor "$W/install.toml" --host "$EDGE_HOST" \
-        --app-id "$app" --key $RSTORE/$P-AGENTS_APP_KEY_A 2>&1 | grep -E "Current Version|rror" | tail -2)
+        --app-id "$app" --key $RSTORE/$P-AGENTS_APP_KEY_A ${FRONT_SLOTS:+--slots "$FRONT_SLOTS"} 2>&1 | grep -E "Current Version|rror" | tail -2)
     ( umask 077; [ -s "$K/front.token" ] || python3 -c 'import os; print(os.urandom(24).hex())' >"$K/front.token" )
     runner npx --prefix tests/m0 wrangler secret put FRONT_TOKEN --name $FRONT <"$K/front.token" 2>&1 | tail -1
     deployment $FRONT "$RB" rapi
@@ -211,7 +211,7 @@ ops)
       --arg front $FRONT --arg ctrl $CTRL --arg bucket $BUCKET \
       '{anchor: $anchor, host: $host, app_id: $app, app_key: "\($p)AGENTS_APP_KEY_A", executor_key: "\($p)AGENTS_EXECUTOR_KEY",
         deploy_token: "\($p)deploy-token", scripts: {"agents-front": $front, controller: $ctrl}, releases: $bucket,
-        step_dwell_ms: 60000, first_day_ms: 300000, cron: "* * * * *"}' >"$K/agents-ops.json"
+        step_dwell_ms: 60000, first_day_ms: 300000, cron: "* * * * *"} + '"${OPS_EXTRA:-{\}}" >"$K/agents-ops.json"
     jq -c '{scripts, releases, step_dwell_ms, first_day_ms, cron, gate}' "$K/agents-ops.json"
     (export PATH=$HOME/.cargo/bin:$PATH && unset CARGO_TARGET_DIR &&
       runner node workers/ops/deploy.mjs $AOPS $RSTORE $P-AGENTS_WEBHOOK_SECRET_A --agents "$K/agents-ops.json" 2>&1 |
@@ -225,7 +225,7 @@ ops)
 bundles)
   { put() { runner npx --prefix tests/m0 wrangler r2 object put "$BUCKET/$1" --file "$2" --remote 2>&1 | tail -1; }
     fmt=$W/wp3/formats.txt; echo "formats: $(wc -l <"$fmt") lines, AM2-WP3's FMT_FROM"
-    ls="c1 c2"; [ -n "${TB:-}" ] && ls=c1
+    ls="c1 c2"; [ -n "${TB:-}" ] && ls=c1; ls=${BUNDLES:-$ls}
     for l in $ls; do
       f=; [ $l = c2 ] && f="--features test-bad"; [ -n "${TB:-}" ] && f="--features test-faults"
       (cd workers/controller && export PATH=$HOME/.cargo/bin:$PATH && unset CARGO_TARGET_DIR &&
