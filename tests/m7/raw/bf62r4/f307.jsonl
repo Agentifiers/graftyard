@@ -1,0 +1,3 @@
+{"at":"2026-12-04T12:03:26.571Z","round":0,"reset":0,"abort":200,"leader":null,"ledMs":null,"writes":[{"status":201,"ms":2391},{"status":503,"ms":7911},{"status":201,"ms":2352}],"wasmMemMb":66.84672}
+{"at":"2026-12-04T12:04:45.369Z","round":1,"reset":0,"abort":200,"leader":null,"ledMs":null,"writes":[{"status":201,"ms":4827},{"status":201,"ms":3068},{"status":201,"ms":2203}],"wasmMemMb":66.84672}
+{"at":"2026-12-04T12:05:59.704Z","round":2,"reset":0,"abort":200,"leader":null,"ledMs":null,"writes":[{"status":201,"ms":4405},{"status":201,"ms":961},{"status":201,"ms":901}],"wasmMemMb":66.84672}

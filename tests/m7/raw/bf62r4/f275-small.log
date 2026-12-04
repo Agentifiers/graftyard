@@ -1,0 +1,10 @@
+2026-12-04T11:15:48.129Z POST issues/{n}/comments: 201 201 201 median 861 ms max 949 ms 
+2026-12-04T11:15:50.770Z POST issues: 201 201 201 median 894 ms max 937 ms 
+2026-12-04T11:15:53.368Z POST releases: 201 201 201 median 874 ms max 920 ms 
+2026-12-04T11:15:56.342Z POST git/refs: 201 201 201 median 1011 ms max 1058 ms 
+2026-12-04T11:15:57.274Z GET git/ref/{ref}: 200 200 200 median 309 ms max 314 ms 
+2026-12-04T11:15:59.944Z GET activity: 200 200 200 median 808 ms max 1058 ms 
+2026-12-04T11:16:00.784Z GET issues/{n}: 200 200 200 median 283 ms max 285 ms 
+2026-12-04T11:16:01.629Z GET issues/{n}/labels: 200 200 200 median 284 ms max 284 ms 
+2026-12-04T11:16:02.531Z GET commits/{sha}/check-runs: 200 200 200 median 304 ms max 304 ms 
+2026-12-04T11:16:03.402Z GET overlaps: 200 200 200 median 293 ms max 299 ms 
