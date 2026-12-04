@@ -3,8 +3,8 @@
 //   node tests/m7/wp7/check.mjs <dst edge> <seed out dir>
 // Set A must be there and set B must not: the keep PATs answer 200 and m7ra's late PAT 401 (revoked after the cutoff,
 // re-applied); the org answers by name; `own` and `orgrepo` are at set A's last heads (not b1's) and `after` is 404;
-// m7ra's SSH keys list `keep` and not `late` (removed after the cutoff, re-applied); and `own` takes a new push over
-// HTTPS. Prints one line per check and exits 1 on any failure. Tokens go in headers and a credential helper only.
+// m7ra's SSH keys list `keep` and not `late` (removed after the cutoff, re-applied); `big`, when seeded, is at its last
+// head and clones `fsck --strict` clean; and `own` takes a new push over HTTPS. Prints one line per check and exits 1 on any failure. Tokens go in headers and a credential helper only.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,14 +56,28 @@ const ids = (Array.isArray(keys.body) ? keys.body : []).map((k) => k.id);
 judge(keys.status === 200 && ids.includes(state.keys.keep) && !ids.includes(state.keys.late),
   `m7ra's SSH keys: ${keys.status} [${ids.join(", ")}]: keep ${state.keys.keep} listed, late ${state.keys.late} not`);
 
-// Set A's last head on each repository: `own` without b1 (pushed after the cutoff), `orgrepo` as pushed.
-for (const [name, head] of [["own", state.repos.own.heads[1]], ["orgrepo", state.repos.orgrepo.heads[0]]]) {
+// Set A's last head on each repository: `own` without b1 (pushed after the cutoff), `orgrepo` as pushed, and `big`
+// (restored in pages) at its last push, when the seed made it.
+const heads = [["own", state.repos.own.heads[1]], ["orgrepo", state.repos.orgrepo.heads[0]]];
+if (state.repos.big) heads.push(["big", state.repos.big.heads.at(-1)]);
+for (const [name, head] of heads) {
   const full = state.repos[name].full;
   const r = await api("GET", `/api/v3/repos/${full}`, pat("m7ra", "keep"));
   judge(r.status === 200 && r.body?.id === state.repos[name].id, `GET /repos/${full}: ${r.status} id ${r.body?.id}`);
   let got = "";
   try { got = git(["ls-remote", `${EDGE}/${full}.git`, "refs/heads/main"], null, pat("m7ra", "keep")).split("\t")[0]; } catch (e) { got = `error ${e.stderr}`; }
   judge(got === head, `${full} main over HTTPS: ${got.slice(0, 80)} (set A's ${head})`);
+}
+if (state.repos.big) {
+  const d = mkdtempSync(join(tmpdir(), "m7r-big-"));
+  try {
+    git(["clone", "-q", `${EDGE}/${state.repos.big.full}.git`, join(d, "wt")], d, pat("m7ra", "keep"));
+    git(["fsck", "--strict"], join(d, "wt"), pat("m7ra", "keep"));
+    const n = git(["ls-tree", "--name-only", "HEAD"], join(d, "wt"), "").trim().split("\n").filter((f) => f.startsWith("big")).length;
+    judge(n === state.repos.big.heads.length, `${state.repos.big.full} clone, fsck --strict clean: ${n} big files`);
+  } catch (e) {
+    judge(false, `${state.repos.big.full} clone: ${String(e.stderr ?? e).slice(0, 300)}`);
+  }
 }
 const after = await api("GET", `/api/v3/repos/m7ra/after`, pat("m7ra", "keep"));
 judge(after.status === 404, `m7ra/after (created after the cutoff): ${after.status}`);
