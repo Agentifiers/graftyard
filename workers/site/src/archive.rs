@@ -382,6 +382,15 @@ impl ArchiveHost for SiteHost<'_> {
             let Some(c) = core.as_ref() else { return git::gc::Plan::Wait };
             let fold = &c.m.group_fold().fold;
             let ChainId::Repo(repo) = c.join.chain else { return git::gc::Plan::Wait };
+            // BF-84 on a shared test install: `GRAFTYARD_GC_CHAINS=<repo id>,..` limits GC to those repositories, so
+            // the row's switch does not start a run, and a shard, on every older network the install holds. A
+            // product build ignores the variable.
+            #[cfg(feature = "test-faults")]
+            if let Some(only) = var("GRAFTYARD_GC_CHAINS")
+                && !only.split(',').any(|r| r.trim().parse::<i64>().ok() == Some(repo.0.0))
+            {
+                return git::gc::Plan::Wait;
+            }
             let network = git::tiers::network(&*fold.core, repo);
             // A fork's chain is never a network's only member (F229): it keeps every generation.
             if network.root() != repo {
