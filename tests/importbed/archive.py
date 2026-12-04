@@ -181,6 +181,7 @@ with tarfile.open(path, "w:gz") as t:
         t.addfile(i, io.BytesIO(b))
 
 login = lambda url: url.rsplit("/", 1)[1]
+on = lambda v: int((v.get("issue") or v["pull_request"]).rsplit("/", 1)[1])
 known = {"m7ya", "m7yb", "m7yc", "m7yw"}
 expect = {
     "issues": sorted([{"number": int(i["url"].rsplit("/", 1)[1]), "title": i["title"], "created_at": i["created_at"],
@@ -200,6 +201,26 @@ expect = {
                     for a in attachments],
     "lfs": [{"oid": lfs_oid, "size": len(lfs_bytes)}],
     "refs": {"refs/heads/main": c3, "refs/heads/fix": c2, "refs/heads/idea": c4, "refs/tags/v1.0": c3},
+    # Every archive id a `legacy_id` row maps, read off the records above: the repository's by kind and number
+    # (`graftyard_git::import::LegacyKind`; a hook, a rule and an attachment by their place in their file, a milestone
+    # by its number; a comment or review with the number it is on), and the owner's `Authz` rows by URL, each user and org (not `m7yz`, who has no record) and the
+    # team and the repository.
+    "legacy": {
+        "repo": sorted(
+            [["Issue", int(i["url"].rsplit("/", 1)[1])] for i in issues + pulls]
+            + [["Comment", int(c["url"].rsplit("-", 1)[1]), on(c)] for c in comments]
+            + [["ReviewComment", int(c["url"].rsplit("_r", 1)[1]), on(c)] for c in review_comments]
+            + [["Review", int(v["url"].rsplit("-", 1)[1]), on(v)] for v in reviews]
+            + [["Release", int(v["url"].rsplit("-", 1)[1])] for v in releases]
+            + [["Label", int(l["url"].rsplit("-", 1)[1])] for l in repo[0]["labels"]]
+            + [["Milestone", int(m["url"].rsplit("/", 1)[1])] for m in milestones]
+            + [["Hook", i + 1] for i, _ in enumerate(repo[0]["webhooks"])]
+            + [["Rule", i + 1] for i, _ in enumerate(protected)]
+            + [["Asset", a["id"]] for v in releases for a in v["release_assets"]]
+            + [["Attachment", i + 1] for i, _ in enumerate(attachments)]),
+        "authz": sorted([["Account", a["url"]] for a in users + orgs] + [["Team", t["url"]] for t in teams]
+                        + [["Repo", repo[0]["url"]]]),
+    },
 }
 json.dump(expect, open(os.path.join(OUT, "expect.json"), "w"), indent=1)
 print(f"{path}: {os.path.getsize(path)} bytes")

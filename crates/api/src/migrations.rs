@@ -39,6 +39,21 @@ pub fn migration(h: &Host, s: &Status, org: Option<&str>, owner: Value, exclude_
     v
 }
 
+/// One page of a list at `url` (an owner's exports, or an export's repositories), with the `link` header GHES's
+/// description gives these routes, so `octokit.paginate` reaches every item. The query's other parameters, such as
+/// `exclude`, stay on each link.
+pub fn page(url: &str, query: &str, items: &[Value]) -> Reply {
+    let p = graftyard_wire::Page::parse(query);
+    let got: Vec<Value> = items.iter().skip(p.skip()).take(p.per_page).cloned().collect();
+    let keep: Vec<(&str, &str)> = query.split('&').filter_map(|kv| kv.split_once('=')).collect();
+    let last = items.len().div_ceil(p.per_page).max(1);
+    let reply = Reply::json(200, Value::Array(got));
+    match graftyard_wire::link_at(url, &keep, p, items.len() > p.end(), Some(last)) {
+        Some(l) => reply.with("link", l),
+        None => reply,
+    }
+}
+
 /// 422 for `lock_repositories: true`: GHES's answer for a migration option the install cannot honor [inference: the
 /// `validation-error` shape GHES gives every refused option], with the field named.
 pub fn lacks(field: &'static str, org: bool) -> Reply {

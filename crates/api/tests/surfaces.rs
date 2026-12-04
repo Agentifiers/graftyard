@@ -4493,6 +4493,20 @@ fn migrations_replies_are_ghes_s() {
         let list = Reply::json(200, json!([wire::migration(&h, &s, org, owner.clone(), true)]));
         assert_eq!(list.value()[0]["repositories"], json!([]), "exclude=repositories empties the list");
         keep_rest_as(&format!("migration-{tag}-list"), "GET", base, &list);
+        // The list pages as `octokit.paginate` follows it: three exports one per page, `exclude` kept on each link.
+        let url = format!("https://ghes.example.com/api/v3{}", base.replace("{org}", "o"));
+        let three: Vec<Value> = (1..=3).map(|i| json!({ "id": i })).collect();
+        let (mut q, mut seen) = ("per_page=1&exclude=repositories".to_owned(), Vec::new());
+        loop {
+            let p = wire::page(&url, &q, &three);
+            seen.extend(p.value().as_array().unwrap().iter().map(|m| m["id"].as_i64().unwrap()));
+            let Some(n) = next(&p) else { break };
+            let n = n.trim_matches(['<', '>']);
+            assert!(n.starts_with(&url) && n.contains("exclude=repositories"), "{n}");
+            q = n.split_once('?').unwrap().1.to_owned();
+        }
+        assert_eq!(seen, [1, 2, 3]);
+        assert_eq!(wire::page(&url, "", &three).header("link"), None, "one page has no link");
         if org.is_some() {
             keep_rest_as("migration-org-one", "GET", "/orgs/{org}/migrations/{migration_id}", &one);
         }

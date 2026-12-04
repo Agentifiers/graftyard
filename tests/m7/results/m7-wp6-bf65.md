@@ -260,3 +260,44 @@ formats. `tests/importbed/m4a.sh` ran each step; its logs are in `tests/m7/raw/b
 
 M7-WP6's F254 is closed hosted. F253 stays open: no real `ghe-migrator` export has been checked.
 
+
+## Gate remainder at $0: `legacy_id` through the bed, and the Octokit contract run (2026-12-04, branch `m7-wp6-gate`)
+
+BF-65's Pass column says "`legacy_id` resolves every id", and `design/SHARED.md` names `rest:migrations`' oracle as an
+"Octokit contract run with an export and import round trip". Neither had a served check: `drive.mjs` wrote the owner's
+seven `legacy_id` rows and read none back, and `tests/migbed/driver.py` calls the routes over raw HTTP. Both run now in
+`tests/importbed/run.sh` (local workerd, the site's and the edge's own builds), which passes **30 of 30**.
+
+- **`legacy_id`.** Two test-faults reads return the rows as stored: `{"legacy": true}` on the repository chain (the
+  metadata tier's rows as `[kind, legacy, id]`) and on the owner's `Authz` chain (`AuthzFold::legacy`).
+  `archive.py` lists every archive id that should have a row from the archive's own records (`expect.legacy`): 17 for
+  the repository (4 issues and pull requests, 2 comments, a review comment, 2 reviews, a release, its asset, a label, a
+  milestone, a hook, a rule, 2 attachments) and 7 for the owner (5 accounts, the team, the repository). The check needs
+  the rows to be exactly those ids, and each new id to be the one a client reads: the issue, comment, review, review
+  comment, release, asset, label, milestone and hook replies carry it; the org, user and team replies carry the
+  owner's; the rule's id is in no reply, so its protection is read; an attachment's id is read from its metadata row by
+  its file's SHA-256. Result: `{"repo_rows":17,"owner_rows":7,"unresolved":[]}`.
+- **Octokit.** Unmodified `@octokit/rest` 22.0.1 (`tests/m0/wp15`), under API versions `2022-11-28` and `2026-03-10`:
+  `startForOrg` (201 `pending`, with `exclude_attachments`), `getStatusForOrg` to `exported`, `octokit.paginate` over
+  `listForOrg` one per page, `listReposForOrg`, `downloadArchiveForOrg` (302; the archive holds the bare repository and
+  no `attachments/`), `unlockRepoForOrg` 204, a `lock_repositories` start 422 naming the field, `deleteArchiveForOrg`
+  204, then the archive 404, and `listForAuthenticatedUser` 200. Each of the 25 replies Octokit received was checked by
+  `crates/api/gh/validate.py` against the pinned `ghes-3.22.json`: 0 failed. This is the category's own calls, not
+  Schemathesis cases generated from the description, which no row in this repository runs yet.
+
+**Found and fixed: the migrations lists had no `link` header.** GHES's description gives `GET /orgs/{org}/migrations`,
+`GET /user/migrations` and `.../repositories` a `Link` header, and the edge paged them without one, so
+`octokit.paginate` would stop after the first page; found reading the description before the bed ran. Each list is now `graftyard_api::migrations::page`, which writes
+`prev`, `next`, `last` and `first` with the request's other parameters kept (`graftyard_wire::link_at`, the
+repository-free form of `link`). `migrations_replies_are_ghes_s` follows `rel="next"` over three exports one per
+page and reaches all three. The bed's first run read `listed: "error 500"` from `paginate`: the link names the
+install's host, `mb.example`, which a bed serves only through its front, so the driver's Octokit now sends every URL
+to the front, as the archive's 302 already was.
+
+Plant 452 (`tests/m0carried/plant452.py`), 3 of 3: no `link` header, caught natively by `migrations_replies_are_ghes_s`;
+the edge paging an owner's exports without it, caught by importbed's Octokit check; the repository read dropping the
+`legacy_id` rows, caught by importbed's `legacy_id` check.
+
+What the gate still lacks: F253 (no real `ghe-migrator` export), the R14 operator route the import's requests and file
+placements go through (the driver uses test-faults `/_bed/identity` and `/_bed/blob`), and F319 (the re-issue notice
+and SAML's mapping are not built).

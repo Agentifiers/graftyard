@@ -48,12 +48,17 @@ pub fn link(
     more: bool,
     last: Option<usize>,
 ) -> Option<String> {
+    link_at(&format!("{api}/repositories/{repo}{path}"), query, page, more, last)
+}
+
+/// `link` for a list at `url` that no repository holds, such as an owner's migrations.
+pub fn link_at(url: &str, query: &[(&str, &str)], page: Page, more: bool, last: Option<usize>) -> Option<String> {
     let url = |n: usize| {
         let mut q: Vec<String> =
             query.iter().filter(|(k, _)| *k != "page" && *k != "per_page").map(|(k, v)| format!("{k}={v}")).collect();
         q.push(format!("per_page={}", page.per_page));
         q.push(format!("page={n}"));
-        format!("<{api}/repositories/{repo}{path}?{}>", q.join("&"))
+        format!("<{url}?{}>", q.join("&"))
     };
     let mut rels = Vec::new();
     if page.page > 1 {
