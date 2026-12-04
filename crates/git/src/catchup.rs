@@ -1027,6 +1027,8 @@ pub async fn catch_up<I: ShardIo, S: Saved, L: ChainLog>(
     let heads: Vec<(ChainId, Option<String>)> = chains.iter().zip(&ends).map(|(c, (_, b))| (*c, b.clone())).collect();
     let mut behind = false;
     let mut to = IngestCursor::new(network);
+    let all_ends: Vec<(ChainId, Index)> = chains.iter().zip(&ends).map(|(c, (e, _))| (*c, *e)).collect();
+    let mut backstop = chains.len() > 1;
     for (chain, (end, head)) in chains.iter().zip(ends) {
         // A fork whose join failed has no cursor entry: it waits for the next run's join.
         if *chain != root && !cursor.chains.iter().any(|(c, _)| c == chain) {
@@ -1038,9 +1040,10 @@ pub async fn catch_up<I: ShardIo, S: Saved, L: ChainLog>(
         if behind {
             continue;
         }
+        let before = seen.clone();
         let mut mode = Mode::CatchUp { cursor: &mut cursor, seen: &mut seen, repack: true, chains };
         let mut tail = carry.take().filter(|(c, _)| c == chain).map(|(_, es)| es);
-        match follow(
+        let mut r = follow(
             io,
             saved,
             log,
@@ -1054,8 +1057,54 @@ pub async fn catch_up<I: ShardIo, S: Saved, L: ChainLog>(
             &mut tail,
             now,
         )
-        .await
-        {
+        .await;
+        // F282's backstop, once a run, as the rehydrate's tail has it (`rehydrate`): the other chains catch up as far as
+        // they can, then this chain's range is tried again from its cursor, whole.
+        if matches!(r, Err(Stop::Unresolved(_))) && std::mem::take(&mut backstop) {
+            for (other, oend) in all_ends.iter().filter(|(c, _)| c != chain) {
+                let Some(or) = cursor.behind(*other, *oend) else { continue };
+                let mut mode = Mode::CatchUp { cursor: &mut cursor, seen: &mut seen, repack: true, chains };
+                let _ = follow(
+                    io,
+                    saved,
+                    log,
+                    &disk,
+                    *other,
+                    *or.start(),
+                    *or.end(),
+                    WHOLE,
+                    &mut mode,
+                    &mut t,
+                    &mut None,
+                    now,
+                )
+                .await;
+            }
+            seen = before;
+            tail = None;
+            r = match cursor.behind(*chain, *range.end()) {
+                Some(again) => {
+                    let mut mode = Mode::CatchUp { cursor: &mut cursor, seen: &mut seen, repack: true, chains };
+                    follow(
+                        io,
+                        saved,
+                        log,
+                        &disk,
+                        *chain,
+                        *again.start(),
+                        *again.end(),
+                        WHOLE,
+                        &mut mode,
+                        &mut t,
+                        &mut tail,
+                        now,
+                    )
+                    .await
+                }
+                None => Ok(false),
+            };
+        }
+        match r {
             Ok(capped) => {
                 behind = capped;
                 carry = tail.map(|es| (*chain, es));
@@ -1429,14 +1478,37 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
     let mut t = Tally::default();
     let mut applied = Vec::with_capacity(chains.len());
     let mut heads = Vec::with_capacity(chains.len());
-    for (chain, last) in &last {
+    let mut backstop = chains.len() > 1;
+    for (chain, promoted) in &last {
         let head = log.head(*chain).await?;
         applied.push(head.applied);
         heads.push((*chain, head.default_branch));
-        let from = Index(tail_start(last.as_ref()).0.max(state.tail.at(*chain).0 + 1));
+        let from = |state: &Rehydrating| Index(tail_start(promoted.as_ref()).0.max(state.tail.at(*chain).0 + 1));
+        let before = seen.clone();
+        let start = from(&state);
         let mut mode = Mode::Tail { state: &mut state, seen: &mut seen, consumed: &consumed };
-        match follow(io, saved, log, &disk, *chain, from, head.applied, WHOLE, &mut mode, &mut t, &mut None, now).await
-        {
+        let mut res =
+            follow(io, saved, log, &disk, *chain, start, head.applied, WHOLE, &mut mode, &mut t, &mut None, now).await;
+        // F282's backstop, once a run: a page whose packs need objects only another chain of the network brought (a
+        // fork merge written before its pack carried the fork head's objects) loads after every other chain's tail
+        // has loaded as far as it can. Still missing, the tail fails as before; the disk never serves part of it.
+        if matches!(res, Err(Stop::Unresolved(_))) && std::mem::take(&mut backstop) {
+            for (other, op) in last.iter().filter(|(c, _)| c != chain) {
+                let Ok(oh) = log.head(*other).await else { continue };
+                let ofrom = Index(tail_start(op.as_ref()).0.max(state.tail.at(*other).0 + 1));
+                let mut mode = Mode::Tail { state: &mut state, seen: &mut seen, consumed: &consumed };
+                let _ =
+                    follow(io, saved, log, &disk, *other, ofrom, oh.applied, WHOLE, &mut mode, &mut t, &mut None, now)
+                        .await;
+            }
+            // The failed page's stored packs were marked seen when it was planned: plan them again.
+            seen = before;
+            let start = from(&state);
+            let mut mode = Mode::Tail { state: &mut state, seen: &mut seen, consumed: &consumed };
+            res = follow(io, saved, log, &disk, *chain, start, head.applied, WHOLE, &mut mode, &mut t, &mut None, now)
+                .await;
+        }
+        match res {
             Ok(_) => {}
             Err(Stop::Err(e) | Stop::Unresolved(e)) => return Err(e),
             Err(Stop::NoRefs) => unreachable!("a tail applies no ref changes"),

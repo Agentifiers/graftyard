@@ -119,7 +119,8 @@
 //	                                 GitCacheShard::merge: each head in turn on the previous result, from B, by the
 //	                                 method, each result deterministic and through the tree-diff check, in a
 //	                                 quarantine. {"steps": [{"n","head","commit","pack","upToDate","verified"}],
-//	                                 "conflict": {"index", "paths"} or null, "pack": every step's objects, "engine"}
+//	                                 "conflict": {"index", "paths"} or null, "pack": every step's objects, "engine"};
+//	                                 &fork=1 (either form): a head is a fork's, and each pack excludes only its base
 //	GET  /archive?net=N&commit=C&prefix=P&format=tar.gz|zip  `git archive` of C
 //	GET  /repos                      the LRU's view of the disk: {"disk": bytes the filesystem holds (or
 //	                                 GRAFT_DISK_BYTES), "repos": [{"network","bytes","used","packBytes","fetched",
@@ -3768,7 +3769,9 @@ func handleMerge(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "tree-diff check: %v", err)
 		return
 	}
-	objs, err := m.git(rp, env, nil, "rev-list", "--objects", merge, "--not", base, head)
+	// fork=1: head is a fork's (F282), whose objects only the fork's chain carries, so the pack holds every object the
+	// merge reaches that base does not, and the base chain's log loads without the fork's (`forkMergeNot`).
+	objs, err := m.git(rp, env, nil, append([]string{"rev-list", "--objects", merge, "--not"}, forkMergeNot(r, base, head)...)...)
 	if err != nil {
 		fail(w, 500, "%v", err)
 		return
@@ -3936,6 +3939,17 @@ type chainStep struct {
 	Pack     []byte `json:"pack"`
 	UpToDate bool   `json:"upToDate"`
 	Verified string `json:"verified"`
+}
+
+// forkMergeNot is what a merge's pack excludes: base and head, or base alone when the request says fork=1. A fork's
+// head is on the fork's chain only, so a merge pack thin against it left the base chain's log unloadable by a shard
+// that loads the base before the fork, knows no fork, or outlives a deleted fork: every clone of row fb1's network
+// answered "packs have bases no pack provides" (decisions/OPEN-QUESTIONS.md, F282).
+func forkMergeNot(r *http.Request, base, head string) []string {
+	if r.URL.Query().Get("fork") == "1" {
+		return []string{base}
+	}
+	return []string{base, head}
 }
 
 // packOf packs the objects reachable from tip and not from any of not, with deltas only within the pack.
@@ -4108,7 +4122,7 @@ func handleMergeChain(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, ancErr := git(rp, env, nil, "merge-base", "--is-ancestor", cur, h)
-		pack, err := packOf(rp, env, c, cur, h)
+		pack, err := packOf(rp, env, c, forkMergeNot(r, cur, h)...)
 		if err != nil {
 			fail(w, 500, "%v", err)
 			return
@@ -4121,6 +4135,9 @@ func handleMergeChain(w http.ResponseWriter, r *http.Request) {
 	var all []byte
 	if len(steps) > 0 {
 		not := append([]string{base}, heads[:len(steps)]...)
+		if r.URL.Query().Get("fork") == "1" {
+			not = []string{base}
+		}
 		if all, err = packOf(rp, env, cur, not...); err != nil {
 			fail(w, 500, "%v", err)
 			return

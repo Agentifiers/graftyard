@@ -1795,6 +1795,8 @@ impl DurableObject for GitShard {
                 {
                     self.fork_seen(net, f, &rec).await?;
                 }
+                // A fork head's merge packs the fork's objects the base lacks (OPEN-QUESTIONS F282).
+                let fork = headfork.is_some_and(|f| f != net.root());
                 let t0 = now_ms();
                 let caught = std::cell::Cell::new(0);
                 let waited = std::cell::Cell::new(0);
@@ -1805,7 +1807,7 @@ impl DurableObject for GitShard {
                 let a = graftyard_git::merge_cache::merge_then_catch_up(
                     worker::Delay::from(graftyard_git::merge_cache::MERGE_WAIT),
                     || async { host.up().await.map(|_| ()) },
-                    || host.merge_chain(net, base, &chain, method),
+                    || host.merge_chain(net, base, &chain, method, fork),
                     || {
                         let from = from.get().unwrap_or_else(|| {
                             let f = RUNS.with(|r| r.borrow().get(&jobs.key()).map_or(1, |run| run.runs.next()));

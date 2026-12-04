@@ -2043,13 +2043,19 @@ impl Bed {
     }
 }
 
-// ---- F282: a fork merge's pack on the root chain is thin against the fork's head ----
+// ---- F282: a fork merge on the root chain and the fork's head ----
 
-/// The root's log `b` and a fork's 5 pushes, then a merge on the root (entry 31) whose pack brings the merge commit
-/// 1000 and needs the root's tip 30 and the fork's head 505, as row fb1's merge entries did.
-fn merged_fork(b: &Bed) -> Log {
+/// The root's log `b` and a fork's 5 pushes (objects 501..=505 on the root's object 3), then a merge of the fork's head
+/// on the root at entry 31, bringing the merge commit 1000, and a stored push of 1001 onto it at 32. `whole`: the merge's pack carries the fork head's objects
+/// the base lacks, as a merge planned with `fork=1` does; otherwise it is thin against the fork's head 505, as every
+/// fork merge before the fix was, row fb1's included.
+fn merged_fork(b: &Bed, whole: bool) -> Log {
     let fork = fork_log(5);
-    let p = Pack { brings: vec![1000], needs: vec![30, 505], pad: 0 };
+    let p = if whole {
+        Pack { brings: std::iter::once(1000).chain(501..=505).collect(), needs: vec![30, 3], pad: 0 }
+    } else {
+        Pack { brings: vec![1000], needs: vec![30, 505], pad: 0 }
+    };
     b.log.entries.borrow_mut().push(LogPacks {
         index: Index(31),
         packs: vec![PackRef::Inline(bytes_of(&p))],
@@ -2058,42 +2064,73 @@ fn merged_fork(b: &Bed) -> Log {
         consumed: vec![],
         refs: Some(vec![("refs/heads/main".to_owned(), Some(oid(1000)))]),
     });
+    // Entry 32: a push onto the merge, stored, so a page that fails on the merge holds a stored pack its retry must
+    // plan again.
+    let p = bytes_of(&Pack { brings: vec![1001], needs: vec![1000], pad: 0 });
+    let id = PackId(Ulid(3_200_032));
+    b.disk.bucket.borrow_mut().insert(id, p.clone());
+    b.disk
+        .markers
+        .borrow_mut()
+        .push((id, Marker { chain: CHAIN, index: Index(32), checksum: sum(&p), bytes: p.len() as u64 }));
+    b.log.entries.borrow_mut().push(LogPacks {
+        index: Index(32),
+        packs: vec![PackRef::Stored { id, checksum: sum(&p), bytes: p.len() as u64, sites: SiteSet(3) }],
+        promoted: None,
+        compacted: None,
+        consumed: vec![],
+        refs: Some(vec![("refs/heads/main".to_owned(), Some(oid(1001)))]),
+    });
     fork
 }
 
-/// OPEN-QUESTIONS F282, row fb1's failure: a fork pull request merged into the root leaves an entry on the root chain
-/// whose pack needs the fork's head. A shard that knows only the root, one that knows the fork but rehydrates the root's
-/// tail first, one that catches up after the fork moved, and one whose fork was deleted after the merge must all serve
-/// the root's main at the merge. Each failed "1 packs of entries … have bases no pack provides".
+/// OPEN-QUESTIONS F282, row fb1's failure: a fork pull request merged into the root left an entry on the root chain
+/// whose pack needed the fork's head, and every shard of the network failed "packs of entries … have bases no pack
+/// provides". With the merge's pack carrying the fork head's objects, a shard that knows only the root, one that knows
+/// the fork, one that catches up after the fork moved, and one whose fork was deleted after the merge all serve the
+/// root's main at the merge. A chain written before the fix loads through the backstop while its fork answers, and
+/// with the fork gone it still fails as before, whole: the disk serves none of it.
 #[test]
-#[ignore = "F282 open: fails until a fork merge's pack or the load order is fixed"]
 fn a_fork_merge_on_the_root_chain_loads_without_the_forks_chain() {
     let serves = |b: &Bed, r: Result<Report, StoreError>, case: &str| {
         let r = r.unwrap_or_else(|e| panic!("{case}: {}", e.0));
-        assert_eq!(r.cursor.at(CHAIN), Index(31), "{case}");
-        assert!(b.disk.objects.borrow().contains(&1000), "{case}: the merge commit");
-        assert_eq!(b.disk.refs.borrow().get("refs/heads/main"), Some(&oid(1000)), "{case}");
+        assert_eq!(r.cursor.at(CHAIN), Index(32), "{case}");
+        for o in [1000, 1001] {
+            assert!(b.disk.objects.borrow().contains(&o), "{case}: object {o}, of the merge and the push after it");
+        }
+        assert_eq!(b.disk.refs.borrow().get("refs/heads/main"), Some(&oid(1001)), "{case}");
     };
     let go = |b: &Bed, net: &Net<'_>, chains: &[ChainId]| {
         block_on(catch_up(&b.disk, &b.store, net, NET, chains, WHOLE, &mut Run::default(), &|| 0))
     };
-    // A rehydrate, the shard knowing the root only, then the root and the fork.
-    for chains in [&[CHAIN][..], &[CHAIN, FORK][..]] {
+    for whole in [true, false] {
+        let new = if whole { "a whole merge pack" } else { "a thin merge pack, the backstop" };
+        // (a) and (b): a rehydrate, the shard knowing the root only (whole packs only), then the root and the fork.
+        let cases: &[&[ChainId]] = if whole { &[&[CHAIN], &[CHAIN, FORK]] } else { &[&[CHAIN, FORK]] };
+        for chains in cases {
+            let b = bed(30, 10, 0);
+            let fork = merged_fork(&b, whole);
+            let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
+            serves(&b, go(&b, &net, chains), &format!("{new}: rehydrate of {chains:?}"));
+        }
+        // (c): the disk served both chains with the fork at 4; the fork pushes 505 and the root merges it.
         let b = bed(30, 10, 0);
-        let fork = merged_fork(&b);
+        let fork = fork_log(4);
         let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
-        serves(&b, go(&b, &net, chains), &format!("rehydrate of {chains:?}"));
+        go(&b, &net, &[CHAIN, FORK]).unwrap();
+        fork.entries.replace(merged_fork(&b, whole).entries.into_inner());
+        serves(&b, go(&b, &net, &[CHAIN, FORK]), &format!("{new}: catch-up after the fork moved"));
     }
-    // A catch-up: the disk served both chains with the fork at 4; the fork pushes 505 and the root merges it.
+    // (d): the fork is deleted after the merge; its group answers nothing, and a new disk rehydrates the root.
     let b = bed(30, 10, 0);
-    let fork = fork_log(4);
-    let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
-    go(&b, &net, &[CHAIN, FORK]).unwrap();
-    fork.entries.replace(merged_fork(&b).entries.into_inner());
-    serves(&b, go(&b, &net, &[CHAIN, FORK]), "catch-up after the fork moved");
-    // The fork is deleted after the merge: its group answers nothing, and a new disk rehydrates the root.
-    let b = bed(30, 10, 0);
-    let fork = merged_fork(&b);
+    let fork = merged_fork(&b, true);
     let net = Net { root: &b.log, fork: &fork, down: Cell::new(true) };
-    serves(&b, go(&b, &net, &[CHAIN, FORK]), "rehydrate after the fork's deletion");
+    serves(&b, go(&b, &net, &[CHAIN, FORK]), "a whole merge pack: rehydrate after the fork's deletion");
+    // The known gap: a thin merge written before the fix, its fork deleted. It fails as before, with no ref served.
+    let b = bed(30, 10, 0);
+    let fork = merged_fork(&b, false);
+    let net = Net { root: &b.log, fork: &fork, down: Cell::new(true) };
+    let e = go(&b, &net, &[CHAIN, FORK]).expect_err("a thin merge whose fork is gone cannot load");
+    assert!(e.0.contains("have bases no pack provides"), "{}", e.0);
+    assert!(b.disk.refs.borrow().is_empty(), "no ref is served from a partial load: {:?}", b.disk.refs.borrow());
 }

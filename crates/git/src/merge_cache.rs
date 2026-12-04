@@ -336,6 +336,20 @@ pub fn chain_query(base: ObjectId, heads: &[(IssueNumber, ObjectId)], method: Me
     format!("base={}&heads={}&ns={}&method={}", base.hex(), hs.join(","), ns.join(","), method_name(method))
 }
 
+/// The container's path for a chain on `network`: `/merge?net=..&` and `chain_query`, and `&fork=1` when a head is a
+/// fork's, so each pack carries the fork head's objects the base lacks (OPEN-QUESTIONS F282): a fork's head is on the
+/// fork's chain only, and a merge pack thin against it left the base chain's log unloadable without the fork's.
+pub fn chain_path(
+    network: graftyard_types::NetworkId,
+    base: ObjectId,
+    heads: &[(IssueNumber, ObjectId)],
+    method: MergeMethod,
+    fork: bool,
+) -> String {
+    let q = chain_query(base, heads, method);
+    format!("/merge?net={}&{q}{}", network.0.0, if fork { "&fork=1" } else { "" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,5 +672,38 @@ mod tests {
         big.pack = Some(vec![0; MERGE_PACK_MAX + 1]);
         let a = ChainAnswer { steps: vec![big], conflict: None, pack: None, engine: "g".into() };
         assert!(matches!(a.merge_plan(&req), Err(CacheError::Bad(_))));
+    }
+
+    /// F282: a fork head's merge asks the container for packs that carry the fork's objects (`fork=1`), and a fork
+    /// branch whose objects pack past `MERGE_PACK_MAX` is refused as any oversized merge is; one at the cap plans.
+    #[test]
+    fn a_fork_merge_asks_for_whole_packs_and_an_oversized_fork_branch_is_refused() {
+        let net = graftyard_types::NetworkId(graftyard_types::DbId(9));
+        let heads = [(IssueNumber(4), ObjectId([4; 20]))];
+        let fork = chain_path(net, ObjectId([1; 20]), &heads, MergeMethod::Merge, true);
+        let root = chain_path(net, ObjectId([1; 20]), &heads, MergeMethod::Merge, false);
+        assert!(fork.ends_with("&method=merge&fork=1") && fork.starts_with("/merge?net=9&base="), "{fork}");
+        assert!(!root.contains("fork"), "{root}");
+        let req = MergeRequest {
+            n: IssueNumber(4),
+            base: main(),
+            base_old: ObjectId([1; 20]),
+            head: ObjectId([4; 20]),
+            method: MergeMethod::Merge,
+            fork: Some(crate::issues::HeadSpec {
+                repo: graftyard_types::RepoId(graftyard_types::DbId(77)),
+                branch: RefName::parse(b"refs/heads/f").unwrap(),
+            }),
+        };
+        let answer = |bytes: usize| {
+            let mut s = step(4, 40);
+            s.pack = Some(vec![0; bytes]);
+            ChainAnswer { steps: vec![s], conflict: None, pack: None, engine: "g".into() }
+        };
+        assert!(answer(MERGE_PACK_MAX).merge_plan(&req).is_ok(), "a fork branch at the cap plans");
+        match answer(MERGE_PACK_MAX + 1).merge_plan(&req) {
+            Err(CacheError::Bad(why)) => assert!(why.contains("is over"), "{why}"),
+            other => panic!("an oversized fork branch planned: {other:?}"),
+        }
     }
 }
