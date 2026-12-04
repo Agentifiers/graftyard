@@ -1074,6 +1074,9 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
             (Method::Post, ["app", "installations", id, "access_tokens"]) => {
                 crate::ident::access_tokens(c, req, id).await
             }
+            (Method::Get, ["app"]) => crate::ident::get_app(c, req).await,
+            (Method::Get, ["app", "installations"]) => crate::ident::app_installations(c, req, &query).await,
+            (Method::Get, ["app", "installations", id]) => crate::ident::app_installation(c, req, id).await,
             (m @ (Method::Get | Method::Patch), ["app", "hook", "config"]) => {
                 crate::ident::app_hook_config(c, req, m.clone()).await
             }

@@ -702,3 +702,96 @@ fn an_apps_hook_config_renders_ghes_webhook_config_and_a_patch_keeps_what_it_omi
         }
     }
 }
+
+/// F286: `GET /app`, `GET /app/installations`, and `GET /app/installations/{id}` render GHES's `integration` and
+/// `installation` for an App and its installation rows; a record without a manifest's homepage points `external_url` at
+/// the App's page, and a list longer than its page links the next one.
+#[test]
+fn an_apps_jwt_reads_render_ghes_integration_and_installations() {
+    use graftyard_api::rest::{installation, installations_page, integration};
+    use graftyard_api::wire::Page;
+    use graftyard_identity::{
+        Access, AppId, AppKey, AppRecord, ClientId, InstallationId, InstallationRow, PermissionSet, RepoScope,
+        RsaPublic, Slug,
+    };
+    let (h, app) = (host(), AppId(DbId(1_835_009)));
+    let rec = AppRecord {
+        id: app,
+        slug: Slug::parse("claude-r1").unwrap(),
+        name: "Claude r1".into(),
+        client: ClientId::for_app(app),
+        keys: smallvec![AppKey {
+            id: DbId(1),
+            public: RsaPublic(vec![1].into()),
+            created: Timestamp(1_795_000_000_000)
+        }],
+        permissions: PermissionSet([("contents".into(), Access::Write), ("metadata".into(), Access::Read)].into()),
+        events: smallvec![EventKind("pull_request".into())],
+        webhook: None,
+        webhook_secret: None,
+        client_secrets: smallvec::SmallVec::new(),
+        callbacks: smallvec::SmallVec::new(),
+        public: false,
+    };
+    let org = AccountId(DbId(7_100_001));
+    let owner = graftyard_api::wire::account_json(&h, org, "m3org", true, false);
+    let me = integration(&h, &rec, owner.clone(), None);
+    assert_eq!(
+        (me["slug"].as_str(), me["external_url"].as_str(), &me["description"]),
+        (Some("claude-r1"), Some("https://ghes.example.com/apps/claude-r1"), &Value::Null)
+    );
+    assert_eq!(me["permissions"], json!({ "contents": "write", "metadata": "read" }));
+    assert_eq!(me["created_at"], "2026-11-18T11:06:40Z");
+    let converted = integration(&h, &rec, owner.clone(), Some(("https://claude.ai", Some("Claude"))));
+    assert_eq!(
+        (converted["external_url"].as_str(), converted["description"].as_str()),
+        (Some("https://claude.ai"), Some("Claude"))
+    );
+    let row =
+        |repos| InstallationRow { app, repos, permissions: PermissionSet([("contents".into(), Access::Read)].into()) };
+    let (sel, all) = (row(RepoScope::Selected(smallvec![graftyard_types::RepoId(DbId(9))])), row(RepoScope::All));
+    let one = |id: i64, r: &InstallationRow| {
+        installation(
+            &h,
+            &rec,
+            InstallationId(DbId(id)),
+            (r, Timestamp(1_796_000_000_000)),
+            (org, "m3org", true),
+            owner.clone(),
+        )
+    };
+    let got = one(7_190_007, &sel);
+    assert_eq!(
+        (
+            got["repository_selection"].as_str(),
+            got["target_type"].as_str(),
+            got["app_id"].as_i64(),
+            got["target_id"].as_i64()
+        ),
+        (Some("selected"), Some("Organization"), Some(1_835_009), Some(7_100_001))
+    );
+    assert_eq!(got["access_tokens_url"], "https://ghes.example.com/api/v3/app/installations/7190007/access_tokens");
+    assert_eq!(got["permissions"], json!({ "contents": "read" }));
+    // Three rows at two per page: the first page holds the first two and links page 2, which holds the third alone.
+    let rows = vec![one(7_190_007, &sel), one(7_190_008, &all), one(7_190_009, &all)];
+    let p1 = installations_page(&h, rows.clone(), Page { per_page: 2, page: 1 });
+    let ids = |r: &graftyard_api::wire::Reply| {
+        r.value().as_array().unwrap().iter().map(|v| v["id"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&p1), [7_190_007, 7_190_008]);
+    assert_eq!(
+        p1.headers.iter().find(|(k, _)| *k == "link").map(|(_, v)| v.as_str()),
+        Some("<https://ghes.example.com/api/v3/app/installations?per_page=2&page=2>; rel=\"next\"")
+    );
+    let p2 = installations_page(&h, rows.clone(), Page { per_page: 2, page: 2 });
+    assert_eq!(ids(&p2), [7_190_009]);
+    assert!(p2.headers.iter().all(|(k, _)| *k != "link"), "the last page links no next");
+    keep_rest("app-get", "GET", "/app", &graftyard_api::wire::Reply::json(200, me));
+    keep_rest("app-installations", "GET", "/app/installations", &p1);
+    keep_rest(
+        "app-installation-get",
+        "GET",
+        "/app/installations/{installation_id}",
+        &graftyard_api::wire::Reply::json(200, got),
+    );
+}

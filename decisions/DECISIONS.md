@@ -13893,3 +13893,39 @@ thread, so the cap's admitted bytes alone slow `capb` there; BF-86's 20% of base
   into the shard's admission as well (the network share is then too coarse).
 - If one counter round trip on a capped push's first request in a minute costs past 50 ms at p50 hosted, the first
   request admits against the full cap and asks in the background, as `rate-counter`'s Flip says for requests.
+
+### `app-rows-after-entry`: the `Webhooks` consumer renders an entry only with App rows read after it committed, 2026-12-04
+
+**Status.** Code-only, on branch `f286-288` (F287). Ships with the next site day; LF-19's c6 rerun exercises it.
+
+**Decision.**
+- A round renders an entry with App rows only when their read started at or after the entry's commit time, by the leader's clock (`workers/site/src/hookseq.rs`, `rows_serve`).
+- A round looks up its first entry's time. When the isolate's held rows are older, it reads the owner's App rows and waits for them, rather than serving the held rows while a refresh runs beside it.
+- The round's batch stops before the first entry newer than its rows (`rows_cover`); the next round reads again for the rest.
+- `on_alarm`'s check for a first cursor still takes rows up to `DIR_FOR_MS` old, since it only decides whether to start a round.
+
+**Why.** LF-19 r1's vendor App got no `pull_request` or `check_run` delivery. The consumer rendered both at 01:51:08 with rows read before the App's installation at 01:50:50, so the App had no target (F287). An installation that committed before an entry is in every read that starts after the entry, because the read goes through the owner's leader.
+
+**What it beat.**
+- **Rows under `DIR_FOR_MS` (30 s) old.** Rows 10 s old can still predate an installation 5 s before the entry.
+- **Reading the rows every round.** It costs an owner read per round on every repository with Apps, where the held rows already serve every entry older than them.
+
+**Evidence.** `workers/site/src/hookseq.rs`, `app_rows_render_only_entries_committed_before_they_were_read`, with LF-19 r1's times. `tests/m0carried/plant420.py` mutants 6 to 8: an age allowance, a 1 ms allowance, and a batch that runs to its end are each caught.
+
+**Flip.** If the extra owner read on a round whose first entry is newer than the held rows shows in a busy repository's delivery lag, keep a per-owner installation epoch on the owner's `Authz` fold and read it alone, refreshing the rows only when it moved.
+
+### `binding-props`: `graft-ops` sets the `props` of the service bindings whose targets check them, 2026-12-04
+
+**Status.** Code-only, on branch `f286-288` (F288). Takes effect on the next version the install's or the agents `graft-ops` uploads after it is deployed; LF-19's c7 rerun exercises it.
+
+**Decision.** `crates/release/src/ops.rs` lists `BINDING_PROPS`: `AGENTS_FRONT` gets `{"pointer": true}` and `EDGE` gets `{"ssh": true}`. `upload_metadata` sets them on any service binding of that name in the deployed version's bindings it copies.
+
+**Why.** The versions API's read returns a service binding without its `props`, and an upload that omits them binds none [measured on a 2-Worker bed, F288]. So every controller version `graft-ops` uploaded in LF-19 r1 called `graft-agents-front` without `pointer`, the front forwarded the call to the controller (405), and each `TaskBox` alarm read the pointer as `Unread`.
+
+**What it beat.**
+- **Reading props from another API.** None of the versions, deployments or settings reads returns them [measured on the bed, the versions read; the others not tried].
+- **Dropping the props check in the front.** The check is what keeps any other caller off the pointer route.
+
+**Evidence.** `crates/release/src/tests/group/run.rs`, `r57_an_upload_takes_the_deployed_version_s_bindings_not_the_newest_upload_s`, extended with service bindings, fails without the fix. `tests/m0carried/plant420.py` mutants 3 to 5.
+
+**Flip.** If the versions API starts returning `props`, copy them as read and delete `BINDING_PROPS`. If another Worker checks `props` on a binding `graft-ops` uploads, add it to the list.
