@@ -15,7 +15,8 @@
 #            var and the shard image BF-84's site-off day carried; live_guard on the three site scripts first
 #   edge     main's edge, every live var kept, PAGES and TRAFFIC kept, plus PUSH_CAPS capping bf86capa; live_guard
 #            with LIVE_SETTINGS_OK=1 (F297: BF-9 left /settings stale on graft-m2b-edge)
-#   run      tests/capbed/driver.py in its hosted mode: KINDS=base,onex,capped, ROUNDS=5; the Throttled line reads
+#   run      tests/capbed/driver.py in its hosted mode: KINDS=base,onex,capped, ROUNDS=5 (ROLE=b START=<epoch s> for
+#            capb's side alone, capa's clients on another machine with ROLE=a; then MERGE=1); the Throttled line reads
 #            bf86capa's counter (`/_bed/push_state`, F298) for each window's bytes and the edge isolates that pushed
 #   revert   `wrangler rollback` to the version `state` saved; the deployment and its bindings against the start
 #   sweep    every git shard container torn down (tests/fanout/teardown.py --sweep) and the spend
@@ -127,10 +128,23 @@ run)
   { stopped && exit 3
     HOSTED=1 BED_TOKEN_FILE=$M/bed.token KINDS=${KINDS:-base,onex,capped} ROUNDS=${ROUNDS:-5} \
       python3 tests/capbed/driver.py "https://$EH" "$W" "$CAP_BYTES" "$CAP_PUSHES"; echo "driver exit $?"
-    cp "$W/capbed.json" "$O/capbed.json"
+    # ROLE=b (capa's clients on a second orb, `tests/capbed/driver.py`) writes capbed-b.json, the merge capbed.json.
+    for f in "$W"/capbed*.json; do cp "$f" "$O/"; done
     spend
   } 2>&1 | log ;;
 revert)
+  # Two machines (ROLE=b): the edge stays capped until capa's side has written its last round. Its capbed-a.json,
+  # uploaded here when its driver exits, must hold every slot, each ended before now. FORCE=1 reverts regardless.
+  if [ -n "${START:-}" ] && [ -z "${FORCE:-}" ]; then
+    python3 - "$W/capbed-a.json" <<'PY' || { echo "not reverted: capa's side has not reported its last round (FORCE=1 to revert anyway)"; exit 5; }
+import json, sys, time
+d = json.load(open(sys.argv[1]))
+r = d["rounds"]
+ends = [p["at"] + p["ms"] / 1000 for x in r for p in x["a"]]
+print(f"capa's side: {len(r)} slots, last push ended {time.time() - max(ends):.0f} s ago" if ends else "capa: no pushes")
+sys.exit(0 if len(r) == 15 and ends and max(ends) < time.time() + 10 else 1)
+PY
+  fi
   { v=$(cat "$W/edge.version"); echo "rollback $EDGE to $v"
     (cd tests/m0 && npx wrangler rollback "$v" --name $EDGE --message "BF-86 caps row revert" -y >"$W/edge.rollback.raw" 2>&1)
     echo "rollback exit $?"

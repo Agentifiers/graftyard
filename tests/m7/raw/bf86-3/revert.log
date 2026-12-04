@@ -1,0 +1,8 @@
+2026-12-04T15:12:24Z
+18779359
+rollback graft-m2b-edge to ce30b589-3d56-4921-9b4f-aa360a1e6a6d
+rollback exit 0
+after {"script":"graft-m2b-edge","created_on":"2026-12-04T15:12:31.884802Z","versions":["ce30b589-3d56-4921-9b4f-aa360a1e6a6d 100"]}
+live_settings: WARNING (F297) graft-m2b-edge: /settings disagrees with the deployed version ce30b589: {"settings_only":["PUSH_CAPS"],"deployed_only":["SLO_STREAM"]}; reading the deployed version
+bindings same as before the row: yes
+graft-m2b today $3.9; the row $0.48 since $3.42 (stop $1)

@@ -105,3 +105,58 @@ capask, the counter's admission round trip, was p50 11 ms and p90 22 ms hosted.
 ### Open, for the lead
 
 F298 keeps the Other account line open. A rerun that separates (a) from (b) needs capa's clients on a second orb, or a refusal that answers before the pack is read.
+
+## Two-orb run (2026-12-04, main e03d4151 with the driver's two-machine mode, graft-m2b): void
+
+**The lead ruled this run void for the Other account line: the harness was at fault, so it is not a second fail on the same cause.** capa's clients ran on a second orb (T-01a24171) with `ROLE=a`, and capb's ran here with `ROLE=b`, from one `START` (`tests/capbed/driver.py`, `bf86-two-orbs` 18779359). Two faults:
+- `run_a` slept onex's 120 s gap with `time.sleep`, which the round's stop could not cut. Each onex round ran about 45 s past its 15 s gap, so capa's rounds drifted up to 117 s late (`late_s` 0, 0, 45, 30, 15, 60, 57, 42, 87, 72, 57, 102, 87, 72, 117). Capped rounds 2 and 3 fell wholly in capb's base slots, and rounds 0 and 1 in part.
+- The revert (15:12:31Z) ran while capa's last capped round was still pushing (15:12:27 to 15:13:32), so that round's 40 pushes went to the uncapped edge. They do not count against the cap.
+
+The cap lines it did show, from capped rounds 0 to 3 on edge `ccb5764d`:
+- **Throttled:** at most 2.0 MiB a window by the driver's count. capa was admitted 6, 6, 4 and 4 of 40, 41, 40 and 40 pushes.
+- **Named:** 141 of 141 refusals named the cap and `bf86capa`.
+
+The row cost $0.52 (m2b $3.42 to $3.94). Logs are in `tests/m7/raw/bf86-3/`.
+
+## Two-orb rerun (2026-12-04, `bf86-two-orbs` 88dc00e8 on main e03d4151, graft-m2b)
+
+**Verdict: passes all four lines.** capb's pooled push p99 was **0.62 times base** with capa capped (5,617 against 9,029 ms), and 0 of 258 capb pushes failed. The rerun cost **$0.38** (m2b $3.95 to $4.33). The edge is back on `ce30b589` with the saved bindings, and no shard container is running. Logs and both sides' raw files are in `tests/m7/raw/bf86-4/`, and the merged run is in `capbed.json`.
+
+### What changed from the void run
+
+- Both client loops wait on the round's stop (`stop.wait`). Each side exits 1 when a round starts more than 2 s past its slot, and the merge fails on either side's lateness. **Every one of the 15 slots started 0.0 s late on both sides.** On capa's side, the last push of any round ended at most 63 s after the slot start, inside the 15 s gap.
+- `row.sh`'s revert refused to run until capa's `capbed-a.json` held all 15 slots, so the edge stayed capped through capa's last round. capa's file arrived at 15:44Z, and the rollback ran at 15:46:30Z.
+- Both sides ran on Cloudflare's clock (`/cdn-cgi/trace` `ts`): this orb's skew was 4.546 ± 0.080 s and capa's was 0.317 ± 0.041 s.
+
+### Lines
+
+| Line | Result | Verdict |
+| --- | --- | --- |
+| Throttled | The counter's record holds 9 capped windows. Seven held 2,099,232 to 2,099,352 bytes, the cap plus at most 2,200. Two held 2,623,830 and 2,623,946 bytes, the cap plus one 512 KiB push, against largest pushes of 1,049,477 bytes. One held 524,878, a window the round only touched. Every window is within the cap plus its largest push. 1 to 4 isolates a window, and 18 by `x-graft-rate-isolate` | **Pass** |
+| Named | 172 of 172 refusals named the cap, `bf86capa` and the pusher: 150 on the byte window and 22 at 3 in flight. 57 kept git's `[remote rejected]` line; the byte-window 429s end in git's own "rate limited" | **Pass** |
+| Other account (BF-86) | 0 of 258 capb pushes failed. Pooled p99: base 9,029 ms, onex 5,395 ms, capped **5,617 ms**. Capped over base is **0.62**, against a line of 1.20. p95: base 4,714, onex 4,605, capped 4,400 ms. p50: 3,542, 3,540 and 3,620 ms | **Pass** |
+| Unset | After the revert, both accounts' advertisements had the same status and headers and the same `--porcelain` lines as before the edge day (`probe.log` of `bf86-3` against `probe-2.log` here, timestamps dropped). The first probe after the rollback got capa's push exit 128 while the sweep ran beside it; the next probe, after the sweep, matched | **Pass** |
+
+capask, the counter's admission round trip, was p50 12 ms and p90 23 ms over 128 capped pushes.
+
+### Hypothesis (c), and the overlap breakdown
+
+- **(c), the pooled p99 is the maximum:** yes. Each kind had 86 capb pushes, so the p99 index is 85, the slowest push (`p99_rank` 1 for every kind). Base's 9,029 ms is one push, the run's first, at slot 0 + 0.03 s. Without it base's slowest is 5,339 ms, and capped's 5,617 ms would be 1.05 times that. The line passes either way. A p99 that is not one push needs at least about 200 pushes a kind (ROUNDS of 12 or more), so the summary now prints p95 and each kind's slowest three beside it.
+- **Overlap breakdown (capped rounds).** capb's pushes, grouped by how many of capa's admitted and refused pushes overlapped them:
+
+  | Admitted capa pushes overlapping | Refused | capb pushes | Slowest |
+  | --- | --- | --- | --- |
+  | 0 | 0 | 34 | 4,188 ms |
+  | 0 | 1 to 4 | 2 | 3,680 ms |
+  | 0 | 5 or more | 24 | 4,400 ms |
+  | 1 to 2 | any | 10 | 5,050 ms |
+  | 3 | 0 | 1 | 3,611 ms |
+  | 3 | 5 or more | 11 | 5,617 ms |
+  | 4 | 1 to 4 | 4 | 3,967 ms |
+
+  The capped tail is still in capa's admitted bursts (3 admitted and 5 or more refused), but it is 5.6 s here, against 7.2 s on the one-orb rerun. Refused pushes alone (0 admitted, 5 or more refused) peaked at 4,400 ms, below base's second-slowest.
+
+### Reading, with the caveats
+
+- What moved since the one-orb rerun (capped 1.40 times base): capa's clients and their git processes run on another orb, and a refused push with a `Content-Length` body is answered before its pack (the early answer, F308, on main since `66b16d50`). This run cannot separate those two [inference].
+- **Shared egress, a caveat.** Both orbs exit through 104.12.58.99 at LAX (AS7018), so the second orb did not separate the uplink. capa's ten times load is about 20 MiB a minute, about 2.8 Mbit/s, and a 50 MB upload from this orb ran at 35 to 75 MB/s [measured, three uploads to `speed.cloudflare.com`], so capa's load is under 1% of the uplink.
