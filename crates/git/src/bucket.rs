@@ -58,6 +58,9 @@ pub trait Bucket {
     ) -> Result<PutNew, StoreError> {
         self.put_new(key, body, sha256, meta).await
     }
+    /// A put that replaces whatever is there: a REST `/migrations` export's status object, which its exporter
+    /// rewrites at each state (`crate::migrations`). Nothing a chain names is ever put this way.
+    async fn put(&self, key: &str, body: &[u8]) -> Result<(), StoreError>;
     async fn head(&self, key: &str) -> Result<Option<ObjectInfo>, StoreError>;
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError>;
     /// A create-only copy of `from`'s `key` with its custom metadata, streamed from store to store so the caller holds

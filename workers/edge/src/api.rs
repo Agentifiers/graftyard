@@ -1062,6 +1062,10 @@ async fn route(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>, m: 
         if let Some(r) = crate::activity::route(c, req, host, &segs, &query).await? {
             return Ok(r);
         }
+        // M7-WP6's `rest:migrations`: only where exports are on (`GRAFTYARD_MIGRATIONS`); 404 as before otherwise.
+        if crate::migrations::ours(&method, &segs) && crate::migrations::served(c.env) {
+            return Box::pin(crate::migrations::route(c, req, &segs, &query)).await;
+        }
         // M7-WP13's `rest:enterprise-admin`: only once 0x14.9 is enabled, and then 404 for anyone but a site admin.
         if c.cfg.enabled.contains(&graftyard_identity::IDENTITY_FORMAT_V9)
             && crate::enterprise_admin::ours(&method, &segs)

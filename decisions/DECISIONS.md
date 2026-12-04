@@ -13982,6 +13982,32 @@ thread, so the cap's admitted bytes alone slow `capb` there; BF-86's 20% of base
 - **A real archive names keys, collaborators or member roles in other fields.** Fix `cli/src/import/accounts.rs` to the archive (F253).
 - **An operator route sends commands (R14).** The stages could then run as one command that reads each answer itself.
 
+### `rest-migrations`: REST `/migrations` keeps each export as one status object and its archive in the owner's home bucket, runs the export in the start's `waitUntil`, and refuses `lock_repositories`, 2026-12-04
+
+**Status.** M7-WP6, piece 2b (`build/BUILD-PLAN.md`, M7-WP6; the lead's rules, 2026-12-04). No chain format, `Authz` format or wire tag changes.
+
+**Decision.**
+- **The 11 routes.** GHES 3.22's `GET` and `POST /orgs/{org}/migrations`, `GET /orgs/{org}/migrations/{id}`, `GET` and `DELETE .../archive`, `DELETE .../repos/{repo_name}/lock`, `GET .../repositories`, and `GET` and `POST /user/migrations`, `GET /user/migrations/{id}/archive` and `.../repositories` (`workers/edge/src/migrations.rs`). An org's routes are its admins' and answer 404 to anyone else; `/user`'s are the token's user's own. A start names repositories of that owner the caller administers.
+- **Store.** One status object per export at `migration/<owner>/<id>/status`, and its archive beside it, in the owner's home bucket through the R2 binding (`artifacts::home_bucket`), never the Cloudflare API. No chain holds a migration (`crates/git/src/migrations.rs`).
+- **States.** The start writes `pending` and answers 201; the export runs after the reply in `waitUntil` and writes `exporting`, then `exported` with the archive put, or `failed` with why. A run that dies leaves `pending` or `exporting`, which the first read past `DEAD_MS` (60 s) writes `failed`, deleting any half-put archive; a run that wakes past `RUN_MS` (25 s) fails itself rather than race that read.
+- **The archive** is a `ghe-migrator` tar.gz: `schema.json`, the users, the org with its members and teams, each repository's records from `migration::export` with its collaborators, and its bare repository (`HEAD`, `packed-refs`, one pack of every object its branches and tags reach from the git cache shard, and the pack's `.idx`, built by `pack_idx`). `import ghes` reads it back.
+- **Download.** `GET .../archive` writes a one-minute ticket of 128 random bits and answers 302 to `/_services/migration/<owner>/<id>/<ticket>`, which streams the archive while the ticket admits it. `DELETE .../archive` deletes the object and marks the status `deleted`; an archive is deleted on the first read past seven days (F294).
+- **Lock.** `lock_repositories: true` answers 422 naming the field, as GHES answers an option it cannot honor; the unlock route answers 204, since nothing is locked (F283).
+- **Off** unless the edge's `GRAFTYARD_MIGRATIONS` is `1`: every route answers 404 then, as before, so no reply changes for an install that has not turned exports on. Turning it on is a var change, so it ships through a site day.
+
+**Why.** An export is a background job with a downloadable result, not a replicated write: nothing reads a migration's state but its own routes, and losing one costs a re-run. A status object in the bucket the owner's chains already use needs no new failure domain and no format, and the R2 binding keeps the request path off the Cloudflare API. A missing lock is honest only as a refusal: accepting it would promise a consistent cut that writes can break.
+
+**What it beat.**
+- **A migration table on the owner's `Authz` chain.** A format change and a quorum write per state change, for state no other reader needs.
+- **R2 presigned URLs for the archive.** They need the account's S3 keys on the edge; the ticket route serves the same one-minute link through the binding.
+- **A queue consumer or Durable Object for the run.** No limit forces it yet (F293); `waitUntil` needs nothing new.
+
+**Evidence.** `crates/git/src/migrations.rs`'s unit tests: pending, exporting, exported with the archive; a crash at every step leaving `failed`; the delete removing the object; the list newest first; the ticket's minute; the start body and the lock's refusal. `crates/git/src/pack_idx.rs`: the `.idx` byte for byte `git index-pack`'s, for offset and ref deltas. `crates/git/tests/import.rs`, `a_rest_export_archive_unpacks_checks_and_imports_again`: BF-65's round trip through the archive, unpacked by `tar`, `git fsck --strict` clean with every ref, and imported again by `plan` to the same records. `crates/api/tests/surfaces.rs`, `migrations_replies_are_ghes_s`: every route's reply under an org and under `/user`, validated against `ghes-3.22.json` by `crates/api/gh/validate.py`. `tests/edgeboot/run.sh`: every route 404 while off. `tests/m0carried/plant421.py`: plants 421 to 423, each caught.
+
+**Flip.**
+- **A test install's export runs past `waitUntil` or the isolate's memory (F293).** Move the run to a queue consumer that streams into a multipart upload.
+- **A client needs the lock (F283).** Build a repository lock as a core-tier row and a refusal with an activation point.
+
 ### `lifeboat-owner-share`: each lifeboat pass is shared by owner, not capped per org, 2026-12-04
 
 **Status.** M7-WP14, ruled by the lead on 2026-12-04 (OPEN-QUESTIONS F277, closed by this entry). Built at $0 on

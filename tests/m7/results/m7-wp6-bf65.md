@@ -92,3 +92,27 @@ re-sends writing nothing, `Taken`, `NoTeam`, `NoRepo`, `BadRecord`, a follower's
 | 411 | a re-sent team import creates a second team |
 | 412 | a user's own credential may import a GPG key |
 | 413 | a pending org membership imports as a member |
+
+## Piece 2b: REST `/migrations` (2026-12-04)
+
+Branch `m7-import`, all native and local workerd, $0 (DECISIONS, "`rest-migrations`"). GHES 3.22's 11 export routes
+behind the edge's `GRAFTYARD_MIGRATIONS`, each export a status object and its archive in the owner's home bucket.
+
+| Check | Result |
+| --- | --- |
+| Round trip through the archive | `crates/git/tests/import.rs`, `a_rest_export_archive_unpacks_checks_and_imports_again`: the archive `mig::archive` writes from the imported repository and a real pack (three commits, an annotated tag, two branches) unpacks with `tar -xzf`; its bare repository passes `git fsck --strict --no-dangling`, every ref at its object and `HEAD` at `main`; every record kind is the export's, with the collaborator, the org's two members and the team's `maintain` grant; and `plan` imports the records into a second repository that exports the same records |
+| `.idx` | `crates/git/src/pack_idx.rs`: byte for byte `git index-pack`'s, for offset and for ref deltas; a thin or damaged pack refused |
+| States | `crates/git/src/migrations.rs` unit tests: `pending`, `exporting`, `exported` with the archive; dead before `begin`, dead after the archive's put, woken late, past `RUN_MS`, a build error and a failed put all read `failed`, with no archive left |
+| Delete | the object gone and the status `deleted`; a second delete 404 |
+| Replies | `crates/api/tests/surfaces.rs`, `migrations_replies_are_ghes_s`: 15 replies (201, 200, list, repositories, 302 with `location`, 204s, the lock's 422 and an invalid body's 422, under an org and under `/user`), each valid against `ghes-3.22.json` by `crates/api/gh/validate.py` |
+| Off | `tests/edgeboot/run.sh`, both builds: all 11 routes and the archive download answer 404 with `GRAFTYARD_MIGRATIONS` unset, no 500 or trap |
+
+Not hosted: the export's run time and memory against `waitUntil` (F293).
+
+`tests/m0carried/plant421.py`, plants 421 to 423, each caught:
+
+| Plant | Mutant |
+| --- | --- |
+| 421 | a run that died stays `pending` or `exporting` |
+| 422 | `lock_repositories: true` is taken |
+| 423 | deleting an archive marks the status but leaves the object |

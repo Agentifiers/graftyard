@@ -23,9 +23,26 @@ pub fn request(oid: ObjectId) -> Vec<u8> {
     b
 }
 
-/// The raw content of commit `oid` (what follows `commit <size>\0`) from a v2 fetch response: the pack's data from
-/// side-band channel 1 after the `packfile` line, whose first object must be a commit hashing to `oid`.
-pub fn commit_of(response: &[u8], oid: ObjectId) -> Result<Vec<u8>, String> {
+/// A whole-history fetch of `tips`, for an export's bare repository (`crate::migrations`): every object they reach in
+/// one pack, with offset deltas and no thin pack, so the pack indexes alone (`crate::pack_idx`).
+pub fn all_request(tips: &[ObjectId]) -> Vec<u8> {
+    let mut b = Vec::new();
+    pkt::line(&mut b, "command=fetch");
+    pkt::line(&mut b, "object-format=sha1");
+    pkt::delim(&mut b);
+    pkt::line(&mut b, "no-progress");
+    pkt::line(&mut b, "ofs-delta");
+    let mut wants: Vec<String> = tips.iter().map(|t| format!("want {}", t.hex())).collect();
+    wants.sort();
+    wants.dedup();
+    wants.iter().for_each(|w| pkt::line(&mut b, w));
+    pkt::line(&mut b, "done");
+    pkt::flush(&mut b);
+    b
+}
+
+/// The pack of a v2 fetch response: side-band channel 1's data after the `packfile` line.
+pub fn pack_of(response: &[u8]) -> Result<Vec<u8>, String> {
     let mut r = Reader::new(response);
     let (mut in_pack, mut pack) = (false, Vec::new());
     while let Some(p) = r.next_pkt().map_err(|e| e.to_string())? {
@@ -44,6 +61,13 @@ pub fn commit_of(response: &[u8], oid: ObjectId) -> Result<Vec<u8>, String> {
     if pack.len() < 12 || &pack[..4] != b"PACK" {
         return Err("the response holds no pack".into());
     }
+    Ok(pack)
+}
+
+/// The raw content of commit `oid` (what follows `commit <size>\0`) from a v2 fetch response, whose pack's first
+/// object must be a commit hashing to `oid`.
+pub fn commit_of(response: &[u8], oid: ObjectId) -> Result<Vec<u8>, String> {
+    let pack = pack_of(response)?;
     let mut at = 12;
     let byte = |at: &mut usize| -> Result<u8, String> {
         let b = *pack.get(*at).ok_or("the pack ends inside an object header")?;

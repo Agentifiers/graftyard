@@ -80,7 +80,8 @@ fn keep_rest(case: &str, path: &str, reply: &graftyard_api::wire::Reply) {
 /// `keep_rest` for a write route.
 fn keep_rest_as(case: &str, method: &str, path: &str, reply: &graftyard_api::wire::Reply) {
     if let Ok(dir) = std::env::var("GRAFTYARD_REPLIES") {
-        let v = json!({ "method": method, "path": path, "status": reply.status, "body": reply.value() });
+        let v = json!({ "method": method, "path": path, "status": reply.status, "body": reply.value(),
+            "location": reply.header("location") });
         std::fs::write(format!("{dir}/{case}.rest.json"), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
     }
 }
@@ -4449,4 +4450,68 @@ fn enterprise_admin_replies_render_ghes_shapes_and_site_admin() {
     ] {
         keep_rest_as(case, method, path, &Reply::empty(204));
     }
+}
+
+/// M7-WP6 piece 2b: each `rest:migrations` route's reply, under an org and under `/user`, for `gh/validate.py`
+/// against GHES 3.22's description; `lock_repositories: true` is the 422 of a feature this install lacks (F283).
+#[test]
+fn migrations_replies_are_ghes_s() {
+    use graftyard_api::migrations as wire;
+    use graftyard_api::wire::Reply;
+    use graftyard_git::migrations::{ArchiveState, State, Status, options};
+    let (c, h, dir) = (seeded(), host(), Dir::new(WRITER));
+    let repo = graftyard_api::activity::minimal_repository(&c.repo(0, &h, &dir));
+    let o = options(&json!({ "repositories": ["o/r"], "exclude_attachments": true })).unwrap();
+    let mut s = Status::new(
+        1_700_000_000_000_123,
+        "0b989ba4-242f-41e5-81e1-c7b6966d2516".into(),
+        AccountId(DbId(OWNER)),
+        true,
+        o,
+        vec![repo.clone()],
+        Timestamp(1_700_000_000_000),
+    );
+    for (org, base) in [(Some("o"), "/orgs/{org}/migrations"), (None, "/user/migrations")] {
+        let tag = if org.is_some() { "org" } else { "user" };
+        let owner = graftyard_api::wire::account_json(&h, AccountId(DbId(OWNER)), "o", org.is_some(), false);
+        s.state = State::Pending;
+        s.archive = ArchiveState::None;
+        let made = Reply::json(201, wire::migration(&h, &s, org, owner.clone(), false));
+        assert_eq!((made.value()["state"].clone(), made.value().get("archive_url")), (json!("pending"), None));
+        keep_rest_as(&format!("migration-{tag}-created"), "POST", base, &made);
+        s.state = State::Exported;
+        s.archive = ArchiveState::Held { bytes: 10 };
+        let one = Reply::json(200, wire::migration(&h, &s, org, owner.clone(), false));
+        let url = format!("https://ghes.example.com/api/v3{}", wire::path(org, s.id));
+        assert_eq!(one.value()["archive_url"], json!(format!("{url}/archive")));
+        assert_eq!(one.value()["repositories"][0]["full_name"], json!("o/r"));
+        let list = Reply::json(200, json!([wire::migration(&h, &s, org, owner.clone(), true)]));
+        assert_eq!(list.value()[0]["repositories"], json!([]), "exclude=repositories empties the list");
+        keep_rest_as(&format!("migration-{tag}-list"), "GET", base, &list);
+        if org.is_some() {
+            keep_rest_as("migration-org-one", "GET", "/orgs/{org}/migrations/{migration_id}", &one);
+        }
+        let repos = Reply::json(200, json!([repo.clone()]));
+        keep_rest_as(
+            &format!("migration-{tag}-repositories"),
+            "GET",
+            &format!("{base}/{{migration_id}}/repositories"),
+            &repos,
+        );
+        let to = wire::archive_redirect("https://ghes.example.com/_services/migration/100/1/abc".into());
+        assert_eq!((to.status, to.header("location").is_some()), (302, true));
+        keep_rest_as(&format!("migration-{tag}-archive"), "GET", &format!("{base}/{{migration_id}}/archive"), &to);
+        let lacks = wire::lacks("lock_repositories", org.is_some());
+        assert_eq!(lacks.value()["errors"][0]["field"], json!("lock_repositories"));
+        keep_rest_as(&format!("migration-{tag}-lock-refused"), "POST", base, &lacks);
+        keep_rest_as(
+            &format!("migration-{tag}-invalid"),
+            "POST",
+            base,
+            &wire::invalid("repositories is empty", org.is_some()),
+        );
+    }
+    let base = "/orgs/{org}/migrations/{migration_id}";
+    keep_rest_as("migration-org-archive-deleted", "DELETE", &format!("{base}/archive"), &Reply::empty(204));
+    keep_rest_as("migration-org-unlocked", "DELETE", &format!("{base}/repos/{{repo_name}}/lock"), &Reply::empty(204));
 }

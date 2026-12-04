@@ -72,6 +72,7 @@ mod lifeboat;
 mod mail;
 mod manifest;
 mod mcp;
+mod migrations;
 mod oidc;
 mod precreate;
 mod probe;

@@ -595,3 +595,133 @@ fn an_import_exports_the_archive_it_came_from() {
     assert_eq!(again, out, "the second import exports the same archive");
     let _ = GHOST;
 }
+
+/// BF-65's `rest:migrations` oracle (M7-WP6 piece 2b): the archive `GET .../archive` serves, from the imported
+/// repository and a real pack, unpacks with `tar`, its bare repository passes `git fsck` with every ref, its record
+/// files are the export's plus the org's members, teams and collaborators, and `plan` imports them again.
+#[test]
+fn a_rest_export_archive_unpacks_checks_and_imports_again() {
+    use graftyard_git::migrations::{ExportOwner, ExportRepo, ExportTeam, Options, archive};
+    use graftyard_identity::{OrgRole, RepoPermission};
+    use std::process::Command;
+    let run = |dir: &std::path::Path, args: &[&str]| -> String {
+        let o = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let scratch = std::env::temp_dir().join(format!("graftyard-rest-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let src = scratch.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    run(&src, &["init", "-q", "-b", "main"]);
+    for n in 0..3 {
+        std::fs::write(src.join("f.txt"), "x\n".repeat(200 + n)).unwrap();
+        run(&src, &["add", "f.txt"]);
+        run(&src, &["-c", "user.name=a", "-c", "user.email=a@x", "commit", "-q", "-m", &format!("c{n}")]);
+    }
+    run(&src, &["-c", "user.name=a", "-c", "user.email=a@x", "tag", "-a", "v1.0", "-m", "v1.0"]);
+    run(&src, &["branch", "fix", "HEAD~1"]);
+    let refs: Vec<(graftyard_git::refs::RefName, graftyard_git::refs::ObjectId)> =
+        run(&src, &["for-each-ref", "--format=%(objectname) %(refname)"])
+            .lines()
+            .map(|l| {
+                let (o, n) = l.split_once(' ').unwrap();
+                (name(n), graftyard_git::refs::ObjectId::parse_hex(o.as_bytes()).unwrap())
+            })
+            .collect();
+    let pack = Command::new("sh")
+        .arg("-c")
+        .arg("git rev-list --objects --all | git pack-objects --stdout -q")
+        .current_dir(&src)
+        .output()
+        .unwrap()
+        .stdout;
+
+    let mut w = world();
+    import(&mut w);
+    let f = w.fold();
+    let owner = ExportOwner {
+        login: "octo".into(),
+        org: true,
+        members: vec![("alice".into(), OrgRole::Admin), ("bob".into(), OrgRole::Member)],
+        teams: vec![ExportTeam {
+            name: "Tool Owners".into(),
+            slug: "tool-owners".into(),
+            members: vec!["bob".into()],
+            grants: vec![(SRC.into(), RepoPermission::Maintain)],
+        }],
+    };
+    let repo = ExportRepo {
+        source: SRC.into(),
+        core: f.core.as_any().downcast_ref::<graftyard_fold::MemStore>().unwrap(),
+        meta: f.meta.as_any().downcast_ref::<graftyard_fold::MemStore>().unwrap(),
+        collaborators: vec![("carol".into(), RepoPermission::Triage)],
+        git: Some((refs.clone(), pack)),
+    };
+    let o = Options { repositories: vec![SRC.into()], ..Options::default() };
+    let users = ["alice".to_owned(), "bob".to_owned(), "carol".to_owned()];
+    let tgz = archive(HOST, &owner, &[repo], &users, &Who, &o).expect("the archive builds");
+
+    let out = scratch.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(scratch.join("a.tar.gz"), &tgz).unwrap();
+    let t = Command::new("tar").arg("-xzf").arg(scratch.join("a.tar.gz")).arg("-C").arg(&out).output().unwrap();
+    assert!(t.status.success(), "tar: {}", String::from_utf8_lossy(&t.stderr));
+    let bare = out.join(format!("repositories/{SRC}.git"));
+    run(&bare, &["fsck", "--strict", "--no-dangling"]);
+    let mut back: Vec<String> =
+        run(&bare, &["for-each-ref", "--format=%(objectname) %(refname)"]).lines().map(str::to_owned).collect();
+    let mut want: Vec<String> = refs.iter().map(|(n, o)| format!("{} {}", o.hex(), n.display())).collect();
+    back.sort();
+    want.sort();
+    assert_eq!(back, want, "every ref comes back at its object");
+    assert_eq!(run(&bare, &["symbolic-ref", "HEAD"]).trim(), "refs/heads/main");
+
+    let mut recs = Records::default();
+    for e in std::fs::read_dir(&out).unwrap() {
+        let p = e.unwrap().path();
+        let file = p.file_name().unwrap().to_str().unwrap().to_owned();
+        if file != "schema.json" && file.ends_with(".json") {
+            recs.add_file(&file, &std::fs::read(&p).unwrap()).expect("a record file").unwrap();
+        }
+    }
+    let schema: Value = serde_json::from_slice(&std::fs::read(out.join("schema.json")).unwrap()).unwrap();
+    assert_eq!(schema["version"], json!(migration::SCHEMA_VERSION));
+    let export = migration::export(HOST, SRC, &*f.core, &*f.meta, &Who);
+    for (kind, v) in &export.0 {
+        if kind != "repositories" {
+            assert_eq!(recs.of(kind), &v[..], "{kind} is the export's");
+        }
+    }
+    let repo_rec = &recs.of("repositories")[0];
+    assert_eq!(repo_rec["collaborators"], json!([{ "user": u("carol"), "permission": "triage" }]));
+    assert_eq!(recs.of("users").len(), 3);
+    assert_eq!(
+        recs.of("organizations")[0]["members"],
+        json!([{ "user": u("alice"), "role": "admin", "state": "active" },
+            { "user": u("bob"), "role": "direct_member", "state": "active" }])
+    );
+    assert_eq!(recs.of("teams")[0]["permissions"], json!([{ "repository": r(""), "access": "maintain" }]));
+
+    let other = RepoId(DbId(8));
+    w.add_repo(other);
+    w.ident.owner.apply(&AuthzEvent::RepoName {
+        key: RepoName::parse("tool2").unwrap().key(),
+        entry: Some(RepoEntry::Live { repo: other, epoch: NameEpoch(1) }),
+    });
+    w.switch(other);
+    let p =
+        plan(&recs, SRC, other, Ulid(79), &Who, Git { refs: refs.clone(), pack: None }, 8).expect("the archive maps");
+    assert_eq!((p.issues, p.pulls, p.merged, p.releases), (2, 2, 1, 1));
+    for b in p.steps {
+        step(&mut w, b).expect("the archive imports again");
+    }
+    let g = w.fold();
+    let mut again = migration::export(HOST, SRC, &*g.core, &*g.meta, &Who);
+    let mut first = export.clone();
+    for e in [&mut again, &mut first] {
+        e.0.remove("repositories");
+    }
+    assert_eq!(again, first, "the archive's import exports the same records");
+    let _ = std::fs::remove_dir_all(&scratch);
+}

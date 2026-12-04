@@ -89,6 +89,11 @@ impl Bucket for R2 {
         Ok(PutNew::Created)
     }
 
+    async fn put(&self, key: &str, body: &[u8]) -> Result<(), StoreError> {
+        self.0.put(key, body.to_vec()).execute().await.map_err(err)?;
+        Ok(())
+    }
+
     async fn head(&self, key: &str) -> Result<Option<ObjectInfo>, StoreError> {
         Ok(self.0.head(key).await.map_err(err)?.as_ref().map(info))
     }
