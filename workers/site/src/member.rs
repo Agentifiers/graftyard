@@ -715,10 +715,11 @@ impl Member {
             },
             Err(e) => return Response::error(format!("no genesis: {e}"), 503),
         };
-        let rows = match crate::lifeboat::restore_rows(&body, &anchor, cutoff) {
+        let (rows, hold) = match crate::lifeboat::restore_rows(&body, &anchor, cutoff) {
             Ok(r) => r,
             Err(e) => return Response::error(e, 422),
         };
+        let index = rows.len() as u64;
         if self.hosts.borrow().is_none() {
             let probe = Join {
                 chain: body.chain,
@@ -766,7 +767,18 @@ impl Member {
             *self.hosts.borrow_mut() = Some(h);
         }
         let h = self.hosts.borrow().clone().expect("built above");
-        let v = each!(&h, x => crate::lifeboat::import(x, rows).await)?;
+        let v = each!(&h, x => {
+            let before = crate::lifeboat::held(x);
+            let mut v = crate::lifeboat::import(x, rows).await?;
+            // Past the index once the group elected: its first `Noop` follows the rows.
+            if v["held"].as_u64().is_some_and(|h| h >= index)
+                && let Some(set) = crate::lifeboat::restore_hold(before, index, hold)
+            {
+                crate::lifeboat::set_restore_held(x, set)?;
+            }
+            v["restoreHeld"] = json!(crate::lifeboat::restore_held(x));
+            Ok::<Value, Error>(v)
+        })?;
         Response::from_json(&v)
     }
 }
@@ -1488,6 +1500,11 @@ impl<F: Family> Routes<F> {
                     Ok(res)
                 });
                 r
+            }
+            // A restored chain whose packs were not all copied is read-only (`restore-packs`), answered as stale mode's
+            // writes are: an error the caller returns at once.
+            (Method::Post, "/commit" | "/commit_many") if crate::lifeboat::restore_held(&self.host) => {
+                self.reply(json!({ "error": { "held": { "restore": "a pack the restored rows name is missing" } } }))
             }
             // Stale mode: writes return 503. Answered as an error the caller returns at once (`commit_hedged`), not
             // as a missed call it would send again for a minute.

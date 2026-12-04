@@ -77,6 +77,31 @@ pub fn amz_date(ms: u64) -> String {
 impl S3 {
     /// A signed `GET` of `key` in the bucket (or of the bucket itself) with `query` pairs, at `now_ms`.
     pub fn get(&self, key: Option<&str>, query: &[(&str, &str)], now_ms: u64) -> Signed {
+        self.sign("GET", key, query, &[], EMPTY_SHA256, now_ms)
+    }
+
+    /// A signed `PUT` of `key` whose body's SHA-256 is `body_sha256` (lower-case hex, which R2 checks against the
+    /// bytes), with `headers` (lower-case names, such as `if-none-match` and `x-amz-meta-*`) signed beside it.
+    pub fn put(&self, key: &str, body_sha256: &str, headers: &[(&str, &str)], now_ms: u64) -> Signed {
+        self.sign("PUT", Some(key), &[], headers, body_sha256, now_ms)
+    }
+
+    /// A signed `HEAD` of `key`.
+    pub fn head(&self, key: &str, now_ms: u64) -> Signed {
+        self.sign("HEAD", Some(key), &[], &[], EMPTY_SHA256, now_ms)
+    }
+
+    /// SigV4 of one request: `host`, `x-amz-content-sha256` (the payload's SHA-256), `x-amz-date`, and `headers`, all
+    /// signed, in name order.
+    fn sign(
+        &self,
+        method: &str,
+        key: Option<&str>,
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+        payload: &str,
+        now_ms: u64,
+    ) -> Signed {
         // The endpoint's authority is the signed host; a path on it (a bed's stand-in) prefixes the canonical path.
         let (scheme, rest) = self.endpoint.split_once("://").unwrap_or(("https", self.endpoint.as_str()));
         let rest = rest.trim_end_matches('/');
@@ -91,9 +116,16 @@ impl S3 {
         let qs = q.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&");
         let date = amz_date(now_ms);
         let day = &date[..8];
-        let canonical = format!(
-            "GET\n{path}\n{qs}\nhost:{host}\nx-amz-content-sha256:{EMPTY_SHA256}\nx-amz-date:{date}\n\nhost;x-amz-content-sha256;x-amz-date\n{EMPTY_SHA256}"
-        );
+        let mut signed: Vec<(String, String)> = vec![
+            ("host".into(), host.into()),
+            ("x-amz-content-sha256".into(), payload.into()),
+            ("x-amz-date".into(), date.clone()),
+        ];
+        signed.extend(headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string())));
+        signed.sort();
+        let names = signed.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(";");
+        let lines: String = signed.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
+        let canonical = format!("{method}\n{path}\n{qs}\n{lines}\n{names}\n{payload}");
         let scope = format!("{day}/{}/s3/aws4_request", self.region);
         let to_sign = format!("AWS4-HMAC-SHA256\n{date}\n{scope}\n{}", hex(&Sha256::digest(canonical.as_bytes())));
         let k = hmac(
@@ -101,19 +133,12 @@ impl S3 {
             "aws4_request",
         );
         let sig = hex(&hmac(&k, &to_sign));
-        let auth = format!(
-            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature={sig}",
-            self.key_id
-        );
+        let auth =
+            format!("AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={sig}", self.key_id);
         let url = format!("{scheme}://{host}{path}{}", if qs.is_empty() { String::new() } else { format!("?{qs}") });
-        Signed {
-            url,
-            headers: vec![
-                ("authorization".into(), auth),
-                ("x-amz-content-sha256".into(), EMPTY_SHA256.into()),
-                ("x-amz-date".into(), date),
-            ],
-        }
+        let mut out = vec![("authorization".into(), auth)];
+        out.extend(signed.into_iter().filter(|(k, _)| k != "host"));
+        Signed { url, headers: out }
     }
 
     /// `ListObjectsV2` of `export/` after `after` (a key), at most `max` keys.
@@ -175,6 +200,34 @@ mod tests {
         let auth = &r.headers.iter().find(|(k, _)| k == "authorization").unwrap().1;
         assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKID/20261124/auto/s3/aws4_request, "));
         assert!(auth.ends_with("Signature=6849f36290a1e03e6f150d17b6e2d94e704414a13e13a2dd1a5492c2006d1ebf"), "{auth}");
+    }
+
+    /// A create-only `PUT` signs its payload's SHA-256 and every extra header, in name order, against a signature
+    /// computed independently with Python's `hmac` and `hashlib` from the same canonical request.
+    #[test]
+    fn a_put_signs_its_payload_and_headers_as_sigv4_computes_it_independently() {
+        let s3 = S3 {
+            endpoint: "https://acct.r2.cloudflarestorage.com".into(),
+            bucket: "site-bucket".into(),
+            key_id: "AKID".into(),
+            secret: "secret-key".into(),
+            region: "auto".into(),
+        };
+        let body = hex(&Sha256::digest(b"PACK bytes"));
+        let h = [("x-amz-meta-chain", "repo:7"), ("If-None-Match", "*"), ("x-amz-checksum-sha256", "abc=")];
+        let r = s3.put("pack/7/01ABC.pack", &body, &h, 1_795_515_300_000);
+        assert_eq!(r.url, "https://acct.r2.cloudflarestorage.com/site-bucket/pack/7/01ABC.pack");
+        let auth = &r.headers.iter().find(|(k, _)| k == "authorization").unwrap().1;
+        assert!(
+            auth.contains(
+                "SignedHeaders=host;if-none-match;x-amz-checksum-sha256;x-amz-content-sha256;x-amz-date;x-amz-meta-chain,"
+            ),
+            "{auth}"
+        );
+        assert!(auth.ends_with("Signature=ee74db73de8ff5181720f640b740636d531165be96ef454cd23671f5835f2021"), "{auth}");
+        assert!(r.headers.iter().any(|(k, v)| k == "x-amz-content-sha256" && *v == body));
+        assert!(r.headers.iter().any(|(k, v)| k == "if-none-match" && v == "*"));
+        assert!(!r.headers.iter().any(|(k, _)| k == "host"), "the client sends its own host");
     }
 
     /// RFC 4231's test case 6: a key longer than the block.

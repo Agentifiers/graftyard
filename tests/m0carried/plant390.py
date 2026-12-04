@@ -30,7 +30,7 @@ MUTANTS = [
      ' || graftyard_types::Digest(sha2::Sha256::digest(last).into()) != sum {', ' && last.is_empty() && sum == sum {',
      TL),
     ("a manifest with trailing bytes verifies", M,
-     '        if !r.is_empty() {\n            return Err("trailing bytes".into());', '        if false {\n            return Err("trailing bytes".into());',
+     '        if !r.0.is_empty() {\n            return Err("trailing bytes".into());', '        if false {\n            return Err("trailing bytes".into());',
      TM),
     ("a chain that starts from a snapshot is signed for", C,
      '        if cp.first != Index(1) {', '        if cp.first == Index(0) {', TC),

@@ -10,9 +10,10 @@
 //! the record's home voter to campaign, as `create` asks a new group's. A rerun is idempotent: a member that holds the
 //! rows skips them, and a group that leads answers the probe.
 //!
-//! Answers 200 `{"chain", "index", "voters": [..], "leader"}` once a voter leads; 202 with the same and no leader when
-//! every voter holds the rows but no election finished inside the call (run it again); 422 for a manifest or rows the
-//! check refuses; 503 when a voter did not take the rows.
+//! Answers 200 `{"chain", "index", "voters": [..], "leader", "held"}` once a voter leads, `held` when the manifest holds
+//! the chain read-only for a missing pack (`decisions/DECISIONS.md`, "`restore-packs`"); 202 with the same and no
+//! leader when every voter holds the rows but no election finished inside the call (run it again); 422 for a manifest
+//! or rows the check refuses; 503 when a voter did not take the rows.
 
 use graftyard_lookup::{Bindings, post_within};
 use graftyard_release::restore::RestoreManifest;
@@ -81,14 +82,16 @@ pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     };
     let fed = feed(&b, &voters, &bytes).await;
     let names: Vec<Value> = voters.iter().map(|m| json!({ "site": m.site.0, "member": m.do_name })).collect();
-    let failed: Vec<&Value> = fed.iter().filter(|v| v["held"].as_u64() != Some(index.0)).collect();
+    // A voter past the index has elected and committed its term's `Noop` (or more) since an earlier run: it holds the rows.
+    let failed: Vec<&Value> = fed.iter().filter(|v| v["held"].as_u64().is_none_or(|h| h < index.0)).collect();
     if !failed.is_empty() {
         let status = if fed.iter().any(|v| v["status"] == json!(422)) { 422 } else { 503 };
         return answer(status, json!({ "chain": body.chain, "index": index.0, "voters": names, "fed": fed }));
     }
     let leader = elect(&b, &record, &voters).await;
     let status = if leader.is_some() { 200 } else { 202 };
-    answer(status, json!({ "chain": body.chain, "index": index.0, "voters": names, "leader": leader }))
+    let held = manifest.held(body.chain);
+    answer(status, json!({ "chain": body.chain, "index": index.0, "voters": names, "leader": leader, "held": held }))
 }
 
 /// Sends the body to every voter at once. Each answer is the member's `{"held", "halt"}`, or the status and text it

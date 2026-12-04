@@ -160,12 +160,13 @@ pub fn restore_join(
 
 /// Checks `req` against this script's anchor before any row is stored: the manifest is the customer's, for this
 /// install and the cutoff its restore genesis names, and the last row is the one it names for the chain, by index and
-/// SHA-256. The importer's `prev` check then ties every row below it to that one. Answers the rows.
+/// SHA-256. The importer's `prev` check then ties every row below it to that one. Answers the rows, and whether the
+/// manifest holds the chain read-only (`restore-packs`).
 pub fn restore_rows(
     req: &RestoreReq,
     anchor: &graftyard_release::Anchor,
     cutoff: graftyard_types::Timestamp,
-) -> std::result::Result<Vec<Vec<u8>>, String> {
+) -> std::result::Result<(Vec<Vec<u8>>, bool), String> {
     let m = unhex(&req.manifest).ok_or("the manifest is not hex")?;
     let m = graftyard_release::restore::RestoreManifest::verify(&m, &anchor.customer)?;
     if m.install != anchor.install || m.cutoff != cutoff {
@@ -178,7 +179,45 @@ pub fn restore_rows(
     if rows.len() as u64 != index.0 || graftyard_types::Digest(sha2::Sha256::digest(last).into()) != sum {
         return Err(format!("the rows are not the manifest's {} rows ending in its row", index.0));
     }
-    Ok(rows)
+    Ok((rows, m.held(req.chain)))
+}
+
+const RESTORE_HELD_KEY: &str = "restore_held";
+
+/// Whether this restored voter refuses writes (`decisions/DECISIONS.md`, "`restore-packs`"): a pack its rows name was
+/// not copied to two regions. Read from storage once per object and kept.
+pub fn restore_held<F: Family>(h: &Host<F>) -> bool {
+    if let Some(v) = h.restore_held.get() {
+        return v;
+    }
+    let q = "SELECT v FROM me WHERE k = ?";
+    let v = crate::host::rows(&h.state.storage().sql(), q, vec![RESTORE_HELD_KEY.into()]).is_ok_and(|r| !r.is_empty());
+    h.restore_held.set(Some(v));
+    v
+}
+
+/// The hold after a `/restore` call (`restore_hold`): set when the voter first takes its rows under a manifest that
+/// holds the chain, and cleared only by a manifest that does not, so a replayed older manifest never holds a chain
+/// a later one opened.
+pub fn set_restore_held<F: Family>(h: &Host<F>, hold: bool) -> Result<()> {
+    let sql = h.state.storage().sql();
+    if hold {
+        sql.exec("INSERT OR REPLACE INTO me (k, v) VALUES (?, '1')", vec![RESTORE_HELD_KEY.into()])?;
+    } else {
+        sql.exec("DELETE FROM me WHERE k = ?", vec![RESTORE_HELD_KEY.into()])?;
+    }
+    h.restore_held.set(Some(hold));
+    Ok(())
+}
+
+/// What a `/restore` call does to the hold, from what the voter held before it, the manifest's index, and whether the
+/// manifest holds the chain: `Some(true)` to set it, `Some(false)` to clear it, `None` to leave it.
+pub fn restore_hold(before: u64, index: u64, held: bool) -> Option<bool> {
+    match (held, before < index) {
+        (true, true) => Some(true),
+        (true, false) => None,
+        (false, _) => Some(false),
+    }
 }
 
 /// The last entry the copy holds.
@@ -198,7 +237,7 @@ mod tests {
     use graftyard_types::{ChainId, Digest, Index, Timestamp, TokenShard, Ulid};
     use sha2::{Digest as _, Sha256};
 
-    use super::{RestoreReq, restore_rows};
+    use super::{RestoreReq, restore_hold, restore_rows};
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -217,6 +256,7 @@ mod tests {
             install,
             cutoff,
             chains: vec![(chain, Index(n as u64), Digest(Sha256::digest(&rows[n - 1]).into()))],
+            held: Vec::new(),
         };
         let req = |m: &RestoreManifest, key: &[u8; 32], rows: &[Vec<u8>]| RestoreReq {
             chain,
@@ -225,7 +265,9 @@ mod tests {
             owner: None,
         };
         let good = m(anchor.install, cutoff, 3);
-        assert_eq!(restore_rows(&req(&good, &seed, &rows[..3]), &anchor, cutoff), Ok(rows[..3].to_vec()));
+        assert_eq!(restore_rows(&req(&good, &seed, &rows[..3]), &anchor, cutoff), Ok((rows[..3].to_vec(), false)));
+        let held = RestoreManifest { held: vec![chain], ..good.clone() };
+        assert_eq!(restore_rows(&req(&held, &seed, &rows[..3]), &anchor, cutoff), Ok((rows[..3].to_vec(), true)));
         let refused = |r: RestoreReq| restore_rows(&r, &anchor, cutoff).is_err();
         assert!(refused(req(&good, &seed, &rows[..2])), "one row short");
         assert!(refused(req(&good, &seed, &rows)), "one row past the index");
@@ -236,5 +278,15 @@ mod tests {
         assert!(refused(req(&good, &[6; 32], &rows[..3])), "another key signed it");
         assert!(refused(req(&m(InstallId(Ulid(8 << 80)), cutoff, 3), &seed, &rows[..3])), "another install");
         assert!(refused(req(&m(anchor.install, Timestamp(cutoff.0 + 1), 3), &seed, &rows[..3])), "another cutoff");
+    }
+
+    /// A hold is set only when the voter first takes its rows, and cleared by any manifest that does not hold the
+    /// chain: a replay of the manifest that held it, after a later one opened it, leaves the chain open.
+    #[test]
+    fn a_restore_hold_is_set_on_the_first_rows_and_only_ever_cleared_after() {
+        assert_eq!(restore_hold(0, 4, true), Some(true), "first rows under a hold");
+        assert_eq!(restore_hold(4, 4, true), None, "a replayed held manifest on a voter that holds the rows");
+        assert_eq!(restore_hold(4, 4, false), Some(false), "a later manifest opens it");
+        assert_eq!(restore_hold(0, 4, false), Some(false));
     }
 }
