@@ -260,7 +260,14 @@ async fn mint(mut req: Request, env: &Env, ctx: &Context) -> Result<Response> {
 async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let every =
         env.var("OPS_EXEC_EVERY_MIN").ok().and_then(|v| v.to_string().parse().ok()).unwrap_or(crate::EXEC_EVERY_MIN);
-    let jobs = crate::jobs(&event.cron(), event.schedule() as u64, every);
+    #[allow(unused_mut)]
+    let mut jobs = crate::jobs(&event.cron(), event.schedule() as u64, every);
+    // BF-84 on a test install: the daily jobs every `OPS_DAILY_EVERY_MIN` minutes instead of once a day, so a run
+    // sees `place_learners` act within the hour. A product build ignores the variable.
+    #[cfg(feature = "test-faults")]
+    if let Some(n) = env.var("OPS_DAILY_EVERY_MIN").ok().and_then(|v| v.to_string().parse::<u64>().ok()) {
+        jobs.daily = (event.schedule() as u64 / 60_000).is_multiple_of(n.max(1));
+    }
     // The pager first, so a slow executor run never holds a page back.
     if jobs.pager {
         crate::crons::pager(&env).await;

@@ -681,6 +681,8 @@ impl Registry {
             }
             Err(e) => Err(format!("no BUCKET_{} binding: {e}", site.0)),
         };
+        #[cfg(feature = "test-faults")]
+        let round = if crate::faults::bucket_fault(&self.env).await { Err("test fault: bucket".into()) } else { round };
         let before = bucket_probe_row(sql)?;
         let after = before.step(round, now);
         if after.failed != before.failed {

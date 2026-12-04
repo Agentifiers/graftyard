@@ -296,6 +296,16 @@ pub async fn site_fault(env: &Env, chain: Option<graftyard_types::ChainId>, cons
     hit.then_some(plan.hang_ms.unwrap_or(0))
 }
 
+/// BF-84's bucket failure: the plan names this site and lists `bucket` in `chains`, so this site's bucket probe round
+/// fails (`crate::registry`, `bucket_probe`). No member's chain reads `bucket` and the shard passes none, so nothing
+/// else on the site is hit: the edge's `/_bed/fault?site=N&chains=bucket&for_ms=..` fails one bucket's readiness.
+pub async fn bucket_fault(env: &Env) -> bool {
+    let Ok(me) = crate::SiteEnv::read(env).map(|s| s.id.0) else { return false };
+    let now = crate::now_ms();
+    let plan = current_plan(env).await;
+    plan.site == Some(me) && plan.from <= now && now < plan.until && plan.chains.iter().any(|c| c == "bucket")
+}
+
 /// How long this member holds an inbound `/raft` before stepping it: the plan's `slow_ms` while it names this site
 /// and, if it names one, this script's version (`SiteFault::slow_ms`).
 pub async fn slow_raft(env: &Env) -> Option<u64> {
