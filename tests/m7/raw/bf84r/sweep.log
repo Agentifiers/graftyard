@@ -1,0 +1,8 @@
+{"at":"2026-12-04T08:57:54.875Z","phase":"sweep","sites":[{"site":0,"status":200,"blobs":{"asked":0,"dated":0,"deleted":0,"dropped":0},"net":[]},{"site":1,"status":200,"blobs":{"asked":0,"dated":0,"deleted":0,"dropped":0},"net":[]},{"site":2,"status":200,"blobs":{"asked":0,"dated":0,"deleted":0,"dropped":0},"net":[]}]}
+node:internal/modules/run_main:111
+    triggerUncaughtException(
+    ^
+
+[DOMException [TimeoutError]: The operation was aborted due to timeout]
+
+Node.js v26.12.0

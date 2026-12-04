@@ -1,0 +1,7 @@
+2026-12-04T09:04:28Z
+graft-m2b-edge ["ce30b589 100"] schedules []
+graft-m2b-site-a ["d6e53583 100"] schedules ["*/15 * * * *"]
+graft-m2b-site-b ["9d5465e3 100"] schedules ["*/15 * * * *"]
+graft-m2b-site-c ["41a78d21 100"] schedules ["*/15 * * * *"]
+graft-m2b-ops ["c53e4459 100"] schedules []
+{"usd":2.21,"containers_usd":0.92,"do_requests":988756}

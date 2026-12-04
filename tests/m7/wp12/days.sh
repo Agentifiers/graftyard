@@ -16,7 +16,9 @@
 set -uo pipefail
 PH=${1:?phase}
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
-O=$REPO/tests/m7/raw/bf84; mkdir -p "$O"
+# BF84_RAW: another run's log folder (the F289/F290 rerun writes tests/m7/raw/bf84r); the image stays BF-84's.
+O=$REPO/tests/m7/raw/${BF84_RAW:-bf84}; mkdir -p "$O"
+IMAGE_TXT=$REPO/tests/m7/raw/bf84/image.txt
 W=$HOME/.graft-m2b
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -m 120 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
@@ -36,7 +38,7 @@ spend() { python3 "$REPO/tests/fanout/m2bcost.py" 2026-12-04T00:00:00Z "$(date -
 # A site day from this tree: every live plain-text var of site a but the ones deploy.mjs writes, minus $DROP, plus
 # the --var arguments given.
 siteday() {
-  local IMG; IMG=$(cat "$O/image.txt"); [ -n "$IMG" ] || { echo "no image: run the image phase"; return 1; }
+  local IMG; IMG=$(sed "s/<install-account>/$CLOUDFLARE_ACCOUNT_ID/" "$IMAGE_TXT"); [ -n "$IMG" ] || { echo "no image: run the image phase"; return 1; }
   for n in $SITES; do echo "before $(deployment $n) $(plain $n | jq -c 'del(.GRAFTYARD_INSTALL, .GRAFTYARD_SITES, .GRAFTYARD_CUSTOMER_KEY)')"; done
   local keep=()
   while IFS= read -r kv; do keep+=(--var "$kv"); done < <(plain graft-m2b-site-a | jq -r --arg d "${DROP:-^$}" \

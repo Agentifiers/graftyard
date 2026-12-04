@@ -14,6 +14,8 @@
 //   forcepush        `doomed` deleted: the 1,000 objects are unreachable from here on
 //   watch            one sample: the leader's gc read (runs, keep, expired), every bucket's HEAD of the doomed
 //                    packs and the asset's blob, and whether the doomed objects still fetch; with each window's age
+//   caches           F290: each bucket's clone-cache and archive-cache entries against the cut, and every compose/
+//                    chain file read for the doomed objects (the lead's condition on the rerun)
 //   probe            one sample of every site's bucket probe (/_bed/probe)
 //   fault <site> <ms> | faultoff   site N's bucket fails for ms (/_bed/fault?chains=bucket); off clears it
 //   f237 <phase>     F237: the BF-85 user `bf85-bfuser` (suspended at BF-85's teardown) unsuspended, its token's
@@ -89,8 +91,15 @@ const phases = {
     mkdirSync(dir, { recursive: true });
     execFileSync("git", ["init", "-q", "-b", "main", dir]);
     git(dir, "config", "user.email", "bf84@m2b.example"); git(dir, "config", "user.name", "bf84");
-    writeFileSync(`${dir}/README`, "BF-84\n");
-    git(dir, "add", "README"); git(dir, "commit", "-qm", "main");
+    // A rerun on the same repository branches from its `main`; a fresh one makes it.
+    try {
+      git(dir, "fetch", "-q", remote(), "main");
+      git(dir, "reset", "-q", "--hard", "FETCH_HEAD");
+    } catch {
+      writeFileSync(`${dir}/README`, "BF-84\n");
+      git(dir, "add", "README"); git(dir, "commit", "-qm", "main");
+    }
+    delete state.doomed;
     // 1,000 blobs of 2 KiB random bytes each, under one tree on `doomed`: 1,000 blobs + 1 tree + 1 commit, about 2 MB
     // packed, so the push is a stored pack (over INLINE_MAX, 1 MiB).
     git(dir, "checkout", "-q", "-b", "doomed");
@@ -215,6 +224,86 @@ const phases = {
       }
     }
     out({ phase: "objects", doomed_total: doomed.size, buckets: per });
+  },
+
+  // F290's rerun: an unpinned clone through the edge, as BF-84's watch fetch was (no shard header), `--depth=1` of
+  // `ref` (default `doomed` while it exists, then `main`), or with `oid` a fetch of that object by id. Counts how
+  // many of the doomed objects the received objects hold, which a clone after the cut must not.
+  async clone() {
+    const [ref = "doomed", oid] = args;
+    const dir = `${HOME}/clone-${Date.now()}`;
+    execFileSync("git", ["init", "-q", dir]);
+    const t0 = Date.now();
+    let err = null;
+    try {
+      git(dir, "fetch", "-q", "--depth=1", remote(), oid ?? ref);
+    } catch (e) {
+      err = String(e.stderr ?? e).split("\n").find((l) => /fatal|error/.test(l))?.slice(0, 160) ?? "failed";
+    }
+    const have = new Set(err ? [] : git(dir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").trim().split("\n"));
+    const doomed = new Set(state.doomed ?? []);
+    const hit = [...have].filter((o) => doomed.has(o)).length;
+    rmSync(dir, { recursive: true, force: true });
+    out({ phase: "clone", ref: oid ? `oid ${oid.slice(0, 12)}` : ref, ms: Date.now() - t0, objects: have.size, doomed_received: hit, err });
+  },
+
+  // F290's rerun: each bucket's cached answers for the network (`clone/`, `archive-cache/`) with their upload times
+  // against the cut (the expiring run's time plus `consumed_keep_ms`, `GcRead::answers_cut`), and the composed-miss
+  // chain (`compose/`), which GC keeps: every chain `.idx` is read for the doomed objects and the head for the doomed
+  // commit, so "compose/ holds no expired object" is measured, not inferred.
+  async caches() {
+    const dir = `${HOME}/work`;
+    if (!state.doomed) {
+      state.doomed = git(dir, "rev-list", "--objects", state.push.doomedCommit, "--not", "main").trim().split("\n").map((l) => l.split(" ")[0]);
+      save();
+    }
+    const doomed = new Set(state.doomed);
+    const gc = await gcRead();
+    const run = gc?.expired == null ? null : gc.runs.find((r) => r.index === gc.expired);
+    const cut = run ? run.at + gc.windows.consumed_keep_ms : null;
+    const H = { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` };
+    const base = `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/r2/buckets`;
+    const list = async (b, prefix) => {
+      const all = [];
+      let cursor = "";
+      do {
+        const r = await fetch(`${base}/graft-m2b-site-${b}-packs/objects?prefix=${encodeURIComponent(prefix)}&per_page=1000${cursor ? `&cursor=${cursor}` : ""}`, { headers: H }).then((r) => r.json());
+        all.push(...(r.result ?? []));
+        cursor = r.result_info?.is_truncated ? r.result_info.cursor : "";
+      } while (cursor);
+      return all;
+    };
+    const get = (b, key) => fetch(`${base}/graft-m2b-site-${b}-packs/objects/${encodeURIComponent(key)}`, { headers: H }).then((r) => r.arrayBuffer()).then((a) => Buffer.from(a));
+    const per = {};
+    for (const b of ["a", "b", "c"]) {
+      const cached = [];
+      for (const prefix of [`clone/${REPO}/`, `archive-cache/${REPO}/`]) {
+        for (const o of await list(b, prefix)) {
+          const up = Date.parse(o.last_modified ?? o.uploaded);
+          cached.push({ key: `${o.key.slice(0, 24)}…`, size: o.size, uploaded: new Date(up).toISOString(), before_cut: cut == null ? null : up < cut });
+        }
+      }
+      const compose = [];
+      for (const o of await list(b, `compose/${REPO}/`)) {
+        const name = o.key.slice(`compose/${REPO}/`.length);
+        const row = { name: name.length > 40 ? `${name.slice(0, 20)}…${name.slice(-10)}` : name, size: o.size, uploaded: new Date(Date.parse(o.last_modified ?? o.uploaded)).toISOString() };
+        if (name.endsWith(".idx")) {
+          const buf = await get(b, o.key);
+          const n = buf.readUInt32BE(8 + 255 * 4);
+          let hit = 0;
+          for (let i = 0; i < n; i++) if (doomed.has(buf.subarray(8 + 1024 + i * 20, 8 + 1024 + (i + 1) * 20).toString("hex"))) hit++;
+          Object.assign(row, { objects: n, doomed: hit });
+        } else if (name === "head") {
+          const text = (await get(b, o.key)).toString("utf8");
+          Object.assign(row, { doomed: state.doomed.filter((x) => text.includes(x)).length });
+        }
+        if (name.includes(state.push.doomedCommit)) row.names_doomed_commit = true;
+        compose.push(row);
+      }
+      per[b] = { cached, compose };
+    }
+    const anyDoomed = Object.values(per).some((p) => p.compose.some((c) => c.doomed || c.names_doomed_commit));
+    out({ phase: "caches", cut: cut && new Date(cut).toISOString(), now: new Date().toISOString(), doomed_total: doomed.size, compose_holds_doomed: anyDoomed, buckets: per });
   },
 
   // F231 and the push guard: a commit on `main` pushed with `x-graft-shard: N` (the bed's pin), so the stopped shard N
