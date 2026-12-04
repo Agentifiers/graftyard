@@ -46,8 +46,9 @@ const MIGRATIONS: [(&str, &[&str]); 6] = [
     ("v7", &["RateCounter"]),
 ];
 const MIGRATION_TAG: &str = MIGRATIONS[MIGRATIONS.len() - 1].0;
-/// The site script's sweeper Cron Trigger, the same as `workers/site/deploy.mjs`'s.
-const SWEEP_CRON: &str = "*/15 * * * *";
+/// The site script's Cron Triggers, the same as `workers/site/deploy.mjs`'s: the pack sweeper and the fold audit, each
+/// its own invocation (`workers/site/src/lib.rs`, `cron_job`; F295).
+const SITE_CRONS: [&str; 2] = ["*/15 * * * *", "7,22,37,52 * * * *"];
 /// The CPU limit of a site script invocation, as `workers/site/deploy.mjs` sets it.
 const CPU_MS: u64 = 300_000;
 /// The site bundle as `worker-build --release` writes it in `workers/site/build`.
@@ -246,7 +247,7 @@ impl<'a> Deployer<'a> {
         let modules: Vec<Module> =
             self.bundle.files.iter().map(|(n, ct, b)| Module { name: n, content_type: ct, bytes: b }).collect();
         self.cf.put_script(&site.script, &meta, &modules)?;
-        self.cf.put_schedules(&site.script, &[SWEEP_CRON])?;
+        self.cf.put_schedules(&site.script, &SITE_CRONS)?;
         ensure_container_app(self.cf, site)?;
         if !self.exists(&site.script) {
             self.listed.push((site.script.clone(), Some(MIGRATION_TAG.into())));

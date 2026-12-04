@@ -7,8 +7,9 @@ the GC and archive tests, and restores the file byte for byte. Step 2b's mutants
 packs and blobs, and a shard's rehydrate at an expiring `Collect`) run the sweeper's and catch-up's tests. Step 3's (the
 push guard, `walked`, and a rehydrate that keeps no cursor past an expiring run) run `gc_guard` and catch-up's. BF-84's
 fixes: F290's (the clone and archive caches built before an expiring run go with its packs) run the sweeper's test,
-and F289's (`place_learners` picks only regions the install has a site in) run its placement test. Run from the
-repository root:
+and F289's (`place_learners` picks only regions the install has a site in) run its placement test. F295's (the site's
+sweep and fold audit each in its own Cron Trigger invocation) run the site's `crons` test. Run from the repository
+root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -28,6 +29,7 @@ S = 'crates/git/src/sweep.rs'
 SWEEP = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'packs_a_gc_run_replaced']
 CATCHUP = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_disk_behind_an_expiring']
 P = 'crates/git/src/repo.rs'
+CRONS = ['cargo', 'test', '-q', '-p', 'graftyard-site', '--lib', 'crons']
 C = 'crates/git/src/catchup.rs'
 GUARD = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'gc_guard']
 PAGES = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_rehydrate_whose_pages']
@@ -108,6 +110,11 @@ MUTANTS = [
      '    if sites.contains(&reads) || !sites.is_empty() {\n        return Some(reads);\n    }', LEARN),
     ("reads with no site near place nothing in silence", T,
      '    if rates.is_empty() {', '    if rates.is_empty() && false {', LEARN),
+    # F295 (BF-84): the sweep and the fold audit run in separate invocations.
+    ("the audit trigger runs the sweep", 'workers/site/src/lib.rs',
+     '        AUDIT_CRON => CronJob::FoldAudit,', '        AUDIT_CRON => CronJob::Sweep,', CRONS),
+    ("a deploy path installs only the sweep trigger", 'workers/site/deploy.mjs',
+     'const SITE_CRONS = ["*/15 * * * *", "7,22,37,52 * * * *"];', 'const SITE_CRONS = ["*/15 * * * *"];', CRONS),
 ]
 
 if __name__ == '__main__':

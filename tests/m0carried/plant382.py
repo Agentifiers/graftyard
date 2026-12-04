@@ -48,14 +48,14 @@ MUTANTS = [
      '    (evaluation && loopback).then_some(url)\n', SEAM),
     ("the pump claims a cron period after the scheduled call", PUMP,
      '      await this.ctx.storage.put("cron", tick.period);\n      try {\n'
-     '        await this.env.SITE.scheduled({ cron: CRON, scheduledTime: now });\n'
+     '        await this.env.SITE.scheduled({ cron: tick.cron, scheduledTime: now });\n'
      '      } catch (e) {\n        console.error(`pump: scheduled pass failed: ${e}`);\n      }\n',
-     '      try {\n        await this.env.SITE.scheduled({ cron: CRON, scheduledTime: now });\n'
+     '      try {\n        await this.env.SITE.scheduled({ cron: tick.cron, scheduledTime: now });\n'
      '      } catch (e) {\n        console.error(`pump: scheduled pass failed: ${e}`);\n      }\n'
      '      await this.ctx.storage.put("cron", tick.period);\n', NODE),
     ("the pump runs the scheduled pass on every tick", PUMP,
-     '  return { period, run: claimed === undefined || claimed < period };\n',
-     '  return { period, run: true };\n', NODE),
+     '  return { period, run: claimed === undefined || claimed < period, cron: period % AUDIT_EVERY === 7 ? AUDIT_CRON : CRON };\n',
+     '  return { period, run: true, cron: period % AUDIT_EVERY === 7 ? AUDIT_CRON : CRON };\n', NODE),
     ("a Solo group's archive still needs two buckets", ARCHIVE,
      '        if held < h.copies().count() {\n', '        if held < 2 {\n', LOG),
 ]

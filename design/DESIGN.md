@@ -97,7 +97,7 @@ let acked = match group(ChainId::Repo(repo)).commit(push).await? {
 | WAF and rate limiting rules | GA | Abuse limits on clone, API, and login at the edge |
 | Queues | GA | Webhook, notification, search-index, and lifeboat-feed fan-out from chain cursors |
 | Workflows | GA | `ReplaceMember` and `RestorePlacement`, imports, network compaction, and the `LeaveEvaluation` group moves |
-| Cron Triggers | GA | In `graft-ops`, every job that calls the Cloudflare API or reads Analytics Engine (the minute pager, and daily the bucket location check and `place_learners`); in site scripts, pack sweeper (including orphan multipart aborts), GC, fold audit; in `graft-runners`, the 5-minute hosted-runner sweep |
+| Cron Triggers | GA | In `graft-ops`, every job that calls the Cloudflare API or reads Analytics Engine (the minute pager, and daily the bucket location check and `place_learners`); in site scripts, pack sweeper (including orphan multipart aborts), GC, and the fold audit, the audit on its own trigger so each runs in its own invocation's subrequests (F295); in `graft-runners`, the 5-minute hosted-runner sweep |
 | Secrets Store | beta | `graft-ops` API tokens, the SSH host keys (`SshHostKeys`, two slots), and the key that wraps the installation-token signing key, which puts it on the minting path; `SecretsWrapKey` for Actions secrets and hook secrets; `HostedRunnersAppKey` in the runner account; rotation without a new script version |
 | Email Routing | GA | Reply-by-email for issues and pull requests |
 | Email Sending (Email Service) | beta | Notification and password email, off every core path |

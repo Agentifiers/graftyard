@@ -10,7 +10,9 @@
 //   (`workers/site/deploy.mjs`).
 // - **Cron.** The object's own alarm calls the site's scheduled handler (`env.SITE.scheduled`) once per `CRON_MS`
 //   period. The period is claimed in storage before the call, so a second tick in the same period, after a restart or
-//   an early alarm, runs no second pass; a crash between the claim and the call skips that one period.
+//   an early alarm, runs no second pass; a crash between the claim and the call skips that one period. A site runs one
+//   job per invocation, chosen by the trigger's expression (`workers/site/src/lib.rs`, `cron_job`; F295): every period
+//   is the sweep's `CRON`, except every `AUDIT_EVERY`th, which is the fold audit's `AUDIT_CRON`.
 //
 // `GET /status` answers the stored backlog and the last period claimed, and arms the alarm when none is set: the
 // bundle's `start.sh` calls it on the pump's loopback socket at every start, so the first tick needs no message.
@@ -23,6 +25,8 @@ const RETRY_S = 2;
 const CRON_MS = 60_000;
 const OBJECT = "pump";
 const CRON = "*/15 * * * *";
+const AUDIT_CRON = "7,22,37,52 * * * *";
+const AUDIT_EVERY = 15;
 
 function pump(env) {
   return env.PUMP.get(env.PUMP.idFromName(OBJECT));
@@ -71,7 +75,7 @@ function settle(batch, answer, now) {
 // The period `now` falls in, and whether a tick that finds `claimed` stored runs the scheduled pass.
 function due(claimed, now) {
   const period = Math.floor(now / CRON_MS);
-  return { period, run: claimed === undefined || claimed < period };
+  return { period, run: claimed === undefined || claimed < period, cron: period % AUDIT_EVERY === 7 ? AUDIT_CRON : CRON };
 }
 
 const key = (m) => `msg:${String(m.due).padStart(16, "0")}:${m.id}`;
@@ -80,6 +84,8 @@ const key = (m) => `msg:${String(m.due).padStart(16, "0")}:${m.id}`;
 export class Pump {
   static RETRIES = RETRIES;
   static CRON_MS = CRON_MS;
+  static CRON = CRON;
+  static AUDIT_CRON = AUDIT_CRON;
 
   constructor(state, env) {
     this.ctx = state;
@@ -113,7 +119,7 @@ export class Pump {
     if (tick.run) {
       await this.ctx.storage.put("cron", tick.period);
       try {
-        await this.env.SITE.scheduled({ cron: CRON, scheduledTime: now });
+        await this.env.SITE.scheduled({ cron: tick.cron, scheduledTime: now });
       } catch (e) {
         console.error(`pump: scheduled pass failed: ${e}`);
       }

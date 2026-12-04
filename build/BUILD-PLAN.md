@@ -2257,6 +2257,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **Hosted rerun (2026-12-04): BF-84's learner and readability clauses PASS on graft-m2b** (`tests/m7/results/bf84-rerun.md`, $0.30 of a $3 stop, from main `b9b83ec7`). The clone-cache entries built while a force-pushed blob was live served it until the cut, were gone 4.5 minutes after it, and an unpinned clone then answered `not our ref`. `compose/65541/` held none of the 1,003 doomed objects. `graft-ops`'s daily cron read Analytics Engine's `wnam` counts and placed one learner in enam, where the install has a site. Every BF-84 clause has now passed hosted, its other clauses on the first run, so the gate is met if the lead agrees. Left: F295's fix at $0, which the lead ordered after the rerun; F291 and F296 stay open.
 
+**F295 built (2026-12-04, branch `m7-f295`, $0), the lead's ruling.** The site's sweep and fold audit each run in their own Cron Trigger invocation (`*/15` and `7,22,37,52`), so neither spends the other's subrequests (`decisions/DECISIONS.md`, "`site-crons`"). Hosted proof rides the next graft-m2b row that turns GC on.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

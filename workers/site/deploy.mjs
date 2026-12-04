@@ -135,9 +135,9 @@ const anchor = ai >= 0 ? Object.fromEntries(
 if (genesis && !flags.includes("--test-faults")) throw new Error("--genesis is a test-faults shortcut; a product install reads the Release view");
 if ("SSH_KILL" in extraVars) throw new Error("SSH_KILL is set by --test-faults with --ssh only");
 const COMPAT_DATE = "2026-10-01";
-// The sweeper's Cron Trigger [guess]: deletes wait 24 h (ORPHAN_AFTER), so a quarter-hour cadence only bounds how late
-// a missing `Committed` marker or third-bucket copy is repaired.
-const SWEEP_CRON = "*/15 * * * *";
+// The site's two Cron Triggers, as `src/lib.rs` names them (`SWEEP_CRON`, `AUDIT_CRON`): the pack sweeper, and the fold
+// audit in its own invocation (F295). The handler runs the job its trigger's expression names.
+const SITE_CRONS = ["*/15 * * * *", "7,22,37,52 * * * *"];
 const gen = join(here, ".gen");
 mkdirSync(gen, { recursive: true });
 
@@ -246,8 +246,8 @@ function config(site, targets, own = true, phase1 = false) {
       consumers: [{ queue: queueOf(site), max_batch_size: 10, max_batch_timeout: 0, max_retries: 10, retry_delay: 2 }],
     },
     limits: { cpu_ms: 300000 },
-    // The pack sweeper (workers/site/src/sweep.rs). Each site sweeps the networks it is home for.
-    triggers: { crons: [SWEEP_CRON] },
+    // The pack sweeper (workers/site/src/sweep.rs), each site for the networks it is home for, and the fold audit.
+    triggers: { crons: SITE_CRONS },
     // Per script: its applied tag and whether it already defines `SshFront` pick the list (`migrations.mjs`).
     migrations: migrations(tags[site.script], !!sshStore, sshClass.has(site.script)),
     observability: { enabled: true },
