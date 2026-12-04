@@ -4520,3 +4520,39 @@ fn migrations_replies_are_ghes_s() {
     keep_rest_as("migration-org-archive-deleted", "DELETE", &format!("{base}/archive"), &Reply::empty(204));
     keep_rest_as("migration-org-unlocked", "DELETE", &format!("{base}/repos/{{repo_name}}/lock"), &Reply::empty(204));
 }
+
+/// F255: an imported record whose archive user has no account here names `GHOST`, the id 0, which REST renders as
+/// GHES's `ghost` user and GraphQL as login `ghost`; an author with no account at all (`None`) stays `null` in REST,
+/// so `GHOST` and `None` stay apart. No login is read for `GHOST`, since no account has it.
+#[test]
+fn an_imported_ghost_author_renders_ghes_ghost_and_none_stays_null() {
+    let mut c = seeded();
+    let issue = |n: u32, author| graftyard_git::repo::RepoEvent::IssueOpened {
+        n: IssueNumber(n),
+        capture: graftyard_git::issues::IssueCapture {
+            id: DbId(9000 + i64::from(n)),
+            author,
+            title: "imported".into(),
+            body: "".into(),
+            labels: SmallVec::new(),
+            assignees: SmallVec::new(),
+        },
+    };
+    let ghost = graftyard_git::import::GHOST;
+    let tag = TierSet::CORE.union(TierSet::METADATA);
+    c.entry(EntryBody::Events(vec![issue(20, Some(ghost)), issue(21, None)]), tag);
+    let (h, dir) = (host(), Dir::new(WRITER));
+    let r = c.repo(0, &h, &dir);
+    let g = graftyard_api::rest::get_issue(&r, "20");
+    assert_eq!(g.status, 200);
+    let user = &g.value()["user"];
+    assert_eq!((user["login"].clone(), user["type"].clone()), (json!("ghost"), json!("User")), "{user}");
+    assert_eq!(user["html_url"], json!("https://ghes.example.com/ghost"));
+    assert_ne!(user["id"], json!(0), "GHES's ghost id, not the sentinel");
+    assert_eq!(graftyard_api::rest::get_issue(&r, "21").value()["user"], Value::Null);
+    let q = r#"query { repository(owner: "o", name: "r") { issue(number: 20) { author { login } } } }"#;
+    let v = query(&Request::parse(q, None, None).unwrap(), Some(&r));
+    assert_eq!(v["data"]["repository"]["issue"]["author"]["login"], json!("ghost"), "{v}");
+    let named = graftyard_api::hosted::accounts(&c.members[0].core, &c.members[0].meta);
+    assert!(!named.contains(&ghost), "no login is read for GHOST");
+}

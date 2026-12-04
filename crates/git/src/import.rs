@@ -13,6 +13,13 @@
 //!   `legacy_id` rows, and the number counter past the largest number.
 //! - **Finish** clears `importing`.
 //!
+//! From 32.59 (`REPO_FORMAT_IMPORT_BLOBS`, F254) an `Items` step also carries the archive's files: an LFS object
+//! (`LfsObject`), a release asset (`ReleaseAsset`, its release's legacy id translated) and an issue or comment
+//! attachment (`RepoEvent::Attachment`, tag `ATTACHMENT_TAG`), each naming a `BlobRef` the driver placed before the
+//! step. `decide` cannot re-check a `BlobRef` (`DurableBlob` is built only by `crate::blob::BlobStore::place`), so it
+//! trusts the operator's as it trusts the pack, and refuses only one that names no site. A step that carries none
+//! encodes at 32.56, so an import of an archive with no files is the 32.56 one.
+//!
 //! Every consumer that fires something (`Webhooks`, `ActionsTrigger`, `Notify`, `Email`, `RunOwner`, `PrSync`,
 //! `MergeQueue`, `Insights`) matches the event kinds it acts on, and `Imported` is none of them, so an import fires no
 //! hook, run or notice. `Search` reads it (`crate::search::docs_for`), and the shard catch-up reads its refs and packs
@@ -34,7 +41,7 @@ use smallvec::{SmallVec, smallvec};
 use crate::issue_ops::RepoView;
 use crate::issues::{
     CommentEvent, CommentId, CommentTarget, IssueChange, IssueNumber, LabelEvent, LabelId, MilestoneEvent, PrState,
-    ReviewEvent, ReviewId, ReviewState,
+    RepoReleaseId, ReviewEvent, ReviewId, ReviewState,
 };
 use crate::refs::ObjectId;
 use crate::repo::{RepoEvent, RepoScratch};
@@ -45,6 +52,11 @@ use crate::tiers::{IssueRow, get_rec, id_tier, ids, int, n_key, tier_of};
 pub const REPO_FORMAT_IMPORT: Format = Format { family: 0x20, version: 56 };
 /// `RepoEvent::Imported`'s wire tag: the next after main's last (`InsightVerdict`, 55).
 pub const IMPORT_TAG: u8 = 57;
+/// F254: an `Items` step that carries an archive file (`LfsObject`, `ReleaseAsset`, `Attachment`). The next after
+/// main's newest when it merged (`decisions/DECISIONS.md`, "`format-order`").
+pub const REPO_FORMAT_IMPORT_BLOBS: Format = Format { family: 0x20, version: 59 };
+/// `RepoEvent::Attachment`'s wire tag: the next after `Imported` (57).
+pub const ATTACHMENT_TAG: u8 = 58;
 /// The most items one `Items` step carries [guess: about 300 bytes an item keeps an entry under ENTRY_SOFT].
 pub const IMPORT_ITEMS_MAX: usize = 256;
 
@@ -64,8 +76,8 @@ pub struct ImportBatch {
     pub items: Vec<ImportItem>,
 }
 
-/// The design's `ImportItem`. `author` is the imported account, or `None` for `ghost` when the archive's user was not
-/// imported [inference: the design's `AccountId` has no value for `ghost`, which every renderer draws for `None`].
+/// The design's `ImportItem`. `author` is the imported account, `Some(GHOST)` when the archive names a user who was
+/// not imported (F255), or `None` when the archive names none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportItem {
     pub event: RepoEvent,
@@ -84,8 +96,9 @@ pub struct ImportMerged {
     pub by: Option<AccountId>,
 }
 
-/// The account id a merged state names when the archive's merger was not imported. `Ids` never assigns 0, so every
-/// renderer draws it as `ghost`.
+/// The account an imported record names when the archive's user was not imported: GHES's `ghost` (F255). `Ids` never
+/// assigns 0 (`graftyard_identity::ids`, `no_block_holds_the_id_0`), so no account is mistaken for it; REST renders
+/// GHES's `ghost` user object for it, which stays distinct from a `None` author (an App's, F160), rendered `null`.
 pub const GHOST: AccountId = AccountId(DbId(0));
 
 /// What a `legacy_id` row maps. The key's first column is the variant's position: add one only at the end.
@@ -104,6 +117,25 @@ pub enum LegacyKind {
     Milestone,
     Hook,
     Rule,
+    /// A release asset (32.59).
+    Asset,
+    /// An issue or comment attachment (32.59), by its position in the archive's `attachments` files [inference: the
+    /// archive's attachment record carries no id].
+    Attachment,
+}
+
+/// `RepoEvent::Attachment`'s payload: a file attached to issue or pull request `n`, or to comment `comment` on it, from
+/// an import's archive. The metadata `attachment` row, keyed by its blob's oid and its id, which
+/// `/<owner>/<repo>/files/<sha256>/<name>` serves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: DbId,
+    pub n: IssueNumber,
+    pub comment: Option<CommentId>,
+    pub name: Box<str>,
+    pub content_type: Box<str>,
+    pub blob: crate::blob::BlobRef,
+    pub uploader: Option<AccountId>,
 }
 
 /// `POST` of one import step, from `graftyard import ghes` (no operator route yet: R14).
@@ -180,6 +212,8 @@ pub fn own(ev: &RepoEvent) -> Option<(LegacyKind, DbId)> {
         RepoEvent::Milestones(MilestoneEvent::Defined { id, .. }) => Some((LegacyKind::Milestone, *id)),
         RepoEvent::Hook { id, .. } => Some((LegacyKind::Hook, id.0)),
         RepoEvent::Rule(r) => Some((LegacyKind::Rule, r.id)),
+        RepoEvent::ReleaseAsset { id, .. } => Some((LegacyKind::Asset, id.0)),
+        RepoEvent::Attachment(a) => Some((LegacyKind::Attachment, a.id)),
         _ => None,
     }
 }
@@ -195,6 +229,8 @@ fn set_own(ev: &mut RepoEvent, new: DbId) {
         RepoEvent::Milestones(MilestoneEvent::Defined { id, .. }) => *id = new,
         RepoEvent::Hook { id, .. } => id.0 = new,
         RepoEvent::Rule(r) => r.id = new,
+        RepoEvent::ReleaseAsset { id, .. } => id.0 = new,
+        RepoEvent::Attachment(a) => a.id = new,
         _ => {}
     }
 }
@@ -218,6 +254,8 @@ fn set_author(ev: &mut RepoEvent, a: Option<AccountId>) {
                 r.author = a;
             }
         }
+        RepoEvent::ReleaseAsset { actor, .. } | RepoEvent::LfsObject { actor, .. } => *actor = a,
+        RepoEvent::Attachment(x) => x.uploader = a,
         _ => {}
     }
 }
@@ -237,7 +275,18 @@ fn importable(ev: &RepoEvent) -> bool {
         RepoEvent::Release { record: Some(_), tag: None, .. } => true,
         RepoEvent::Hook { record: Some(_), created: false, .. } => true,
         RepoEvent::Milestones(MilestoneEvent::Defined { .. } | MilestoneEvent::Set { .. }) => true,
+        RepoEvent::LfsObject { .. } | RepoEvent::ReleaseAsset { asset: Some(_), .. } | RepoEvent::Attachment(_) => true,
         _ => false,
+    }
+}
+
+/// The blob an item's event names: an archive file, which only a 32.59 step carries.
+pub fn blob_of(ev: &RepoEvent) -> Option<&crate::blob::BlobRef> {
+    match ev {
+        RepoEvent::LfsObject { blob, .. } => Some(blob),
+        RepoEvent::ReleaseAsset { asset: Some(a), .. } => Some(&a.blob),
+        RepoEvent::Attachment(a) => Some(&a.blob),
+        _ => None,
     }
 }
 
@@ -251,6 +300,12 @@ fn translate(ev: &mut RepoEvent, map: &dyn Fn(LegacyKind, i64) -> Option<DbId>) 
         | RepoEvent::PrOpened { capture: crate::issues::PrCapture { issue: capture, .. }, .. } => {
             for l in capture.labels.iter_mut() {
                 *l = LabelId(get(LegacyKind::Label, l.0)?);
+            }
+        }
+        RepoEvent::ReleaseAsset { release, .. } => *release = RepoReleaseId(get(LegacyKind::Release, release.0)?),
+        RepoEvent::Attachment(a) => {
+            if let Some(c) = &mut a.comment {
+                *c = CommentId(get(LegacyKind::Comment, c.0)?);
             }
         }
         RepoEvent::Comment(CommentEvent::Created { on, reply_to, .. }) => {
@@ -282,8 +337,13 @@ fn live(authz: &AuthzFold, repo: graftyard_types::RepoId) -> bool {
 }
 
 impl ImportCmd {
+    /// 32.59 for a step that carries an archive file, else 32.56.
     pub fn format(&self) -> Format {
-        REPO_FORMAT_IMPORT
+        if self.batch.items.iter().any(|i| blob_of(&i.event).is_some()) {
+            REPO_FORMAT_IMPORT_BLOBS
+        } else {
+            REPO_FORMAT_IMPORT
+        }
     }
 
     pub fn tiers(&self) -> TierSet {
@@ -346,8 +406,12 @@ impl ImportCmd {
             {
                 return Err(ImportErr::NumberUsed(n.0));
             }
+            if blob_of(&ev).is_some_and(|b| b.sites.is_empty()) {
+                return Err(ImportErr::Invalid("a file the driver did not place: its blob names no site".into()));
+            }
             let names = match &ev {
                 RepoEvent::PrClosed { n, .. } | RepoEvent::IssueChanged { n, .. } => Some(*n),
+                RepoEvent::Attachment(a) => Some(a.n),
                 RepoEvent::Milestones(MilestoneEvent::Set { issue, .. }) => Some(*issue),
                 _ => None,
             };
@@ -418,8 +482,8 @@ impl ImportCmd {
     }
 }
 
-/// The JSON an `ImportCmd` crosses the binding as: `format` first, so a member that does not read 32.56 refuses it
-/// without reading the rest.
+/// The JSON an `ImportCmd` crosses the binding as: `format` first, so a member that does not read the step's format
+/// (32.56, or 32.59 for a step with files) refuses it without reading the rest.
 #[derive(Serialize, Deserialize)]
 struct Wire {
     format: (u16, u16),
@@ -429,7 +493,7 @@ struct Wire {
 
 impl Serialize for ImportCmd {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let f = REPO_FORMAT_IMPORT;
+        let f = self.format();
         Wire { format: (f.family, f.version), batch: self.batch.clone(), request: self.request }.serialize(s)
     }
 }
@@ -437,14 +501,15 @@ impl Serialize for ImportCmd {
 impl<'de> Deserialize<'de> for ImportCmd {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<ImportCmd, D::Error> {
         let w = Wire::deserialize(d)?;
-        let f = REPO_FORMAT_IMPORT;
+        let cmd = ImportCmd { batch: w.batch, request: w.request };
+        let f = cmd.format();
         if w.format != (f.family, f.version) {
             return Err(serde::de::Error::custom(format!(
-                "import command format {}.{} is not one this release reads",
+                "import command format {}.{} is not one this release reads for this step",
                 w.format.0, w.format.1
             )));
         }
-        Ok(ImportCmd { batch: w.batch, request: w.request })
+        Ok(cmd)
     }
 }
 

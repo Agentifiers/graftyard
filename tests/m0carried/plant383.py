@@ -22,8 +22,8 @@ CLI = ['cargo', 'test', '-q', '-p', 'graftyard', 'import::']
 MUTANTS = [
     # 383
     ("the import set takes any event, so a Merged event (and its hooks and runs) slips in", I,
-     '        _ => false,\n    }\n}\n\n/// An item\'s references to earlier imported records',
-     '        _ => true,\n    }\n}\n\n/// An item\'s references to earlier imported records', IMPORT),
+     '        _ => false,\n    }\n}\n\n/// The blob an item\'s event names',
+     '        _ => true,\n    }\n}\n\n/// The blob an item\'s event names', IMPORT),
     # 384
     ("the counter stays at the last item's number, not the largest", T,
      '                        top = Some(top.unwrap_or_else(|| get_rec(w, "counter", &[]).unwrap_or(0)).max(n.0));',

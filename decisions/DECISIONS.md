@@ -14069,6 +14069,30 @@ separated; `capa`'s load is under 1% of it.
 - **A test install's export runs past `waitUntil` or the isolate's memory (F293).** Move the run to a queue consumer that streams into a multipart upload.
 - **A client needs the lock (F283).** Build a repository lock as a core-tier row and a refusal with an activation point.
 
+### `import-files`: an import step carries the archive's LFS objects, release assets and attachments as `BlobRef`s the driver placed first, and an archive user with no account here is `GHOST`, 2026-12-04
+
+**Status.** F254 piece 1 and F255, on branch `m7-f254-import` at $0 (the lead's approval of the F254 plan, 2026-12-04): repository format 32.59 (`REPO_FORMAT_IMPORT_BLOBS`, main's newest plus one when it merges: 32.57 is WP3's and 32.58 M7-WP14's detach) and `RepoEvent::Attachment` at tag 58, the next after `Imported`, by the lead's ruling that the first branch to merge takes the next tag position. Pieces 2 to 5 (placing the blobs, serving `/files/`, the export's bytes, BF-65 extended and hosted) follow.
+
+**Decision.**
+- **Files ride the import's own steps.** `migration::plan` maps each release asset in a release's `release_assets` to `ReleaseAsset`, each LFS object under `repositories/<owner>/<repo>.git/lfs/objects/aa/bb/<oid>` to `LfsObject`, and each record of `attachments_NNNNNN.json` to the new `RepoEvent::Attachment` (metadata `attachment` row by oid and id). All three join the import set; `Asset` and `Attachment` are `LegacyKind`s at the end, so their `legacy_id` rows map back on export. A step that carries one encodes at 32.59, else at 32.56, so an import with no files is the one BF-65 met.
+- **The driver places each blob first.** The CLI writes each file once as `blobs/<sha256>` and names it in its step with its SHA-256, its size and no site; the driver places it (`BlobStore::place`; test-faults `/_bed/blob` for the beds and the hosted proof, since a real operator route waits on R14), sets the sites from the answer, and sends the step. `decide` refuses a blob that names no site and otherwise trusts the operator's `BlobRef`, as it trusts the import's pack; the leader's `after_ok` writes each blob's `Committed` marker, so the filler copies it and the blob sweep keeps it (`gc::blobs_named` counts `attachment` rows).
+- **Bodies link this install.** With `--host`, an attachment's archive `url` in an imported body becomes `https://<host>/<owner>/<repo>/files/<sha256>/<name>` at plan time, GHES's own shape with the oid for the id; the oid is known before `decide`, so no commit-time rewrite is needed.
+- **The preflight covers files.** A file over the plan's body limit or `BLOB_MAX` (100 MB) is refused before anything is written (F256).
+- **`GHOST` for an archive user with no account here (F255).** `plan` maps such a user, and the archive's own `ghost`, to `GHOST`, the id 0, which `Ids` never assigns (`graftyard_identity::ids`, `no_block_holds_the_id_0`). REST renders it as GHES's `ghost` user object (`wire::ghost`, github.com's id and fields [unverified: no GHES instance; F253]), GraphQL as login `ghost`, no login is read for it (`hosted::row_account`), no notice is owed to it (`inbox::notices`), and the export writes it back as `https://<host>/ghost`. A `None` author (an App's before 32.38, F160) stays REST `null`, which rendering a bare `None` as `ghost` at the API could not keep apart.
+
+**Why.** The import's steps already order every record and carry the pack the same way, so files riding them keep one import command and one idempotent replay. Placing before the step keeps `DurableBlob`'s rule: no entry names a blob two buckets do not hold. A sentinel in the item rather than an API rule keeps the two meanings of no author apart.
+
+**What it beat.**
+- **Narrowing SHARED's row for LFS.** GHES's own archives hold no LFS objects, but git-lfs's path in the bare repository is where an operator's `git lfs fetch --all` already puts them.
+- **Rewriting bodies at commit time.** `decide` would need the blob's oid from the bucket; the CLI already has the bytes.
+- **Rendering every `None` author as `ghost`.** An App's `null` author (F160) would change.
+
+**Evidence.** `crates/git/tests/import.rs`: `an_archive_import_fires_nothing_and_keeps_numbers_times_and_authors` (a release asset, an LFS object and two attachments, one on a ghost's comment, in 32.59 steps; the comment's body links this install's `/files/` address; blob GC keeps all four), `the_import_set_runs_only_while_importing_and_refuses_what_it_would_overwrite` (a blob with no site, an attachment on an issue never imported, a 32.59 step that claims 32.56 on the wire, and an attachment outside an import are refused), `an_import_exports_the_archive_it_came_from` (attachments and `release_assets` round trip); `cli/src/import.rs` (`blobs/<sha256>` and `blob_files`, the file preflight); `crates/api/tests/surfaces.rs`, `an_imported_ghost_author_renders_ghes_ghost_and_none_stays_null`; `crates/identity/src/ids.rs`, `no_block_holds_the_id_0`; `tests/m0carried/plant438.py`, 5 of 5 caught.
+
+**Activation.** No refusal of an existing step changed: a 32.56 step decides as before. `GHOST` changes what a 32.56 entry may carry for a ghost author (`Some(GHOST)` where BF-65's runs wrote `None`), but committed 32.56 history exists only on test installs, now torn down, so no activation point is needed; replay folds either value.
+
+**Flip.** A real GHES export whose attachment or release asset records carry other fields (F253), or a GHES `ghost` user with other fields, changes the reader and `wire::ghost`. A multipart blob upload (F256) lifts the file preflight's `BLOB_MAX`.
+
 ### `lifeboat-owner-share`: each lifeboat pass is shared by owner, not capped per org, 2026-12-04
 
 **Status.** M7-WP14, ruled by the lead on 2026-12-04 (OPEN-QUESTIONS F277, closed by this entry). Built at $0 on

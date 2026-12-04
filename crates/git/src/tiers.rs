@@ -100,6 +100,7 @@ pub fn tier_of(e: &RepoEvent) -> TierSet {
         RepoEvent::SiteAdmin { .. } => TierSet::CORE,
         RepoEvent::InsightVerdict(_) => TierSet::CORE,
         RepoEvent::Imported(_) => both,
+        RepoEvent::Attachment(_) => TierSet::METADATA,
     }
 }
 
@@ -267,6 +268,8 @@ pub const METADATA: Schema = Schema {
         t("milestone_issue", &["milestone", "open", "n"]),
         // M7-WP6 (`crate::import`): each imported record's archive id to its new id, by kind (`LegacyKind`).
         t("legacy_id", &["kind", "legacy"]),
+        // F254 (32.59): an imported attachment by its blob's oid and its id (`crate::import::Attachment`).
+        t("attachment", &["oid", "id"]),
     ],
 };
 
@@ -566,6 +569,18 @@ pub struct AssetRow {
 pub struct LfsRow {
     pub blob: BlobRef,
     pub at: Timestamp,
+}
+
+/// The metadata `attachment` row (F254): the imported attachment, and its archive time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct AttachmentRow {
+    pub rec: crate::import::Attachment,
+    pub at: Timestamp,
+}
+
+/// The attachments whose blob is `oid`, which `/<owner>/<repo>/files/<oid>/<name>` serves by name.
+pub fn attachments(r: &(impl Read + ?Sized), oid: &graftyard_types::Digest) -> Vec<AttachmentRow> {
+    r.prefix("attachment", &[lfs_key(oid)]).into_iter().filter_map(|(k, _)| get_rec(r, "attachment", &k)).collect()
 }
 
 /// The metadata `lfs_lock` row.
@@ -1074,6 +1089,7 @@ impl RepoTiers {
                 }
             }
             RepoEvent::ReleaseAsset { .. } | RepoEvent::LfsObject { .. } | RepoEvent::LfsLock(_) => {}
+            RepoEvent::Attachment(_) => {}
             // `PrSync::decide_sync` commits one only for an open pull request's current head.
             RepoEvent::TestMerged { n, base, head, result, .. } => {
                 let m = Mergeability { base: *base, head: *head, result: result.clone() };
@@ -1587,6 +1603,15 @@ impl RepoTiers {
                         put_rec(w, "legacy_id", vec![int(kind as i64), int(it.legacy)], &id);
                     }
                 }
+            }
+            RepoEvent::Attachment(a) => {
+                assigned(w, ev, Tier::Metadata, a.id);
+                put_rec(
+                    w,
+                    "attachment",
+                    vec![lfs_key(&a.blob.oid), int(a.id.0)],
+                    &AttachmentRow { rec: a.clone(), at },
+                );
             }
             _ => {}
         }

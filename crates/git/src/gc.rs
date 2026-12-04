@@ -572,8 +572,8 @@ pub fn blob_deletable(first_unreferenced: Timestamp, now: Timestamp, referenced:
     !referenced && now.0 >= first_unreferenced.0.saturating_add(keep_ms)
 }
 
-/// The blob oids among `oids` that the repository's metadata tier still names: an `lfs_object` row or a release
-/// asset's `BlobRef` (`blob_sweep`'s `referenced`).
+/// The blob oids among `oids` that the repository's metadata tier still names: an `lfs_object` row, a release
+/// asset's `BlobRef`, or an imported attachment's `attachment` row (F254) (`blob_sweep`'s `referenced`).
 pub fn blobs_named(meta: &(impl Read + ?Sized), oids: &[graftyard_types::Digest]) -> Vec<graftyard_types::Digest> {
     let assets: std::collections::BTreeSet<graftyard_types::Digest> = meta
         .scan("asset", &[], usize::MAX)
@@ -584,7 +584,11 @@ pub fn blobs_named(meta: &(impl Read + ?Sized), oids: &[graftyard_types::Digest]
         })
         .collect();
     oids.iter()
-        .filter(|o| assets.contains(o) || meta.get("lfs_object", &[crate::tiers::lfs_key(o)]).is_some())
+        .filter(|o| {
+            assets.contains(o)
+                || meta.get("lfs_object", &[crate::tiers::lfs_key(o)]).is_some()
+                || !meta.prefix("attachment", &[crate::tiers::lfs_key(o)]).is_empty()
+        })
         .copied()
         .collect()
 }

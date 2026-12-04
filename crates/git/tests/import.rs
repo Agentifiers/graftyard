@@ -13,8 +13,8 @@ use common::*;
 use graftyard_actions::trigger::{gate_events, pr_events, push_events};
 use graftyard_git::hooks::webhooks;
 use graftyard_git::import::{
-    GHOST, ImportBatch, ImportCmd, ImportErr, ImportItem, ImportStep, LegacyKind, REPO_FORMAT_IMPORT, importing,
-    legacy_id,
+    GHOST, ImportBatch, ImportCmd, ImportErr, ImportItem, ImportStep, LegacyKind, REPO_FORMAT_IMPORT,
+    REPO_FORMAT_IMPORT_BLOBS, importing, legacy_id,
 };
 use graftyard_git::inbox::notices;
 use graftyard_git::issues::{CommentTarget, IssueKind, PrState};
@@ -60,6 +60,34 @@ fn r(path: &str) -> String {
 fn hex(n: u32) -> String {
     oid(n).hex()
 }
+
+/// The archive's files (F254), by their path in it, with their bytes.
+fn file_bytes() -> Vec<(String, &'static [u8])> {
+    vec![
+        ("attachments/1b2c/shot.png".into(), b"\x89PNG shot".as_slice()),
+        ("attachments/3d4e/log.txt".into(), b"a log\n".as_slice()),
+        ("release_assets/5f60/tool.tgz".into(), b"tool tarball bytes".as_slice()),
+        (migration::lfs_path(SRC, &sha(b"lfs object bytes")), b"lfs object bytes".as_slice()),
+    ]
+}
+
+fn sha(b: &[u8]) -> Digest {
+    use sha2::Digest as _;
+    Digest(sha2::Sha256::digest(b).into())
+}
+
+/// Each file as the driver placed it: its SHA-256 and size, in sites 0 and 1.
+fn placed(b: &[u8]) -> graftyard_git::blob::BlobRef {
+    graftyard_git::blob::BlobRef {
+        oid: sha(b),
+        bytes: b.len() as u64,
+        sites: graftyard_types::SiteSet::of([SiteId(0), SiteId(1)]),
+    }
+}
+
+/// The attachment link the archive's bodies use, and where it points once imported here.
+const SHOT: &str = "https://ghes.example.com/storage/user/1/files/1b2c";
+const HERE: &str = "graftyard.test";
 
 /// The synthetic archive: numbers out of order and with a gap (1, 3, 4, 7), a merged pull request whose merge
 /// commit is on `main`, a closed one, an open one with a review thread, comments that link `#N`, a release, a
@@ -126,7 +154,7 @@ fn archive() -> Records {
         "issue_comments_000001.json",
         json!([
             { "type": "issue_comment", "url": r("/issues/1#issuecomment-5001"), "issue": r("/issues/1"), "user": u("alice"),
-              "body": "Will fix in #3", "created_at": "2019-03-01T12:00:00Z" },
+              "body": format!("Will fix in #3, see ![shot]({SHOT})"), "created_at": "2019-03-01T12:00:00Z" },
             { "type": "issue_comment", "url": r("/pull/3#issuecomment-5002"), "pull_request": r("/pull/3"), "user": u("mallory"),
               "body": "LGTM, cc @bob", "created_at": "2019-03-03T00:00:00Z" },
         ]),
@@ -157,7 +185,22 @@ fn archive() -> Records {
         "releases_000001.json",
         json!([{ "type": "release", "url": r("/releases/tag/v1.0#release-8001"),
         "repository": r(""), "user": u("alice"), "tag_name": "v1.0", "target_commitish": "main", "name": "One",
-        "body": "first", "draft": false, "prerelease": false, "created_at": "2019-03-06T00:00:00Z" }]),
+        "body": "first", "draft": false, "prerelease": false, "created_at": "2019-03-06T00:00:00Z",
+        "release_assets": [{ "id": 8101, "name": "tool.tgz", "label": "Tool", "content_type": "application/gzip",
+            "asset_url": "tarball://root/release_assets/5f60/tool.tgz", "created_at": "2019-03-06T00:01:00Z" }] }]),
+    );
+    // One attachment on a comment (mallory's, so ghost), one on an issue.
+    file(
+        &mut a,
+        "attachments_000001.json",
+        json!([
+            { "type": "attachment", "url": SHOT, "issue": r("/issues/1"), "issue_comment": r("/issues/1#issuecomment-5001"),
+              "user": u("mallory"), "asset_name": "shot.png", "asset_content_type": "image/png",
+              "asset_url": "tarball://root/attachments/1b2c/shot.png", "created_at": "2019-03-01T12:00:00Z" },
+            { "type": "attachment", "url": "https://ghes.example.com/storage/user/1/files/3d4e", "issue": r("/issues/4"),
+              "user": u("alice"), "asset_name": "log.txt", "asset_content_type": "text/plain",
+              "asset_url": "tarball://root/attachments/3d4e/log.txt", "created_at": "2019-03-04T05:06:08Z" },
+        ]),
     );
     file(
         &mut a,
@@ -180,6 +223,7 @@ fn git() -> Git {
             (name("refs/tags/v1.0"), oid(30)),
         ],
         pack: Some(PackRef::Inline(b"PACK\0\0\0\x02\0\0\0\x04import".to_vec())),
+        files: file_bytes().into_iter().map(|(p, b)| (p, placed(b))).collect(),
     }
 }
 
@@ -210,8 +254,9 @@ fn step(w: &mut World, b: ImportBatch) -> RepoOutcome {
 
 /// Imports `archive()`; the index of the first and the last import entry.
 fn import(w: &mut World) -> (Index, Index) {
-    let p = plan(&archive(), SRC, REPO, Ulid(77), &Who, git(), 8).expect("the archive maps");
+    let p = plan(&archive(), SRC, REPO, Ulid(77), &Who, git(), Some(HERE), 8).expect("the archive maps");
     assert_eq!((p.issues, p.pulls, p.merged, p.comments, p.reviews, p.releases, p.hooks), (2, 2, 1, 4, 2, 1, 1));
+    assert_eq!((p.assets, p.attachments, p.lfs, p.rewritten), (1, 2, 1, 1));
     assert_eq!(p.ghosts, ["mallory"], "only mallory has no account");
     let first = Index(w.repo.members[0].last_index().0 + 1);
     for b in p.steps {
@@ -273,7 +318,14 @@ fn an_archive_import_fires_nothing_and_keeps_numbers_times_and_authors() {
     let mut w = world();
     let (from, to) = import(&mut w);
     let es = entries(&w, from, to);
-    assert!(es.iter().all(|e| e.format == REPO_FORMAT_IMPORT), "every import entry is 32.56");
+    // A step that carries a file is 32.59 (F254); every other step stays 32.56.
+    for e in &es {
+        let EntryBody::Events(v) = &e.body else { panic!("an import entry holds events") };
+        let RepoEvent::Imported(b) = &v[0] else { panic!("an import entry holds its step") };
+        let files = b.items.iter().any(|i| graftyard_git::import::blob_of(&i.event).is_some());
+        assert_eq!(e.format, if files { REPO_FORMAT_IMPORT_BLOBS } else { REPO_FORMAT_IMPORT });
+    }
+    assert!(es.iter().any(|e| e.format == REPO_FORMAT_IMPORT_BLOBS), "the files rode a 32.59 step");
     assert!(
         es.iter().all(
             |e| matches!(&e.body, EntryBody::Events(v) if v.iter().all(|ev| matches!(ev, RepoEvent::Imported(_))))
@@ -323,7 +375,7 @@ fn an_archive_import_fires_nothing_and_keeps_numbers_times_and_authors() {
     );
     assert!(!one.open);
     let four = row(&mut w, 4);
-    assert_eq!((four.created, four.author, four.open), (t("2019-03-04T05:06:07Z"), None, true));
+    assert_eq!((four.created, four.author, four.open), (t("2019-03-04T05:06:07Z"), Some(GHOST), true));
     assert_eq!(&*four.body, "Fixed by #3, reported in #1.", "a `#N` link names the number it named before");
     let pr = row(&mut w, 3);
     assert_eq!(
@@ -408,6 +460,36 @@ fn an_archive_import_fires_nothing_and_keeps_numbers_times_and_authors() {
     assert_eq!(graftyard_git::hooks::hooks(&*f.core).len(), 1, "the hook came over, with no secret");
     assert!(graftyard_git::hooks::hooks(&*f.core)[0].1.secret.is_none());
     assert!(importing(&*f.core).is_none(), "Finish cleared `importing`");
+
+    // F254: the files, each as the driver placed it. The release asset is on the imported release, the attachments on
+    // their issue and comment, and the comment's body links this install's address for its attachment.
+    let asset = legacy_id(meta, LegacyKind::Asset, 8101).expect("the asset's legacy id");
+    let a: tiers::AssetRow = get_rec(meta, "asset", &[tiers::int(asset.0)]).unwrap();
+    assert_eq!((a.release.0, &*a.rec.name, a.rec.label.as_deref()), (rel, "tool.tgz", Some("Tool")));
+    assert_eq!(
+        (a.rec.blob, a.uploader, a.created),
+        (placed(b"tool tarball bytes"), Some(AccountId(DbId(WRITER))), t("2019-03-06T00:01:00Z"))
+    );
+    let lfs: tiers::LfsRow = get_rec(meta, "lfs_object", &[tiers::lfs_key(&sha(b"lfs object bytes"))]).unwrap();
+    assert_eq!(lfs.blob, placed(b"lfs object bytes"));
+    let shot = tiers::attachments(meta, &sha(b"\x89PNG shot"));
+    assert_eq!(shot.len(), 1);
+    let c5001 = legacy_id(meta, LegacyKind::Comment, 5001).unwrap();
+    assert_eq!(
+        (shot[0].rec.n, shot[0].rec.comment.map(|c| c.0), shot[0].rec.uploader, &*shot[0].rec.content_type),
+        (IssueNumber(1), Some(c5001), Some(GHOST), "image/png")
+    );
+    assert_eq!(legacy_id(meta, LegacyKind::Attachment, 1), Some(shot[0].rec.id));
+    let log = tiers::attachments(meta, &sha(b"a log\n"));
+    assert_eq!((log[0].rec.n, log[0].rec.comment, log[0].at), (IssueNumber(4), None, t("2019-03-04T05:06:08Z")));
+    let c: CommentRow = get_rec(meta, "comment", &[tiers::int(c5001.0)]).unwrap();
+    let link = format!("https://{HERE}/{SRC}/files/{}/shot.png", sha(b"\x89PNG shot").hex());
+    assert_eq!(&*c.body, format!("Will fix in #3, see ![shot]({link})"), "the link names this install's file");
+    let mut named = vec![sha(b"\x89PNG shot"), sha(b"a log\n"), sha(b"tool tarball bytes"), sha(b"lfs object bytes")];
+    named.sort();
+    let mut kept = graftyard_git::gc::blobs_named(meta, &named);
+    kept.sort();
+    assert_eq!(kept, named, "blob GC keeps every imported file");
 }
 
 fn issue_cmd(who: i64, _rid: RequestId) -> RepoCmd {
@@ -517,8 +599,40 @@ fn the_import_set_runs_only_while_importing_and_refuses_what_it_would_overwrite(
     step(&mut w, batch(ImportStep::Items, one(milestone(2)))).unwrap();
     let again = ImportItem { legacy: 3, ..one(milestone(2)).remove(0) };
     assert_eq!(step(&mut w, batch(ImportStep::Items, vec![again])), Err(RepoErr::Import(ImportErr::NumberUsed(2))));
+    // F254: a file whose blob the driver did not place, or an attachment on an issue the import never brought, is
+    // refused; a placed one on an imported issue commits at 32.59. Its command says 32.59 on the wire, and a step that
+    // claims 32.56 for it is not read.
+    let attach = |n: u32, sites: graftyard_types::SiteSet| {
+        RepoEvent::Attachment(graftyard_git::import::Attachment {
+            id: DbId(1),
+            n: IssueNumber(n),
+            comment: None,
+            name: "a.png".into(),
+            content_type: "image/png".into(),
+            blob: graftyard_git::blob::BlobRef { oid: Digest([7; 32]), bytes: 3, sites },
+            uploader: None,
+        })
+    };
+    let two = graftyard_types::SiteSet::of([SiteId(0), SiteId(1)]);
+    let unplaced = batch(ImportStep::Items, one(attach(5, graftyard_types::SiteSet::default())));
+    assert!(matches!(step(&mut w, unplaced), Err(RepoErr::Import(ImportErr::Invalid(_)))), "a blob with no site");
+    let nowhere = batch(ImportStep::Items, one(attach(77, two)));
+    assert!(matches!(step(&mut w, nowhere), Err(RepoErr::Import(ImportErr::Invalid(_)))), "no issue #77");
+    let ok = ImportCmd { batch: batch(ImportStep::Items, one(attach(5, two))), request: w.rid() };
+    assert_eq!(ok.format(), REPO_FORMAT_IMPORT_BLOBS);
+    let mut wire = serde_json::to_value(&ok).unwrap();
+    assert_eq!(wire["format"], json!([0x20, 59]));
+    wire["format"] = json!([0x20, 56]);
+    assert!(serde_json::from_value::<ImportCmd>(wire).is_err(), "a file step that claims 32.56");
+    w.commit(RepoCmd::Import(ok)).expect("a placed attachment on #5");
+    assert_eq!(tiers::attachments(&*w.fold().meta, &Digest([7; 32])).len(), 1);
     step(&mut w, batch(ImportStep::Finish, Vec::new())).unwrap();
     assert_eq!(step(&mut w, batch(ImportStep::Items, items(9, 9))), Err(RepoErr::Import(ImportErr::NotImporting)));
+    assert_eq!(
+        step(&mut w, batch(ImportStep::Items, one(attach(5, two)))),
+        Err(RepoErr::Import(ImportErr::NotImporting)),
+        "no attachment outside an import"
+    );
     assert!(importing(&*w.fold().core).is_none());
 
     // A repository whose owner's chain does not name it `Live` takes no import.
@@ -539,8 +653,31 @@ fn an_import_exports_the_archive_it_came_from() {
         v.sort_by_key(|x| x["url"].as_str().unwrap_or("").to_owned());
         v
     };
+    // The archive as an import here rewrites it (F254): an attachment's link in a body, and its own `url`, are this
+    // install's address for it, and a file's `asset_url` is where the export puts it, under its SHA-256.
+    let here = |v: &str| -> String {
+        let mut v = v.to_owned();
+        for (p, b) in file_bytes() {
+            let name = p.rsplit('/').next().unwrap();
+            if p.starts_with("attachments/") {
+                let at = format!("https://{HERE}{}", migration::file_path(SRC, &sha(b), name));
+                v = v.replace(&format!("https://ghes.example.com/storage/user/1/files/{}", &p[12..16]), &at);
+                v = v.replace(
+                    &format!("tarball://root/{p}"),
+                    &format!("tarball://root/{}", migration::attachment_path(&sha(b), name)),
+                );
+            } else if p.starts_with("release_assets/") {
+                v = v.replace(
+                    &format!("tarball://root/{p}"),
+                    &format!("tarball://root/{}", migration::release_asset_path(&sha(b), name)),
+                );
+            }
+        }
+        v
+    };
     let want = |k: &str| -> Vec<Value> {
-        let mut v = archive().of(k).to_vec();
+        let mut v: Vec<Value> =
+            archive().of(k).iter().map(|x| serde_json::from_str(&here(&x.to_string())).unwrap()).collect();
         v.sort_by_key(|x| x["url"].as_str().unwrap_or("").to_owned());
         v
     };
@@ -554,6 +691,7 @@ fn an_import_exports_the_archive_it_came_from() {
         "releases",
         "milestones",
         "protected_branches",
+        "attachments",
     ] {
         let (got, w) = (back(kind), want(kind));
         assert_eq!(got.len(), w.len(), "{kind}: {got:#?}");
@@ -561,7 +699,9 @@ fn an_import_exports_the_archive_it_came_from() {
             for (k, v) in x.as_object().unwrap() {
                 let skip = (k == "user" && v.as_str() == Some(&u("mallory")))
                     || k == "target_commitish"
-                    || k == "labels" && kind != "issues";
+                    || k == "labels" && kind != "issues"
+                    // An attachment's own address names the exporting host, which here is not the importing one.
+                    || k == "url" && kind == "attachments";
                 if !skip && !v.is_null() && v.as_str() != Some("") {
                     assert_eq!(&g[k], v, "{kind} {} field {k}", x["url"]);
                 }
@@ -578,6 +718,7 @@ fn an_import_exports_the_archive_it_came_from() {
             .filter(|(n, _)| !n.as_bytes().starts_with(b"refs/pull/"))
             .collect(),
         pack: None,
+        files: migration::files(SRC, &*f.meta),
     };
     refs.refs.sort();
     let other = RepoId(DbId(8));
@@ -587,7 +728,7 @@ fn an_import_exports_the_archive_it_came_from() {
         entry: Some(RepoEntry::Live { repo: other, epoch: NameEpoch(1) }),
     });
     w.switch(other);
-    let p = plan(&out, SRC, other, Ulid(78), &Who, refs, 8).expect("the export maps");
+    let p = plan(&out, SRC, other, Ulid(78), &Who, refs, Some(HERE), 8).expect("the export maps");
     for b in p.steps {
         step(&mut w, b).expect("the second import commits");
     }
@@ -711,8 +852,17 @@ fn a_rest_export_archive_unpacks_checks_and_imports_again() {
         entry: Some(RepoEntry::Live { repo: other, epoch: NameEpoch(1) }),
     });
     w.switch(other);
-    let p =
-        plan(&recs, SRC, other, Ulid(79), &Who, Git { refs: refs.clone(), pack: None }, 8).expect("the archive maps");
+    let p = plan(
+        &recs,
+        SRC,
+        other,
+        Ulid(79),
+        &Who,
+        Git { refs: refs.clone(), pack: None, files: migration::files(SRC, &*f.meta) },
+        Some(HERE),
+        8,
+    )
+    .expect("the archive maps");
     assert_eq!((p.issues, p.pulls, p.merged, p.releases), (2, 2, 1, 1));
     for b in p.steps {
         step(&mut w, b).expect("the archive imports again");
@@ -787,7 +937,17 @@ fn a_downloaded_rest_export_imports_to_the_same_records() {
         entry: Some(RepoEntry::Live { repo: other, epoch: NameEpoch(1) }),
     });
     w.switch(other);
-    let p = plan(&recs, &source, other, Ulid(80), &who, Git { refs, pack: None }, 8).expect("the archive maps");
+    let p = plan(
+        &recs,
+        &source,
+        other,
+        Ulid(80),
+        &who,
+        Git { refs, pack: None, files: Default::default() },
+        Some(&host),
+        8,
+    )
+    .expect("the archive maps");
     let issues = p.issues;
     for b in p.steps {
         step(&mut w, b).expect("the archive imports");
