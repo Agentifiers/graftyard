@@ -1,0 +1,12 @@
+2026-12-04T06:19:44Z
+5630e1ba4
+{"script":"graft-m4a-site-a","created_on":"2026-12-04T04:43:05.306844Z","versions":["48065420 100"]}
+{"script":"graft-m4a-site-b","created_on":"2026-12-04T04:43:15.136545Z","versions":["d438d597 100"]}
+{"script":"graft-m4a-site-c","created_on":"2026-12-04T04:43:24.620434Z","versions":["32462f02 100"]}
+{"script":"graft-m4a-edge","created_on":"2026-12-04T04:48:51.636808Z","versions":["d5d9a249 100"]}
+edge FORMATS_ENABLED: {"formats":59,"missing":[]}
+site a: {"GRAFTYARD_INSIGHTS":"1","GRAFTYARD_REPO_AUDIT":"1","GRAFTYARD_AUDIT":"1"}
+{"count":618,"current":null,"controller_pin":"1b3c315d-7be1-4f17-bc60-778e0b749c76","agents_slots":{"AgentsAppKey":{"slot":1,"switched":1796347852767},"WorkspaceAppKey":{"slot":1,"switched":1796348156662}}}
+runner scripts graft-agents-m4a-: []
+agents containers: []
+graft-m4a today $2.26

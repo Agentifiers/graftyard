@@ -1,0 +1,42 @@
+2026-12-04T06:28:57Z
+5630e1ba4
+graft-m4a today $2.27 (row start $2.26); graft-agents-m4a- since 2026-12-04T06:20:40Z $0; the row $0.01 (stop $2)
+init exit 0
+register exit 0
+keys exit 0
+infra exit 0
+  graft-agents-m4a-AGENTS_APP_KEY_B: written to Secrets Store <runner-store>; no copy kept
+wrote ~/.graft-m4a/kill/agents/agents-rotate-graftyard-agent.request.json: the PutApp the agents account cannot commit; commit it as the operator
+bind both slots before the Rotate, with no version after it: "slots": {"AGENT_APP_KEY": ["graft-agents-m4a-AGENTS_APP_KEY_A", "graft-agents-m4a-AGENTS_APP_KEY_B
+the PutApp carries no webhook secret, so graftyard-agent's webhook is unsigned from its commit until the Rotate's last step sets it again through PATCH /app/hoo
+then sign Rotate {secret: AgentsAppKey, slot: 1}
+rotate graftyard-agent exit 0
+  graft-agents-m4a-WORKSPACE_APP_KEY_B: written to Secrets Store <runner-store>; no copy kept
+wrote ~/.graft-m4a/kill/agents/agents-rotate-graftyard-workspace.request.json: the PutApp the agents account cannot commit; commit it as the operator
+bind both slots before the Rotate, with no version after it: "slots": {"WORKSPACE_APP_KEY": ["graft-agents-m4a-WORKSPACE_APP_KEY_A", "graft-agents-m4a-WORKSPACE
+then sign Rotate {secret: WorkspaceAppKey, slot: 1}
+rotate graftyard-workspace exit 0
+PutApp (graftyard-agent) on authz:1: "ok"
+PutApp (graftyard-workspace) on authz:1: "ok"
+taskbox exit 0
+{"slots":{"AGENT_APP_KEY":["graft-agents-m4a-AGENTS_APP_KEY_A","graft-agents-m4a-AGENTS_APP_KEY_B"],"WORKSPACE_APP_KEY":["graft-agents-m4a-WORKSPACE_APP_KEY_A","graft-agents-m4a-WORKSPACE_APP_KEY_B"]},"org_concurrency":{"m3org":2},"harness":["python3","/harness.py","graft-m4a-edge.<sub>.workers.dev","m3org/lf19-r2,m3org/lf19f-r2,m3org/lf19p-r2","2","15","","60"]}
+controller exit 0
+front exit 0
+taskbox (front) exit 0
+controller (front) exit 0
+{"script":"graft-agents-m4a-ops","created_on":"2026-12-04T06:34:18.779673Z","versions":["56709e09 100"]}
+{"graft-agents-m4a-ops":["* * * * *"]}
+{"at": "06:42:04Z", "fired": "06:41:28Z", "resets": 0}
+ops exit 0
+{"webhook_secret":"graft-agents-m4a-AGENTS_WEBHOOK_SECRET_A","workspace_app_id":3866624,"slots":{"AGENT_APP_KEY":["graft-agents-m4a-AGENTS_APP_KEY_A","graft-agents-m4a-AGENTS_APP_KEY_B"],"WORKSPACE_APP_KEY":["graft-agents-m4a-WORKSPACE_APP_KEY_A","graft-agents-m4a-WORKSPACE_APP_KEY_B"]}}
+probe-deploy exit 0
+install exit 0
+hook exit 0
+c1 uploaded under graft-agents-m4a-releases/killlf19-r2-c1/
+c2 built --features test-faults
+{"release": "2dfa4b766c8150a775f9859019989bac9ef003138c7a35e04f603cfc32c795fa", "files": 5}
+c2 uploaded under graft-agents-m4a-releases/killlf19-r2-c2/
+{"script":"graft-agents-m4a-controller","created_on":"2026-12-04T06:33:22.921112Z","versions":["921b40be 100"]}
+{"script":"graft-agents-m4a-front","created_on":"2026-12-04T06:33:01.895102Z","versions":["4a86db9b 100"]}
+{"script":"graft-agents-m4a-ops","created_on":"2026-12-04T06:34:18.779673Z","versions":["56709e09 100"]}
+graft-m4a today $2.29 (row start $2.26); graft-agents-m4a- since 2026-12-04T06:20:40Z $0; the row $0.03 (stop $2)
