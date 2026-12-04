@@ -1,0 +1,14 @@
+2026-12-04T20:33:54Z
+98fd86ae
+graft-m4a today $4.76; the row $0.01 since $4.75 (stop $3)
+graft-cell today $0; the row $0 since $0 (stop $1)
+deploy exit 0
+   Compiling thiserror v1.0.69
+   Compiling thiserror-impl v1.0.69
+Current Version ID: 2bf326f5-00a0-42a1-a4eb-1a77b466e916
+✨ Success! Uploaded secret BED_TOKEN
+after {"script":"graft-cell-edge","created_on":"2026-12-04T20:38:21.748504Z","versions":["bc3e2367 100"]}
+GET /api/v3/meta on the cell edge: 503
+{"digest":"8d67f962e687871071aa64b639abac96cc5933d5b3b277cfb9c2a03f53ec809f","index":3,"status":201}
+graft-m4a today $4.76; the row $0.01 since $4.75 (stop $3)
+graft-cell today $0; the row $0 since $0 (stop $1)

@@ -3,7 +3,7 @@
 The lead asked for what is left of M7-WP3's gate at $0, and for a plan for the first hosted managed row: a cell's edge
 with `MANAGED=on`, its controller with `TENANT_KEYS=on`, and managedbed's and tenantbed's checks run against the
 hosted cell. The lead approved the plan (2026-12-04, "What the lead ruled" below). The three $0 items are built and
-pass ("The $0 items, run"). The hosted half waits on graft-m4a being handed over.
+pass ("The $0 items, run"). The hosted row ran on 2026-12-04 and passed: `tests/m7/results/m7-wp3-managed-row.md`.
 
 ## What is left of M7-WP3
 

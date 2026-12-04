@@ -1,0 +1,21 @@
+2026-12-04T20:27:00Z
+98fd86ae
+{"script":"graft-m4a-site-a","created_on":"2026-12-04T18:35:14.526108Z","versions":["040f4836 100"]}
+{"script":"graft-m4a-site-b","created_on":"2026-12-04T18:35:24.768348Z","versions":["16678fad 100"]}
+{"script":"graft-m4a-site-c","created_on":"2026-12-04T18:35:35.218716Z","versions":["de139973 100"]}
+{"script":"graft-m4a-edge","created_on":"2026-12-04T19:29:36.024152Z","versions":["5a1de79d 100"]}
+vault scripts: []
+vault buckets: []; stores: []
+vault DO namespaces: []
+vault containers: []; queues: []
+m4a store secrets: {"n":22,"mrow":[]}
+m4a containers running: 0
+{"count":651,"prev":"fdcdf7bc7c77","keys_generation":32,"controller_pin":null,"current":null}
+Keys.ring now: {"generation":32,"ring":[]}
+start saved: m4a $4.75, graft-cell $0, Keys {"generation":32,"ring":[]}
+revert to graft-m4a-site-a 040f4836
+revert to graft-m4a-site-b 16678fad
+revert to graft-m4a-site-c de139973
+revert to graft-m4a-edge 5a1de79d
+graft-m4a today $4.75; the row $0.0 since $4.75 (stop $3)
+graft-cell today $0; the row $0 since $0 (stop $1)

@@ -1,0 +1,14 @@
+2026-12-04T20:45:41Z
+98fd86ae
+graft-m4a today $4.77; the row $0.02 since $4.75 (stop $3)
+graft-cell today $0; the row $0 since $0 (stop $1)
+row Apps on the front's install Authz: mrow-m1-agent (8126464), mrow-m1-workspace (8192000), mrow-m1-ci (8257536)
+ok   the cell's repositories carry cell bits 1: 35184372154368, 35184372219904
+seeded mold-m1, mnew-m1, ta-m1, tb-m1, tc-m1 with Placement on 3,4,5; repos 35184372154368, 35184372219904
+wrote 2 SetTenantAppKey commands for ta-m1 to <out>/agents-tenant-ta-m1.request.json
+wrote 2 SetTenantAppKey commands for tb-m1 to <out>/agents-tenant-tb-m1.request.json
+FAIL connect ENETUNREACH <v6-address>:443 - Local (:::0)
+1 failed
+driver exit 1
+graft-m4a today $4.79; the row $0.04 since $4.75 (stop $3)
+graft-cell today $0; the row $0 since $0 (stop $1)
