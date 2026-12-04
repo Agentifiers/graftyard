@@ -573,3 +573,24 @@ number is at most 2.4 to 4.8 s for the first write, against 4.9 s in the bed.
 | 12:12:48Z, handover to M7-WP6 | **$2.67** |
 
 M7-WP6 counts its $2 stop from $2.67. Teardown: below, once M7-WP6 hands the install back.
+
+## Teardown (fourth run)
+
+M7-WP6 handed the install back at 12:44:31Z, with its sites and edge back on this run's `c329dfa6` lines and its one
+Secrets Store entry (`graft-m7w4-run-service-key`) already deleted at 12:39Z. It reported `prefix_usd` $2.91 at
+12:44:45Z, about $0.24 for its row (BF-65, 22 of 22). Its `m7y` accounts and `m7yo/tool` (repo:524288) went with the
+install's members and buckets.
+
+| Step | Result |
+| --- | --- |
+| 12:45:41Z, before teardown | `prefix_usd` **$2.91**: $2.67 for this row, about $0.24 for M7-WP6 |
+| `teardown.py --sweep` | 4 torn down, no shard container left, exit 0 |
+| Deleted | 3 queue consumers; 7 scripts with `force=true` (edge, tools-edge, hooksink, ops, site-a, site-b, site-c); 3 container applications; 3 buckets after emptying them (29, 21 and 14 objects); 3 queues; 5 secrets (no `graft-m7w4-run-service-key` was left to delete; `graft-m4a-run-service-key` untouched); image `graft-m7w4-gitshard:c329dfa6` |
+| 12:48:18Z, read-back | No script, container application, bucket, queue, secret or Durable Object namespace with the prefix; the image list holds none for `m7w4` |
+| 12:48:18Z to 13:03:18Z, idle meter | No `graft-m7w4-` Worker or Durable Object invocation (`tests/m7/raw/bf62r4/idle.json`). **One container still ran:** site-b's gitshard application `5fc2f80b…`, deleted at 12:47, kept logging 0.63 CPU-s and 6 GiB allocated a minute through at least 13:08, 8.3 CPU-s in the window, about $0.055 an hour at `acctcost.py`'s rates. The containers API and `wrangler containers` answer `APPLICATION_NOT_FOUND` for it, so nothing on the account can stop it; sites a and c's containers stopped with their applications |
+
+The fourth run's figure is $2.67; the four runs together, $7.40 of four $10 stops. The orphaned container is not
+under the prefix meter once its application is gone (`acctcost.py` names usage by listed application), so the idle
+meter does not count it. Reported to the lead at 13:12Z: it needs Cloudflare support or its own stop (a container's
+`sleepAfter` does not run once its Durable Object namespace is gone) [inference: why it outlived its application is not
+known; run 3's teardown, in the same order, left no such container].
