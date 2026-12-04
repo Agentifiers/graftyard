@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`push-caps` (M7-WP14, `decisions/DECISIONS.md`, "`push-caps`"): planted bugs in the edge's per-account and
 per-network push caps (`crates/wire/src/rate.rs`, `PushCaps`, `Leases`, `CapHit`, `Resource::PushBytes`;
-`workers/edge/src/lib.rs`, `capped`): a byte window that asks its counter too rarely, leases that never lapse, a
+`workers/edge/src/lib.rs`, `capped`): leases that never lapse, a
 retried hold refused at the cap, a refusal that does not name the pusher, an admission at the cap, and a pushed-bytes
 count that misses the body.
 
@@ -21,10 +21,9 @@ ED = 'workers/edge/src/lib.rs'
 WIRE_T = (['cargo', 'test', '-q', '-p', 'graftyard-wire', '--lib', 'rate::'], '.')
 ED_T = (['cargo', 'test', '-q', '-p', 'graftyard-edge', '--lib', '--', 'a_streamed_body_counts_its_head_against_the_cap'], '.')
 
+# Dropped (F298): "a push byte window asks its counter only after 64 MiB unanswered". Push bytes no longer go through
+# an isolate's view; the counter's `PushLedger` admits each push, and plant432 guards it.
 MUTANTS = [
-    ("a push byte window asks its counter only after 64 MiB unanswered", WIRE,
-     "            Resource::PushBytes => PUSH_FLUSH_BYTES,\n",
-     "            Resource::PushBytes => PUSH_FLUSH_BYTES * 64,\n", WIRE_T),
     ("a push lease never lapses", WIRE,
      "        self.live.retain(|_, until| *until > now_ms);\n", "", WIRE_T),
     ("a retried hold is refused once the cap is held", WIRE,

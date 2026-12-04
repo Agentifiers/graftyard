@@ -2465,7 +2465,7 @@ struct Tail {
 }
 
 impl Tail {
-    /// `seen` follows the body's bytes read so far, for the push's byte caps (`rate::push_count`).
+    /// `seen` follows the body's bytes read so far, for the push's byte caps (`rate::push_done`).
     fn new(
         s: graftyard_git::smart::Streaming,
         body: ByteStream,
@@ -2866,10 +2866,12 @@ async fn cap_refusal_of(c: &Ctx<'_>, hit: &graftyard_wire::CapHit, who: &Princip
     Refusal { unpack: "ok".into(), reason: hit.reason(), remote: hit.lines(&pusher) }
 }
 
-/// A push to a repository whose owner or network has `PUSH_CAPS` (M7-WP14): refused before any byte is read when a
-/// byte window is spent or a lease cap is full, its bytes counted once read, and its leases given back after. A push
-/// refused before its pack (by the caps or the gate) has its body drained but not counted: nothing of it was stored.
-/// With `PUSH_CAPS` unset this is `receive_pack_body` alone, byte for byte.
+/// A push to a repository whose owner or network has `PUSH_CAPS` (M7-WP14): admitted by each capped scope's counter
+/// before any byte is read, which refuses when a byte window is spent or a lease cap is full and otherwise reserves
+/// the body's `Content-Length` (or the window's rest when git sent none, as for a chunked body); once the body ended
+/// its reservation is trued up to the bytes read and its leases given back (F298). A push refused before its pack (by
+/// the caps or the gate) has its body drained but not counted: nothing of it was stored. With `PUSH_CAPS` unset this
+/// is `receive_pack_body` alone, byte for byte.
 async fn receive_pack(
     c: &Ctx<'_>,
     req: Request,
@@ -2888,22 +2890,21 @@ async fn receive_pack(
     if early.is_none()
         && let Some(w) = &who
     {
-        let hit = match rate::push_bytes_spent(c, &p).await {
-            Some(h) => Some(h),
-            None => rate::push_hold(c, &p).await,
-        };
-        if let Some(h) = hit {
+        let want = req.headers().get("content-length")?.and_then(|v| v.parse::<u64>().ok());
+        if let Some(h) = rate::push_admit(c, &p, want).await {
             c.timing.put("capped", 0.0);
             early = Some(cap_refusal_of(c, &h, w).await);
         }
     }
-    let refused = early.is_some();
     let seen = std::rc::Rc::new(std::cell::Cell::new(0));
     let r = receive_pack_body(c, req, repo, path, who, early, &seen).await;
-    if !refused {
-        rate::push_count(c, &p, seen.get());
+    // A refused push holds no reservation (`push_admit` gave it back); an admitted one now counts what was read.
+    rate::push_done(c, &p, seen.get());
+    // Test installs name the edge isolate on a capped push, as on REST, so BF-86's row counts the isolates (F298).
+    #[cfg(feature = "test-faults")]
+    if let Ok(r) = &r {
+        r.headers().set("x-graft-rate-isolate", &rate::isolate())?;
     }
-    rate::push_release(c, &p);
     r
 }
 
@@ -4677,6 +4678,17 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
             out.push(json!({ "site": s.id.0, "probe": r.unwrap_or_else(|e| json!({ "error": e.to_string() })) }));
         }
         return Response::from_json(&json!({ "now": now().0, "sites": out }));
+    }
+    // F298: a push-capped key's byte windows as its counter holds them, with each edge isolate's bytes:
+    // `?account=<id>` or `?network=<id>`.
+    if path == "/_bed/push_state" {
+        let id = |k: &str| qp(k).and_then(|v| v.parse::<i64>().ok());
+        let key = match (id("account"), id("network")) {
+            (Some(a), _) => graftyard_wire::RateKey::Account(graftyard_types::AccountId(graftyard_types::DbId(a))),
+            (_, Some(n)) => graftyard_wire::RateKey::Network(graftyard_types::NetworkId(graftyard_types::DbId(n))),
+            _ => return text(c.rid, 400, "account or network\n"),
+        };
+        return rate::push_state(c, &key).await;
     }
     // The sweeper cron's cursor and last report on site `?site=N` (`workers/site/src/sweep.rs`); with `&now=MS`, one
     // run of the site's sweeper with its clock at MS (BF-19), in that site's `Registry` object `sweep`.

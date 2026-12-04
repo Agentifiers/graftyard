@@ -11,13 +11,14 @@ run records each push's wall time. Account `capa` pushes from `CLIENTS` clients,
     free would leave capb);
   - capped: capb while capa offers ten times its cap through edges 0 to 3 (`PUSH_CAPS`);
   - control: capb while capa offers ten times its cap through edge 4, uncapped.
-Writes <bed>/capbed.json and prints a summary. Exit 1 unless: capa's admitted bytes in every window of its counter stay
-within the cap plus `EDGES * (PUSH_FLUSH_BYTES + A push)`, every refused capa push names its cap and its pusher, no capb
-push fails outside control, and capb's push p99 over every capped round's pushes is within 20% of the p99 over every
-onex round's. BF-86's own line is 20% of base, which this one-thread bed cannot hold even at capa's cap (README); the
-summary prints that ratio for the hosted row. Tokens come from <bed>/seed.json and never reach argv or the output.
+Writes <bed>/capbed.json and prints a summary. Exit 1 unless: capa's bytes in every byte window of its counter, as the
+counter itself records them (`/_bed/push_state`, F298), stay within the cap plus one push; every refused capa push
+names its cap and its pusher; no capb push fails outside control; and capb's push p99 over every capped round's pushes
+is within 20% of the p99 over every onex round's (HOSTED=1: of every base round's, BF-86's own line). The counter's
+record also names the edge isolates that pushed in each window. Tokens come from <bed>/seed.json and never reach argv
+or the output. BED_TOKEN_FILE (default: `cb-bed`, the local bed's token) reads the counter.
 """
-import hashlib, json, os, random, statistics, subprocess, sys, tempfile, threading, time
+import hashlib, json, os, random, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 
 F, B, CAP, CAP_PUSHES = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 ROUNDS = int(os.environ.get("ROUNDS", "3"))
@@ -32,13 +33,8 @@ EDGES = 4
 # HOSTED=1: one install's own edge for every push (no `/e<N>/` front), so capped and onex rounds both go to the capped
 # edge, and capb's p99 is judged against base, BF-86's own line (`tests/m7/bf86/row.sh`, which also probes Unset).
 HOSTED = os.environ.get("HOSTED") == "1"
-if HOSTED:
-    # Pushes carry no isolate header, so the bound counts one isolate per colo seen (`cf-ray`, from git's curl trace
-    # without data), set once the rounds ran: the tightest bound the row can read, so a pass under it passes for any
-    # larger isolate count.
-    EDGES = 1
-COLOS = set()
-PUSH_FLUSH_BYTES = 1 << 20
+BED = open(os.environ["BED_TOKEN_FILE"]).read().strip() if os.environ.get("BED_TOKEN_FILE") else "cb-bed"
+ISOLATES, CAPASK = set(), []
 seed = json.load(open(f"{B}/seed.json"))
 # capa's byte window: 60 s aligned to an offset hashed from its counter's name (`crates/wire/src/rate.rs`,
 # `window_start`), so admitted bytes are summed per window, not per round.
@@ -93,17 +89,20 @@ class Client:
         self.git("commit", "-qm", f"{self.n}")
         url = self.url if edge is None else url_of(self.login, edge)
         t0, start = time.monotonic(), time.time()
-        if HOSTED:
-            self.env["GIT_TRACE_CURL"], self.env["GIT_TRACE_CURL_NO_DATA"] = os.path.join(self.dir, ".trace"), "1"
+        # git's curl trace without data, for the push's `server-timing` (`capask`, the counter round trips a capped push
+        # waits on) and `x-graft-rate-isolate` (the edge isolate), which a test install sends on a capped push.
+        trace = os.path.join(self.dir, ".trace")
+        self.env["GIT_TRACE_CURL"], self.env["GIT_TRACE_CURL_NO_DATA"] = trace, "1"
         r = self.git("-c", "http.postBuffer=524288000", "push", "-q", url, f"HEAD:refs/heads/{self.branch}", "--force",
                      check=False)
-        if HOSTED:
-            t = os.path.join(self.dir, ".trace")
-            if os.path.exists(t):
-                for line in open(t, errors="replace"):
-                    if "cf-ray:" in line.lower():
-                        COLOS.add(line.strip().rsplit("-", 1)[-1])
-                os.remove(t)
+        if os.path.exists(trace):
+            for line in open(trace, errors="replace"):
+                low = line.lower()
+                if "x-graft-rate-isolate:" in low and self.login == "capa":
+                    ISOLATES.add(line.strip().rsplit(" ", 1)[-1])
+                if "server-timing:" in low and "capask;dur=" in low:
+                    CAPASK.append(float(low.split("capask;dur=")[1].split(",")[0].split()[0]))
+            os.remove(trace)
         ms = (time.monotonic() - t0) * 1000
         if r.returncode != 0:
             self.git("reset", "-q", "--hard", "HEAD~1", check=False)
@@ -113,6 +112,15 @@ class Client:
 def p99(xs):
     xs = sorted(xs)
     return xs[min(len(xs) - 1, int(len(xs) * 0.99))] if xs else None
+
+
+def counter_windows():
+    """capa's byte windows as its counter records them: per window, the bytes and each edge isolate's share."""
+    edge = F if HOSTED else f"{F}/e0"
+    req = urllib.request.Request(f"{edge}/_bed/push_state?account={seed['capa']['account']}",
+                                 headers={"x-bed-token": BED, "user-agent": "graftyard-capbed/1"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)["windows"]
 
 
 def run_b(stop, out):
@@ -183,6 +191,12 @@ for r in range(ROUNDS):
         row["a_admitted_per_min"] = max(row["a_admitted_windows"], default=0)
         row["a_refused_bytes"] = sum("a minute" in x["err"] for x in a if not x["ok"])
         row["a_refused_pushes"] = sum("in flight" in x["err"] for x in a if not x["ok"])
+        if kind == "capped":
+            # The counter's own record of the windows this round touched (each push's admission window), read once
+            # the round's pushes ended and their reservations were trued up.
+            time.sleep(3)
+            seen = {window(x["at"]) for x in a}
+            row["counter_windows"] = [w for w in counter_windows() if w["window"] in seen]
         rounds.append(row)
         bulky = ("a_refusal_sample", "a_unnamed", "b_errors", "b_ms", "b_at", "a_at")
         print(json.dumps({k: v for k, v in row.items() if k not in bulky}), flush=True)
@@ -190,11 +204,18 @@ for r in range(ROUNDS):
 # A round holds about 60 capb pushes, so its own p99 is its slowest push; the p99 the pass line reads pools every
 # round of a kind (about 300 pushes at ROUNDS=5).
 pooled = {k: [m for x in rounds if x["kind"] == k for m in x["b_ms"]] for k in KINDS}
-if HOSTED:
-    EDGES = max(1, len(COLOS))
-bound = CAP + EDGES * (PUSH_FLUSH_BYTES + A_KIB * 1024)
+# F298: a push is admitted only while its window, reservations included, is under the cap, so a window holds at most
+# the cap plus one push, whatever the isolates. One push is its whole body as the edge read it, as the counter records
+# it: usually A_KIB plus framing, but a client whose first push was refused cannot reset past its root commit, so its
+# next push carries both commits. Each window is judged against the cap plus its own largest push.
+bound = CAP + A_KIB * 1024
+cw = [w for x in rounds if x["kind"] == "capped" for w in x.get("counter_windows", [])]
 summary = {
-    "cap_bytes": CAP, "colos": sorted(COLOS), "cap_pushes": CAP_PUSHES, "bound_per_min": bound,
+    "cap_bytes": CAP, "cap_pushes": CAP_PUSHES, "push_bytes": A_KIB * 1024, "bound_one_push": bound,
+    "counter_windows": [{"used": w["used"], "largest": w.get("largest"), "isolates": len(w["isolates"])} for w in cw],
+    "capask_ms": sorted(CAPASK)[len(CAPASK) // 2] if CAPASK else None,
+    "capask_p90_ms": sorted(CAPASK)[int(len(CAPASK) * 0.9)] if CAPASK else None,
+    "isolates_by_header": len(ISOLATES),
     "pushes": {k: len(v) for k, v in pooled.items()},
     "p50": {k: statistics.median(v) if v else None for k, v in pooled.items()},
     "p99": {k: p99(v) for k, v in pooled.items()},
@@ -217,8 +238,13 @@ fails = []
 judged = sum(x["b_failed"] for x in rounds if x["kind"] != "control")
 if judged:
     fails.append(f"{judged} capb pushes failed outside control")
-if any(v > bound for v in summary["capped_admitted_per_min"]):
-    fails.append(f"capa admitted past the bound {bound} a minute: {summary['capped_admitted_per_min']}")
+if not cw:
+    fails.append("no capped window in the counter's record")
+over = [w for w in cw if w["used"] > CAP + (w.get("largest") or 0)]
+if over:
+    fails.append(f"capa's counter holds a window past the cap plus one push: {[(w['used'], w.get('largest')) for w in over]}")
+# `capped_admitted_windows` stays as the driver's own count, for the record only: it buckets each push by when the
+# client started it, at A_KIB each, so a push started just before a window's edge lands in the next one at the counter.
 if summary["a_refused"] == 0:
     fails.append("capa was never refused at ten times its cap")
 if summary["a_refusals_named"] != summary["a_refused"]:
