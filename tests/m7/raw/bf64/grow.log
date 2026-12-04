@@ -1,0 +1,46 @@
+2026-12-04T00:34:57Z
+c512b7a9
+spend: graft-m7ev $0.27 since 2026-12-04T00:16:57Z (stop $10)
+grow start 2026-12-04T00:34:58Z
+  graft-m7ev-site-b: created container application graft-m7ev-site-b-gitshard
+  phase 1: deployed graft-m7ev-site-b binding [graft-m7ev-site-b]
+  phase 2: deployed graft-m7ev-site-b binding [graft-m7ev-site-a, graft-m7ev-site-b]
+  latency check: fewer than three sites, so no pair is measured yet
+  graft-m7ev-site-a binds the new sites on its next site day, before the LeaveEvaluation
+recorded site 1 graft-m7ev-site-b (weur) bucket graft-m7ev-site-b-packs
+     <script>
+    window._cf_translation = {};
+    
+    
+  </script> 
+</body>
+</html>
+the new sites are recorded and some existing sites may bind them: rerun the same command, which converges
+sites.json: [{"id":0,"script":"graft-m7ev-site-a","region":"enam"},{"id":1,"script":"graft-m7ev-site-b","region":"weur"},{"id":2,"script":"graft-m7ev-site-c","region":"apac"}]
+site day start 2026-12-04T00:35:48Z
+  An unknown error has occurred. If this error persists, please file a report in workers-sdk ([4mhttps://github.com/cloudflare/workers-sdk/issues[0m) or reach out to your account team. [code: 10013]
+node:internal/errors:999
+  const err = new Error(message);
+Error: Command failed: npx --prefix ~/workspace/repo/tests/m0 wrangler queues create graft-m7ev-prsync-c
+    at genericNodeError (node:internal/errors:999:15)
+    at wrappedFn (node:internal/errors:544:14)
+    at checkExecSyncError (node:child_process:990:11)
+site day exit 1
+Deployed graft-m7ev-edge triggers (0.40 sec)
+Current Version ID: 80ec5ce6-3292-4733-b4a2-14264c848bdc
+edge exit 0
+Current Version ID: 045b8509-34bd-47ce-b2f9-6631e7238d0d
+✨ Success! Uploaded secret TOKEN
+{"scripts":{"site/0":"graft-m7ev-site-a","site/1":"graft-m7ev-site-b","site/2":"graft-m7ev-site-c","edge":"graft-m7ev-edge","ops":"graft-m7ev-ops","workflows":"graft-m7ev-workflows"},"gate":"pass","cron":"* * * * *","test_faults":true}
+Current Version ID: a59973a8-8ebd-4538-8b16-ef4a493fe0d6
+Current Version ID: 2e15eef7-f080-47d3-b540-54636668b597
+ops exit 0; cron ["* * * * *"]
+grow end 2026-12-04T00:38:01Z
+{"script":"graft-m7ev-site-a","created_on":"2026-12-04T00:18:59.052694Z","versions":["022d6351 100"]}
+{"script":"graft-m7ev-site-b","created_on":"2026-12-04T00:35:15.712524Z","versions":["3633a521 100"]}
+{"script":"graft-m7ev-site-c","created_on":"2026-12-04T00:35:29.554196Z","versions":["278a01aa 100"]}
+{"script":"graft-m7ev-edge","created_on":"2026-12-04T00:36:51.088472Z","versions":["80ec5ce6 100"]}
+[[rtt]]	median_ms = 160
+[[rtt]]	median_ms = 247
+{"count":2,"current":null,"evaluation":true,"sites":[0],"placements":{"Ids":{"generation":1,"home":0,"moving_from":null,"name":"Solo","sites":[0]},"Names":{"generation":1,"home":0,"moving_from":null,"name":"Solo","sites":[0]},"Release":{"generation":1,"home":0,"moving_from":null,"name":"Solo","sites":[0]},"Tokens":{"generation":1,"home":0,"moving_from":null,"name":"Solo","sites":[0]}}}
+2026-12-04T00:38:02Z

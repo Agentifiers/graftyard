@@ -1,0 +1,25 @@
+2026-12-04T00:19:10Z
+c512b7a9
+spend: graft-m7ev $0 since 2026-12-04T00:16:57Z (stop $10)
+  graftyard-drain-0: public cbda88c081f3e048f7931c99aeac93a6099815c6ddc1a85677c7710b12c08084; --offline-keys: the private half is discarded
+  graftyard-executor-0: public 798dfb8b8e9dc6dff63af4aa3a851e0fde3ea8207f9846f47ebade12b1e3e3a0; --offline-keys: the private half is discarded
+wrote unsigned genesis ~/.graft-m7ev/genesis.unsigned (445 bytes): install 01M8Z6MSH53T7ZK1WE8EVENB7E, 1 sites, system chains Solo on [0]
+not created: graft-front, the edge, graft-ops, and the Workflows script (no M1 bundle exists for them); each must bind every site when it is built
+Tokens: Solo on [0], home 0
+Ids: Solo on [0], home 0
+signed: wrote ~/.graft-m7ev/genesis.signed (541 bytes), digest e4783ccb1a863a0814dab2937a38f45a4f7d21f4261965eb3e3599a6c0532d76
+Deployed graft-m7ev-edge triggers (0.52 sec)
+Current Version ID: c5f2f4ea-e973-472a-95d5-5cc27db99035
+edge exit 0
+✨ Success! Uploaded secret BED_TOKEN
+meta 200; wrong bed token 404
+install start 2026-12-04T00:23:10Z
+installed: the Release group committed genesis e4783ccb1a863a0814dab2937a38f45a4f7d21f4261965eb3e3599a6c0532d76 at index 3
+created all 3072 Tokens shard groups
+graftyard: installed, but 4 of 64 Names shard ranges did not start (from 96: HTTP 503 {"created":15,"failed":[{"error":"names:105: placement: no answer from names:105#1#f0 within 240s","shard":105}],"from":96,"to":112}; from 624: HTTP 503 {"created":15,"failed":[{"error":"names:631: created, but no member leads","shard":631}],"from":624,"to":640}; from 832: HTTP 503 {"created":15,"failed":[{"error":"names:842: created, but no member leads","shard":842}],"from":832,"to":848}; from 992: HTTP 503 {"created":15,"failed":[{"error":"names:998: created, but no member leads","shard":998}],"from":992,"to":1008}); run install again
+install exit 1 2026-12-04T00:28:54Z
+spend: graft-m7ev $0.05 since 2026-12-04T00:16:57Z (stop $10)
+2026-12-04T00:28:56Z
+already installed: the Release group holds this genesis (e4783ccb1a863a0814dab2937a38f45a4f7d21f4261965eb3e3599a6c0532d76) and is at index 6
+created all 3072 Tokens shard groups
+created all 1024 Names shard groups

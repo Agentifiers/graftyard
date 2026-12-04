@@ -277,8 +277,10 @@ check)
     jq -sc --argjson a "$from" --argjson b "$to" '[.[] | select(.at >= $a and .at <= $b)] |
       {writes: length, acked: map(select(.ok)) | length, failed: map(select(.ok | not)) | length,
        by_kind: group_by(.kind) | map({(.[0].kind): length}) | add, failures: map(select(.ok | not)) | .[0:10]}' "$K/writes.jsonl"
-    g0=$(date -u -d "$(sed -n 's/^grow start //p' "$O/grow.window")" +%s%3N); g1=$(date -u -d "$(sed -n 's/^grow end //p' "$O/grow.window")" +%s%3N)
-    echo "step-3 window (not counted): $(sed -n 's/^grow start //p' "$O/grow.window") to $(sed -n 's/^grow end //p' "$O/grow.window")"
+    # A retried site day appends another "grow end"; the window runs to the last one.
+    gs=$(sed -n 's/^grow start //p' "$O/grow.window" | head -1); ge=$(sed -n 's/^grow end //p' "$O/grow.window" | tail -1)
+    g0=$(date -u -d "$gs" +%s%3N); g1=$(date -u -d "$ge" +%s%3N)
+    echo "step-3 window (not counted): $gs to $ge"
     jq -sc --argjson a "$g0" --argjson b "$g1" '[.[] | select(.at >= $a and .at <= $b)] |
       {writes: length, failed: map(select(.ok | not)) | length,
        statuses: (map(select(.ok | not) | "\(.kind) \(.status // "")") | group_by(.) | map({(.[0]): length}) | add)}' "$K/writes.jsonl"
@@ -296,7 +298,7 @@ check)
       not_three: map(select((.sites | length) != 3) | .chain) | .[0:20]}' "$K/rows-after.json"
     chains=$(jq -c --slurpfile s "$K/seed.json" '(($s[0].repos | [.[] | "repo:\(.id)"]) + ["release", "ids"] +
       ($s[0].owners | [.[] | "authz:\(.)"]) + ["authz:1"]) as $want | group_by(.chain) | map(max_by(.generation)) |
-      map(select(.chain as $c | $want | index($c))) | map({chain, site: .sites[0], do_name})' "$K/rows-after.json")
+      map(select(.chain as $c | $want | index($c))) | map({chain, site, do_name})' "$K/rows-after.json")
     bench /configs "{\"chains\":$chains}" | jq -c 'to_entries[] | {chain: .key, index: .value.index,
       voters: [(.value.cfg.normal.voters // .value.cfg)[]? | "\(.site):\(.do_name)"], home: .value.cfg.normal.home}'
     echo "placement set solo: $("$G" $C placement set 7640001 solo --sites A 2>&1 | tail -1)"
