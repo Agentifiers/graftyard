@@ -2142,6 +2142,8 @@ Its oracle is also the `rest:migrations` export and import round trip in `design
 
 **Row paging at $0 (2026-12-04, branch `m7-restore-paging`; `decisions/DECISIONS.md`, "`restore-pages`").** `restore apply` posts a chain over `--page-bytes` (4 MiB of rows by default) in pages, each ending at a row the customer signed in the manifest (format `graftyard/restore-manifest/4`), with entry 1 and the last config row as every page's head. Each voter's importer resumes from its last row, a restored voter does not campaign until it holds the manifest's index, and a rerun sends a chain's first page and its last. restorebed runs with 300-byte pages. Plant 369.
 
+**Restore-time plan (2026-12-04, a plan only, waiting on the lead's GO; `tests/m7/results/m7-wp7-restore-time-plan.md`).** The pair is rerun as `graft-m7t`, with the source's precreate run to the end and the destination's `restore apply` without `--no-tokens`, so about 4,110 chains. The restore time is measured from the destination's `init` to the open pass's end, split by step and by restore order class. The estimate is about 50 to 60 minutes and about $5 to $5.5, with a proposed $2.5 gate on the source's precreate and an $8 stop on the row. An optional repository of inline pushes of about 5.3 MiB is seeded so that the run measures `PAGE_BYTES` hosted.
+
 ### M7-WP9. Email: notifications, reply-by-email, and account email
 
 Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional email in Milestone 7"). `design/DESIGN.md`, "Stack", has listed Email Sending and Email Routing from the start, but no milestone built them, and M4 closed with notifications in the `Inbox` only.
