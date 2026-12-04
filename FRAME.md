@@ -519,3 +519,10 @@ These are outside what Graftyard builds. Each one names where the design says so
 - **BF-81 drops its mail-client half.** BF-81 no longer reads each template in Gmail, Outlook and Apple Mail. The templates' check is the Chromium render of both colour schemes (`web/emails/shots.sh`), and the rest of BF-81 (verification, reset, sign-in notice, invitation, plain-text links) stands. F213 is closed by this decision, not measured: how Gmail and Outlook for Windows render dark mode stays an [inference].
 - **Zero Trust is on in the test account.** F233's Access application on `/api/graftyard/v1/admin/*` can be built on its own GO. Access is free under 50 users (`research/cloudflare.md`).
 - **The vault has its own account.** It replaces the runner account as the vault account for test installs (the 2026-11-23 decision above). Its token is the project secret `CLOUDFLARE_VAULT_API_TOKEN`, and its account id is `CLOUDFLARE_VAULT_ACCOUNT_ID`. It is on Workers Paid. Its spend counts toward the account-wide limit, not toward `graft-m4a`. BM-7's self-hosted install uses it.
+
+### Operator decision, 2026-12-04, R2 in the vault account and no more test accounts
+
+> "R2 is activated. no more cloudflare test accounts, use what we have"
+
+- **R2 is on in the vault account.** BM-7 and M7-WP7's restore rows can create buckets there (read back with the vault token: `GET /accounts/{id}/r2/buckets` answered success).
+- **No more Cloudflare test accounts.** Test rows use the install account, the runner account and the vault account only. A row whose design needs a fourth account, such as BF-9's managed-cell half with each cell in an account of its own (`decisions/OPEN-QUESTIONS.md`, F284) or managed mode's agents account per cell, runs on these three or is met by its local bed, with the gap recorded.
