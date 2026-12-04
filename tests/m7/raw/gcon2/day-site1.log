@@ -1,0 +1,17 @@
+2026-12-04T16:33:20Z
+b42de4a1
+{"usd":4.21,"containers_usd":2.4,"do_requests":1845159}
+before {"script":"graft-m2b-site-a","created_on":"2026-12-04T12:41:32.178836Z","versions":["34c23895 100"]} {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"0"}
+before {"script":"graft-m2b-site-b","created_on":"2026-12-04T12:41:41.417795Z","versions":["fbe9a7ca 100"]} {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"1"}
+before {"script":"graft-m2b-site-c","created_on":"2026-12-04T12:41:49.483151Z","versions":["f4bbcb65 100"]} {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"2"}
+vars: --var GRAFTYARD_AUDIT=1 --var SHARD_INSTANCE=standard-4 --var GRAFTYARD_GC=1 --var GRAFTYARD_ROLLUP=1 --var GRAFTYARD_GC_CHAINS=65541
+deploy exit 0
+Current Version ID: 952015d0-98d3-4f6b-88d9-84e49bea259c
+Current Version ID: 94af00cd-d7f0-4122-ba68-9b0afe2b22f7
+Current Version ID: 291ce2b5-4b23-4ce4-bcd3-7c03ae6ca4df
+Current Version ID: 5c189844-8a48-4fd1-915a-e6a98d7976ff
+Current Version ID: 67846960-0df8-4f6f-914b-8f081551f88d
+Current Version ID: d5d0338b-efa9-4ec9-985b-66d834338849
+after {"script":"graft-m2b-site-a","created_on":"2026-12-04T16:44:53.375946Z","versions":["5c189844 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"0"}
+after {"script":"graft-m2b-site-b","created_on":"2026-12-04T16:45:05.802531Z","versions":["67846960 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"1"}
+after {"script":"graft-m2b-site-c","created_on":"2026-12-04T16:45:19.307802Z","versions":["d5d0338b 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"2"}

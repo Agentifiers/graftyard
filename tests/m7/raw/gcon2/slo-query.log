@@ -1,0 +1,38 @@
+{
+  "errors": [],
+  "messages": [],
+  "result": {
+    "metrics": {
+      "bytes_scanned": 42315,
+      "cache_hits": 0,
+      "files_scanned": 15,
+      "r2_requests_count": 21
+    },
+    "request_id": "dqe-prod-01M90ZSTXP5NC5F6P179C8H9NF",
+    "rows": [],
+    "schema": [
+      {
+        "descriptor": {
+          "nullable": false,
+          "type": {
+            "name": "string"
+          }
+        },
+        "name": "journey"
+      },
+      {
+        "descriptor": {
+          "nullable": false,
+          "type": {
+            "name": "int64"
+          }
+        },
+        "name": "bad_minutes"
+      }
+    ]
+  },
+  "success": true
+}
+  read: budget 4.3 bad minutes a month
+  write: budget 21.6 bad minutes a month
+  web: budget 43.2 bad minutes a month

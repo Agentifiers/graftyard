@@ -1,0 +1,372 @@
+npm notice run npx
+npm notice run 'wrangler' deploy -c graft-m2b-site-a.jsonc
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProxy environment variables detected. We'll use your proxy for fetch requests.[0m
+
+
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+├ Preparing git for Cloudflare Containers
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+├ git is ready to run
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+Total Upload: 23406.15 KiB / gzip: 6448.63 KiB
+Worker Startup Time: 10 ms
+Your Worker has access to the following bindings:
+Binding                                                                      Resource                     
+env.MEMBER_0 (Member)                                                        Durable Object               
+env.MEMBER_1 (Member, defined in graft-m2b-site-b)                           Durable Object               
+env.MEMBER_2 (Member, defined in graft-m2b-site-c)                           Durable Object               
+env.REGISTRY_0 (Registry)                                                    Durable Object               
+env.REGISTRY_1 (Registry, defined in graft-m2b-site-b)                       Durable Object               
+env.REGISTRY_2 (Registry, defined in graft-m2b-site-c)                       Durable Object               
+env.SHARD_0 (GitShard)                                                       Durable Object               
+env.SHARD_1 (GitShard, defined in graft-m2b-site-b)                          Durable Object               
+env.SHARD_2 (GitShard, defined in graft-m2b-site-c)                          Durable Object               
+env.HOOKSEQ_0 (HookSequencer)                                                Durable Object               
+env.SEARCH_0 (SearchShard)                                                   Durable Object               
+env.INBOX_0 (Inbox)                                                          Durable Object               
+env.LOGRELAY_0 (LogRelay)                                                    Durable Object               
+env.BROKER_0 (RunnerBroker)                                                  Durable Object               
+env.RATE_0 (RateCounter)                                                     Durable Object               
+env.PRSYNC (inherited)                                                       Queue                        
+env.BUCKET_0 (graft-m2b-site-a-packs)                                        R2 Bucket                    
+env.BUCKET_1 (graft-m2b-site-b-packs)                                        R2 Bucket                    
+env.BUCKET_2 (graft-m2b-site-c-packs)                                        R2 Bucket                    
+env.SITE (graft-m2b-site-a)                                                  Worker                       
+env.VERSION                                                                  Worker Version Metadata      
+env.SITE_ID ("0")                                                            Environment Variable         
+env.GRAFTYARD_SITES ("[{"id":0,"script":"graft-m2b-site-a",...")             Environment Variable         
+env.GRAFTYARD_INSTALL ("01M6MNQWC88HGQ669NCJTJ4JA2")                         Environment Variable         
+env.GRAFTYARD_CUSTOMER_KEY ("<customer-key>")      Environment Variable         
+env.GRAFTYARD_AUDIT ("1")                                                    Environment Variable         
+env.SHARD_INSTANCE ("standard-4")                                            Environment Variable         
+
+The following containers are available:
+- GitShard (durable_object)
+
+Uploaded graft-m2b-site-a (5.78 sec)
+Deployed graft-m2b-site-a triggers (3.10 sec)
+  schedule: */15 * * * *
+  schedule: 7,22,37,52 * * * *
+  Producer for graft-m2b-prsync-a
+  Consumer for graft-m2b-prsync-a
+Current Version ID: 0d2671b9-7217-4dd4-b138-a79cf2011d78
+npm notice run npx
+npm notice run 'wrangler' deploy -c graft-m2b-site-b.jsonc
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProxy environment variables detected. We'll use your proxy for fetch requests.[0m
+
+
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+├ Preparing git for Cloudflare Containers
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+├ git is ready to run
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+Total Upload: 23406.15 KiB / gzip: 6448.63 KiB
+Worker Startup Time: 8 ms
+Your Worker has access to the following bindings:
+Binding                                                                      Resource                     
+env.MEMBER_1 (Member)                                                        Durable Object               
+env.MEMBER_0 (Member, defined in graft-m2b-site-a)                           Durable Object               
+env.MEMBER_2 (Member, defined in graft-m2b-site-c)                           Durable Object               
+env.REGISTRY_1 (Registry)                                                    Durable Object               
+env.REGISTRY_0 (Registry, defined in graft-m2b-site-a)                       Durable Object               
+env.REGISTRY_2 (Registry, defined in graft-m2b-site-c)                       Durable Object               
+env.SHARD_1 (GitShard)                                                       Durable Object               
+env.SHARD_0 (GitShard, defined in graft-m2b-site-a)                          Durable Object               
+env.SHARD_2 (GitShard, defined in graft-m2b-site-c)                          Durable Object               
+env.HOOKSEQ_1 (HookSequencer)                                                Durable Object               
+env.SEARCH_1 (SearchShard)                                                   Durable Object               
+env.INBOX_1 (Inbox)                                                          Durable Object               
+env.LOGRELAY_1 (LogRelay)                                                    Durable Object               
+env.BROKER_1 (RunnerBroker)                                                  Durable Object               
+env.RATE_1 (RateCounter)                                                     Durable Object               
+env.PRSYNC (inherited)                                                       Queue                        
+env.BUCKET_0 (graft-m2b-site-a-packs)                                        R2 Bucket                    
+env.BUCKET_1 (graft-m2b-site-b-packs)                                        R2 Bucket                    
+env.BUCKET_2 (graft-m2b-site-c-packs)                                        R2 Bucket                    
+env.SITE (graft-m2b-site-b)                                                  Worker                       
+env.VERSION                                                                  Worker Version Metadata      
+env.SITE_ID ("1")                                                            Environment Variable         
+env.GRAFTYARD_SITES ("[{"id":0,"script":"graft-m2b-site-a",...")             Environment Variable         
+env.GRAFTYARD_INSTALL ("01M6MNQWC88HGQ669NCJTJ4JA2")                         Environment Variable         
+env.GRAFTYARD_CUSTOMER_KEY ("<customer-key>")      Environment Variable         
+env.GRAFTYARD_AUDIT ("1")                                                    Environment Variable         
+env.SHARD_INSTANCE ("standard-4")                                            Environment Variable         
+
+The following containers are available:
+- GitShard (durable_object)
+
+Uploaded graft-m2b-site-b (5.50 sec)
+Deployed graft-m2b-site-b triggers (1.39 sec)
+  schedule: */15 * * * *
+  schedule: 7,22,37,52 * * * *
+  Producer for graft-m2b-prsync-b
+  Consumer for graft-m2b-prsync-b
+Current Version ID: cf9d5430-ed54-4f6c-b1c7-fb3e5fbdff70
+npm notice run npx
+npm notice run 'wrangler' deploy -c graft-m2b-site-c.jsonc
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProxy environment variables detected. We'll use your proxy for fetch requests.[0m
+
+
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+├ Preparing git for Cloudflare Containers
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+├ git is ready to run
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+Total Upload: 23406.15 KiB / gzip: 6448.63 KiB
+Worker Startup Time: 9 ms
+Your Worker has access to the following bindings:
+Binding                                                                      Resource                     
+env.MEMBER_2 (Member)                                                        Durable Object               
+env.MEMBER_0 (Member, defined in graft-m2b-site-a)                           Durable Object               
+env.MEMBER_1 (Member, defined in graft-m2b-site-b)                           Durable Object               
+env.REGISTRY_2 (Registry)                                                    Durable Object               
+env.REGISTRY_0 (Registry, defined in graft-m2b-site-a)                       Durable Object               
+env.REGISTRY_1 (Registry, defined in graft-m2b-site-b)                       Durable Object               
+env.SHARD_2 (GitShard)                                                       Durable Object               
+env.SHARD_0 (GitShard, defined in graft-m2b-site-a)                          Durable Object               
+env.SHARD_1 (GitShard, defined in graft-m2b-site-b)                          Durable Object               
+env.HOOKSEQ_2 (HookSequencer)                                                Durable Object               
+env.SEARCH_2 (SearchShard)                                                   Durable Object               
+env.INBOX_2 (Inbox)                                                          Durable Object               
+env.LOGRELAY_2 (LogRelay)                                                    Durable Object               
+env.BROKER_2 (RunnerBroker)                                                  Durable Object               
+env.RATE_2 (RateCounter)                                                     Durable Object               
+env.PRSYNC (inherited)                                                       Queue                        
+env.BUCKET_0 (graft-m2b-site-a-packs)                                        R2 Bucket                    
+env.BUCKET_1 (graft-m2b-site-b-packs)                                        R2 Bucket                    
+env.BUCKET_2 (graft-m2b-site-c-packs)                                        R2 Bucket                    
+env.SITE (graft-m2b-site-c)                                                  Worker                       
+env.VERSION                                                                  Worker Version Metadata      
+env.SITE_ID ("2")                                                            Environment Variable         
+env.GRAFTYARD_SITES ("[{"id":0,"script":"graft-m2b-site-a",...")             Environment Variable         
+env.GRAFTYARD_INSTALL ("01M6MNQWC88HGQ669NCJTJ4JA2")                         Environment Variable         
+env.GRAFTYARD_CUSTOMER_KEY ("<customer-key>")      Environment Variable         
+env.GRAFTYARD_AUDIT ("1")                                                    Environment Variable         
+env.SHARD_INSTANCE ("standard-4")                                            Environment Variable         
+
+The following containers are available:
+- GitShard (durable_object)
+
+Uploaded graft-m2b-site-c (5.76 sec)
+Deployed graft-m2b-site-c triggers (1.81 sec)
+  schedule: */15 * * * *
+  schedule: 7,22,37,52 * * * *
+  Producer for graft-m2b-prsync-c
+  Consumer for graft-m2b-prsync-c
+Current Version ID: 7ec0a354-362f-4e6a-8ad4-51915ad3ba15
+npm notice run npx
+npm notice run 'wrangler' deploy -c graft-m2b-site-a.jsonc
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProxy environment variables detected. We'll use your proxy for fetch requests.[0m
+
+
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+├ Preparing git for Cloudflare Containers
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+├ git is ready to run
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+Total Upload: 23406.15 KiB / gzip: 6448.63 KiB
+Worker Startup Time: 6 ms
+Your Worker has access to the following bindings:
+Binding                                                                      Resource                     
+env.MEMBER_0 (Member)                                                        Durable Object               
+env.MEMBER_1 (Member, defined in graft-m2b-site-b)                           Durable Object               
+env.MEMBER_2 (Member, defined in graft-m2b-site-c)                           Durable Object               
+env.REGISTRY_0 (Registry)                                                    Durable Object               
+env.REGISTRY_1 (Registry, defined in graft-m2b-site-b)                       Durable Object               
+env.REGISTRY_2 (Registry, defined in graft-m2b-site-c)                       Durable Object               
+env.SHARD_0 (GitShard)                                                       Durable Object               
+env.SHARD_1 (GitShard, defined in graft-m2b-site-b)                          Durable Object               
+env.SHARD_2 (GitShard, defined in graft-m2b-site-c)                          Durable Object               
+env.HOOKSEQ_0 (HookSequencer)                                                Durable Object               
+env.HOOKSEQ_1 (HookSequencer, defined in graft-m2b-site-b)                   Durable Object               
+env.HOOKSEQ_2 (HookSequencer, defined in graft-m2b-site-c)                   Durable Object               
+env.SEARCH_0 (SearchShard)                                                   Durable Object               
+env.SEARCH_1 (SearchShard, defined in graft-m2b-site-b)                      Durable Object               
+env.SEARCH_2 (SearchShard, defined in graft-m2b-site-c)                      Durable Object               
+env.INBOX_0 (Inbox)                                                          Durable Object               
+env.INBOX_1 (Inbox, defined in graft-m2b-site-b)                             Durable Object               
+env.INBOX_2 (Inbox, defined in graft-m2b-site-c)                             Durable Object               
+env.LOGRELAY_0 (LogRelay)                                                    Durable Object               
+env.LOGRELAY_1 (LogRelay, defined in graft-m2b-site-b)                       Durable Object               
+env.LOGRELAY_2 (LogRelay, defined in graft-m2b-site-c)                       Durable Object               
+env.BROKER_0 (RunnerBroker)                                                  Durable Object               
+env.BROKER_1 (RunnerBroker, defined in graft-m2b-site-b)                     Durable Object               
+env.BROKER_2 (RunnerBroker, defined in graft-m2b-site-c)                     Durable Object               
+env.RATE_0 (RateCounter)                                                     Durable Object               
+env.RATE_1 (RateCounter, defined in graft-m2b-site-b)                        Durable Object               
+env.RATE_2 (RateCounter, defined in graft-m2b-site-c)                        Durable Object               
+env.PRSYNC (inherited)                                                       Queue                        
+env.BUCKET_0 (graft-m2b-site-a-packs)                                        R2 Bucket                    
+env.BUCKET_1 (graft-m2b-site-b-packs)                                        R2 Bucket                    
+env.BUCKET_2 (graft-m2b-site-c-packs)                                        R2 Bucket                    
+env.SITE (graft-m2b-site-a)                                                  Worker                       
+env.VERSION                                                                  Worker Version Metadata      
+env.SITE_ID ("0")                                                            Environment Variable         
+env.GRAFTYARD_SITES ("[{"id":0,"script":"graft-m2b-site-a",...")             Environment Variable         
+env.GRAFTYARD_INSTALL ("01M6MNQWC88HGQ669NCJTJ4JA2")                         Environment Variable         
+env.GRAFTYARD_CUSTOMER_KEY ("<customer-key>")      Environment Variable         
+env.GRAFTYARD_AUDIT ("1")                                                    Environment Variable         
+env.SHARD_INSTANCE ("standard-4")                                            Environment Variable         
+
+The following containers are available:
+- GitShard (durable_object)
+
+Uploaded graft-m2b-site-a (5.31 sec)
+Deployed graft-m2b-site-a triggers (1.14 sec)
+  schedule: */15 * * * *
+  schedule: 7,22,37,52 * * * *
+  Producer for graft-m2b-prsync-a
+  Consumer for graft-m2b-prsync-a
+Current Version ID: 217dc7a2-acb8-4af1-862e-ca9b8f68fea6
+npm notice run npx
+npm notice run 'wrangler' deploy -c graft-m2b-site-b.jsonc
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProxy environment variables detected. We'll use your proxy for fetch requests.[0m
+
+
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+├ Preparing git for Cloudflare Containers
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+├ git is ready to run
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+Total Upload: 23406.15 KiB / gzip: 6448.63 KiB
+Worker Startup Time: 10 ms
+Your Worker has access to the following bindings:
+Binding                                                                      Resource                     
+env.MEMBER_1 (Member)                                                        Durable Object               
+env.MEMBER_0 (Member, defined in graft-m2b-site-a)                           Durable Object               
+env.MEMBER_2 (Member, defined in graft-m2b-site-c)                           Durable Object               
+env.REGISTRY_1 (Registry)                                                    Durable Object               
+env.REGISTRY_0 (Registry, defined in graft-m2b-site-a)                       Durable Object               
+env.REGISTRY_2 (Registry, defined in graft-m2b-site-c)                       Durable Object               
+env.SHARD_1 (GitShard)                                                       Durable Object               
+env.SHARD_0 (GitShard, defined in graft-m2b-site-a)                          Durable Object               
+env.SHARD_2 (GitShard, defined in graft-m2b-site-c)                          Durable Object               
+env.HOOKSEQ_1 (HookSequencer)                                                Durable Object               
+env.HOOKSEQ_0 (HookSequencer, defined in graft-m2b-site-a)                   Durable Object               
+env.HOOKSEQ_2 (HookSequencer, defined in graft-m2b-site-c)                   Durable Object               
+env.SEARCH_1 (SearchShard)                                                   Durable Object               
+env.SEARCH_0 (SearchShard, defined in graft-m2b-site-a)                      Durable Object               
+env.SEARCH_2 (SearchShard, defined in graft-m2b-site-c)                      Durable Object               
+env.INBOX_1 (Inbox)                                                          Durable Object               
+env.INBOX_0 (Inbox, defined in graft-m2b-site-a)                             Durable Object               
+env.INBOX_2 (Inbox, defined in graft-m2b-site-c)                             Durable Object               
+env.LOGRELAY_1 (LogRelay)                                                    Durable Object               
+env.LOGRELAY_0 (LogRelay, defined in graft-m2b-site-a)                       Durable Object               
+env.LOGRELAY_2 (LogRelay, defined in graft-m2b-site-c)                       Durable Object               
+env.BROKER_1 (RunnerBroker)                                                  Durable Object               
+env.BROKER_0 (RunnerBroker, defined in graft-m2b-site-a)                     Durable Object               
+env.BROKER_2 (RunnerBroker, defined in graft-m2b-site-c)                     Durable Object               
+env.RATE_1 (RateCounter)                                                     Durable Object               
+env.RATE_0 (RateCounter, defined in graft-m2b-site-a)                        Durable Object               
+env.RATE_2 (RateCounter, defined in graft-m2b-site-c)                        Durable Object               
+env.PRSYNC (inherited)                                                       Queue                        
+env.BUCKET_0 (graft-m2b-site-a-packs)                                        R2 Bucket                    
+env.BUCKET_1 (graft-m2b-site-b-packs)                                        R2 Bucket                    
+env.BUCKET_2 (graft-m2b-site-c-packs)                                        R2 Bucket                    
+env.SITE (graft-m2b-site-b)                                                  Worker                       
+env.VERSION                                                                  Worker Version Metadata      
+env.SITE_ID ("1")                                                            Environment Variable         
+env.GRAFTYARD_SITES ("[{"id":0,"script":"graft-m2b-site-a",...")             Environment Variable         
+env.GRAFTYARD_INSTALL ("01M6MNQWC88HGQ669NCJTJ4JA2")                         Environment Variable         
+env.GRAFTYARD_CUSTOMER_KEY ("<customer-key>")      Environment Variable         
+env.GRAFTYARD_AUDIT ("1")                                                    Environment Variable         
+env.SHARD_INSTANCE ("standard-4")                                            Environment Variable         
+
+The following containers are available:
+- GitShard (durable_object)
+
+Uploaded graft-m2b-site-b (5.66 sec)
+Deployed graft-m2b-site-b triggers (1.79 sec)
+  schedule: */15 * * * *
+  schedule: 7,22,37,52 * * * *
+  Producer for graft-m2b-prsync-b
+  Consumer for graft-m2b-prsync-b
+Current Version ID: debf3e79-2947-4f64-b172-d27187bdb392
+npm notice run npx
+npm notice run 'wrangler' deploy -c graft-m2b-site-c.jsonc
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProxy environment variables detected. We'll use your proxy for fetch requests.[0m
+
+
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+├ Preparing git for Cloudflare Containers
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+├ git is ready to run
+│   registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+│
+Total Upload: 23406.15 KiB / gzip: 6448.63 KiB
+Worker Startup Time: 7 ms
+Your Worker has access to the following bindings:
+Binding                                                                      Resource                     
+env.MEMBER_2 (Member)                                                        Durable Object               
+env.MEMBER_0 (Member, defined in graft-m2b-site-a)                           Durable Object               
+env.MEMBER_1 (Member, defined in graft-m2b-site-b)                           Durable Object               
+env.REGISTRY_2 (Registry)                                                    Durable Object               
+env.REGISTRY_0 (Registry, defined in graft-m2b-site-a)                       Durable Object               
+env.REGISTRY_1 (Registry, defined in graft-m2b-site-b)                       Durable Object               
+env.SHARD_2 (GitShard)                                                       Durable Object               
+env.SHARD_0 (GitShard, defined in graft-m2b-site-a)                          Durable Object               
+env.SHARD_1 (GitShard, defined in graft-m2b-site-b)                          Durable Object               
+env.HOOKSEQ_2 (HookSequencer)                                                Durable Object               
+env.HOOKSEQ_0 (HookSequencer, defined in graft-m2b-site-a)                   Durable Object               
+env.HOOKSEQ_1 (HookSequencer, defined in graft-m2b-site-b)                   Durable Object               
+env.SEARCH_2 (SearchShard)                                                   Durable Object               
+env.SEARCH_0 (SearchShard, defined in graft-m2b-site-a)                      Durable Object               
+env.SEARCH_1 (SearchShard, defined in graft-m2b-site-b)                      Durable Object               
+env.INBOX_2 (Inbox)                                                          Durable Object               
+env.INBOX_0 (Inbox, defined in graft-m2b-site-a)                             Durable Object               
+env.INBOX_1 (Inbox, defined in graft-m2b-site-b)                             Durable Object               
+env.LOGRELAY_2 (LogRelay)                                                    Durable Object               
+env.LOGRELAY_0 (LogRelay, defined in graft-m2b-site-a)                       Durable Object               
+env.LOGRELAY_1 (LogRelay, defined in graft-m2b-site-b)                       Durable Object               
+env.BROKER_2 (RunnerBroker)                                                  Durable Object               
+env.BROKER_0 (RunnerBroker, defined in graft-m2b-site-a)                     Durable Object               
+env.BROKER_1 (RunnerBroker, defined in graft-m2b-site-b)                     Durable Object               
+env.RATE_2 (RateCounter)                                                     Durable Object               
+env.RATE_0 (RateCounter, defined in graft-m2b-site-a)                        Durable Object               
+env.RATE_1 (RateCounter, defined in graft-m2b-site-b)                        Durable Object               
+env.PRSYNC (inherited)                                                       Queue                        
+env.BUCKET_0 (graft-m2b-site-a-packs)                                        R2 Bucket                    
+env.BUCKET_1 (graft-m2b-site-b-packs)                                        R2 Bucket                    
+env.BUCKET_2 (graft-m2b-site-c-packs)                                        R2 Bucket                    
+env.SITE (graft-m2b-site-c)                                                  Worker                       
+env.VERSION                                                                  Worker Version Metadata      
+env.SITE_ID ("2")                                                            Environment Variable         
+env.GRAFTYARD_SITES ("[{"id":0,"script":"graft-m2b-site-a",...")             Environment Variable         
+env.GRAFTYARD_INSTALL ("01M6MNQWC88HGQ669NCJTJ4JA2")                         Environment Variable         
+env.GRAFTYARD_CUSTOMER_KEY ("<customer-key>")      Environment Variable         
+env.GRAFTYARD_AUDIT ("1")                                                    Environment Variable         
+env.SHARD_INSTANCE ("standard-4")                                            Environment Variable         
+
+The following containers are available:
+- GitShard (durable_object)
+
+Uploaded graft-m2b-site-c (5.71 sec)
+Deployed graft-m2b-site-c triggers (1.27 sec)
+  schedule: */15 * * * *
+  schedule: 7,22,37,52 * * * *
+  Producer for graft-m2b-prsync-c
+  Consumer for graft-m2b-prsync-c
+Current Version ID: a86e1aee-77d8-4cb1-b1b7-2cc472c8ef9d

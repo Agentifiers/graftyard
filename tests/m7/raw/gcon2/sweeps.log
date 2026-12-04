@@ -1,0 +1,22 @@
+{"site": "a", "at": "16:49:03", "now": "16:45:01", "from": 131394, "next": 131406, "walled": false, "calls": 6000, "cut": true, "networks": 13, "alarms": 17885, "net": []}
+{"site": "a", "at": "17:08:18", "now": "17:00:01", "from": 131406, "next": 9043970, "walled": true, "calls": 4841, "cut": false, "networks": 17, "alarms": 11859, "net": []}
+{"site": "a", "at": "17:16:34", "now": "17:15:00", "from": 9043970, "next": null, "walled": false, "calls": 143, "cut": false, "networks": 10, "alarms": 0, "net": []}
+{"site": "a", "at": "17:33:31", "now": "17:30:00", "from": null, "next": 131394, "walled": false, "calls": 482, "cut": false, "networks": 20, "alarms": 0, "net": [{"kinds": {"deletes": 67, "markers": 1}, "done": 68, "failed": 0, "failures": []}]}
+{"site": "a", "at": "17:33:31", "now": "17:30:00", "from": null, "next": 131394, "walled": false, "calls": 482, "cut": false, "networks": 20, "alarms": 0, "net": [{"kinds": {"deletes": 67, "markers": 1}, "done": 68, "failed": 0, "failures": []}]}
+{"site": "a", "grep": "Too many API requests", "count": 0, "at": []}
+{"site": "a", "grep": "sweep failed", "count": 0, "at": []}
+{"site": "a", "grep": "fold audit failed", "count": 0, "at": []}
+{"site": "b", "at": "16:45:55", "now": "16:45:31", "from": null, "next": null, "walled": false, "calls": 9, "cut": false, "networks": 0, "alarms": 0, "net": []}
+{"site": "b", "at": "17:01:01", "now": "17:00:31", "from": null, "next": null, "walled": false, "calls": 9, "cut": false, "networks": 0, "alarms": 0, "net": []}
+{"site": "b", "at": "17:15:59", "now": "17:15:31", "from": null, "next": null, "walled": false, "calls": 9, "cut": false, "networks": 0, "alarms": 0, "net": []}
+{"site": "b", "at": "17:30:57", "now": "17:30:31", "from": null, "next": null, "walled": false, "calls": 9, "cut": false, "networks": 0, "alarms": 0, "net": []}
+{"site": "b", "grep": "Too many API requests", "count": 0, "at": []}
+{"site": "b", "grep": "sweep failed", "count": 0, "at": []}
+{"site": "b", "grep": "fold audit failed", "count": 0, "at": []}
+{"site": "c", "at": "16:46:05", "now": "16:45:36", "from": null, "next": null, "walled": false, "calls": 9, "cut": false, "networks": 0, "alarms": 0, "net": []}
+{"site": "c", "at": "17:01:02", "now": "17:00:36", "from": null, "next": null, "walled": false, "calls": 9, "cut": false, "networks": 0, "alarms": 0, "net": []}
+{"site": "c", "at": "17:16:00", "now": "17:15:36", "from": null, "next": null, "walled": false, "calls": 9, "cut": false, "networks": 0, "alarms": 0, "net": []}
+{"site": "c", "at": "17:31:02", "now": "17:30:35", "from": null, "next": null, "walled": false, "calls": 9, "cut": false, "networks": 0, "alarms": 0, "net": []}
+{"site": "c", "grep": "Too many API requests", "count": 0, "at": []}
+{"site": "c", "grep": "sweep failed", "count": 0, "at": []}
+{"site": "c", "grep": "fold audit failed", "count": 0, "at": []}
