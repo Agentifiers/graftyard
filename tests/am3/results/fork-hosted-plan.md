@@ -524,3 +524,51 @@ containers running.
 
 **Cost.** By `fork-row.sh fh3 cost` from 04:42:05Z: graft-m4a **$0.57** after teardown, the agents prefix and
 `graft-runners` $0.00. Under the $1.50 stop.
+
+## A3 fork's trace after fh3 (2026-12-04, $0)
+
+The lead's hypothesis: fh3's sites ran `eff267ff`, which lacks F287's fix (`90ccdcdc`). There `cached_apps` serves the
+owner's App rows the isolate holds and only refreshes them beside the round, so rows read while graftyard-agent's
+`webhook` was null (after the rotate `PutApp`) kept `app_targets` skipping the App after the 05:23:43Z `PATCH`.
+
+**Against fh3's logs (Workers Logs, sites a, b, c, 04:55 to 05:36Z).** Repository 65658's leader and its consumer were
+site a's member `43a5cc11`; m3org's `HookSequencer` was site a's `d961f65d`; `authz:1` was site a's `56454535`.
+
+| Time (Z) | What | Source |
+| --- | --- | --- |
+| 04:57:40 to 04:59:42 | hookseq attempts to hook -3801088 (graftyard-agent): 201/202 for the control's deliveries | `hookseq … hook -3801088 attempt` lines |
+| 04:59:43 | run 1's assignment: attempt 500, `no AGENT App key bound for slot AGENT_APP_KEY_1` | hookseq; the controller |
+| 05:13:01, 05:13:03 | the two rotate `PutApp`s commit on `authz:1` (`webhook: null`, no secret) | `56454535` `/commit`; `slotb-rotate.log` |
+| 05:18:19 to 05:19:22 | run 2's issue and assignment rendered and recorded (`/hookseq/record`), with no attempt to -3801088 | `43a5cc11`, `d961f65d` |
+| 05:23:35 to 05:23:52 | `PATCH /app/hook/config` (the hook step) commits `SetAppHook` | edge log; `/hookget` reads URL and secret set |
+| 05:24:45.40, 05:24:47.16 | run 3's issue #5 and its assignment commit on `repo:65658` | `43a5cc11` `/commit` |
+| 05:24:45.6 to 05:24:51 | both rendered and recorded on the store, with no attempt to -3801088 | `d961f65d` `/hookseq/record` |
+| after 05:00 | no `hookseq … hook -3801088 attempt` line on any site, and no `webhooks apps of …` error on any site in the whole window (no failed or slow refresh was logged) | all three sites |
+
+So both of run 3's entries were recorded without graftyard-agent as a target, with the owner's rows in that isolate
+since before the `PATCH`. On `eff267ff` the round takes the held rows whatever their age; a stale hold starts one
+refresh beside the round, and a round that finds it still running takes the held rows again. A refresh that
+finished by 05:24:47 would have served the assignment. That it had not is the one inference: a refresh's success
+logs nothing, and a refresh's start logs nothing, so its timing is not in the logs. Nothing else in the window
+explains the skip: the hook target was set (`/hookget`), the store took both records, and no store or consumer
+error was logged.
+
+**Natively (scratch test on main `12fce469`, deleted after).** With graftyard-agent's installation on m3org and its
+record: rows with `webhook: null` give no target, the same rows with the webhook set give one (`OwnerApps::targets`).
+With fh3's times, main's `rows_serve` refuses rows read at 05:18:50 for both 05:24:45.40 and 05:24:47.16, and
+`rows_cover` with rows read 300 ms after the issue stops before the assignment, so it waits for rows read after it.
+On `eff267ff` there is no such check: `cached_apps` returns the held rows for any entry. Test passed; F287's own test
+and plant428 cover the same rule. No bed run: a bed reproduction would need the agents half's front and the App's
+`PATCH` in local workerd, which no bed has; the native check plus the code read settle the rule, and the hosted run is
+the test of the failing case.
+
+**Verdict.** Supported, with the refresh timing inferred. Main's F287 fix makes a round read the rows again for an
+entry newer than them, so on main the first entry after the `PATCH` reaches the App.
+
+**Row `fh4` (planned).** A3 fork alone, on graft-m4a from main, after LM-1's c6/c7 rerun. LM-1's rerun brings up an
+agents half with both key slots bound and graftyard-agent's hook set; fh4 runs on it before LM-1's teardown if LM-1
+can hold it, else brings its own (fork-row's `agents` with both slots and the `hook` step, as fh3's option (a) did, then
+the hook step last). No site or edge day if LM-1's days already run main with F287; else one site day from main.
+Pass: fh3's A3 fork clauses (the delivery names `fork`, the workspace fork in the network, the Shared lease held by
+graftyard-agent, the draft's head the fork on REST and GraphQL, the task completes, no lease after). **Stop at $1.00**,
+teardown at $0.90, counted from graft-m4a's figure at fh4's start. Needs the lead's GO.
