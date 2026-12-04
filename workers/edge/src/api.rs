@@ -1679,39 +1679,50 @@ pub(crate) async fn task_claim(
         }
     };
     // A token on a workspace fork names the fork, and its task lives on the base (`fork-mode`): checked there, with
-    // the base owner's `Authz`.
-    let found = workspace_base(c, first).await;
+    // the base owner's `Authz`. A fork still forming (F305) whose base holds the claimed task, created under
+    // FORMING_MS ago, answers 503 to retry; the clock is read once, here.
+    let now = crate::now();
+    let found = workspace_claim(c, first).await;
     if let Err(why) = &found {
         worker::console_log!("graftyard_task: workspace fork {} unread: {why}", first.0.0);
     }
     let (repo, fork, base_authz) = match fork_or_retry(found) {
         Err(reply) => return Ok(Err(reply)),
-        Ok(Some((base, a))) => (base, Some(first), Some(a)),
-        Ok(None) => {
+        Ok(Found::Fork(base, a)) => (base, Some(first), Some(a)),
+        Ok(Found::No(why)) => {
+            worker::console_log!("{}", why.line(first));
+            let Ok(Some(record)) = crate::placement(c, owner).await else {
+                return Ok(Err(Reply::error(422, "no such repository", doc)));
+            };
+            (crate::Repo::new(first, owner, record), None, None)
+        }
+        Ok(Found::Forming { why, named, base, authz }) => {
+            let task = match task_rows(c, &base, &session).await? {
+                Ok(core) => graftyard_git::task::task_core(&core, &session),
+                Err(_) => None,
+            };
+            if forming(named, task.as_ref(), &authz, base.id, now) {
+                worker::console_log!("{}", forming_line(&why, first));
+                return Ok(Err(forming_reply(&why, first)));
+            }
+            worker::console_log!("{}", why.line(first));
             let Ok(Some(record)) = crate::placement(c, owner).await else {
                 return Ok(Err(Reply::error(422, "no such repository", doc)));
             };
             (crate::Repo::new(first, owner, record), None, None)
         }
     };
-    let owner = repo.owner;
     let owner_authz = base_authz.as_ref().unwrap_or(owner_authz);
-    // The task's own rows (`command-rows`): `token_task` reads only its `agent_task` row.
-    let spec = CommandSpec { session: Some(session.clone()), owner: owner.0.0, ..CommandSpec::default() };
-    let (rows, install) = futures_util::future::join(command_tier_rows(c, &repo, &spec), crate::install_authz(c)).await;
-    let rows = match rows? {
-        Ok(v) => match TierRows::from_value(&v["value"]) {
-            Ok(r) if r.complete => r,
-            _ => return Ok(Err(unavailable("the task's repository could not be read; retry"))),
-        },
+    let (rows, install) = futures_util::future::join(task_rows(c, &repo, &session), crate::install_authz(c)).await;
+    let core = match rows? {
+        Ok(core) => core,
         Err(r) => return Ok(Err(r)),
     };
-    let core = TierRows::store(&rows.core);
     let checked = graftyard_git::task::token_task(
         &core,
         owner_authz,
         install.as_ref().map(|a| a as &dyn graftyard_identity::AuthzRead),
-        crate::now(),
+        now,
         grant.app,
         repo.id,
         fork,
@@ -1721,39 +1732,127 @@ pub(crate) async fn task_claim(
     Ok(checked.map_err(|e| Reply::error(422, &e.to_string(), doc)))
 }
 
+/// The task's own rows on `repo` (`command-rows`), as a store: `token_task` and `forming` read only its `agent_task`
+/// row. A read that did not answer, or rows cut short, is the 503 to retry.
+async fn task_rows(
+    c: &Ctx<'_>,
+    repo: &Repo,
+    session: &graftyard_identity::SessionId,
+) -> Result<std::result::Result<MemStore, Reply>> {
+    let spec = CommandSpec { session: Some(session.clone()), owner: repo.owner.0.0, ..CommandSpec::default() };
+    Ok(match command_tier_rows(c, repo, &spec).await? {
+        Ok(v) => match TierRows::from_value(&v["value"]) {
+            Ok(r) if r.complete => Ok(TierRows::store(&r.core)),
+            _ => Err(unavailable("the task's repository could not be read; retry")),
+        },
+        Err(r) => Err(r),
+    })
+}
+
+/// How long after the claimed task's create a workspace fork with no `fork` row yet reads as still forming (F305,
+/// the lead's ruling after fh6): fh6's fork had no `fork` row 31 s after its task was stored and 16.7 s after the
+/// controller's create answered 201, and the next token 2.2 s later was 201. The clock is the task's `created`
+/// because a fork's `RepoOwner` row carries no time.
+const FORMING_MS: u64 = 90_000;
+
+/// Whether a workspace fork whose access rows hold no `fork` row yet is still forming, so its token is a 503 to retry
+/// rather than the task check on the fork alone: its network root is a base it is named the workspace of (`named`),
+/// the claimed task is a live Graftyard-run task of that base, and the task was created under FORMING_MS before
+/// `now`. Anything else is no workspace fork, as before.
+fn forming(
+    named: bool,
+    task: Option<&graftyard_git::task::TaskCore>,
+    base_authz: &AuthzFold,
+    base: graftyard_types::RepoId,
+    now: Timestamp,
+) -> bool {
+    let Some(t) = task.filter(|_| named) else { return false };
+    t.kind == graftyard_git::task::TaskKind::GraftyardRun
+        && graftyard_git::task::effective(t, base_authz, base, now).is_live()
+        && now.0.saturating_sub(t.created.0) < FORMING_MS
+}
+
+/// The line a forming fork's token logs: `workspace_base`'s line for its check, then "forming, retry".
+fn forming_line(why: &NoFork, fork: graftyard_types::RepoId) -> String {
+    format!("{}; forming, retry", why.line(fork))
+}
+
+/// A forming fork's token: the existing 503 with `retry-after: 5` (`unavailable`), naming the check.
+fn forming_reply(why: &NoFork, fork: graftyard_types::RepoId) -> Reply {
+    unavailable(&format!("the workspace fork is still forming ({}); retry", why.line(fork)))
+}
+
 /// `fork`'s base and the base owner's `Authz`, when `fork` is a workspace fork once 32.39 is enabled (`fork-mode`):
 /// a repository of `<login>-agents` whose `fork` row names a base of `<login>` with the same name. `Ok(None)` when it
 /// is not one; `Err` names the read that did not answer, such as a fork whose group is still forming (F305), which is
-/// not proof that it is no workspace fork.
+/// not proof that it is no workspace fork. A fork still forming (no `fork` row yet) is no workspace fork here: only a
+/// token claim, which names a task, can tell it is forming (`workspace_claim`, `task_claim`).
 async fn workspace_base(
     c: &Ctx<'_>,
     fork: graftyard_types::RepoId,
 ) -> std::result::Result<Option<(Repo, AuthzFold)>, String> {
     match workspace_fork(c, fork).await? {
         Ok(found) => Ok(Some(found)),
-        Err(why) => {
+        Err((why, _)) => {
             worker::console_log!("{}", why.line(fork));
             Ok(None)
         }
     }
 }
 
-/// `workspace_base`'s reads and checks: the base, or the check that proved `fork` no workspace fork. Every
-/// `Ok(None)` of `workspace_base` comes from here with its reason, so none goes unlogged (F305: fh5's refused token
-/// logged no unread line, and nothing said which check found the fork no fork).
+/// Whether a check that found no workspace fork may be a fork still forming: only access rows with no `fork` row yet
+/// (fh6). The other five reasons keep today's answer (the lead's ruling).
+fn probes_forming(why: &NoFork) -> bool {
+    matches!(why, NoFork::MissingForkRow)
+}
+
+/// What `workspace_claim` found for a token's first repository.
+enum Found {
+    /// A workspace fork: its base and the base owner's `Authz`.
+    Fork(Repo, AuthzFold),
+    /// No workspace fork, and the check that proved it.
+    No(NoFork),
+    /// Its access rows hold no `fork` row (`why`), and its network root `base` read: whether the fork is named the
+    /// base's workspace (`named`), and the base owner's `Authz`. `task_claim` decides with the claimed task.
+    Forming { why: NoFork, named: bool, base: Repo, authz: AuthzFold },
+}
+
+/// `workspace_fork`, and for a fork whose access rows hold no `fork` row, its network root read as the base it may be
+/// forming from. A read of that root or of either name that does not answer leaves it no workspace fork, as before.
+async fn workspace_claim(c: &Ctx<'_>, fork: graftyard_types::RepoId) -> std::result::Result<Found, String> {
+    let (why, f) = match workspace_fork(c, fork).await? {
+        Ok((base, a)) => return Ok(Found::Fork(base, a)),
+        Err((why, Some(f))) if probes_forming(&why) => (why, *f),
+        Err((why, _)) => return Ok(Found::No(why)),
+    };
+    let Ok(root) = crate::repo_by_id(c, f.network().root()).await else { return Ok(Found::No(why)) };
+    let (fork_named, base_named) = futures_util::future::join(repo_named_why(c, f), repo_named_why(c, root)).await;
+    let (Ok((fl, fname, _, _)), Ok((bl, bname, base, authz))) = (fork_named, base_named) else {
+        return Ok(Found::No(why));
+    };
+    let named = names_match((&fl, &fname), (&bl, &bname)).is_ok();
+    Ok(Found::Forming { why, named, base, authz })
+}
+
+/// `workspace_base`'s reads and checks: the base, or the check that proved `fork` no workspace fork, with the fork's
+/// `RepoOwner` read when it answered. Every `Ok(None)` of `workspace_base` comes from here with its reason, so none
+/// goes unlogged (F305: fh5's refused token logged no unread line, and nothing said which check found the fork no fork).
+#[allow(clippy::type_complexity)]
 async fn workspace_fork(
     c: &Ctx<'_>,
     fork: graftyard_types::RepoId,
-) -> std::result::Result<std::result::Result<(Repo, AuthzFold), NoFork>, String> {
+) -> std::result::Result<std::result::Result<(Repo, AuthzFold), (NoFork, Option<Box<Repo>>)>, String> {
     if !c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_FORK_MODE) {
-        return Ok(Err(NoFork::FormatOff));
+        return Ok(Err((NoFork::FormatOff, None)));
     }
     let f = match crate::repo_by_id(c, fork).await {
         Ok(f) => f,
-        Err(e) => return unread_unless_absent::<std::convert::Infallible>(&e).map(|_| Err(NoFork::Absent)),
+        Err(e) => {
+            return unread_unless_absent::<std::convert::Infallible>(&e).map(|_| Err((NoFork::Absent, None)));
+        }
     };
     if f.network().root() == fork {
-        return Ok(Err(NoFork::Root));
+        return Ok(Err((NoFork::Root, None)));
     }
     let rows = core_rows(c, &f, "access")
         .await
@@ -1762,13 +1861,13 @@ async fn workspace_fork(
         .map_err(|e| format!("the fork's access rows: {e}"))?;
     let base = match base_of(&rows) {
         Ok(b) => b,
-        Err(why) => return Ok(Err(why)),
+        Err(why) => return Ok(Err((why, Some(Box::new(f))))),
     };
     let base = crate::repo_by_id(c, base).await.map_err(|e| format!("the base's RepoOwner: {e}"))?;
     let (fork_named, base_named) = futures_util::future::join(repo_named_why(c, f), repo_named_why(c, base)).await;
     let (fl, fname, _, _) = fork_named.map_err(|e| format!("the fork's name: {e}"))?;
     let (bl, bname, base, a) = base_named.map_err(|e| format!("the base's name: {e}"))?;
-    Ok(names_match((&fl, &fname), (&bl, &bname)).map(|()| (base, a)))
+    Ok(names_match((&fl, &fname), (&bl, &bname)).map(|()| (base, a)).map_err(|w| (w, None)))
 }
 
 /// The check that proved `workspace_base`'s repository no workspace fork (F305).
@@ -1826,7 +1925,7 @@ fn unread_unless_absent<T>(e: &str) -> std::result::Result<Option<T>, String> {
 
 /// `task_claim`'s answer to `workspace_base` (F305): a fork it could not read is a 503 to retry, never the base-less
 /// check whose `NoTask` is GitHub's 422, which a client takes as a request that will never pass.
-fn fork_or_retry<B>(found: std::result::Result<Option<B>, String>) -> std::result::Result<Option<B>, Reply> {
+fn fork_or_retry<T>(found: std::result::Result<T, String>) -> std::result::Result<T, Reply> {
     found.map_err(|why| unavailable(&format!("the workspace fork could not be read ({why}); retry")))
 }
 
@@ -4006,6 +4105,92 @@ mod tests {
         let absent = super::unread_unless_absent::<u8>(&format!("RepoId(DbId(9)) {}", crate::NO_REPO_OWNER));
         assert_eq!(super::fork_or_retry(absent).ok(), Some(None));
         assert_eq!(super::fork_or_retry(Ok(Some(7u8))).ok(), Some(Some(7)));
+    }
+
+    /// F305 after fh6: a workspace fork whose access rows hold no `fork` row yet is still forming, so its token is a
+    /// 503 to retry, only while every guard holds: the fork is named its network root's workspace, the claimed task is
+    /// a live Graftyard-run task of that base, and it was created under 90 s ago. The clock is the task's `created`:
+    /// a fork's `RepoOwner` row carries no time. fh6's refused token came 31 s after its task was stored.
+    #[test]
+    fn a_fork_with_no_fork_row_is_forming_only_while_its_young_live_task_names_it() {
+        use graftyard_git::task::{TaskApiState, TaskCore, TaskKind};
+        use graftyard_identity::AuthzFold;
+        use graftyard_identity::{AuthzEvent, InstallationId, InstallationRow, PermissionSet, RepoScope};
+        use graftyard_raft::Fold as _;
+        use graftyard_types::{AccountId, DbId, RepoId, Timestamp};
+        let base = RepoId(DbId(65_665));
+        let mut authz = AuthzFold::new(AccountId(DbId(100)));
+        let installed = |a: &mut AuthzFold, on: bool| {
+            let row = InstallationRow {
+                app: graftyard_identity::AppId(DbId(3)),
+                repos: RepoScope::All,
+                permissions: PermissionSet::default(),
+            };
+            a.apply(&AuthzEvent::Installation {
+                id: InstallationId(DbId(903)),
+                row: on.then_some(row),
+                not_before: Timestamp(0),
+            });
+        };
+        installed(&mut authz, true);
+        // Stored at 14:52:28Z as fh6's was; its state set after.
+        let created = 1_796_395_948_000;
+        let task = |kind, state| TaskCore {
+            kind,
+            state,
+            prefix: None,
+            requester: None,
+            app: graftyard_identity::AppId(DbId(3)),
+            installation: InstallationId(DbId(903)),
+            created: Timestamp(created),
+            updated: Timestamp(created),
+        };
+        let run = task(TaskKind::GraftyardRun, TaskApiState::Queued);
+        let at = |ms: u64| Timestamp(created + ms);
+        // fh6's refusal, 31 s in, and either side of the bound.
+        assert!(super::forming(true, Some(&run), &authz, base, at(31_000)));
+        assert!(super::forming(true, Some(&run), &authz, base, at(89_999)));
+        assert!(!super::forming(true, Some(&run), &authz, base, at(90_000)));
+        assert!(!super::forming(true, Some(&run), &authz, base, at(90_001)));
+        // Each guard alone turns it back into no workspace fork, inside the bound.
+        assert!(!super::forming(false, Some(&run), &authz, base, at(1_000)), "not named the base's workspace");
+        assert!(!super::forming(true, None, &authz, base, at(1_000)), "no such task on the base");
+        let external = task(TaskKind::External, TaskApiState::Queued);
+        assert!(!super::forming(true, Some(&external), &authz, base, at(1_000)), "not a Graftyard-run task");
+        let done = task(TaskKind::GraftyardRun, TaskApiState::Completed);
+        assert!(!super::forming(true, Some(&done), &authz, base, at(1_000)), "a final task");
+        let mut off = authz.clone();
+        installed(&mut off, false);
+        assert!(
+            !super::forming(true, Some(&run), &off, base, at(1_000)),
+            "its installation no longer reaches the base"
+        );
+        // A task stamped after the request's clock (another isolate's) counts as young, not as 2^64 ms old.
+        assert!(super::forming(true, Some(&run), &authz, base, Timestamp(created - 500)));
+        // The answer is the existing retry: 503, `retry-after: 5`, the reason named and "forming".
+        let id = RepoId(DbId(5_832_708));
+        let line = super::forming_line(&super::NoFork::MissingForkRow, id);
+        assert_eq!(
+            line,
+            "workspace_base: repository 5832708 is no workspace fork: its access rows hold no fork row; forming, retry"
+        );
+        let r = super::forming_reply(&super::NoFork::MissingForkRow, id);
+        assert_eq!(r.status, 503);
+        assert!(r.headers.iter().any(|(k, v)| *k == "retry-after" && v == "5"), "{:?}", r.headers);
+        let graftyard_wire::Body::Json(body) = &r.body else { panic!("{:?}", r.body) };
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(message.contains("still forming") && message.ends_with("retry"), "{message}");
+    }
+
+    /// Only access rows with no `fork` row probe for a forming fork; the five other reasons stay no workspace fork.
+    #[test]
+    fn only_a_missing_fork_row_probes_for_a_forming_fork() {
+        use super::NoFork;
+        let names = NoFork::Names { fork: "a-agents/x".into(), base: "a/y".into() };
+        let all =
+            [NoFork::FormatOff, NoFork::Absent, NoFork::Root, NoFork::MissingForkRow, NoFork::MissingForkOf, names];
+        let probed: Vec<bool> = all.iter().map(super::probes_forming).collect();
+        assert_eq!(probed, [false, false, false, true, false, false]);
     }
 
     /// F305's logging: each check that finds a repository no workspace fork logs its own line, naming the repository
