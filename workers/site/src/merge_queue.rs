@@ -329,7 +329,8 @@ async fn run_base(
                         return Err("step kept asking".into());
                     }
                     let net = git::shard_network(RepoId(DbId(m.repo)), m.net.map(|n| NetworkId(DbId(n))));
-                    answers.push(cache(env, site, m.repo, net, &ask).await?);
+                    let fork = git::queue_consumer::asks_fork(&view, &ask);
+                    answers.push(cache(env, site, m.repo, net, &ask, fork).await?);
                 }
                 Step::Submit(cmds) => break cmds,
             }
@@ -426,6 +427,7 @@ async fn cache(
     repo: i64,
     net: NetworkId,
     ask: &CacheAsk,
+    fork: bool,
 ) -> std::result::Result<CacheAnswer, String> {
     let me = site.id;
     let region = site.sites.get(me).ok_or("this site is not in GRAFTYARD_SITES")?.region;
@@ -434,10 +436,12 @@ async fn cache(
         .and_then(|ns| ns.get_by_name_with_location_hint(&git::first_shard_name(net, me), region.hint()))
         .map_err(|e| e.to_string())?;
     let (on, heads, method) = git::merge_cache::chain_of(ask);
+    // A fork head's packs carry the fork's objects the base lacks (OPEN-QUESTIONS F282).
     let url = format!(
-        "https://shard/merge?{}&{}",
+        "https://shard/merge?{}&{}{}",
         git::shard_query(RepoId(DbId(repo)), net),
-        git::merge_cache::chain_query(on, &heads, method)
+        git::merge_cache::chain_query(on, &heads, method),
+        if fork { "&fork=1" } else { "" }
     );
     let mut init = RequestInit::new();
     init.with_method(Method::Post);
@@ -455,7 +459,7 @@ async fn cache(
 /// The leader's answer to the consumer's read: the cursor and the base's `QueueView`.
 pub fn read_json(fold: &git::repo::RepoFold, base: &Value) -> Value {
     match serde_json::from_value::<RefName>(base.clone()) {
-        Ok(b) => json!(QueueRead::of(&fold.core, &b)),
+        Ok(b) => json!(QueueRead::of(&fold.core, &b, fold.repo)),
         Err(e) => json!({ "error": e.to_string() }),
     }
 }

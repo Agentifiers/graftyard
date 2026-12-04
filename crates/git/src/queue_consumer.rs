@@ -17,7 +17,7 @@
 
 use graftyard_fold::Read;
 use graftyard_raft::{EntryBody, LogEntry};
-use graftyard_types::Timestamp;
+use graftyard_types::{RepoId, Timestamp};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -36,7 +36,7 @@ const MINUTE_MS: u64 = 60_000;
 
 /// The bases an entry asks `MergeQueue` to look at: a `Queue` event's, a moved base or queued head, a required
 /// conclusion on a queue ref, a closed or merged queued pull request, and every queue on a rule change.
-pub fn touched(core: &dyn Read, repo: graftyard_types::RepoId, e: &LogEntry<RepoEvent>) -> Vec<RefName> {
+pub fn touched(core: &dyn Read, repo: RepoId, e: &LogEntry<RepoEvent>) -> Vec<RefName> {
     let EntryBody::Events(evs) = &e.body else { return Vec::new() };
     let mut out: Vec<RefName> = Vec::new();
     let mut add = |b: RefName| {
@@ -95,6 +95,10 @@ pub struct EntryView {
     pub head: Option<ObjectId>,
     pub enqueued: Timestamp,
     pub built: Option<BuiltView>,
+    /// The head is a fork's branch, so the git cache packs the fork head's objects the base lacks (F282). Absent, and
+    /// false, from a member before it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
 }
 
 /// A built entry, when its `GroupBuilt` committed, and the required conclusions on its `group_tip`.
@@ -117,18 +121,21 @@ pub struct QueueView {
 }
 
 impl QueueView {
-    pub fn of(core: &dyn Read, base: &RefName) -> QueueView {
+    /// `repo`: the base chain's own repository, against which a head is a fork's; `None` reads every head as its own.
+    pub fn of(core: &dyn Read, base: &RefName, repo: Option<RepoId>) -> QueueView {
         let rules = rules_over(core, base);
         let entries = queue_of(core, base)
             .into_iter()
             .map(|(_, r)| {
-                let head = pull_head(core, r.n).filter(|p| matches!(p.state, PrState::Open { .. })).map(|p| p.head_sha);
+                let ph = pull_head(core, r.n);
+                let fork = ph.as_ref().is_some_and(|p| repo.is_some_and(|me| p.head.repo != me));
+                let head = ph.filter(|p| matches!(p.state, PrState::Open { .. })).map(|p| p.head_sha);
                 let built = r.built.map(|(entry, at)| BuiltView {
                     entry,
                     at,
                     checks: crate::merge::required_on(core, &entry.group_tip),
                 });
-                EntryView { n: r.n, pinned: r.head, head, enqueued: r.enqueued, built }
+                EntryView { n: r.n, pinned: r.head, head, enqueued: r.enqueued, built, fork }
             })
             .collect();
         QueueView {
@@ -155,6 +162,12 @@ impl QueueView {
             })
             .count()
     }
+}
+
+/// Whether an ask names a fork's head, so the container packs the fork head's objects (`merge_cache::chain_path`).
+pub fn asks_fork(view: &QueueView, ask: &CacheAsk) -> bool {
+    let (_, heads, _) = crate::merge_cache::chain_of(ask);
+    view.entries.iter().any(|e| e.fork && heads.iter().any(|(n, _)| *n == e.n))
 }
 
 /// What the consumer asks the git cache for. `Build` merges each pull request in order on the previous result,
@@ -406,10 +419,10 @@ pub struct QueueRead {
 }
 
 impl QueueRead {
-    pub fn of(core: &dyn Read, base: &RefName) -> QueueRead {
+    pub fn of(core: &dyn Read, base: &RefName, repo: Option<RepoId>) -> QueueRead {
         QueueRead {
             cursor: crate::tiers::consumer_cursor(core, crate::issues::Consumer::MergeQueue),
-            view: QueueView::of(core, base),
+            view: QueueView::of(core, base, repo),
         }
     }
 }

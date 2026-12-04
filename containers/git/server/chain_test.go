@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -113,4 +116,90 @@ func writeAlt(t *testing.T, idx string) {
 
 func writeFile(p, s string) error {
 	return os.WriteFile(p, []byte(s), 0o644)
+}
+
+// F282: with fork=1 a merge's pack, the test merge's and each chain step's and the group's, holds every object the
+// merge reaches that the base does not, so it loads on a disk that holds only the base's history: a fork's head is on
+// the fork's chain, and a pack thin against it left the base chain's log unloadable without the fork's. Without fork=1
+// a merge commit's pack stays thin against the head and lacks its objects there; a squash or rebase never was.
+func TestForkMergePacksCarryTheForkHeadsObjects(t *testing.T) {
+	s := serve(t)
+	call(t, s, "POST", "/init?net=7")
+	wt := t.TempDir()
+	run(t, wt, "", "init", "-q", "-b", "main")
+	commit(t, wt, map[string]string{"f": "a\nb\nc\n"})
+	run(t, wt, "", "checkout", "-qb", "fork")
+	commit(t, wt, map[string]string{"one": "1\n"})
+	head := commit(t, wt, map[string]string{"two": "2\n", "f": "a\nb\nC\n"})
+	run(t, wt, "", "checkout", "-q", "main")
+	base := commit(t, wt, map[string]string{"f": "A\nb\nc\n"})
+	run(t, wt, "", "push", "-q", repo("7"), "main", "fork")
+
+	// A disk holding the base's history only, as a shard that loaded the base chain and no fork's.
+	baseOnly := func(t *testing.T) string {
+		d := t.TempDir()
+		run(t, d, "", "init", "-q", "--bare")
+		run(t, d, "", "fetch", "-q", repo("7"), "main:refs/heads/main")
+		return d
+	}
+	indexes := func(t *testing.T, pack []byte, tip string) error {
+		d := baseOnly(t)
+		cmd := exec.Command("git", "index-pack", "--stdin", "--strict", "--fix-thin")
+		cmd.Dir, cmd.Stdin = d, bytes.NewReader(pack)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, out)
+		}
+		// Every object the tip reaches is on the disk: rev-list prints a missing one as "?<oid>".
+		cmd = exec.Command("git", "rev-list", "--objects", "--missing=print", tip)
+		cmd.Dir = d
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%v: %s", err, out)
+		}
+		for _, l := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(l, "?") {
+				return fmt.Errorf("missing %s", l[1:])
+			}
+		}
+		return nil
+	}
+	post := func(path string, out any) int {
+		r, err := http.Post(s.URL+path, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		json.NewDecoder(r.Body).Decode(out)
+		return r.StatusCode
+	}
+	for _, fork := range []bool{false, true} {
+		q := ""
+		if fork {
+			q = "&fork=1"
+		}
+		var m mergeOut
+		if code := post("/merge?net=7&base="+base+"&head="+head+q, &m); code != 200 || m.Merge == "" {
+			t.Fatalf("fork=%v: the test merge answered %d", fork, code)
+		}
+		if err := indexes(t, m.Pack, m.Merge); (err == nil) != fork {
+			t.Fatalf("fork=%v: the test merge's pack on a base-only disk: %v", fork, err)
+		}
+		for _, method := range []string{"merge", "squash", "rebase"} {
+			var c chainOut
+			path := "/merge?net=7&base=" + base + "&method=" + method + "&heads=" + head + "&ns=1" + q
+			if code := post(path, &c); code != 200 || len(c.Steps) != 1 {
+				t.Fatalf("fork=%v %s: answered %d", fork, method, code)
+			}
+			// A squash or rebase result has no head as its parent, so its pack holds head's objects either way: only a
+			// merge commit's pack was thin against the fork.
+			whole := fork || method != "merge"
+			tip := c.Steps[0].Commit
+			if err := indexes(t, c.Steps[0].Pack, tip); (err == nil) != whole {
+				t.Fatalf("fork=%v %s: the step's pack on a base-only disk: %v", fork, method, err)
+			}
+			if err := indexes(t, c.Pack, tip); (err == nil) != whole {
+				t.Fatalf("fork=%v %s: the group's pack on a base-only disk: %v", fork, method, err)
+			}
+		}
+	}
 }

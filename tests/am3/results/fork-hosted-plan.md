@@ -333,3 +333,34 @@ found no shard container (sweep exit 0, shardkill deleted); no `TaskBox` namespa
 
 **Cost.** By `fork-row.sh fb1 cost` from 21:40:02Z: graft-m4a **$0.34** after teardown, the agents prefix and
 `graft-runners` $0.00. That is under the $1.00 stop.
+
+## BF-79 b's rerun, row `fb2` (planned 2026-12-03)
+
+The lead's ruling on fb1: cells 0 to 5 and F195's order count as hosted evidence, and BF-79 b stays open on cells 6
+to 9 until F282 is fixed. F282 is fixed on branch `f282-fork-merge-bases` (`decisions/DECISIONS.md`,
+`fork-merge-head`, amendment): a fork merge's pack carries the fork head's objects the base lacks, and a tail that
+answers `Unresolved` loads the network's other chains first and tries once more. fb2 runs once that branch merges and
+LM-1's LF-19 hands graft-m4a back, from the merged main, and the lead sees this plan with that head first.
+
+**Days.** Both from the merged main, as fb1's: a **site day** with test-faults and `--insights` (`INSIGHTS=1`), every
+other live `GRAFTYARD_*` flag kept, and the **shard image rebuilt** from `containers/git` (`IMGV=fb2`), since the
+container's `/merge` takes `fork=1` now; an **edge day** with `ADDFMT=` empty. No new format or wire number. `state`
+must show all three sites on the new script before the edge day.
+
+**Cells.** A new base `m3org/fork-fb2` and ten new forks (`j2forks`, orgs m3fj0..m3fj9), then all ten cells of `j2`:
+fb1's base and forks are deleted, and cells 6 to 9 need cells 0 to 5's merges on main before them to stand where fb1's
+stood. The gate is fb1's table (each merge at B; each late push inside the hold and not merged; `RequiredCheck` before
+`Merged`; no `Store` wait), with two lines added for F282:
+
+| Clause | Pass | Fail |
+| --- | --- | --- |
+| A fork merge's pack loads without the fork (F282) | After the ten merges, `fork-row.sh fb2 teardown` deletes the forks first; then a shard container of each site is stopped (shardkill) and `m3org/fork-fb2` is cloned from each site, each clone 200 with main at cell 9's merge and `git fsck --connectivity-only` clean | Any 503 "have bases no pack provides", or a clone missing an object |
+| A leader returns after a request (F282's note) | After the last cell's request, each member of the base's group read with `/status`: one leader within 60 s of a request | No leader 60 s after a request |
+
+The F282 clause needs the base kept past the forks' deletion, so `teardown` runs in two steps: the forks, the clause,
+then the base and the sweep. Cells 0 to 5 run again because the row needs a base whose history holds them; they are
+reported, and fb1's stand.
+
+**Cost.** fb1 cost $0.34 for six cells, a site day with the image and an edge day. Ten cells, the image and the
+clone-per-site check: **$0.40 to $0.70**, **stop at $1.00** (`STOP=1.00`), teardown at $0.90, counted from
+graft-m4a's figure at the site day.

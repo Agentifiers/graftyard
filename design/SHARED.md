@@ -370,7 +370,7 @@ pub enum RepoEntry { Reserved { repo: RepoId, from: AccountId }, Live { repo: Re
 - **Owner renames.** An owner rename keeps the old login pointing at the account as a former name, because GitHub frees an old username and keeps old repository links working (https://docs.github.com/en/account-and-profile/reference/username-reference). A new claim of the old login ends the redirect.
 - **Retirement.** When an owner renames or is deleted, each public repository with more than 100 clones or Actions uses in the prior week, or with a Marketplace action, is retired under the old login before the old login can be claimed. Later claims of that owner and repository pair fail with GitHub's text (same page). A retired pair is kept forever.
 - **Ids.** `DbId` is `i64` with 0 < id < 2^53 (`research/wire-census.md#28`), and no id repeats. `design/DESIGN.md` packs a cell, a block, and an offset into it and leases blocks to groups ("Shape", `DbId`), so a managed front routes an id by its cell. Issue numbers stay per repository.
-- **Fork networks.** GitHub opens pull requests only within one network (https://docs.github.com/en/rest/pulls/pulls). Every fork joins its network, so a pull request from any fork touches chains of one network, and a fork merge touches one base chain.
+- **Fork networks.** GitHub opens pull requests only within one network (https://docs.github.com/en/rest/pulls/pulls). Every fork joins its network, so a pull request from any fork touches chains of one network, and a fork merge touches one base chain: a fork merge's pack carries the fork head's objects the base lacks, so the base chain's history never needs a fork's chain to load.
 
 ## Identity and tokens
 

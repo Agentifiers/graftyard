@@ -1292,16 +1292,17 @@ impl ShardHost<'_> {
     }
 
     /// `GitCacheShard::merge` for a real merge or a merge-queue group: each head in turn on the previous result, from
-    /// `base`, by `method` (the container's `/merge` with `method`; `crate::merge_cache`).
+    /// `base`, by `method` (the container's `/merge` with `method`; `crate::merge_cache`). `fork`: a head is a fork's,
+    /// so each pack carries the fork head's objects the base lacks (`crate::merge_cache::chain_path`).
     pub async fn merge_chain(
         &self,
         network: NetworkId,
         base: crate::refs::ObjectId,
         heads: &[(crate::issues::IssueNumber, crate::refs::ObjectId)],
         method: crate::issues::MergeMethod,
+        fork: bool,
     ) -> Result<Option<crate::merge_cache::ChainAnswer>, StoreError> {
-        let q = crate::merge_cache::chain_query(base, heads, method);
-        let path = format!("/merge?net={}&{q}", network.0.0);
+        let path = crate::merge_cache::chain_path(network, base, heads, method, fork);
         let mut r = self.call(Method::Post, &path, None, &[]).await?;
         match r.status_code() {
             // A commit of the chain, or the whole repository, is not here yet: the caller catches up and asks again.
@@ -1318,7 +1319,7 @@ impl ShardHost<'_> {
         req: &crate::merge::MergeRequest,
     ) -> Result<Result<crate::merge::MergePlan, crate::merge_cache::CacheError>, StoreError> {
         let a = self
-            .merge_chain(network, req.base_old, &[(req.n, req.head)], req.method)
+            .merge_chain(network, req.base_old, &[(req.n, req.head)], req.method, req.fork.is_some())
             .await?
             .ok_or_else(|| StoreError("a commit of the merge is not in the git cache".into()))?;
         Ok(a.merge_plan(req))

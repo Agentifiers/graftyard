@@ -640,7 +640,7 @@ impl Consumer {
     }
 
     fn view(g: &G) -> QueueView {
-        QueueView::of(&g.fold().core, &main_ref())
+        QueueView::of(&g.fold().core, &main_ref(), None)
     }
 
     /// CI on every new queue ref: a ref holds the changes of its entry and every earlier one, so it fails when any
@@ -1046,7 +1046,7 @@ fn an_enqueue_on_a_base_too_long_for_its_queue_refs_is_refused() {
     let op = QueueOp { op: QueueAction::Enqueue { n: IssueNumber(1), head: oid(101) }, actor: Some(who(WRITER)) };
     let err = g.commit(MergeCmd::Queue(op)).unwrap_err();
     assert_eq!(err.1, MergeError::NoQueue);
-    assert!(QueueView::of(&g.fold().core, &base).entries.is_empty());
+    assert!(QueueView::of(&g.fold().core, &base, None).entries.is_empty());
 }
 
 // ---- BF-1 ----
@@ -1469,7 +1469,7 @@ fn the_merge_queue_cursor_names_touched_bases_and_moves_only_forward() {
     use graftyard_git::queue_consumer::{QueueRead, scan};
     let mut g = queued_group(Grouping::AllGreen, 2);
     let mut d: Dispatcher<RefName> = Dispatcher::default();
-    let read = |g: &G| QueueRead::of(&g.fold().core, &main_ref());
+    let read = |g: &G| QueueRead::of(&g.fold().core, &main_ref(), None);
     let (cursor, applied) = (read(&g).cursor, g.m(g.leader()).state().applied);
     assert_eq!(cursor, Index(0));
     let m = g.m(g.leader());
@@ -1490,4 +1490,35 @@ fn the_merge_queue_cursor_names_touched_bases_and_moves_only_forward() {
         .expect("in memory");
     assert!(fresh.batch(cursor, g.now).is_none_or(|(b, _)| b.prs.is_empty()));
     g.assert_agree();
+}
+
+/// F282: a queued pull request whose head is a fork's is marked in the consumer's view, so its group's packs carry
+/// the fork head's objects (`asks_fork`, the container's `fork=1`); a same-repository head is not, and an ask that names
+/// no fork's entry does not ask for them.
+#[test]
+fn a_queued_fork_head_asks_the_git_cache_for_its_objects() {
+    use graftyard_git::queue_consumer::{CacheAsk, asks_fork};
+    let mut g = G::new();
+    g.push("refs/heads/main", oid(1));
+    g.record(vec![RepoEvent::Settings(settings()), rule(Grouping::AllGreen)]);
+    g.push("refs/heads/f1", oid(101));
+    g.open(1, "refs/heads/f1");
+    g.open_from(2, HeadSpec { repo: RepoId(DbId(8)), branch: name("refs/heads/f2") }, oid(102));
+    for n in 1..=2u32 {
+        let op =
+            QueueOp { op: QueueAction::Enqueue { n: IssueNumber(n), head: oid(100 + n) }, actor: Some(who(WRITER)) };
+        g.commit(MergeCmd::Queue(op)).expect("enqueued");
+    }
+    let v = QueueView::of(&g.fold().core, &main_ref(), Some(REPO));
+    let forks: Vec<(u32, bool)> = v.entries.iter().map(|e| (e.n.0, e.fork)).collect();
+    assert_eq!(forks, vec![(1, false), (2, true)]);
+    let ask = |prs: &[u32]| CacheAsk::Build {
+        base: main_ref(),
+        on: oid(1),
+        prs: prs.iter().map(|n| (IssueNumber(*n), oid(100 + n))).collect(),
+        method: MergeMethod::Merge,
+    };
+    assert!(!asks_fork(&v, &ask(&[1])), "a group of the base's own heads");
+    assert!(asks_fork(&v, &ask(&[1, 2])), "a group holding the fork's head");
+    assert!(!QueueView::of(&g.fold().core, &main_ref(), None).entries.iter().any(|e| e.fork), "no repo, no fork");
 }
