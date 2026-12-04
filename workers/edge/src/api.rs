@@ -3093,7 +3093,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 release::AssetGet::Bytes(row) => {
                     let raw = buckets(c, &rd.repo)?;
                     let refs: Vec<(SiteId, &R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
-                    let store = BlobStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+                    let store = BlobStore { sites: c.sites, buckets: &refs, copies: Copies::of(&rd.repo.record) };
                     match store.read(rd.repo.id, &row.rec.blob).await {
                         Ok(Some(f)) => release::asset_bytes(&row, f.bytes),
                         Ok(None) => Reply::not_found(),
@@ -3493,7 +3493,7 @@ async fn upload(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: &st
     let bytes = req.bytes().await?;
     let raw = buckets(c, &rd.repo)?;
     let refs: Vec<(SiteId, &R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
-    let store = BlobStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+    let store = BlobStore { sites: c.sites, buckets: &refs, copies: Copies::of(&rd.repo.record) };
     let meta = ObjectMeta { chain: ChainId::Repo(rd.repo.id), request: c.rid };
     let placed = match store.place(rd.repo.id, &bytes, None, meta).await {
         Ok(d) => d,
@@ -3567,7 +3567,7 @@ async fn transfer(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, method: 
     }
     let raw = buckets(c, &repo)?;
     let refs: Vec<(SiteId, &R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
-    let store = BlobStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+    let store = BlobStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
     match method {
         Method::Put => {
             let _ = host;

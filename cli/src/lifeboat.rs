@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use crate::config::{InstallToml, Res, hex, random, read_private_key};
 use crate::genesis::{Answer, post_entry};
 
-fn write_secret(path: &Path, text: &str) -> Res<()> {
+pub(crate) fn write_secret(path: &Path, text: &str) -> Res<()> {
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -235,7 +235,7 @@ pub const GIT_DISK_TIMES: u64 = 3;
 
 /// A loopback address, the only kind `graft-git` listens on: it answers anyone who reaches it, as a shard's container
 /// answers its object.
-fn loopback(listen: &str) -> bool {
+pub(crate) fn loopback(listen: &str) -> bool {
     listen.starts_with("127.") || listen.starts_with("[::1]:") || listen.starts_with("localhost:")
 }
 
@@ -255,13 +255,13 @@ fn git_version(build: &Path) -> Res<String> {
 }
 
 /// Cap'n Proto text for a string.
-fn capnp(s: &str) -> String {
+pub(crate) fn capnp(s: &str) -> String {
     serde_json::to_string(s).expect("json")
 }
 
 /// `to` as the config's `embed` takes it: relative to the config file's directory `from`, since capnp resolves an
 /// absolute embed path against its import roots, not the filesystem.
-fn relative(from: &Path, to: &Path) -> Res<String> {
+pub(crate) fn relative(from: &Path, to: &Path) -> Res<String> {
     let abs = |p: &Path| fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()));
     let (from, to) = (abs(from)?, abs(to)?);
     let common = from.components().zip(to.components()).take_while(|(a, b)| a == b).count();
@@ -449,7 +449,7 @@ const puller :Workerd.Worker = (
 pub const WORKERD_VERSION_FILE: &str = "WORKERD_VERSION";
 
 /// `workerd --version`'s line, such as `workerd 2026-10-23`.
-fn workerd_version(workerd: &str) -> Res<String> {
+pub(crate) fn workerd_version(workerd: &str) -> Res<String> {
     let o = std::process::Command::new(workerd)
         .arg("--version")
         .output()
@@ -531,7 +531,7 @@ fn feed_chains(feed: &Value) -> Res<u64> {
 }
 
 /// A shell word for `s`.
-fn sh(s: &str) -> String {
+pub(crate) fn sh(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 

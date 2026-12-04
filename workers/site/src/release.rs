@@ -48,6 +48,21 @@ pub fn anchor(env: &Env) -> Option<Anchor> {
     })
 }
 
+/// The install's signed `evaluation` flag, read without waiting: the `Release` view's genesis when this isolate holds
+/// it (a `LeaveEvaluation` clears it there), else `GRAFTYARD_GENESIS_SIGNED`, the signed genesis an evaluation bundle
+/// binds (`graftyard evaluation bundle`), accepted against this script's anchor. `false` with neither.
+pub fn evaluation(env: &Env) -> bool {
+    if let Some(e) = graftyard_lookup::view::with(|r| r.fold.genesis.as_ref().map(|g| g.evaluation)) {
+        return e;
+    }
+    let Some(anchor) = anchor(env) else { return false };
+    env.var("GRAFTYARD_GENESIS_SIGNED")
+        .ok()
+        .and_then(|v| unhex(v.to_string().trim()))
+        .and_then(|b| accept_genesis(&anchor, &b).ok())
+        .is_some_and(|g| g.evaluation)
+}
+
 fn cached_anchor() -> Option<Anchor> {
     ANCHOR.with(|a| a.borrow().flatten())
 }

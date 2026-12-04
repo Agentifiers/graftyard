@@ -2377,9 +2377,9 @@ impl<F: Family> Routes<F> {
                 core.no_marker.insert(rid);
             }
             let mut c = c;
-            let chain = self.host.core.borrow().as_ref().map(|k| k.join.chain);
-            if let Some(chain) = chain {
-                F::admit(&self.host.env, chain, &mut c.cmd).await;
+            let join = self.host.core.borrow().as_ref().map(|k| (k.join.chain, k.join.record.clone()));
+            if let Some((chain, record)) = join {
+                F::admit(&self.host.env, chain, &record, &mut c.cmd).await;
             }
             let at = now_ms();
             let f = raft::Command::format(&c.cmd);

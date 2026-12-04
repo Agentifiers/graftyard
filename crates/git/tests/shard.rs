@@ -121,6 +121,28 @@ fn start_cap_is_count_plus_hot_pool() {
     assert!(!may_start(32, 25));
 }
 
+/// F250's seam: a flagged install's object with no container serves from a loopback `shard-server`; the container
+/// binding, a clear flag, or any address off the host keeps the container.
+#[test]
+fn local_shard_needs_the_flag_no_container_and_loopback() {
+    for url in ["http://127.0.0.1:8840", "http://127.0.0.2:9/x", "http://[::1]:8840", "http://localhost:8840"] {
+        assert_eq!(local_shard_url(url, true, false), Some(url), "{url}");
+        assert_eq!(local_shard_url(url, true, true), None, "{url}: a flagged script with the container binding");
+        assert_eq!(local_shard_url(url, false, false), None, "{url}: no evaluation flag");
+    }
+    for url in [
+        "http://10.0.0.1:8840",
+        "http://127.0.0.1.example.com:80",
+        "http://shard.example:8840",
+        "https://127.0.0.1:8840",
+        "http://[::2]:8840",
+        "http://127.0.0.1",
+        "127.0.0.1:8840",
+    ] {
+        assert_eq!(local_shard_url(url, true, false), None, "{url} is not a loopback http address");
+    }
+}
+
 #[test]
 fn region_check_replaces_three_times_then_alarms() {
     assert_eq!(region_check(Region::Weur, Some("WEUR"), 0), RegionCheck::Keep);

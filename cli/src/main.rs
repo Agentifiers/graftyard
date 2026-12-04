@@ -10,6 +10,7 @@ mod alerts;
 mod apps;
 mod cf;
 mod config;
+mod evaluation;
 mod genesis;
 mod import;
 mod leave;
@@ -191,6 +192,11 @@ enum Cmd {
     Vault {
         #[command(subcommand)]
         cmd: VaultCmd,
+    },
+    /// An evaluation install on workerd on the customer's own host (`cli/src/evaluation.rs`).
+    Evaluation {
+        #[command(subcommand)]
+        cmd: EvaluationCmd,
     },
     /// The lifeboat: a read-only copy of the install off Cloudflare (`cli/src/lifeboat.rs`).
     Lifeboat {
@@ -389,6 +395,49 @@ enum VaultCmd {
         /// The token's life in days, at most 400.
         #[arg(long, default_value_t = 365)]
         days: u64,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum EvaluationCmd {
+    /// Writes the workerd config and start.sh of an evaluation install on this host: site 0 alone, `Solo`, under the
+    /// signed evaluation flag. Refuses any other genesis.
+    Bundle {
+        /// The signed genesis (`graftyard init --evaluation`, one site, `genesis`, `sign`).
+        #[arg(long)]
+        genesis: PathBuf,
+        /// The release's site/ and edge/ builds and evaluation/ (pump.mjs, egress.mjs).
+        #[arg(long)]
+        builds: PathBuf,
+        /// The edge's listen address.
+        #[arg(long, default_value = "*:8080")]
+        listen: String,
+        /// The pump's loopback socket.
+        #[arg(long, default_value = "127.0.0.1:8781")]
+        pump: String,
+        /// graft-blob's loopback address and root directory.
+        #[arg(long, default_value = "127.0.0.1:8790")]
+        blob: String,
+        #[arg(long)]
+        blob_root: PathBuf,
+        /// The release's shard-server, its loopback address and its repositories.
+        #[arg(long)]
+        shard: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8840")]
+        shard_listen: String,
+        #[arg(long)]
+        shard_data: PathBuf,
+        /// The release's pinned workerd binary.
+        #[arg(long, default_value = "workerd")]
+        workerd: String,
+        /// The Durable Objects' directory, fresh for each workerd version.
+        #[arg(long)]
+        state: PathBuf,
+        /// The formats the edge sends (`FORMATS_ENABLED`): the release's own list.
+        #[arg(long, default_value = "32.1")]
+        formats: String,
         #[arg(long)]
         out: PathBuf,
     },
@@ -1141,6 +1190,41 @@ fn run(cli: Cli) -> Res<()> {
                 release: vault::Release { dir: &release, release_key: &release_key },
             })
         }
+        Cmd::Evaluation {
+            cmd:
+                EvaluationCmd::Bundle {
+                    genesis,
+                    builds,
+                    listen,
+                    pump,
+                    blob,
+                    blob_root,
+                    shard,
+                    shard_listen,
+                    shard_data,
+                    workerd,
+                    state,
+                    formats,
+                    out,
+                },
+        } => evaluation::bundle(
+            config,
+            evaluation::BundleArgs {
+                genesis: &genesis,
+                builds: &builds,
+                listen: &listen,
+                pump: &pump,
+                blob: &blob,
+                blob_root: &blob_root,
+                shard: &shard,
+                shard_listen: &shard_listen,
+                shard_data: &shard_data,
+                workerd: &workerd,
+                state: &state,
+                formats: &formats,
+                out: &out,
+            },
+        ),
         Cmd::Lifeboat { cmd: LifeboatCmd::Init { host, key, dir, edge, genesis } } => lifeboat::init(
             config,
             lifeboat::InitArgs { host: &host, key: &key, dir: &dir, edge: edge.as_deref(), genesis: &genesis },

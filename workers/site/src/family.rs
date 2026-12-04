@@ -154,7 +154,13 @@ pub trait Family: 'static {
     fn err_json(e: &Err<Self>) -> Value;
     /// Before the member admits a command: work the command needs outside the fold, such as an issue command's
     /// `BlobStore::confirm`.
-    async fn admit(_env: &worker::Env, _chain: ChainId, _cmd: &mut Self::C) {}
+    async fn admit(
+        _env: &worker::Env,
+        _chain: ChainId,
+        _record: &graftyard_types::PlacementRecord,
+        _cmd: &mut Self::C,
+    ) {
+    }
     /// What a `fresh` read answers for query `q`.
     fn read_json(fold: &Self::Fold, q: &Value) -> Value;
     /// For a granted whole-tier or narrow read `q` at `now`: the ms until its answer may be rebuilt (`dump_wait`,
@@ -1433,8 +1439,9 @@ impl Family for Repo {
         )
     }
     /// An issue command that names a blob: the `DurableBlob` again, from a HEAD of every bucket of the placement
-    /// (`BlobStore::confirm`), so `decide` refuses it unless two buckets in two regions hold the bytes (BF-25).
-    async fn admit(env: &worker::Env, chain: ChainId, cmd: &mut Self::C) {
+    /// (`BlobStore::confirm`), so `decide` refuses it unless two buckets in two regions hold the bytes (BF-25), or on
+    /// `Solo` the one bucket.
+    async fn admit(env: &worker::Env, chain: ChainId, record: &graftyard_types::PlacementRecord, cmd: &mut Self::C) {
         let (git::repo::RepoCmd::Issue(c), ChainId::Repo(repo)) = (cmd, chain) else { return };
         let Some(b) = c.op.blob().copied() else { return };
         let Ok(site) = crate::SiteEnv::read(env) else { return };
@@ -1445,7 +1452,7 @@ impl Family for Repo {
             .filter_map(|s| env.bucket(&format!("BUCKET_{}", s.id.0)).ok().map(|b| (s.id, git::host::R2(b))))
             .collect();
         let refs: Vec<(graftyard_types::SiteId, &git::host::R2)> = buckets.iter().map(|(s, b)| (*s, b)).collect();
-        let store = git::blob::BlobStore { sites: &site.sites, buckets: &refs, copies: git::Copies::TwoRegions };
+        let store = git::blob::BlobStore { sites: &site.sites, buckets: &refs, copies: git::Copies::of(record) };
         match store.confirm(repo, b.oid, b.bytes).await {
             Ok(d) => c.confirm(d),
             // `decide` refuses the command `Unavailable`; the client's reply does not say why.

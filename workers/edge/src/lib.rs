@@ -1415,11 +1415,13 @@ fn red_buckets(c: &Ctx<'_>) -> SiteSet {
 }
 
 /// Whether placement fails for this request's writes, install-wide: the ready buckets of the active sites do not span
-/// two regions (`design/DESIGN.md`, Failure modes, pack buckets, R2-wide outage). The admission sent to a leader
-/// carries it as `placement_ok`, before the request has a placement in hand.
+/// two regions, or on an install of one active site (`Solo`) its one bucket is not ready (`design/DESIGN.md`, Failure
+/// modes, pack buckets, R2-wide outage). The admission sent to a leader carries it as `placement_ok`, before the
+/// request has a placement in hand.
 fn placement_failing(c: &Ctx<'_>) -> bool {
     let active: Vec<SiteId> = c.sites.0.iter().filter(|s| !s.spare).map(|s| s.id).collect();
-    graftyard_git::probe::failing(c.sites, &active, red_buckets(c), Copies::TwoRegions)
+    let copies = if active.len() == 1 { Copies::Solo } else { Copies::TwoRegions };
+    graftyard_git::probe::failing(c.sites, &active, red_buckets(c), copies)
 }
 
 /// Whether placement fails for `repo`'s own placement, and the buckets a pack of it goes to meanwhile: its ready ones
@@ -1427,9 +1429,10 @@ fn placement_failing(c: &Ctx<'_>) -> bool {
 fn placement_for(c: &Ctx<'_>, repo: &Repo) -> (bool, Vec<SiteId>) {
     let red = red_buckets(c);
     let sites: Vec<SiteId> = repo.record.sites.to_vec();
+    let copies = Copies::of(&repo.record);
     (
-        graftyard_git::probe::failing(c.sites, &sites, red, Copies::TwoRegions),
-        graftyard_git::probe::usable(c.sites, &sites, red, Copies::TwoRegions),
+        graftyard_git::probe::failing(c.sites, &sites, red, copies),
+        graftyard_git::probe::usable(c.sites, &sites, red, copies),
     )
 }
 
@@ -3065,7 +3068,7 @@ async fn receive_pack_body(
         let raw = buckets(c.env, c.sites)?;
         // The site buckets of the network's placement, less any the probe holds red while the rest span two regions.
         let refs: Vec<(SiteId, &R2)> = raw.iter().filter(|(s, _)| usable.contains(s)).map(|(s, b)| (*s, b)).collect();
-        let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+        let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
         let id = PackId(Ulid::new(now(), rand10()));
         let meta = ObjectMeta { chain: ChainId::Repo(repo.id), request: c.rid };
         let detail_out = std::cell::RefCell::new(Vec::new());
@@ -3217,7 +3220,7 @@ async fn receive_pack_body(
     if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), Some(ix), Some(mut a)) = (&reply, index, admit) {
         let raw = buckets(c.env, c.sites)?;
         let refs: Vec<(SiteId, &R2)> = raw.iter().filter(|(s, _)| usable.contains(s)).map(|(s, b)| (*s, b)).collect();
-        let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+        let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
         let stage = Stage {
             network: repo.network(),
             id: PackId(Ulid::new(now(), rand10())),
@@ -3901,7 +3904,7 @@ pub(crate) async fn commit_objects(
     let raw = buckets(c.env, c.sites).map_err(|e| e.to_string())?;
     let refs: Vec<(SiteId, &R2)> =
         raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
-    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
     let stage = Stage {
         network: repo.network(),
         id: PackId(Ulid::new(now(), rand10())),
@@ -3959,7 +3962,7 @@ pub(crate) async fn push_init(
     let raw = buckets(c.env, c.sites).map_err(|e| e.to_string())?;
     let refs: Vec<(SiteId, &R2)> =
         raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
-    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
     let stage = Stage {
         network: repo.network(),
         id: PackId(Ulid::new(now(), rand10())),
@@ -4449,7 +4452,7 @@ async fn bed_archive(c: &Ctx<'_>, repo: &Repo, from: u64, to: u64) -> Result<ser
     let raw = buckets(c.env, c.sites)?;
     let refs: Vec<(SiteId, &R2)> =
         raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
-    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
     let place = graftyard_git::Place {
         network: net,
         id: PackId(Ulid::new(now(), rand10())),
@@ -4559,7 +4562,7 @@ async fn bed_place_bytes(
         .filter(|(s, _)| repo.record.sites.contains(s) && (!fail || *s == repo.record.home))
         .map(|(s, b)| (*s, b))
         .collect();
-    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::TwoRegions };
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
     let checksum = Digest(sha2::Sha256::digest(&bytes).into());
     let ix = PackIndex { checksum, bytes: n as u64, objects: 0, trailer: "".into() };
     let stage = Stage {

@@ -51,6 +51,8 @@ struct Bed {
     marked: RefCell<Vec<(PackRef, Index)>>,
     /// Planted faults: buckets an archive put reaches.
     put_to: usize,
+    /// The copies the group's record asks of an archive object (`ArchiveHost::copies`).
+    copies: graftyard_git::Copies,
     /// The drain's modeled time in ms at B0-30's sizes, once `scale` (hosted bytes per bed byte) is set.
     clock: std::cell::Cell<f64>,
     scale: Option<f64>,
@@ -94,6 +96,7 @@ impl Bed {
             marks: RefCell::new(0),
             marked: RefCell::new(Vec::new()),
             put_to: 2,
+            copies: graftyard_git::Copies::TwoRegions,
             clock: std::cell::Cell::new(0.0),
             scale: None,
             pauses: std::cell::Cell::new(0),
@@ -279,6 +282,10 @@ impl ArchiveHost for Bed {
     async fn mark(&self, pack: &PackRef, index: Index) {
         *self.marks.borrow_mut() += 1;
         self.marked.borrow_mut().push((pack.clone(), index));
+    }
+
+    fn copies(&self) -> graftyard_git::Copies {
+        self.copies
     }
 
     async fn put(&self, key: &str, bytes: &[u8], digest: Digest) -> Result<usize, String> {
@@ -541,7 +548,8 @@ fn the_archive_alarm_promotes_then_archives_to_two_buckets_and_holds_every_membe
     assert_eq!(b.w.borrow().repo.members[0].last_index(), before);
 }
 
-/// A bucket that does not take the object: the step fails, nothing is recorded, and no member truncates.
+/// A bucket that does not take the object: the step fails, nothing is recorded, and no member truncates; on `Solo` the
+/// one bucket is the rule and the same object records.
 #[test]
 fn an_archive_held_in_one_bucket_is_never_recorded() {
     let mut b = Bed::new();
@@ -556,6 +564,11 @@ fn an_archive_held_in_one_bucket_is_never_recorded() {
     let w = b.w.borrow();
     assert!(w.repo.members.iter().all(|m| m.group_fold().fold.archived().is_none()));
     assert_eq!(*b.held_from.borrow(), [1; 3]);
+    drop(w);
+    // A `Solo` group's record names one site with one bucket, so one copy is the whole rule: the same archive records.
+    b.copies = graftyard_git::Copies::Solo;
+    assert!(matches!(b.step(CAP), Step::Archived { .. }), "Solo archives what one bucket holds");
+    assert!(b.w.borrow().repo.members.iter().all(|m| m.group_fold().fold.archived().is_some()));
 }
 
 /// Promotions are cut so their packs fit the cap, and an entry whose pack alone passes it promotes alone, so the
