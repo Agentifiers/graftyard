@@ -12,10 +12,12 @@
 //   6. `ijo` accepts (`PATCH {state: "active"}`): active, a member to the owner, the invitation gone from the list;
 //   7. a second invitation is cancelled by the owner (`DELETE`, 204) and is gone; a cancelled id again is 404;
 //   8. a signup through `/_t/ui/signup` answers 201, its `Identity` and `Authz` created at once (F215), and the new
-//      account is refused sign-in until its address is verified.
+//      account is refused sign-in until its address is verified;
+//   9. `ijo`'s password sign-in from a new browser mails the sign-in notice to the verified address and sets the
+//      device cookie; the same browser again sends none.
 // No token or code is printed.
 //   node tests/invitebed/drive.mjs <front url> <bed dir>
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, pbkdf2Sync, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 
 const [F, B] = process.argv.slice(2);
@@ -88,15 +90,16 @@ await commit(`authz:${ORG}`, { SetMember: { user: OWNER, role: "Admin" } });
 await mk(`names:${emailShard(ADDRESS)}`).catch(() => {});
 
 // ---- HTTP helpers ----
-async function http(method, path, { body, pat } = {}) {
+async function http(method, path, { body, pat, cookie } = {}) {
   const headers = { "user-agent": "invitebed", accept: "application/json", "x-cw-host": "1" };
   if (pat) headers.authorization = `token ${pat}`;
+  if (cookie) headers.cookie = cookie;
   if (body !== undefined) headers["content-type"] = "application/json";
   const r = await fetch(`${F}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text();
   let json = null;
   try { json = JSON.parse(text); } catch {}
-  return { status: r.status, json };
+  return { status: r.status, json, cookies: r.headers.getSetCookie() };
 }
 const code = (r) => r.json?.errors?.[0]?.code;
 const invite = (pat, body) => http("POST", "/api/v3/orgs/iorg/invitations", { pat, body });
@@ -181,6 +184,29 @@ const suMs = Date.now() - t0;
 const early2 = await http("POST", "/_t/ui/login/session", { body: { login: "inew", password: "a long passphrase" } });
 check(su.status === 201 && su.json?.login === "inew" && early2.status === 403,
   `signup: ${su.status} in ${suMs} ms; sign-in before verify ${early2.status} (the account's Identity holds its address)`);
+
+// ---- 9. the sign-in notice on a password sign-in ----
+const salt = randomBytes(16);
+const b64 = (b) => Buffer.from(b).toString("base64").replace(/=+$/, "");
+const pw = "jo's long passphrase";
+await commit(`identity:${JO}`, { SetPassword: { hash: `$pbkdf2-sha256$100000$${b64(salt)}$${b64(pbkdf2Sync(pw, salt, 100000, 32, "sha256"))}` } });
+const mailsTo = (to) => readFileSync(`${B}/dev.log`, "utf8").split(`To: ${to}`).length - 1;
+const before = mailsTo(ADDRESS);
+const fresh = await http("POST", "/_t/ui/login/session", { body: { login: "ijo", password: pw } });
+const device = fresh.cookies.find((c) => c.startsWith("__Host-gy_device="))?.split(";")[0];
+let notice = "";
+for (let i = 0; i < 20 && !notice; i++) {
+  const log = readFileSync(`${B}/dev.log`, "utf8");
+  const at = log.lastIndexOf(`To: ${ADDRESS}`);
+  if (mailsTo(ADDRESS) > before) notice = /Subject: (.*)/.exec(log.slice(log.lastIndexOf("send_email binding called", at), at + 400))?.[1]?.trim() ?? "";
+  else await sleep(250);
+}
+check(fresh.status === 200 && device && notice === "A new sign-in to ijo",
+  `a password sign-in from a new browser: ${fresh.status}, device cookie ${Boolean(device)}, notice "${notice}"`);
+const known = await http("POST", "/_t/ui/login/session", { body: { login: "ijo", password: pw }, cookie: device });
+await sleep(2000);
+check(known.status === 200 && !known.cookies.some((c) => c.startsWith("__Host-gy_device=")) && mailsTo(ADDRESS) === before + 1,
+  `the same browser again: ${known.status}, no new notice (${mailsTo(ADDRESS) - before} in all)`);
 
 console.log(`${bad} unexpected answers`);
 process.exit(bad ? 1 : 0);

@@ -149,8 +149,15 @@ async fn sign_in(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
         Ok(d) => match crate::ident::refused(&d).as_deref() {
             None => {
                 let login = crate::ident::login(c, account).await.unwrap_or_else(|| login.to_owned());
-                Reply::json(200, json!({ "login": login, "two_factor": false, "attempt": "" }))
-                    .with("set-cookie", session_cookie(account, id))
+                let mut r = Reply::json(200, json!({ "login": login, "two_factor": false, "attempt": "" }))
+                    .with("set-cookie", session_cookie(account, id));
+                // M7-WP9's sign-in notice, as the second step sends it (`crate::signin::two_factor`).
+                if let Some(f) = &fold
+                    && let Some(set) = crate::signin::notify_sign_in(c, req, account, f, &login, "a password")
+                {
+                    r.headers.push(("set-cookie", set));
+                }
+                r
             }
             Some("WrongMethod") => Reply::error(403, "This install does not sign in with a password.", DOC),
             Some("Suspended") => wrong(),
