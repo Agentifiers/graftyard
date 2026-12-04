@@ -34,7 +34,7 @@ use crate::tokens::RepoScope;
 use crate::{
     AUTHZ_FORMAT, AUTHZ_FORMAT_V2, AUTHZ_FORMAT_V3, AUTHZ_FORMAT_V4, AUTHZ_FORMAT_V11, AUTHZ_FORMAT_V12,
     AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17, AUTHZ_FORMAT_V18,
-    AUTHZ_FORMAT_V19, AUTHZ_FORMAT_V20, AUTHZ_FORMAT_V21, AUTHZ_FORMAT_V22,
+    AUTHZ_FORMAT_V19, AUTHZ_FORMAT_V20, AUTHZ_FORMAT_V21, AUTHZ_FORMAT_V22, AUTHZ_FORMAT_V23,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -238,6 +238,12 @@ pub enum AuthzEvent {
     // ---- M7-WP6, format 20 ----
     /// An import's `legacy_id` row (`crate::legacy`): an archive account, team, or repository and its id here.
     Legacy(LegacyRow),
+    // ---- M7-WP3, format 23 ----
+    /// The key this owner's installations of `app` take JWTs of (`crate::tenant`), or `None` to drop it.
+    TenantAppKey {
+        app: AppId,
+        key: Option<apps::AppKey>,
+    },
 }
 
 /// An account's tombstone (`AuthzEvent::Deleted`).
@@ -465,6 +471,11 @@ impl Record for AuthzEvent {
             AuthzEvent::Legacy(r) => {
                 e.u8(27);
                 legacy_row(&mut e, r);
+            }
+            AuthzEvent::TenantAppKey { app, key } => {
+                e.u8(28);
+                apps::app_id(&mut e, *app);
+                e.option(key.as_ref(), apps::app_key);
             }
         }
     }
@@ -712,6 +723,12 @@ impl ActionsRows {
             AuthzEvent::Legacy(r) => {
                 self.more.more.more.more.more.more.ids.insert((r.kind, r.url.clone()), r.id);
             }
+            AuthzEvent::TenantAppKey { app, key: Some(k) } => {
+                self.more.more.more.more.more.more.more.keys.insert(*app, k.clone());
+            }
+            AuthzEvent::TenantAppKey { app, key: None } => {
+                self.more.more.more.more.more.more.more.keys.remove(app);
+            }
             _ => {}
         }
     }
@@ -926,6 +943,8 @@ pub trait AuthzRead {
     fn policy(&self) -> OrgPolicy;
     /// The account's own tombstone (M7-WP13), `None` while it is not deleted.
     fn tombstone(&self) -> Option<&AccountTombstone>;
+    /// The key this owner's installations of `app` take JWTs of, M7-WP3's (`crate::tenant`).
+    fn tenant_key(&self, app: AppId) -> Option<&apps::AppKey>;
     /// The enterprise an org belongs to, whose own `Authz` chain is a third dependency.
     fn enterprise(&self) -> Option<AccountId> {
         self.org().enterprise
@@ -1018,6 +1037,9 @@ impl AuthzRead for AuthzFold {
     }
     fn tombstone(&self) -> Option<&AccountTombstone> {
         self.more.more.more.more.more.more.more.account.as_ref()
+    }
+    fn tenant_key(&self, app: AppId) -> Option<&apps::AppKey> {
+        self.legacy().more.keys.get(&app)
     }
 }
 
@@ -1120,7 +1142,8 @@ where
         | AuthzEvent::Deleted { .. }
         | AuthzEvent::Undeleted { .. }
         | AuthzEvent::ManifestCode { .. }
-        | AuthzEvent::Legacy(_) => {}
+        | AuthzEvent::Legacy(_)
+        | AuthzEvent::TenantAppKey { .. } => {}
         AuthzEvent::TwoFactorRequired { .. } => {}
         AuthzEvent::Team(TeamEvent::Created { team, .. }) => t.ids.apply_assigned(team.0),
         AuthzEvent::Invitation(InvitationEvent::Sent { id, .. }) => t.ids.apply_assigned(id.0),
@@ -1210,6 +1233,9 @@ impl AuthzRead for AuthzScratch<'_> {
     }
     fn tombstone(&self) -> Option<&AccountTombstone> {
         self.actions.more.more.more.account.as_ref()
+    }
+    fn tenant_key(&self, app: AppId) -> Option<&apps::AppKey> {
+        self.actions.more.more.more.more.more.more.more.keys.get(&app)
     }
 }
 
@@ -1302,6 +1328,7 @@ impl Scratch for AuthzScratch<'_> {
                 | AuthzEvent::TwoFactorRequired { .. }
                 | AuthzEvent::ManifestCode { .. }
                 | AuthzEvent::Legacy(_)
+                | AuthzEvent::TenantAppKey { .. }
         ) {
             self.actions.to_mut().write(ev);
         }
@@ -1771,6 +1798,14 @@ pub enum AuthzOp {
         init: Box<str>,
         parent: RepoId,
     },
+    // ---- M7-WP3, format 23 ----
+    /// The operator sets or drops the key this owner's installations of `app` take JWTs of (`crate::tenant`). Refused
+    /// `NotOpened` on a chain never opened and `BadRecord` for a key that is not a DER RSA public key; a key already
+    /// held writes nothing.
+    SetTenantAppKey {
+        app: AppId,
+        key: Option<apps::AppKey>,
+    },
 }
 
 /// `SetActionsSubstitution.pin_map` in a text format: `null` keeps, a digest approves, and `"withdraw"` withdraws.
@@ -2117,6 +2152,11 @@ impl Record for AuthzCmd {
             AuthzOp::CreateDetachedFork { name, init, parent } => {
                 e.u8(51);
                 graftyard_fold::canon::write(e.0, &(name, init, parent));
+            }
+            AuthzOp::SetTenantAppKey { app, key } => {
+                e.u8(52);
+                apps::app_id(&mut e, *app);
+                e.option(key.as_ref(), apps::app_key);
             }
         }
     }
@@ -2744,6 +2784,21 @@ impl AuthzCmd {
                 }
                 Ok((smallvec![AuthzEvent::CodeMode { on: *on }], AuthzOut::Done))
             }
+            AuthzOp::SetTenantAppKey { app, key } => {
+                if !self.cred.is_operator() {
+                    return Err(AuthzErr::Forbidden);
+                }
+                if s.opened().is_none() {
+                    return Err(AuthzErr::NotOpened);
+                }
+                if key.as_ref().is_some_and(|k| !apps::rsa_public_ok(&k.public)) {
+                    return Err(AuthzErr::BadRecord);
+                }
+                if s.tenant_key(*app) == key.as_ref() {
+                    return Ok((SmallVec::new(), AuthzOut::Done));
+                }
+                Ok((smallvec![AuthzEvent::TenantAppKey { app: *app, key: key.clone() }], AuthzOut::Done))
+            }
             AuthzOp::SetTwoFactorRequired { on } => {
                 org_only(s)?;
                 if s.policy().two_factor_required == *on {
@@ -2998,6 +3053,7 @@ impl Command for AuthzCmd {
             AuthzOp::SetActionsSubstitution { .. } => AUTHZ_FORMAT_V15,
             AuthzOp::CreateFork { .. } => AUTHZ_FORMAT_V16,
             AuthzOp::ReserveTransferResident { .. } | AuthzOp::CreateDetachedFork { .. } => AUTHZ_FORMAT_V22,
+            AuthzOp::SetTenantAppKey { .. } => AUTHZ_FORMAT_V23,
             AuthzOp::SetCodeMode { .. } => AUTHZ_FORMAT_V17,
             AuthzOp::DeleteAccount { .. } | AuthzOp::UndeleteAccount { .. } | AuthzOp::UndeleteRepo { .. } => {
                 AUTHZ_FORMAT_V18

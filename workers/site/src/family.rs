@@ -2134,6 +2134,8 @@ impl Family for Authz {
             // M7-WP14 residency: `ReserveTransferResident` and `CreateDetachedFork`, which the edge sends only once
             // `FormatsEnable` enabled it.
             id::AUTHZ_FORMAT_V22,
+            // M7-WP3's `SetTenantAppKey`, which only the operator sends, once `FormatsEnable` enabled it.
+            id::AUTHZ_FORMAT_V23,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's

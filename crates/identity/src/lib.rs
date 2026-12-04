@@ -40,6 +40,7 @@ pub mod password;
 mod placement;
 pub mod sealed;
 pub mod stateless;
+pub mod tenant;
 mod tokens;
 pub mod webauthn;
 
@@ -153,6 +154,10 @@ pub const AUTHZ_FORMAT_V21: Format = Format { family: 0x12, version: 21 };
 /// commit point refused `AuthzErr::Residency` across a residency boundary, and `AuthzOp::CreateDetachedFork`, a fork
 /// whose network is its own id. Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V22: Format = Format { family: 0x12, version: 22 };
+/// M7-WP3 (`decisions/DECISIONS.md`, "`tenant-app-keys`"): `AuthzOp::SetTenantAppKey` and `AuthzEvent::TenantAppKey`,
+/// the key an owner's installations of a `GraftyardRun` App take JWTs of in managed mode (`crate::tenant`). Read and
+/// enabled on the same terms as version 2.
+pub const AUTHZ_FORMAT_V23: Format = Format { family: 0x12, version: 23 };
 /// The `Audit` consumer's cursor on `Names` and `Tokens` shards (`crate::audit`), M3's close. Read and enabled on the
 /// same terms as version 2.
 pub const NAMES_FORMAT_V3: Format = Format { family: 0x10, version: 3 };

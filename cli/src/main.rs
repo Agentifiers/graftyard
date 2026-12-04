@@ -880,6 +880,29 @@ enum AgentsCmd {
         #[arg(long, default_value_t = 1)]
         approvals: u8,
     },
+    /// Managed mode's per-tenant App keys (M7-WP3): asks a controller running with TENANT_KEYS=on for the org's keys'
+    /// public halves, which its OrgSlots draws and keeps, and writes the operator's SetTenantAppKey requests for both
+    /// Apps on the org's chain and its workspace org's.
+    Tenant {
+        /// The controller's base URL (graft-agents-front's hostname).
+        #[arg(long)]
+        controller: String,
+        /// A file holding the controller's STATUS_TOKEN.
+        #[arg(long)]
+        token_file: PathBuf,
+        /// The org's login.
+        #[arg(long)]
+        org: String,
+        /// The org's account id, then its <org>-agents workspace org's, if it has one.
+        #[arg(long, value_delimiter = ',', required = true)]
+        owner_ids: Vec<i64>,
+        /// graftyard-agent's App id, then graftyard-workspace's.
+        #[arg(long, value_delimiter = ',', required = true)]
+        app_ids: Vec<i64>,
+        /// The folder for the request file.
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+    },
     /// Step one of an `AgentsAppKey` or `WorkspaceAppKey` rotation (AM3-WP6): draws the App's slot B key into the
     /// agents account's Secrets Store (`<prefix>AGENTS_APP_KEY_B` or `<prefix>WORKSPACE_APP_KEY_B`) and writes the
     /// `PutApp` whose record lists both keys, which the operator commits on the install account's chain, since the
@@ -1380,6 +1403,9 @@ fn run(cli: Cli) -> Res<()> {
         }
         Cmd::Agents { cmd: AgentsCmd::Template { edge, token_file, repo, branch, approvals } } => {
             ruleset::apply(&edge, &token_file, &repo, &branch, approvals)
+        }
+        Cmd::Agents { cmd: AgentsCmd::Tenant { controller, token_file, org, owner_ids, app_ids, out } } => {
+            agents::tenant(&controller, &token_file, &org, &owner_ids, &app_ids, &out)
         }
         Cmd::Agents { cmd: AgentsCmd::Rotate { app, app_id, account, out } } => {
             agents::rotate(config, account.as_deref(), &out, &app, app_id)

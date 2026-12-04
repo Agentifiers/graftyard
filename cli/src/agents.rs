@@ -30,18 +30,24 @@
 //!
 //! Not done here: creating `graft-agents-front`, `graft-controller`, and the agents `graft-ops` with their
 //! `AgentsAnchor` variables, and registering the webhook hostname in the agents account's zone (A8).
+//!
+//! `graftyard agents tenant` is managed mode's per-tenant step (M7-WP3, `decisions/DECISIONS.md`,
+//! "`tenant-app-keys`"): it asks a controller running with `TENANT_KEYS=on` for the org's keys' public halves
+//! (`POST /_controller/tenant/{org}` with `STATUS_TOKEN`), which the org's `OrgSlots` draws and keeps, and writes
+//! `SetTenantAppKey` for both Apps on the org's chain and on its `<org>-agents` workspace org's, which the operator
+//! commits. No private half leaves the agents account.
 
 use std::path::Path;
 
 use graftyard_identity::{
-    Access, AgentApp, AgentKind, AppId, AppKey, AppRecord, AuthzOp, ClientId, EventKind, NamesOp, PermissionSet,
-    RsaPublic, Url, install_account,
+    Access, AgentApp, AgentKind, AppId, AppKey, AppRecord, AuthzCmd, AuthzOp, ClientId, EventKind, NamesOp,
+    PermissionSet, RsaPublic, Url, install_account,
 };
-use graftyard_types::{DbId, Timestamp};
+use graftyard_types::{AccountId, ChainId, CredentialShard, DbId, Timestamp};
 use rsa::RsaPrivateKey;
 use rsa::pkcs8::{EncodePrivateKey as _, EncodePublicKey as _, LineEnding};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use smallvec::smallvec;
 
 use crate::apps::{Planned, check_host, check_prefix, slug, write_new, write_requests};
@@ -58,6 +64,10 @@ pub const AGENTS_WEBHOOK_SECRET: &str = "AGENTS_WEBHOOK_SECRET_A";
 pub const AGENTS_EXECUTOR_KEY: &str = "AGENTS_EXECUTOR_KEY";
 
 const STATE: &str = "agents.json";
+/// The request file `tenant` writes for `org`.
+fn tenant_requests(org: &str) -> String {
+    format!("agents-tenant-{org}.request.json")
+}
 const CLAIMS: &str = "agents-claims.request.json";
 const REGISTER: &str = "agents-register.request.json";
 
@@ -350,6 +360,54 @@ fn rotate_with(cf: &Cf, out: &Path, slug: &str, id: i64) -> Res<()> {
         );
     }
     println!("then sign Rotate {{secret: {}, slot: 1}}", if spec.hook { "AgentsAppKey" } else { "WorkspaceAppKey" });
+    Ok(())
+}
+
+/// Pure: `SetTenantAppKey` of each App on each of the tenant's chains (the org, then its workspace org), from the
+/// controller's answer `{"agent": <DER hex>, "workspace": <DER hex>}`. `ids` are `graftyard-agent`'s and
+/// `graftyard-workspace`'s App ids.
+pub fn tenant_commands(answer: &Value, ids: [AppId; 2], owners: &[AccountId], created: Timestamp) -> Res<Vec<Value>> {
+    let mut out = Vec::new();
+    for owner in owners {
+        for (app, (field, slug)) in ids.iter().zip([("agent", "graftyard-agent"), ("workspace", "graftyard-workspace")])
+        {
+            let public = answer[field]
+                .as_str()
+                .and_then(unhex)
+                .ok_or_else(|| format!("the controller's answer has no {field} key: {answer}"))?;
+            let key = AppKey { id: DbId(1), public: RsaPublic(public.into()), created };
+            let cmd =
+                AuthzCmd { cred: CredentialShard::NONE, op: AuthzOp::SetTenantAppKey { app: *app, key: Some(key) } };
+            let note = "Commit as the operator on `chain` once the edge enabled Authz 0x12.23.";
+            out.push(json!({ "kind": "graftyard.authz.command", "chain": ChainId::Authz(*owner),
+                             "op": format!("SetTenantAppKey ({slug})"), "cmd": cmd, "note": note }));
+        }
+    }
+    Ok(out)
+}
+
+/// `graftyard agents tenant`: the org's keys from the controller at `controller`, under the status token in
+/// `token_file`, written as the `SetTenantAppKey` requests for `org_id` and `agents_org_id`.
+pub fn tenant(controller: &str, token_file: &Path, org: &str, owners: &[i64], ids: &[i64], out: &Path) -> Res<()> {
+    let [agent, workspace] = ids else {
+        return Err("--app-ids takes two ids: graftyard-agent's, then graftyard-workspace's".into());
+    };
+    let token = std::fs::read_to_string(token_file).map_err(|e| format!("{}: {e}", token_file.display()))?;
+    let url = format!("{}/_controller/tenant/{org}", controller.trim_end_matches('/'));
+    let answer: Value = match ureq::post(&url).set("x-controller-token", token.trim()).send_string("{}") {
+        Ok(r) => r.into_json().map_err(|e| format!("POST {url}: {e}"))?,
+        Err(ureq::Error::Status(404, _)) => {
+            return Err(format!(
+                "POST {url}: 404, so the controller does not run with TENANT_KEYS=on or the token is wrong"
+            ));
+        }
+        Err(e) => return Err(format!("POST {url}: {e}")),
+    };
+    let owners: Vec<AccountId> = owners.iter().map(|o| AccountId(DbId(*o))).collect();
+    let reqs = tenant_commands(&answer, [AppId(DbId(*agent)), AppId(DbId(*workspace))], &owners, now())?;
+    let path = out.join(tenant_requests(org));
+    write_requests(&path, &reqs)?;
+    println!("wrote {} SetTenantAppKey commands for {org} to {}", reqs.len(), path.display());
     Ok(())
 }
 
@@ -691,6 +749,70 @@ mod tests {
         let cf = Cf::with("http://127.0.0.1:9", "g7", "t");
         assert!(rotate_with(&cf, &out, "graftyard-workspace", workspace.0.0).unwrap_err().contains("drawn once"));
         assert!(rotate_with(&cf, &out, "graftyard-mcp", 1).unwrap_err().contains("--app"));
+        std::fs::remove_dir_all(&out).unwrap();
+    }
+
+    /// M7-WP3, `agents tenant`: the controller's public halves become one `SetTenantAppKey` per App on the org's chain
+    /// and its workspace org's, each of which commits as the operator and leaves that App's tenant key, while the
+    /// request file holds no private half (the controller never sent one). A controller without `TENANT_KEYS` answers
+    /// 404, which says so.
+    #[test]
+    fn tenant_writes_set_tenant_app_key_for_both_apps_on_both_chains() {
+        use graftyard_raft::{Command as _, Fold as _};
+        let (ka, kw) = (
+            RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap(),
+            RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap(),
+        );
+        let der = |k: &RsaPrivateKey| {
+            hex(rsa::pkcs8::EncodePublicKey::to_public_key_der(&k.to_public_key()).unwrap().as_bytes())
+        };
+        let answer = json!({ "agent": der(&ka), "workspace": der(&kw) }).to_string();
+        let (url, rx) = serve(2, move |s| {
+            if s.line.starts_with("POST /_controller/tenant/octo ") {
+                (200, answer.clone())
+            } else {
+                (404, "{}".into())
+            }
+        });
+        let out = std::env::temp_dir().join(format!("graftyard-tenant-{}", hex(&random::<6>())));
+        std::fs::create_dir_all(&out).unwrap();
+        let token = out.join("status.token");
+        std::fs::write(&token, "tok\n").unwrap();
+        let (org, ws) = (7_600_001, 7_600_002);
+        tenant(&url, &token, "octo", &[org, ws], &[41, 42], &out).unwrap();
+        assert_eq!(
+            rx.recv().unwrap().headers.iter().find(|(k, _)| k == "x-controller-token").map(|x| x.1.as_str()),
+            Some("tok")
+        );
+        let reqs: Vec<Value> =
+            serde_json::from_str(&std::fs::read_to_string(out.join(tenant_requests("octo"))).unwrap()).unwrap();
+        assert_eq!(reqs.len(), 4);
+        for (owner, n) in [(org, 0), (ws, 2)] {
+            let mut f = AuthzFold::new(AccountId(DbId(owner)));
+            let open = AuthzCmd {
+                cred: CredentialShard::NONE,
+                op: AuthzOp::Open { kind: AccountKind::Org, enterprise: None },
+            };
+            for cmd in std::iter::once(open).chain(reqs[n..n + 2].iter().map(|r| {
+                assert_eq!(
+                    serde_json::from_value::<ChainId>(r["chain"].clone()).unwrap(),
+                    ChainId::Authz(AccountId(DbId(owner)))
+                );
+                serde_json::from_value::<AuthzCmd>(r["cmd"].clone()).unwrap()
+            })) {
+                let s = f.scratch();
+                let (evs, _) = cmd.decide(&s, &[]).unwrap_or_else(|e| panic!("{e:?}"));
+                drop(s);
+                evs.iter().for_each(|e| f.apply(e));
+            }
+            for (app, k) in [(41, &ka), (42, &kw)] {
+                let held = f.tenant_key(AppId(DbId(app))).expect("a tenant key");
+                assert_eq!(RsaPublicKey::from_public_key_der(&held.public.0).unwrap(), k.to_public_key());
+            }
+        }
+        // Another org: the stub's 404, as a controller without TENANT_KEYS answers.
+        let e = tenant(&url, &token, "other", &[org], &[41, 42], &out).unwrap_err();
+        assert!(e.contains("TENANT_KEYS"), "{e}");
         std::fs::remove_dir_all(&out).unwrap();
     }
 
