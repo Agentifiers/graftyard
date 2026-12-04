@@ -645,3 +645,61 @@ graft-m4a's day total by `acctcost.py` (prefix graft-m4a) is $3.47, under the $5
 `ControllerPointer` pinned to `31bb9bcb` (deleted). fh4's `Keys` entry (index 1532, its agents executor key) is the
 view's last. Both Apps on `authz:1` list keys A and B from fh4's `PutApp`s, whose B private keys are deleted;
 graftyard-agent's webhook points at the deleted front.
+
+## A3 fork's Sandbox -1 after fh4 (2026-12-04, $0)
+
+The lead asked why fh4's first Sandbox got a 422 workspace token and pushed to the base. Filed as **F305**
+(`decisions/OPEN-QUESTIONS.md`), a product bug in the edge.
+
+**What happened [measured, Workers Logs].**
+
+| Time (Z) | Where | What |
+| --- | --- | --- |
+| 08:06:07.6 | controller | `workspace of m3org/fork-fh4: 201 "m3org-agents/fork-fh4"`: the fork (repo 5832706) is created |
+| 08:06:15.4 | controller | Sandbox `-1` started |
+| 08:06:19–20 | sites a, b, c | the fork's three members built (`b2e35592`, `4130b50a`, `8d5e66f1`), then joins 08:06:25–33, a `/suspect` 08:06:27, snapshot alarms of 864 ms and 5,067 ms on site b's member 08:06:30–35 |
+| 08:06:27.5, 08:06:28.1 | edge | `POST /app/installations/7190005/access_tokens` (graftyard-workspace on m3org-agents): **422** after 8.5 s and 11.6 s of wall time |
+| 08:06:27.4, 08:06:28.1 | controller | `WORKSPACE access_tokens: 422 "graftyard_task names no task of this repository"`, `open: no workspace token` |
+| 08:06:42–54 | controller | five `refused ReceivePackBase` from Sandbox `-1`: the harness pushes to the base |
+| 08:07:00.5 | controller | Sandbox `-2` started (the open step failed, so the box started again) |
+| 08:07:03.1 | edge | the same token request: **201** in 2.6 s; `-2`'s draft push reached the fork at 08:07:09 |
+
+**Cause.** `task_claim` (`workers/edge/src/api.rs`) checks a token whose first repository is a workspace fork against
+the base only when `workspace_base` names the base. `workspace_base` returns `None` for any failed read (`repo_by_id`
+of the fork, its `access` rows, either `repo_named`), the same as for a repository that is not a fork. `task_claim`
+then takes the fork's own id as the task's repository, finds no task there, and `token_task` answers `NoTask`: a 422,
+which tells the client the request is wrong. The fork's group was still forming, so a read failed [inference: the edge
+logs nothing on this path, and the 8.5 to 11.6 s wall times fit reads that timed out]. The harness's `ls-remote` of
+the fork goes through the box, which needs that token, so it fell back to the base [inference from `harness.py`].
+
+**Fix proposed, not made.** `workspace_base` tells "not a workspace fork" from "could not read", and `task_claim`
+answers a failed read with its existing 503 "retry". The box already retries a token at each alarm. A code change
+under `workers/edge/` needs edgeboot and an edge day, so it waits for the lead's ruling.
+
+## Row `fh5` (planned 2026-12-04)
+
+A3 fork alone, on graft-m4a after WP3's F284, from main at the time of the run (with F299's pointer re-arm,
+`7beb1de9`). The lead's ruling: fh5 signs its own `ControllerRoll`, so no earlier row's pin holds the box (F304), and
+it is also F299's hosted proof. **Stop at $1.50**, counted from graft-m4a's day total at fh5's start. No site or edge
+day if the deployed sites' wasm still equals a test-faults build of main's `workers/site` (as fh4 checked); else one
+site day from main.
+
+Steps (`fork-row.sh fh5 <step>`):
+
+1. `agents2`: the agents half as LF-19 r2's, for `m3org/fork-fh5`: slot B staged and both rotate `PutApp`s committed,
+   every script bound to slots A and B, the agents graft-ops with its cron, `hook` last, then c1 (this checkout's
+   TaskBox controller, signed with the release key, `formats.txt` from `r9`) uploaded to the agents bucket.
+2. `roll`: the deploy token blocked, `release roll c1`, the customer's `Abort` to c1 at step 0, unblocked; graft-ops
+   deploys c1 at 100% and the view's `current` ends. Log the `ControllerRoll`'s and the `Abort`'s entry indexes.
+3. `pin`: the view's `controller_pin` and graft-agents-front's own view name no version other than the controller's
+   one deployed version (100%). **Must PASS before the issue is created.**
+4. `repo`, then `a3` (it records `a3.t0`).
+5. `alarms`: every TaskBox alarm and every front pointer read since `a3.t0`. F299 passes when every read over 2 s (or
+   not 200) is followed by an alarm within about 5 s. With no such read in the window, F299 is **not exercised**,
+   not passed. On fh4's window, from a controller before F299, the step finds one 3,263 ms read and the next alarm
+   **40.9 s** later (30 alarms, 25 pointer reads).
+6. `teardown`, `cost`.
+
+Pass: fh3's A3 fork clauses, as in fh4. At teardown the view's `ControllerPointer` is left as the roll leaves it,
+which names no version or c1's (the lead: a leftover pin is expected, and the next row rolls it). The report says
+which.
