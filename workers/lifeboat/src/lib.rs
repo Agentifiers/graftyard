@@ -147,7 +147,10 @@ impl Host for Live {
             .map_err(err)?;
         // A repository copy's owner, for its family: the install's `RepoOwner` row, read from the copy of its
         // `Names` shard, which the feed carries before any of the repository's rows can matter to a reader.
-        let body = json!({ "chain": chain, "rows": rows.iter().map(|r| hex(r)).collect::<Vec<_>>(), "owner": owner_of(&self.env, chain).await });
+        let owner = owner_of(&self.env, chain).await;
+        let body = json!({ "chain": chain, "rows": rows.iter().map(|r| hex(r)).collect::<Vec<_>>(), "owner": owner });
+        // The owner share counts a repository's pages against this owner (`pass::owner_of`).
+        let owner = owner.map(|o| graftyard_types::AccountId(graftyard_types::DbId(o)));
         let mut init = RequestInit::new();
         init.with_method(Method::Post).with_body(Some(body.to_string().into()));
         let mut r = stub
@@ -159,20 +162,20 @@ impl Host for Live {
         // Not yet: a repository copy whose owner its `Names` copy does not name. The chain stays behind, so the edge
         // fills it on a later pass.
         if status == 409 {
-            return Ok(Imported { held: Index(0), halt: None });
+            return Ok(Imported { held: Index(0), halt: None, owner });
         }
         // A copy that refuses the rows (entry 1 rebuilds no record, a family no member hosts) halts its chain, as a
         // refused row does: the rows before stay, nothing is skipped, and the other chains go on.
         if (400..500).contains(&status) {
             // `held` 0: the puller's cursor never moves back (`Puller::applied`), so it stays where the copy is.
-            return Ok(Imported { held: Index(0), halt: Some(format!("{status} {text}")) });
+            return Ok(Imported { held: Index(0), halt: Some(format!("{status} {text}")), owner });
         }
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("import {chain}: {status}: {e}"))?;
         if status != 200 {
             return Err(format!("import {chain}: {status} {v}"));
         }
         let halt = v.get("halt").filter(|h| !h.is_null()).map(|h| h.to_string());
-        Ok(Imported { held: Index(v["held"].as_u64().unwrap_or(0)), halt })
+        Ok(Imported { held: Index(v["held"].as_u64().unwrap_or(0)), halt, owner })
     }
 
     async fn put_pack(&self, p: &Owed) -> std::result::Result<Copied, String> {

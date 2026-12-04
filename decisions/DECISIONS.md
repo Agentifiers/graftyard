@@ -13893,3 +13893,56 @@ thread, so the cap's admitted bytes alone slow `capb` there; BF-86's 20% of base
   into the shard's admission as well (the network share is then too coarse).
 - If one counter round trip on a capped push's first request in a minute costs past 50 ms at p50 hosted, the first
   request admits against the full cap and asks in the background, as `rate-counter`'s Flip says for requests.
+
+### `lifeboat-owner-share`: each lifeboat pass is shared by owner, not capped per org, 2026-12-04
+
+**Status.** M7-WP14, ruled by the lead on 2026-12-04 (OPEN-QUESTIONS F277, closed by this entry). Built at $0 on
+branch `m7-wp14-lifeboat`; not hosted.
+
+**Decision.**
+- **Pages.** A chain whose edge page comes back full waits in `Puller::cut` and the turn passes it, so a turn takes one
+  page a chain. After the turn, the pass's pages left go one at a time to the waiting chains of the owner with the
+  fewest page bytes taken this pass (ties to the lower owner id). While n owners have chains waiting from an earlier
+  pass, the turn stops once its pages pass 1/(n+1) of `PAGES_PER_PASS`, checked after each chunk of `AT_ONCE`, so it
+  still finds other owners' moving chains. An owner takes about 1/n of a pass's page bytes while n owners still owe,
+  and all of them alone.
+- **Packs.** A pass's `COPIES_PER_PASS` copies go each to the owner with the fewest pack bytes copied this pass, and
+  within an owner one network at a time on the turns (`in_turns`, as before).
+- **Whose.** A repository's owner is its copy's `RepoOwner`, which the bundle already reads for every import
+  (`Imported::owner`, kept in `State::owners`); a network's is its root repository's; an `Authz`, `Identity` or
+  `Actions` chain's is its account. System chains, and a repository no import has named an owner for yet, share one
+  turn.
+- **Current.** A stale cycle that ends with chains still waiting is current as of its start only once the share drains
+  them; until then the next cycle counts from that start.
+
+**Why.** DESIGN's lifeboat noisy-tenant row said "Feed bandwidth caps per org". `vault-turns` ruled a per-org cap out
+for the vault, the install's only other puller, because a cap slows the puller behind the same backlog and needs
+counters nobody built. The lifeboat differs from the vault in one way that matters: its pass pulls each chain to its end
+before the turn passes it (`lifeboat-turns`), so one owner's long chain could take every page of a pass, and its packs
+on many networks every copy, while another org waited. Turns alone do not bound that; a share does, at no cost when one
+owner is alone.
+
+**What it beat.**
+- **A per-org cap, as DESIGN said.** For the reason `vault-turns` gives: it slows the copy and protects nobody when one
+  org is all that is left.
+- **Turns by owner with one page each.** A round of thousands of owners' caught-up chains would hold a long chain to one
+  page a pass; the share gives the turn's leftover pages to the owners still owing.
+- **Shares by copies or pages, not bytes.** An owner of many small packs or short pages would take a big-pack owner's
+  share.
+
+**Evidence.** `lifeboat/tests/pass.rs`:
+- `a_long_chain_takes_a_share_of_the_pages_while_other_owners_owe`: owner A's 80-page chain and B's and C's of 3 and 2.5
+  pages; B and C finish in the first pass with A never more than a page ahead while they owe, A alone takes all 40
+  pages next, and once drained the copy is current as of the first stale cycle's start. On the code before, B was held
+  at one page.
+- `a_waiting_owner_keeps_its_share_while_a_turn_finds_many_moving_chains`: with A waiting, a turn over 200 other
+  owners' moving chains stops after one chunk of 64, and A gets the 20 pages left.
+- `owed_packs_are_shared_by_owner_bytes_not_by_network_count`: A owes 50 networks' 1,000-byte packs, B thirty
+  4,000-byte packs on one; the pass's 40 copies split 32 to A and 8 to B, 32,000 bytes each. On the code before, B got
+  none.
+- `tests/m0carried/plant420.py`: 8 of 8 caught.
+
+**Flip.**
+- A hosted lifeboat row where one owner's backlog holds another's copy behind it by more than ⌈owners/40⌉ passes.
+- A stale window whose cycle stretches past the 5-minute lag alarm because the share holds the turn to a fraction of
+  the pages: then the turn's floor rises, or the share runs only with the feed fresh.

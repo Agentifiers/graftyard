@@ -88,6 +88,10 @@ pushes in flight [measured]. **PASS** on the bed's lines.
   `Pushed by capa. Retry after 17 s, or ask an admin to raise the cap.`
 - **The other account.** No `capb` push failed. Its p99 capped was 1.18 times onex's (6,785 against 5,767 ms), within
   the bed's 20%. It was 3.68 times base's (1,845 ms), so BF-86's line is not met here.
+- **The lead's ruling (2026-12-04).** The capped/onex ratio of 1.18 is this bed's evidence that the cap works: refused
+  pushes cost `capb` little beyond what the bytes the cap admits cost it. Base against capped cannot be read on one
+  workerd thread, which cannot tell cap enforcement from shared-CPU delay; it needs the accounts in separate isolates,
+  so BF-86's 20%-of-base line is judged on the hosted BF-86 tenant-caps row.
 - **No wasm trap** in workerd's log.
 
 Where `capb`'s tail goes [measured, an earlier 3-round run of base, onex and capped]: its pushes over 2.2 s overlapped
@@ -99,5 +103,6 @@ Earlier runs, kept for the record:
 - 5 rounds of base, capped and control (no onex): `capb` p99 1,431 / 5,183 / 6,273 ms; `capa` admitted at most 2.5 MiB
   a window capped; 171 of 171 refusals named. Three `capb` pushes failed in control rounds, uncapped, with
   `422 index-pack: ... fatal: did not receive expected object`, the error earlier hosted runs logged for shard ingests
-  (`tests/am1/results/am1-runs.md`); none failed in base or capped rounds. Not chased here.
+  (`tests/am1/results/am1-runs.md`); none failed in base or capped rounds. It came under ten times the cap offered with
+  no cap; its own row is `decisions/OPEN-QUESTIONS.md`, F285.
 - 3 rounds of base, onex and capped: p99 2,164 / 5,194 / 5,924 ms (capped 1.14 times onex).

@@ -67,6 +67,10 @@ pub struct Puller {
     pub cycle: Option<u64>,
     #[serde(default)]
     pub cycle_dirty: bool,
+    /// Chains whose last edge page was full: their rest waits for the pass's owner share (`pass`,
+    /// `decisions/DECISIONS.md`, "`lifeboat-owner-share`").
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cut: BTreeSet<ChainId>,
 }
 
 /// Rows for the importer of one chain, starting at the copy's next index.
@@ -148,6 +152,7 @@ impl Puller {
     pub fn halt(&mut self, chain: ChainId) {
         self.halted.insert(chain);
         self.behind.remove(&chain);
+        self.cut.remove(&chain);
     }
 
     /// The edge answered 404 for `chain` at `now`: it has no group. The feed moves it no more, and the edge asks it
@@ -156,6 +161,7 @@ impl Puller {
         self.gone.insert(chain);
         self.gone_asked.insert(chain, now);
         self.behind.remove(&chain);
+        self.cut.remove(&chain);
     }
 
     /// Every gone chain is due for its recheck on the next pass: a `LifeboatDecoder` committed.
