@@ -275,6 +275,10 @@ enum RestoreCmd {
         /// The most row bytes in one call to the edge; a chain with more is posted in pages.
         #[arg(long, default_value_t = restore::PAGE_BYTES)]
         page_bytes: usize,
+        /// Post every chain again. By default a rerun posts only the chains --out does not show at their index under the
+        /// same signed manifest, and opens only the chains it does not show opened.
+        #[arg(long)]
+        all: bool,
     },
 }
 
@@ -1140,7 +1144,8 @@ fn run(cli: Cli) -> Res<()> {
             restore::plan_cmd(&src, restore::parse_cutoff(&cutoff)?, &out)
         }
         Cmd::Restore {
-            cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens, mint_key, no_open, page_bytes },
+            cmd:
+                RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens, mint_key, no_open, page_bytes, all },
         } => {
             let src = match dir {
                 Some(d) => restore::Source::Dir(d),
@@ -1158,6 +1163,7 @@ fn run(cli: Cli) -> Res<()> {
                     mint_key: mint_key.as_deref(),
                     open: !no_open,
                     page_bytes,
+                    all,
                 },
             )
         }

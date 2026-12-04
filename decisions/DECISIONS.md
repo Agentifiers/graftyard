@@ -14568,3 +14568,21 @@ Hosted on M7-WP12's GC-on rerun (`tests/m7/results/gcon2.md`): no sweep on any s
 **Evidence.** `graftyard_release::pager::tests::an_isolate_pages_each_alarm_key_once_and_forgets_all_at_the_cap`; `sweep::tests::marker_for_a_missing_object_alarms_and_keeps_the_marker` (`crates/git/src/sweep.rs`): a lost pack and a bad copy page under different keys, a failed lookup does not; `host::tests::a_refusal_and_an_own_defect_page_once_per_key` and `fold_audit::tests::audit_mismatches_page_once_per_chain_and_index` (`workers/site`): each alarm path's keys over repeats, other indexes, groups and refusers; `crates/release/src/tests/group.rs`'s `graft_front_alarms_only_when_a_pinned_call_ran_another_version`. `tests/m0carried/plant449.py`, 9 of 9 caught. The call sites are wasm only: wasm clippy for the site and the front, and both edgeboots, which build `graftyard_lookup`.
 
 **Flip.** A hosted install whose pages from one key repeat past the operator's patience (an isolate that restarts often): key the page in the `Registry` object instead. A design alarm found that still only logs: add its `(key, line)` here.
+
+### `restore-rerun`: a `restore apply` rerun posts only the chains its last report does not show at their index, and opens only the ones not opened, 2026-12-04
+
+**Status.** F239, the lead's ruling (T-01a17bda, 2026-12-04), built at $0 on branch `f239-rerun`. No format version, R number or row id was taken: the restore route, the manifest and the report's shape are unchanged. Plant 451.
+
+**Decision.**
+- **What a rerun skips.** `restore apply` reads the report an earlier run wrote to `--out`. When it was written under the same signed manifest, a chain the edge answered 200 is at its plan index (the manifest names that index, and the edge answers 200 only once every voter holds it) and is not posted again; a chain it answered `"opened": true` is not opened again. A report from a run that reached the open pass shows every chain at its index, so a chain whose open failed is opened, not posted.
+- **What makes a report count.** Only the same manifest bytes: other packs held, other re-apply commands, a new chain in the source or another cutoff each sign another manifest, and the report counts for nothing. A missing or unreadable report is the same as none.
+- **`--all`.** Posts and opens every chain, as before this change.
+- **What stays.** The open statement is signed over the whole manifest, so the open pass still needs every chain at its index; the skipped chains' answers are carried into the new report, so the report always lists every chain. Paging's own rerun (a chain posted again sends its first page and its last) is unchanged.
+
+**Why.** graft-m7t's restore posted all 4,106 chains a second time because 2 failed on the first pass (a 503 from one voter, a transport error), which cost a whole rows pass, 6 min 40 s of the 49 min 34 s restore [measured: `tests/m7/results/m7-wp7-restore-time.md`]. The voters' answers are already in the report the first run wrote, as each chain's status and index.
+
+**What it beat.** Asking every chain's voters what they hold before deciding (a read per chain): it costs a call per chain, which is most of what a rerun of a chain at its index costs anyway. Keeping the failed chains in a separate file: the report already holds each answer, and a second file can disagree with it.
+
+**Evidence.** `cli/src/restore.rs`, `a_rerun_posts_only_the_chains_not_at_their_index_and_all_posts_every_one`: five chains, two answer 503 on run 1 and none opens; run 2 posts exactly those two, then opens all five, one of which fails; run 3 opens that one alone; `--all` posts and opens all five; a sixth chain in the source (another manifest) makes the next run post and open all six. It fails with the skip removed. plant451, 4 of 4 caught. `tests/restorebed/run.sh`: PASS, 0 wasm traps.
+
+**Flip.** A hosted rerun where a chain the report showed at 200 is not at its index on the voters (a voter reset to an earlier row between runs): then the rerun asks the voters, or the operator runs `--all`.
