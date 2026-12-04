@@ -3146,13 +3146,13 @@
  "summary": {
   "egress": {
    "a": {
-    "ip": "104.12.58.99",
+    "ip": "<orb-egress-ipv4>",
     "colo": "LAX",
     "skew_s": 0.317,
     "skew_err_s": 0.041
    },
    "b": {
-    "ip": "104.12.58.99",
+    "ip": "<orb-egress-ipv4>",
     "colo": "LAX",
     "skew_s": 4.546,
     "skew_err_s": 0.08

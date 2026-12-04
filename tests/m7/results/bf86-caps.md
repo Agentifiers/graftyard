@@ -159,4 +159,4 @@ capask, the counter's admission round trip, was p50 12 ms and p90 23 ms over 128
 ### Reading, with the caveats
 
 - What moved since the one-orb rerun (capped 1.40 times base): capa's clients and their git processes run on another orb, and a refused push with a `Content-Length` body is answered before its pack (the early answer, F308, on main since `66b16d50`). This run cannot separate those two [inference].
-- **Shared egress, a caveat.** Both orbs exit through 104.12.58.99 at LAX (AS7018), so the second orb did not separate the uplink. capa's ten times load is about 20 MiB a minute, about 2.8 Mbit/s, and a 50 MB upload from this orb ran at 35 to 75 MB/s [measured, three uploads to `speed.cloudflare.com`], so capa's load is under 1% of the uplink.
+- **Shared egress, a caveat.** Both orbs exit through <orb-egress-ipv4> at LAX (AS7018), so the second orb did not separate the uplink. capa's ten times load is about 20 MiB a minute, about 2.8 Mbit/s, and a 50 MB upload from this orb ran at 35 to 75 MB/s [measured, three uploads to `speed.cloudflare.com`], so capa's load is under 1% of the uplink.
