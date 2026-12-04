@@ -527,23 +527,30 @@ test("a system step moves only its family's Solo groups to the step's record", a
   ]);
 });
 
-test("the owners' step writes each Solo owner record, moves the other groups, then finishes each owner", async () => {
-  const log = [];
+// The owners' `Names` shards on site 0 (`names:24` holds owners 1 and 7103156, `names:708` holds 7100001), answering
+// reads, `{"solo": site}` included, and commits over `records`. 7103156 never created its `Authz` chain, so no
+// `authz:` row names it (F251). `stuck` refuses every `MovePlacement` for that owner.
+function ownersEnv(log, stuck = null) {
   const env = leaveEnv(log);
   const solo = { name: "Solo", sites: [0], home: 0, generation: 1, moving_from: null, at: 1 };
-  const records = new Map([[1, { ...solo }], [7100001, { ...solo }]]);
+  const records = new Map([[1, { ...solo }], [7100001, { ...solo }], [7103156, { ...solo }]]);
+  const shardOf = (o) => (o === 7100001 ? 708 : 24);
   const commits = [];
-  // Each owner's `Names` member answers its leader's reads and commits.
   env.MEMBER_0 = ns(async (name, url, init) => {
     const b = JSON.parse(init.body);
+    if (b.q?.solo !== undefined) {
+      const owners = [...records].filter(([o, r]) => `names:${shardOf(o)}#1#f0` === name && r.name === "Solo");
+      return ok({ value: { solo: owners.map(([o]) => o) } });
+    }
     const owner = b.q?.placement ?? b.cmd?.op?.MovePlacement?.owner ?? b.cmd?.op?.FinishMove?.owner;
-    assert.equal(name, `names:${owner === 1 ? 24 : 708}#1#f0`);
+    assert.equal(name, `names:${shardOf(owner)}#1#f0`);
     if (url.endsWith("/read")) return ok({ value: { placement: records.get(owner) } });
     const op = b.cmd.op;
     assert.deepEqual(b.cmd.cred, { account: null, key: null });
     commits.push(Object.keys(op)[0] + " " + owner);
     const r = records.get(owner);
     if (op.MovePlacement) {
+      if (owner === stuck) return ok({ done: { ok: { index: 3 } } });
       // Every group moves only after every record is written.
       assert.equal(env.GROUP.status.size, 0);
       records.set(owner, { ...op.MovePlacement, generation: r.generation + 1, moving_from: r });
@@ -554,16 +561,36 @@ test("the owners' step writes each Solo owner record, moves the other groups, th
     return ok({ done: { ok: { index: 3 } } });
   });
   env.GROUP.get = async (id) => ({ status: async () => ({ status: "complete", id }) });
+  return { env, records, commits };
+}
+
+test("the owners' step writes each Solo owner record, moves the other groups, then finishes each owner", async () => {
+  const { env, records, commits } = ownersEnv([]);
   const event = { instanceId: "01JC0000000000000000000010-4", payload: { leave: { chain: null, from: 0, to: TRI } } };
   const step = new Step();
-  assert.deepEqual(await coordinate(env, event, step), { owners: 2, groups: 3 });
-  assert.deepEqual(commits, ["MovePlacement 1", "MovePlacement 7100001", "FinishMove 1", "FinishMove 7100001"]);
+  assert.deepEqual(await coordinate(env, event, step), { owners: 3, groups: 3 });
+  // F251: 7103156 has no `authz:` row and still moves, found on its `Names` shard.
+  assert.deepEqual(commits, [
+    "MovePlacement 1",
+    "MovePlacement 7100001",
+    "MovePlacement 7103156",
+    "FinishMove 1",
+    "FinishMove 7100001",
+    "FinishMove 7103156",
+  ]);
   assert.deepEqual([...env.GROUP.status.values()].map((v) => v.params.chain), ["authz:1", "authz:7100001", "repo:9"]);
   for (const r of records.values()) assert.deepEqual([r.name, r.generation, r.moving_from], ["Tri", 2, null]);
   // A replay from the start writes nothing again: each record step reads first.
   const again = new Step();
   await coordinate(env, event, again);
-  assert.equal(commits.length, 4);
+  assert.equal(commits.length, 6);
+});
+
+test("the owners' step does not end while an owner record is still Solo (F251)", async () => {
+  const { env, records } = ownersEnv([], 7103156);
+  const event = { instanceId: "01JC0000000000000000000010-4", payload: { leave: { chain: null, from: 0, to: TRI } } };
+  await assert.rejects(coordinate(env, event, new Step()), /owners still Solo on site 0: 7103156/);
+  assert.equal(records.get(7103156).name, "Solo");
 });
 
 test("a leave group asks /move with the target record and starts no expiry", async () => {

@@ -478,10 +478,28 @@ export async function leave(env, event, step) {
     await moveGroups(env, step, intent, chains, named, from, to, chain);
     return { chain, groups: chains.length };
   }
-  // The owners: each `authz:` row's account; their `Names` shards' members from every row on `from`.
-  const owners = [...new Set(rows.filter((r) => r.chain.startsWith("authz:")).map((r) => Number(r.chain.slice(6))))].sort(
-    (a, b) => a - b,
-  );
+  // The owners: every owner a `Names` shard on `from` holds a `Solo` record on `from` for (F251: an owner whose `Authz`
+  // chain was never created has no `authz:` row), and each `authz:` row's account.
+  // Every `Names` shard with a member on `from`, whatever its row's sites: the system step before this one moved them.
+  const namesShards = candidates(rows).filter((r) => systemOf(r.chain) === "Names").map((r) => r.chain);
+  const soloOn = async (label) => {
+    const found = [];
+    for (let i = 0; i < namesShards.length; i += BATCH) {
+      const got = await step.do(`${label} ${i}`, STEP_RETRY, async () => {
+        const out = [];
+        for (const n of namesShards.slice(i, i + BATCH)) {
+          const r = await onLeader(env, named.get(n), "/read", { q: { solo: from } });
+          if (!Array.isArray(r.value?.solo)) throw new Error(`${n}: no solo owners in ${JSON.stringify(r).slice(0, 200)}`);
+          out.push(...r.value.solo);
+        }
+        return out;
+      });
+      found.push(...got);
+    }
+    return found;
+  };
+  const authzOwners = rows.filter((r) => r.chain.startsWith("authz:")).map((r) => Number(r.chain.slice(6)));
+  const owners = [...new Set([...authzOwners, ...(await soloOn("solo owners"))])].sort((a, b) => a - b);
   const namesOf = async (owner) => {
     const n = `names:${await accountShard(owner)}`;
     const m = named.get(n);
@@ -503,6 +521,9 @@ export async function leave(env, event, step) {
       return true;
     });
   }
+  // F251: no `IntentDone` while any owner record on the install is still `Solo` on `from`.
+  const left = await soloOn("solo left");
+  if (left.length > 0) throw new Error(`owners still Solo on site ${from}: ${left.slice(0, 10).join(", ")}`);
   return { owners: owners.length, groups: chains.length };
 }
 
