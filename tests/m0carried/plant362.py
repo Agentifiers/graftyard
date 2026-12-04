@@ -9,7 +9,8 @@ push guard, `walked`, and a rehydrate that keeps no cursor past an expiring run)
 fixes: F290's (the clone and archive caches built before an expiring run go with its packs) run the sweeper's test,
 and F289's (`place_learners` picks only regions the install has a site in) run its placement test. F295's (the site's
 sweep and fold audit each in its own Cron Trigger invocation) run the site's `crons` test, and F291's (an idle isolate's
-last SLO minute is sent once) run its SLO test. Run from the repository root:
+last SLO minute is sent once) run its SLO test, and F314's (`bad_minutes` emits no `to_unix_timestamp`) the CLI's
+alerts test. Run from the repository root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -37,6 +38,7 @@ ANSWERS = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'an_expiring_r
 K = 'crates/git/src/key.rs'
 T = 'crates/types/src/placement.rs'
 LEARN = ['cargo', 'test', '-q', '-p', 'graftyard-types', '--lib', 'place_learners_chooses_only']
+SLOQ = ['cargo', 'test', '-q', '-p', 'graftyard', '--bin', 'graftyard', 'alerts']
 SLO = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', 'an_idle_isolate_sends_its_last_minute']
 MUTANTS = [
     ("a window hook commits in an entry below its format", G,
@@ -125,6 +127,9 @@ MUTANTS = [
      '        self.rows.clone()\n    }\n\n    pub fn add', SLO),
     ("no flush is ever armed", 'crates/release/src/traffic.rs',
      '        let due = now_ms >= self.next_arm;', '        let due = false;', SLO),
+    # F314: the bad-minutes query compares `minute` with a number, not a function Basin SQL lacks.
+    ("the bad-minutes query calls to_unix_timestamp", 'cli/src/alerts.rs',
+     'WHERE minute >= {} GROUP BY', "WHERE minute >= to_unix_timestamp('{}') * 1000 GROUP BY", SLOQ),
 ]
 
 if __name__ == '__main__':
