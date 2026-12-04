@@ -1,0 +1,44 @@
+2026-12-04T19:24:29Z
+ff27ea26
+graft-m2b today $4.59; the row $0.0 since $4.59 (stop $1); 120 s of 5400 s
+32.10 graft-m2b-site-a build ff27ea26e: reader bdc6dd939 ok
+32.10 graft-m2b-site-b build ff27ea26e: reader bdc6dd939 ok
+32.10 graft-m2b-site-c build ff27ea26e: reader bdc6dd939 ok
+18.4 graft-m2b-site-a build ff27ea26e: reader 3b4412b21 ok
+18.4 graft-m2b-site-b build ff27ea26e: reader 3b4412b21 ok
+18.4 graft-m2b-site-c build ff27ea26e: reader 3b4412b21 ok
+18.16 graft-m2b-site-a build ff27ea26e: reader 41475c941 ok
+18.16 graft-m2b-site-b build ff27ea26e: reader 41475c941 ok
+18.16 graft-m2b-site-c build ff27ea26e: reader 41475c941 ok
+16.4 graft-m2b-site-a build ff27ea26e: reader 25b0bcac0 ok
+16.4 graft-m2b-site-b build ff27ea26e: reader 25b0bcac0 ok
+16.4 graft-m2b-site-c build ff27ea26e: reader 25b0bcac0 ok
+33.1 graft-m2b-site-a build ff27ea26e: reader 41475c941 ok
+33.1 graft-m2b-site-b build ff27ea26e: reader 41475c941 ok
+33.1 graft-m2b-site-c build ff27ea26e: reader 41475c941 ok
+32.34 graft-m2b-site-a build ff27ea26e: reader 38016495c ok
+32.34 graft-m2b-site-b build ff27ea26e: reader 38016495c ok
+32.34 graft-m2b-site-c build ff27ea26e: reader 38016495c ok
+32.52 graft-m2b-site-a build ff27ea26e: reader 845576b83 ok
+32.52 graft-m2b-site-b build ff27ea26e: reader 845576b83 ok
+32.52 graft-m2b-site-c build ff27ea26e: reader 845576b83 ok
+18.22 graft-m2b-site-a build ff27ea26e: reader 026542bb2 ok
+18.22 graft-m2b-site-b build ff27ea26e: reader 026542bb2 ok
+18.22 graft-m2b-site-c build ff27ea26e: reader 026542bb2 ok
+32.58 graft-m2b-site-a build ff27ea26e: reader 026542bb2 ok
+32.58 graft-m2b-site-b build ff27ea26e: reader 026542bb2 ok
+32.58 graft-m2b-site-c build ff27ea26e: reader 026542bb2 ok
+readers ok
+FORMATS_ENABLED adds: ,32.10,18.4,18.16,16.4,33.1,32.34,32.52,18.22,32.58
+kept as live: FORMATS_ENABLED LOGINS 
+before {"script":"graft-m2b-edge","created_on":"2026-12-04T17:46:23.160643Z","versions":["ce30b589-3d56-4921-9b4f-aa360a1e6a6d 100"]}
+deploy exit 1
+Error: Command failed: npx --prefix ~/workspace/repo/.worktrees/f280row/tests/m0 wrangler deploy -c graft-m2b-edge.jsonc
+    at genericNodeError (node:internal/errors:999:15)
+    at wrappedFn (node:internal/errors:544:14)
+    at checkExecSyncError (node:child_process:990:11)
+plain-text diff (only FORMATS_ENABLED may change):
+binding names added or dropped: {"added":[],"dropped":[]}
+after {"script":"graft-m2b-edge","created_on":"2026-12-04T17:46:23.160643Z","versions":["ce30b589-3d56-4921-9b4f-aa360a1e6a6d 100"]}
+GET /api/v3/meta on m2b: 200
+graft-m2b today $4.6; the row $0.01 since $4.59 (stop $1); 534 s of 5400 s

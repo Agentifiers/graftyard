@@ -1,0 +1,68 @@
+2026-12-04T19:37:51Z
+ff27ea26
+graft-m2b today $4.62; the row $0.03 since $4.59 (stop $1); 922 s of 5400 s
+{"t":"2026-12-04T19:37:59.353Z","check":"1 transfer f280tri/r into f280eu: 422 naming residency","ok":true,"status":422,"body":"{\"documentation_url\":\"https://docs.github.com/enterprise-server@3.22/rest/repos/repos#transfer-a-repository\",\"message\":\"This transfer would move the repository's data out of its data residency region: a network's root keeps its owner's residency, and a resident owner takes only repositories of its o"}
+{"t":"2026-12-04T19:37:59.361Z","check":"1 f280tri/r still resolves to the same id","ok":true,"status":200,"id":17170432}
+{"t":"2026-12-04T19:37:59.362Z","check":"1 f280eu holds no r","ok":true,"status":404}
+{"t":"2026-12-04T19:38:03.527Z","check":"2 transfer f280eu/home to f280tri: 422 naming residency","ok":true,"status":422,"body":"{\"documentation_url\":\"https://docs.github.com/enterprise-server@3.22/rest/repos/repos#transfer-a-repository\",\"message\":\"This transfer would move the repository's data out of its data residency region: a network's root keeps its owner's residency, and a resident owner takes only repositories of its o"}
+{"t":"2026-12-04T19:38:03.527Z","check":"2 f280eu/home unchanged","ok":true,"status":200,"id":17235968}
+{"t":"2026-12-04T19:38:03.528Z","check":"2 f280tri holds no home","ok":true,"status":404}
+{"t":"2026-12-04T19:38:14.433Z","check":"c1 transfer f280eu/a to f280eu2: 202","ok":true,"status":202,"body":"{\"archive_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/repos/f280eu2/a/{archive_format}{/ref}\",\"assignees_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/repos/f280eu2/a/assignees{/user}\",\"blobs_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/"}
+{"t":"2026-12-04T19:38:14.433Z","check":"c1 f280eu2/a resolves to the same id","ok":true,"status":200,"id":17235969,"ms":7446}
+{"t":"2026-12-04T19:38:14.433Z","check":"c1 the old name redirects","ok":true,"status":200,"full_name":"f280eu/a"}
+{"t":"2026-12-04T19:38:19.366Z","check":"3 fork f280tri/r into f280eu: 202","ok":true,"status":202,"body":"{\"archive_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/repos/f280eu/r/{archive_format}{/ref}\",\"assignees_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/repos/f280eu/r/assignees{/user}\",\"blobs_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/re"}
+{"t":"2026-12-04T19:40:50.321Z","check":"3 f280eu/r fork:true, parent f280tri/r","ok":false,"status":503,"ms":150954}
+{"t":"2026-12-04T19:40:57.542Z","check":"3 not in the parent's network: unlisted, forks_count unchanged","ok":true,"listed":false,"forks_before":0,"forks_after":0}
+node:internal/errors:999
+  const err = new Error(message);
+              ^
+
+Error: Command failed: git -c credential.helper= -c credential.helper=/tmp/f280c-VzvJ8b/cred.sh -c user.name=f280 -c user.email=f280@x ls-remote https://graft-m2b-edge.<sub>.workers.dev/f280eu/r.git
+remote: the repository's access rows did not answer; retry (repo:17235970: repo:17235970#1#w2: no config)
+fatal: unable to access 'https://graft-m2b-edge.<sub>.workers.dev/f280eu/r.git/': The requested URL returned error: 503
+
+    at genericNodeError (node:internal/errors:999:15)
+    at wrappedFn (node:internal/errors:544:14)
+    at checkExecSyncError (node:child_process:990:11)
+    at execFileSync (node:child_process:1026:15)
+    at Object.run (file://~/workspace/repo/.worktrees/f280row/tests/m7/f280/cases.mjs:48:36)
+    at lsRemote (file://~/workspace/repo/.worktrees/f280row/tests/m7/f280/cases.mjs:56:33)
+    at file://~/workspace/repo/.worktrees/f280row/tests/m7/f280/cases.mjs:149:20
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  status: 128,
+  signal: null,
+  output: [
+    null,
+    Buffer(0) [Uint8Array] [],
+    Buffer(238) [Uint8Array] [
+      114, 101, 109, 111, 116, 101,  58,  32, 116, 104, 101,  32,
+      114, 101, 112, 111, 115, 105, 116, 111, 114, 121,  39, 115,
+       32,  97,  99,  99, 101, 115, 115,  32, 114, 111, 119, 115,
+       32, 100, 105, 100,  32, 110, 111, 116,  32,  97, 110, 115,
+      119, 101, 114,  59,  32, 114, 101, 116, 114, 121,  32,  40,
+      114, 101, 112, 111,  58,  49,  55,  50,  51,  53,  57,  55,
+       48,  58,  32, 114, 101, 112, 111,  58,  49,  55,  50,  51,
+       53,  57,  55,  48,  35,  49,  35, 119,  50,  58,  32, 110,
+      111,  32,  99, 111,
+      ... 138 more items
+    ]
+  ],
+  pid: 2184931,
+  stdout: Buffer(0) [Uint8Array] [],
+  stderr: Buffer(238) [Uint8Array] [
+    114, 101, 109, 111, 116, 101,  58,  32, 116, 104, 101,  32,
+    114, 101, 112, 111, 115, 105, 116, 111, 114, 121,  39, 115,
+     32,  97,  99,  99, 101, 115, 115,  32, 114, 111, 119, 115,
+     32, 100, 105, 100,  32, 110, 111, 116,  32,  97, 110, 115,
+    119, 101, 114,  59,  32, 114, 101, 116, 114, 121,  32,  40,
+    114, 101, 112, 111,  58,  49,  55,  50,  51,  53,  57,  55,
+     48,  58,  32, 114, 101, 112, 111,  58,  49,  55,  50,  51,
+     53,  57,  55,  48,  35,  49,  35, 119,  50,  58,  32, 110,
+    111,  32,  99, 111,
+    ... 138 more items
+  ]
+}
+
+Node.js v26.12.0
+cases exit 1
+graft-m2b today $4.65; the row $0.06 since $4.59 (stop $1); 1130 s of 5400 s

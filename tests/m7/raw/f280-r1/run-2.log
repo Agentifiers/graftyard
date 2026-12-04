@@ -1,0 +1,20 @@
+2026-12-04T20:13:11Z
+ff27ea26
+graft-m2b today $4.87; the row $0.28 since $4.59 (stop $1); 3042 s of 5400 s
+{"t":"2026-12-04T20:13:29.389Z","check":"3 fork f280tri/r into f280eu2: 202","ok":true,"status":202,"body":"{\"archive_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/repos/f280eu2/r/{archive_format}{/ref}\",\"assignees_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/repos/f280eu2/r/assignees{/user}\",\"blobs_url\":\"https://graft-m2b-edge.<sub>.workers.dev/api/v3/"}
+{"t":"2026-12-04T20:13:52.547Z","check":"3 f280eu2/r fork:true, parent f280tri/r","ok":true,"status":200,"fork":true,"parent":"f280tri/r","ms":23148,"id":17301504}
+{"t":"2026-12-04T20:13:55.225Z","check":"3 not in the parent's network: unlisted, forks_count unchanged","ok":true,"listed":false,"forks_before":0,"forks_after":0}
+{"t":"2026-12-04T20:13:58.116Z","check":"3 the fork has the parent's branches and tags at the same ids","ok":true,"parent":{"refs/heads/dev":"c68e521e56882db97f001bef1c8f54af4f74c44d","refs/heads/main":"94c5adfe09c0f388ebd7adb961afa8f06bca1d6a","refs/tags/v1":"94c5adfe09c0f388ebd7adb961afa8f06bca1d6a"},"fork":{"refs/heads/dev":"c68e521e56882db97f001bef1c8f54af4f74c44d","refs/heads/main":"94c5adfe09c0f388ebd7adb961afa8f06bca1d6a","refs/tags/v1":"94c5adfe09c0f388ebd7adb961afa8f06bca1d6a"}}
+{"t":"2026-12-04T20:13:59.374Z","check":"3 the fork's copied pack is under its own network in both Full buckets","ok":true,"packs":{"1":2,"2":2}}
+{"t":"2026-12-04T20:14:10.577Z","check":"3 a push to the parent does not show in the fork","ok":true,"parent_tip":"7447dff374adaa439a28e14e2708268aaed7b02f","fork_main":"94c5adfe09c0f388ebd7adb961afa8f06bca1d6a"}
+{"t":"2026-12-04T20:16:54.686Z","check":"c2 f280tri2 forks f280eu/home: 202, joins its network","ok":false,"status":202,"listed":false,"ms":155248}
+{"t":"2026-12-04T20:17:01.926Z","check":"4 REST pull from f280eu2:main: 422 naming residency","ok":true,"status":422,"body":"{\"documentation_url\":\"https://docs.github.com/enterprise-server@3.22/rest/pulls/pulls#create-a-pull-request\",\"message\":\"The head repository is a fork kept in its owner's data residency region, outside the base repository's network, so it cannot open a pull request to it\",\"status\":\"422\"}"}
+{"t":"2026-12-04T20:17:05.478Z","check":"4 GraphQL createPullRequest: UNPROCESSABLE naming residency","ok":true,"status":200,"body":"{\"data\":{\"createPullRequest\":null},\"errors\":[{\"message\":\"The head repository is a fork kept in its owner's data residency region, outside the base repository's network, so it cannot open a pull request to it\",\"path\":[\"createPullRequest\"],\"type\":\"UNPROCESSABLE\"}]}"}
+{"t":"2026-12-04T20:17:05.971Z","check":"4 no pull request created on f280tri/r","ok":true,"before":0,"after":0}
+{"t":"2026-12-04T20:19:17.978Z","check":"c3 ordinary fork 202 and pull request 201","ok":false,"fork":202,"ready_ms":130246,"body":"null"}
+{"t":"2026-12-04T20:20:32.847Z","check":"bucket line: no object of an Eu2w owner in the Witness site's bucket (enam, site 0)","ok":true,"by_site":{"0":{},"1":{"pack/17235968/":4,"committed/pack/17235968/":3,"pack/17235969/":2,"committed/pack/17235969/":1,"pack/17301504/":4,"committed/pack/17301504/":2,"snapshot/repo:17235968/":2,"archive/repo:17235968/":1,"snapshot/repo:17235969/":2,"archive/repo:17235969/":1,"snapshot/repo:17301504/":2,"archive/repo:17301504/":1},"2":{"pack/17235968/":4,"committed/pack/17235968/":3,"pack/17235969/":2,"committed/pack/17235969/":1,"pack/17301504/":4,"committed/pack/17301504/":2,"snapshot/repo:17235968/":2,"archive/repo:17235968/":1,"snapshot/repo:17235969/":2,"archive/repo:17235969/":1,"snapshot/repo:17301504/":2,"archive/repo:17301504/":1}}}
+{"t":"2026-12-04T20:20:32.847Z","check":"bucket line: f280eu/home's packs are in both Full buckets","ok":true,"weur":4,"apac":4}
+{"t":"2026-12-04T20:20:43.482Z","g36_derived_cache_objects_by_site":{"0":0,"1":10,"2":9}}
+VERDICT FAIL c2 f280tri2 forks f280eu/home: 202, joins its network; c3 ordinary fork 202 and pull request 201
+cases exit 1
+graft-m2b today $4.96; the row $0.37 since $4.59 (stop $1); 3494 s of 5400 s
