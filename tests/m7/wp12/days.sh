@@ -60,9 +60,9 @@ image)
     sudo -n docker inspect --format '{{join .RepoDigests "\n"}}' graft-m1-site-gitshard-git:bf84 | grep -E '^registry.cloudflare.com/' | head -1 >"$O/image.txt"
     sed "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/" "$O/image.txt"; rm -rf "$bin"
   } 2>&1 | log ;;
-site1) { spend; siteday --var GRAFTYARD_GC=1 --var GRAFTYARD_ROLLUP=1; } 2>&1 | log ;;
+site1) { spend; siteday --var GRAFTYARD_GC=1 --var GRAFTYARD_ROLLUP=1 --var GRAFTYARD_GC_CHAINS=${GC_CHAINS:?the row repo ids}; } 2>&1 | log ;;
 site2) { spend; SKIP=1 siteday --var GRAFTYARD_GC_EXPIRE=1; } 2>&1 | log ;;
-siteoff) { spend; SKIP=1 DROP='^GRAFTYARD_(GC|GC_EXPIRE|ROLLUP)$' siteday; } 2>&1 | log ;;
+siteoff) { spend; SKIP=1 DROP='^GRAFTYARD_(GC|GC_EXPIRE|GC_CHAINS|ROLLUP)$' siteday; } 2>&1 | log ;;
 edge)
   { spend; before=$(plain graft-m2b-edge); echo "$before" | jq -S 'del(.GRAFTYARD_SITES, .GRAFTYARD_CUSTOMER_KEY)' >"$O/edge-before.json"
     fmt=$(echo "$before" | jq -r .FORMATS_ENABLED); new=$fmt

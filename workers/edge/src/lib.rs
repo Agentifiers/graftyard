@@ -4942,6 +4942,16 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
             }
             Response::from_json(&v)
         }
+        // BF-84 and BF-87: the GC window hook on the repository's leader (`workers/site/src/family.rs`, `/bench_seed
+        // {"gcWindows": ..}`), the body the windows in ms, recorded as `GcEvent::Windows`.
+        "/_bed/gc_windows" => {
+            let b: serde_json::Value = req.json().await?;
+            let (v, _) =
+                graftyard_lookup::call(&c.bindings(), chain, &repo.record, "/bench_seed", &json!({ "gcWindows": b }))
+                    .await
+                    .map_err(Error::RustError)?;
+            Response::from_json(&v)
+        }
         "/_bed/drop_pack" => {
             let id = qp("id").and_then(|v| v.parse::<Ulid>().ok()).map(PackId).ok_or("id")?;
             let net = repo.network();
