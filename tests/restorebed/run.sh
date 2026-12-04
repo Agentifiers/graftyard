@@ -20,7 +20,9 @@
 #      but the held one, with the first run's packs and re-apply commands joined, not written twice.
 # Passes only if every chain answers 200 at the plan's index, the row after the cutoff is not restored, a restored
 # voter leads, each fold is the source's at the cutoff, rows 1 to the index are the source's byte for byte, a new write
-# commits on each, the edge refuses a manifest the key did not sign and rows short of the manifest's index, each pack
+# commits on each, every chain over 300 bytes went in pages and its rerun sent two, the edge refuses a manifest the
+# key did not sign, rows short of the manifest's index, and a page that ends at no signed row, has no head or runs past
+# the index, each pack
 # the vault held sits in all three site buckets with its SHA-256 and a `Committed` marker naming its chain and row,
 # the repository whose pack is missing answers its writes `held` and is listed in the report while the other takes
 # writes, apply exits non-zero for the held chain, the `jti` revoked after the cutoff is revoked again, `tokens:0`'s
@@ -134,8 +136,11 @@ G dst sign "$B/dst/genesis.unsigned" --out "$B/dst/genesis.signed" --key "$B/dst
 G dst restore plan --cutoff "$CUTOFF" --dir "$B/vault" --out "$B/plan.json" || exit 1
 dev dst
 G dst install --genesis "$B/dst/genesis.signed" --edge "$F" || exit 1
+# Pages of at most PAGE_BYTES row bytes (`restore-pages`): 300 by default here posts every chain of more than 300 bytes in
+# pages of a row or two, each voter's importer resuming from its last row; the rerun sends only each chain's first
+# page and its last.
 apply() { G dst restore apply --genesis "$B/dst/genesis.signed" --key "$B/dst/customer.pem" --dir "$B/vault" \
-  --edge "$F" --no-tokens --mint-key "$B/dst/mint-key.json" "$@"; }
+  --edge "$F" --no-tokens --mint-key "$B/dst/mint-key.json" --page-bytes "${PAGE_BYTES:-300}" "$@"; }
 # Step 5 first with writes left closed: every chain is at its index, and each refuses a client write `gated`.
 apply --out "$B/apply-closed.json" --no-open; closed=$?
 ok=1; [ $closed = 0 ] || { echo "FAIL: restore apply --no-open exited $closed"; ok=0; }

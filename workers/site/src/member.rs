@@ -720,8 +720,10 @@ impl Member {
 impl Member {
     /// `POST /restore` (`crate::lifeboat::RestoreReq`; `design/DESIGN.md`, "Install operations", Whole-install restore,
     /// step 2): a restored chain's voter on this site, joined from the rows' entry 1 and last config, and fed the rows by
-    /// the importer, only under the customer's manifest for this install's restore genesis. Its group elects once the
-    /// importer's promise lapses. Answers what the member holds, or the halt.
+    /// the importer, only under the customer's manifest for this install's restore genesis. A chain posted in pages
+    /// takes each on top of what the voter holds, the importer resuming from its last row (`restore-pages`), and starts
+    /// no campaign until it holds the manifest's index. Its group elects once the importer's promise lapses. Answers
+    /// what the member holds, or the halt.
     async fn restore(&self, mut req: Request) -> Result<Response> {
         let body: crate::lifeboat::RestoreReq = req.json().await?;
         let site = SiteEnv::read(&self.env)?;
@@ -736,11 +738,15 @@ impl Member {
             },
             Err(e) => return Response::error(format!("no genesis: {e}"), 503),
         };
-        let (rows, hold) = match crate::lifeboat::restore_rows(&body, &anchor, cutoff) {
+        let page = match crate::lifeboat::restore_rows(&body, &anchor, cutoff) {
             Ok(r) => r,
             Err(e) => return Response::error(e, 422),
         };
-        let index = rows.len() as u64;
+        let (index, hold) = (page.index, page.hold);
+        let held_now = self.hosts.borrow().as_ref().map_or(0, |h| each!(h, x => crate::lifeboat::held(x)));
+        if let Err(e) = crate::lifeboat::page_follows(held_now, body.from) {
+            return Response::from_json(&json!({ "held": held_now, "message": e })).map(|r| r.with_status(409));
+        }
         if self.hosts.borrow().is_none() {
             let probe = Join {
                 chain: body.chain,
@@ -762,7 +768,7 @@ impl Member {
             let Some(h) = Hosted::build(self.state.clone(), self.env.clone(), &probe) else {
                 return Response::error(format!("no member family hosts {}", body.chain), 400);
             };
-            let join = match crate::lifeboat::restore_join(body.chain, body.owner, site.id, &rows) {
+            let join = match crate::lifeboat::restore_join(body.chain, body.owner, site.id, &page.join) {
                 Ok(j) => j,
                 Err(e) => return Response::error(e, 422),
             };
@@ -793,8 +799,9 @@ impl Member {
             // Step 5: the gate closes before the first row is stored, so no write lands between the rows and it.
             if before == 0 {
                 crate::lifeboat::set_restore_gated(x, true)?;
+                crate::lifeboat::set_restore_index(x, index)?;
             }
-            let mut v = crate::lifeboat::import(x, rows).await?;
+            let mut v = crate::lifeboat::import(x, page.rows).await?;
             // Past the index once the group elected: its first `Noop` follows the rows.
             if v["held"].as_u64().is_some_and(|h| h >= index)
                 && let Some(set) = crate::lifeboat::restore_hold(before, index, hold)
@@ -2712,7 +2719,8 @@ impl<F: Family> Routes<F> {
     fn verdict(&self, report: Option<Value>) -> Result<Response> {
         // A member whose install dropped its metadata tables does not campaign until the install has run
         // (`Family::may_lead`).
-        if !F::may_lead(&self.host) {
+        // Nor does a restored voter that has not taken all its pages (`crate::lifeboat::restoring`).
+        if !F::may_lead(&self.host) || crate::lifeboat::restoring(&self.host) {
             return self.reply(json!({ "verdict": verdict_str(Verdict::MayNotLead) }));
         }
         let v = match report {

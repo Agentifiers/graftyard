@@ -10,6 +10,13 @@
 //! the record's home voter to campaign, as `create` asks a new group's. A rerun is idempotent: a member that holds the
 //! rows skips them, and a group that leads answers the probe.
 //!
+//! A chain too large for one body comes in pages (`decisions/DECISIONS.md`, "`restore-pages`"): `"from"` names the
+//! page's first index, `"head"` carries entry 1 and the chain's last config row, which the manifest signed, so every
+//! page reaches the same voters, and the page's last row is one the manifest signed as a page end. The edge feeds a
+//! page below the chain's index to the voters and answers 202 with what each holds; each voter's importer resumes from
+//! its last row, and a voter starts no campaign until it holds the index. The page that ends at the index is the
+//! chain's last, and the call then goes on as for a chain posted whole.
+//!
 //! Step 4 rides on the same call (`decisions/DECISIONS.md`, "`restore-reapply`"): `"reapply"` lists, as JSON text, the
 //! revocation-class commands to commit on the chain after its rows, which the edge takes only when their digest is the
 //! one the manifest signed for the chain. Once a voter leads, it commits each as the operator under a request id drawn
@@ -57,6 +64,16 @@ struct Body {
     /// Step 5's open statement, hex (`graftyard_release::restore::sign_open`).
     #[serde(default)]
     open: Option<String>,
+    /// A page's first index: 1 for a chain posted whole or its first page.
+    #[serde(default = "first")]
+    from: u64,
+    /// A paged chain's entry 1 and last config row, hex (`RestoreManifest::join_rows`).
+    #[serde(default)]
+    head: Vec<String>,
+}
+
+fn first() -> u64 {
+    1
 }
 
 pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
@@ -103,19 +120,36 @@ pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
         Ok(v) => v,
         Err(e) => return answer(422, json!({ "message": format!("a re-apply command: {e}") })),
     };
-    let rows: Option<Vec<Vec<u8>>> = body.rows.iter().map(|r| graftyard_lookup::unhex(r)).collect();
-    let Some(rows) = rows else { return answer(422, json!({ "message": "a row is not hex" })) };
-    let (record, voters) = match graftyard_raft::import::restore_voters(body.chain, &rows) {
+    let hexes = |v: &[String]| -> Option<Vec<Vec<u8>>> { v.iter().map(|r| graftyard_lookup::unhex(r)).collect() };
+    let (Some(rows), Some(head)) = (hexes(&body.rows), hexes(&body.head)) else {
+        return answer(422, json!({ "message": "a row is not hex" }));
+    };
+    let Some(end) = (body.from + rows.len() as u64).checked_sub(1).filter(|e| *e >= body.from && body.from >= 1) else {
+        return answer(422, json!({ "message": "no rows, or rows from 0" }));
+    };
+    if end > index.0 {
+        return answer(422, json!({ "message": format!("the rows run past the manifest's index {}", index.0) }));
+    }
+    let join = match manifest.join_rows(body.chain, body.from, &rows, &head) {
+        Ok(j) => j,
+        Err(e) => return answer(422, json!({ "message": e })),
+    };
+    let (record, voters) = match graftyard_raft::import::restore_voters(body.chain, &join) {
         Ok(v) => v,
         Err(e) => return answer(422, json!({ "message": e })),
     };
     let fed = feed(&b, &voters, &bytes).await;
     let names: Vec<Value> = voters.iter().map(|m| json!({ "site": m.site.0, "member": m.do_name })).collect();
-    // A voter past the index has elected and committed its term's `Noop` (or more) since an earlier run: it holds the rows.
-    let failed: Vec<&Value> = fed.iter().filter(|v| v["held"].as_u64().is_none_or(|h| h < index.0)).collect();
+    // A voter past the page's end holds it: one past the index has elected and committed its term's `Noop` (or more)
+    // since an earlier run.
+    let failed: Vec<&Value> = fed.iter().filter(|v| v["held"].as_u64().is_none_or(|h| h < end)).collect();
     if !failed.is_empty() {
         let status = if fed.iter().any(|v| v["status"] == json!(422)) { 422 } else { 503 };
         return answer(status, json!({ "chain": body.chain, "index": index.0, "voters": names, "fed": fed }));
+    }
+    // A page below the index: every voter holds it, and the next page follows.
+    if end < index.0 {
+        return answer(202, json!({ "chain": body.chain, "index": index.0, "page": end, "voters": names, "fed": fed }));
     }
     let leader = elect(&b, &record, &voters).await;
     let held = manifest.held(body.chain);

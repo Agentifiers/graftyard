@@ -272,6 +272,9 @@ enum RestoreCmd {
         /// it signs the open statement and opens them.
         #[arg(long)]
         no_open: bool,
+        /// The most row bytes in one call to the edge; a chain with more is posted in pages.
+        #[arg(long, default_value_t = restore::PAGE_BYTES)]
+        page_bytes: usize,
     },
 }
 
@@ -1098,7 +1101,7 @@ fn run(cli: Cli) -> Res<()> {
             restore::plan_cmd(&src, restore::parse_cutoff(&cutoff)?, &out)
         }
         Cmd::Restore {
-            cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens, mint_key, no_open },
+            cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens, mint_key, no_open, page_bytes },
         } => {
             let src = match dir {
                 Some(d) => restore::Source::Dir(d),
@@ -1115,6 +1118,7 @@ fn run(cli: Cli) -> Res<()> {
                     tokens: !no_tokens,
                     mint_key: mint_key.as_deref(),
                     open: !no_open,
+                    page_bytes,
                 },
             )
         }
