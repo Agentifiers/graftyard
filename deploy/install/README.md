@@ -94,10 +94,12 @@ A test install is removed in this order, and the zone stays:
    queue that still has a consumer refuses its delete, and a script that consumes a queue refuses its own (10064).
 3. Empty the export bucket, which the feed has written to, and then run `terraform destroy`.
 4. In the vault account: clear the lock rules, empty the bucket, and delete the bucket, then the vault script.
-5. On a zone where Email Routing or Email Sending was set up (M7-WP9), remove their locked MX, DKIM and SPF records
-   with one `DELETE zones/<zone>/email/routing/dns` per subdomain they were added for, each with body
-   `{"name": "<subdomain>"}`. A bare `DELETE` of that path, with no body, disables Routing but leaves the locked
-   records, which the DNS API will not delete (`tests/m7/results/m7-wp9-bf81.md`).
+5. On a zone where Email Routing or Email Sending was set up (M7-WP9), remove their locked MX, DKIM and SPF records,
+   which the DNS API will not delete: one `DELETE zones/<zone>/email/routing/dns` per subdomain they were added for,
+   each with body `{"name": "<subdomain>"}`, then one with no body for the apex records Routing adds by itself (its
+   MX, DKIM and SPF on the zone name, which a body naming the zone refuses as "Subdomain not found"). The bare
+   `DELETE` alone disables Routing but leaves the subdomains' records; the per-subdomain ones alone leave the apex's
+   and Routing enabled (`tests/m7/results/m7-wp9-bf81.md`, `tests/m7/results/m7-wp9-f215.md`).
 
 ## After the seal
 
