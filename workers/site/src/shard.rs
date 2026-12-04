@@ -179,7 +179,10 @@ impl Compose {
         let bs: Vec<&R2> = raw.iter().map(|(_, b)| b).collect();
         // The builder builds the base at warm, on the first catch-up of a network with no chain, at nice 19 in the
         // container, so a cold first miss usually finds a chain rather than waiting out `COMPOSE_WAIT` for stock.
-        host.ready_chain(self.net, &bs, builder, synced.as_ref()).await.map_err(|e| e.0)
+        // The cut the catch-up's own `ranges` read carried: once passed, the builder keeps no chain built before it.
+        let now = crate::now_ms();
+        let cut = FANOUT.with(|m| m.borrow().get(&self.net.0.0).and_then(|f| f.cut)).filter(|c| now >= *c);
+        host.ready_chain(self.net, &bs, builder, synced.as_ref(), cut.map(Timestamp)).await.map_err(|e| e.0)
     }
 }
 
@@ -192,6 +195,9 @@ struct Fan {
     reported: u64,
     /// The pool slots the site's ledger last answered the network holds.
     slots: Vec<u16>,
+    /// The root chain's newest expiring `Collect`'s cut as last read (`graftyard_git::gc::GcRead::expired_cut`), which
+    /// the builder keeps no chain from before (`graftyard_git::compose::builder_step`, F313).
+    cut: Option<u64>,
 }
 
 /// The k `net`'s group committed, as this isolate last read it; 1 before any read.
@@ -468,12 +474,17 @@ impl ChainLog for GroupLog<'_> {
         if let (ChainId::Repo(r), Some(k), true) = (chain, v["fanout"].as_u64(), chain == self.chain) {
             FANOUT.with(|m| m.borrow_mut().entry(r.0.0).or_default().k = k as u8);
         }
+        // An older member's answer has none, read as no GC.
+        let gc: Option<graftyard_git::gc::GcRead> = serde_json::from_value(v["gc"].clone()).ok().flatten();
+        if let (ChainId::Repo(r), true) = (chain, chain == self.chain) {
+            let cut = gc.as_ref().and_then(|g| g.expired_cut()).map(|t| t.0);
+            FANOUT.with(|m| m.borrow_mut().entry(r.0.0).or_default().cut = cut);
+        }
         Ok(Head {
             first: Index(v["first"].as_u64().unwrap_or(1)),
             applied: Index(v["index"].as_u64().unwrap_or(0)),
             default_branch: v["default_branch"].as_str().map(str::to_owned),
-            // An older member's answer has none, read as no GC.
-            gc: serde_json::from_value(v["gc"].clone()).ok().flatten(),
+            gc,
         })
     }
     async fn refs_page(

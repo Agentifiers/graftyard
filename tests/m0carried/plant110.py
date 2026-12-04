@@ -18,11 +18,12 @@ SH_T = (['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'shard'], '.')
 
 MUTANTS = [
     ("main's rule: the builder only steps, so a new container builds a base", CO,
-     "    if io.held().await?.is_none()\n        && let Ok(Some(head)) = io.bucket_head().await\n",
-     "    if false\n        && let Ok(Some(head)) = io.bucket_head().await\n", SH_T),
+     "            if let Ok(Some(head)) = io.bucket_head().await {\n",
+     "            if let Ok(Some(head)) = io.bucket_head().await.map(|_| None::<ChainHead>) {\n", SH_T),
     ("the bucket head is installed over the chain the container holds", CO,
-     "    if io.held().await?.is_none()\n",
-     "    if io.held().await.is_ok()\n", SH_T),
+     "        Some(_) => {}\n",
+     "        Some(_) => {\n            if let Ok(Some(head)) = io.bucket_head().await {\n                let _ = io.install(&head).await;\n            }\n        }\n",
+     SH_T),
     ("a failed install ends the step with no chain", CO,
      "        let _ = io.install(&head).await;\n",
      "        if !io.install(&head).await? {\n            return Ok(None);\n        }\n", SH_T),

@@ -10,7 +10,9 @@ fixes: F290's (the clone and archive caches built before an expiring run go with
 and F289's (`place_learners` picks only regions the install has a site in) run its placement test. F295's (the site's
 sweep and fold audit each in its own Cron Trigger invocation) run the site's `crons` test, and F291's (an idle isolate's
 last SLO minute is sent once) run its SLO test, and F314's (`bad_minutes` emits no `to_unix_timestamp`) the CLI's
-alerts test. Run from the repository root:
+alerts test, and F313's (the builder drops a chain built before an expiring run's cut, and the sweeper's purge
+of the derived answers is recorded only once it all ran) the sweeper's and builder's tests. Run from the repository
+root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -37,6 +39,7 @@ PAGES = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_r
 ANSWERS = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'an_expiring_run_takes_the_cached_answers']
 K = 'crates/git/src/key.rs'
 T = 'crates/types/src/placement.rs'
+BUILDER = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'shard', 'a_restarted_builder']
 LEARN = ['cargo', 'test', '-q', '-p', 'graftyard-types', '--lib', 'place_learners_chooses_only']
 SLOQ = ['cargo', 'test', '-q', '-p', 'graftyard', '--bin', 'graftyard', 'alerts']
 SLO = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', 'an_idle_isolate_sends_its_last_minute']
@@ -97,16 +100,16 @@ MUTANTS = [
      '            && applied[i] < e\n', '            && false && applied[i] < e\n', PAGES),
     # F290 (BF-84): the cached answers built before an expiring run go with its replaced packs.
     ("cached answers go at the run, inside the window", G,
-     '        let cut = self.expired_run_at()?.0.saturating_add(keep);', '        let cut = self.expired_run_at()?.0;',
-     ANSWERS),
+     '        Some(Timestamp(self.expired_run_at()?.0.saturating_add(self.windows.consumed_keep_ms)))',
+     '        Some(Timestamp(self.expired_run_at()?.0))', ANSWERS),
     ("cached answers are kept past an expiring run", S,
-     '    if let Some(cut) = gc.values().filter_map(|g| g.answers_cut(now)).max() {',
-     '    if let Some(cut) = gc.values().filter_map(|g| g.answers_cut(now)).max().filter(|_| false) {', ANSWERS),
+     '    if let Some(cut) = due.iter().map(|d| d.2).max() {',
+     '    if let Some(cut) = due.iter().map(|d| d.2).max().filter(|_| false) {', ANSWERS),
     ("an answer built after the cut goes too", S,
      '.filter(|o| o.uploaded < cut)', '.filter(|_| true)', ANSWERS),
     ("the archive cache keeps its expired answers", K,
-     '        [format!("clone/{n}/"), format!("archive-cache/{n}/")]',
-     '        [format!("clone/{n}/"), format!("clone/{n}/")]', ANSWERS),
+     '        [format!("clone/{n}/"), format!("archive-cache/{n}/"), format!("compose/{n}/")]',
+     '        [format!("clone/{n}/"), format!("clone/{n}/"), format!("compose/{n}/")]', ANSWERS),
     # F289 (BF-84): a learner goes only where the install has a site, and reads with none near say so.
     ("a learner is placed in a region with no site", T,
      '    if sites.contains(&reads) {\n        return Some(reads);\n    }',
@@ -130,6 +133,20 @@ MUTANTS = [
     # F314: the bad-minutes query compares `minute` with a number, not a function Basin SQL lacks.
     ("the bad-minutes query calls to_unix_timestamp", 'cli/src/alerts.rs',
      'WHERE minute >= {} GROUP BY', "WHERE minute >= to_unix_timestamp('{}') * 1000 GROUP BY", SLOQ),
+    # F313: the builder drops a chain built before the cut, and the sweeper's purge is recorded once it all ran.
+    ("compose/ is kept past an expiring run", K,
+     ', format!("compose/{n}/")]', ', format!("clone/{n}/")]', ANSWERS),
+    ("the purge is recorded with deletes left or failed", S,
+     '        && plan.actions.len() <= budget\n', '        && true\n', ANSWERS),
+    ("a recorded run is purged again on every sweep", S,
+     '.filter(|e| purged.get(c) < Some(e))?;', '.filter(|_| true)?;', ANSWERS),
+    ("a sweep late past the old window purges nothing", G,
+     '            Some(cut) => (now >= cut).then_some(cut),',
+     '            Some(cut) => (now >= cut && now.0 < cut.0 + 3 * self.windows.consumed_keep_ms).then_some(cut),',
+     ANSWERS),
+    ("the builder installs a chain built before the cut", 'crates/git/src/compose.rs',
+     '        Ok(io.uploaded(h).await?.is_none_or(|at| at < cut))',
+     '        Ok(io.uploaded(h).await?.is_some_and(|at| at < cut))', BUILDER),
 ]
 
 if __name__ == '__main__':

@@ -1607,9 +1607,15 @@ fn only_a_call_moved_off_a_failed_home_holds_maintenance() {
 /// the restarted home's container held no chain while the warm buckets held the one it put before the kill, and its
 /// step rebuilt a 260 MB base for 2 and 4.5 minutes (`tests/am1/results/g37-design.md`). On main's rule the builder
 /// only steps, so a new container always builds a base.
+///
+/// F313 (`builder-cut`): past an expiring `Collect`'s cut, a chain built before it is neither installed nor stepped
+/// from: the step is a base at HEAD. On M7-WP12's GC-on row the part holding 302 of a force-pushed tip's 303 objects
+/// stayed in the warm buckets after the cut, since a rehydrated container installed it again
+/// (`tests/m7/results/gcon.md`).
 #[test]
 fn a_restarted_builder_installs_the_buckets_chain_and_steps_a_part() {
     use graftyard_git::compose::{BuilderIo, ChainHead, builder_step};
+    use graftyard_types::Timestamp;
     use std::cell::{Cell, RefCell};
     fn id(c: char) -> String {
         c.to_string().repeat(40)
@@ -1626,6 +1632,8 @@ fn a_restarted_builder_installs_the_buckets_chain_and_steps_a_part() {
         head: String,
         installs: Cell<usize>,
         bases: Cell<usize>,
+        /// The upload time of each chain's files in the buckets, by base; a chain missing here is in no bucket whole.
+        uploaded: Vec<(String, u64)>,
     }
     impl BuilderIo for Model {
         async fn held(&self) -> Result<Option<ChainHead>, StoreError> {
@@ -1634,6 +1642,9 @@ fn a_restarted_builder_installs_the_buckets_chain_and_steps_a_part() {
         async fn bucket_head(&self) -> Result<Option<ChainHead>, StoreError> {
             Ok(self.bucket.clone())
         }
+        async fn uploaded(&self, head: &ChainHead) -> Result<Option<Timestamp>, StoreError> {
+            Ok(self.uploaded.iter().find(|(b, _)| *b == head.base).map(|(_, t)| Timestamp(*t)))
+        }
         async fn install(&self, head: &ChainHead) -> Result<bool, StoreError> {
             self.installs.set(self.installs.get() + 1);
             if self.install_ok {
@@ -1641,10 +1652,10 @@ fn a_restarted_builder_installs_the_buckets_chain_and_steps_a_part() {
             }
             Ok(self.install_ok)
         }
-        async fn step(&self) -> Result<Option<ChainHead>, StoreError> {
+        async fn step(&self, base: bool) -> Result<Option<ChainHead>, StoreError> {
             let mut held = self.held.borrow_mut();
             let next = match held.take() {
-                None => {
+                h if h.is_none() || base => {
                     self.bases.set(self.bases.get() + 1);
                     ChainHead { base: self.head.clone(), parts: vec![], tree: id('f') }
                 }
@@ -1652,7 +1663,7 @@ fn a_restarted_builder_installs_the_buckets_chain_and_steps_a_part() {
                     h.parts.push(self.head.clone());
                     h
                 }
-                Some(h) => h,
+                h => h.unwrap(),
             };
             *held = Some(next.clone());
             Ok(Some(next))
@@ -1665,8 +1676,11 @@ fn a_restarted_builder_installs_the_buckets_chain_and_steps_a_part() {
         head: id('9'),
         installs: Cell::new(0),
         bases: Cell::new(0),
+        uploaded: vec![(id('a'), 100)],
     };
-    let step = |m: &Model| futures_executor::block_on(builder_step(m)).unwrap().unwrap();
+    let at =
+        |m: &Model, cut: Option<u64>| futures_executor::block_on(builder_step(m, cut.map(Timestamp))).unwrap().unwrap();
+    let step = |m: &Model| at(m, None);
     // mt20b's case: a new container, the buckets at the pre-kill chain (base a, parts b, c), HEAD moved to 9.
     let m = model(None, Some(chain('a', &['b', 'c'])), true);
     assert_eq!(step(&m), chain('a', &['b', 'c', '9']), "the bucket chain installed, then a part to HEAD");
@@ -1683,6 +1697,28 @@ fn a_restarted_builder_installs_the_buckets_chain_and_steps_a_part() {
     let m = model(None, Some(chain('a', &['b'])), false);
     assert_eq!(step(&m), ChainHead { base: id('9'), parts: vec![], tree: id('f') });
     assert_eq!((m.installs.get(), m.bases.get()), (1, 1));
+
+    // F313. The buckets' chain was uploaded at 100. A cut at 100 does not reach it: installed, then a part.
+    let fresh = ChainHead { base: id('9'), parts: vec![], tree: id('f') };
+    let m = model(None, Some(chain('a', &['b', 'c'])), true);
+    assert_eq!(at(&m, Some(100)), chain('a', &['b', 'c', '9']), "a chain uploaded at the cut is not before it");
+    assert_eq!((m.installs.get(), m.bases.get()), (1, 0));
+    // GC-on's case: a rehydrated container holds none, and the buckets' chain was built a millisecond before the cut.
+    let m = model(None, Some(chain('a', &['b', 'c'])), true);
+    assert_eq!(at(&m, Some(101)), fresh, "the pre-cut chain is not installed: a base at HEAD");
+    assert_eq!((m.installs.get(), m.bases.get()), (0, 1));
+    // A container still holding the pre-cut chain drops it too, even when HEAD is its tip.
+    let m = model(Some(chain('a', &['9'])), Some(chain('a', &['9'])), true);
+    assert_eq!(at(&m, Some(101)), fresh, "a held chain built before the cut is rebased, not stepped");
+    assert_eq!((m.installs.get(), m.bases.get()), (0, 1));
+    // A held chain no bucket holds whole (the sweeper deleted it) is built before the cut.
+    let m = model(Some(chain('e', &['b'])), None, true);
+    assert_eq!(at(&m, Some(101)), fresh);
+    // A held chain uploaded after the cut keeps stepping.
+    let mut m = model(Some(chain('e', &['b'])), None, true);
+    m.uploaded.push((id('e'), 500));
+    assert_eq!(at(&m, Some(101)), chain('e', &['b', '9']), "a chain built after the cut keeps its parts");
+    assert_eq!(m.bases.get(), 0);
 }
 
 /// A composable miss on a chain site whose container holds no chain (`chain_ready` with `holds` false,

@@ -4,12 +4,13 @@ package main
 // decisions/DECISIONS.md, "Clone-cache misses are composed from the cached tip" and "The clone cache fills from the
 // shard").
 //
-//	POST /compose?net=N[&start=1][&tip=C]  the chain's next step, to C (default HEAD's commit): with no chain, a base
-//	                                 at C, only with start=1; else a part from the chain's tip to C, or, at the
+//	POST /compose?net=N[&start=1][&base=1][&tip=C]  the chain's next step, to C (default HEAD's commit): with no
+//	                                 chain, a base at C, only with start=1; with base=1, a base at C over the chain it
+//	                                 holds, even at C (F313); else a part from the chain's tip to C, or, at the
 //	                                 partsMax-th part or past composeDiffMax entries from the chain's tree, a new
 //	                                 base at C. A step that leaves foldStart parts or more starts the chain's fold
 //	                                 beside the steps, and the first step after it ends swaps it in (`fold-aside`).
-//	                                 {"head","built": [file names],"cpuMs"};
+//	                                 {"head","built": [file names],"cpuMs","rebased"}, "rebased" true for base=1;
 //	                                 "head" null when there is no chain. Holds no network lock
 //	GET  /compose-head?net=N         the chain's head, {"base","parts","tree"} or null
 //	GET  /compose-file?net=N&name=F  one of the chain's files (base-<tip>.pack|.idx, part-<from>-<to>.pack|.idx)
@@ -342,7 +343,10 @@ func handleCompose(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad tip")
 		return
 	}
-	if have && h.tip() == tip {
+	// base=1: the builder drops a chain built before an expiring GC run's cut, which may hold objects the run expired,
+	// so the step is a base at the tip whatever the container holds (`graftyard_git::compose::builder_step`, F313).
+	rebase := r.URL.Query().Get("base") == "1"
+	if have && h.tip() == tip && !rebase {
 		jsonOut(w, map[string]any{"head": h, "built": []string{}, "cpuMs": 0})
 		return
 	}
@@ -369,7 +373,7 @@ func handleCompose(w http.ResponseWriter, r *http.Request) {
 		os.RemoveAll(foldDir(net))
 	}
 	var parts []string
-	base := !have || len(h.Parts)+1 >= partsMax
+	base := rebase || !have || len(h.Parts)+1 >= partsMax
 	// A fold that ended is used once or dropped: swapped in only while the chain still extends the chain it was
 	// built from (its tip T is the chain's base or one of its parts), and the step builds no base of its own.
 	if f != nil && isDone(f.done) {
@@ -437,7 +441,8 @@ func handleCompose(w http.ResponseWriter, r *http.Request) {
 	if _, running := folds.Load(net); !running && len(next.Parts) >= foldStart {
 		startFold(net, rp, env, next)
 	}
-	jsonOut(w, map[string]any{"head": next, "built": []string{name + ".pack", name + ".idx"}, "cpuMs": ms(m.d)})
+	jsonOut(w, map[string]any{"head": next, "built": []string{name + ".pack", name + ".idx"}, "cpuMs": ms(m.d),
+		"rebased": rebase})
 }
 
 func handleComposeHead(w http.ResponseWriter, r *http.Request) {
