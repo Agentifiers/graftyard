@@ -1,0 +1,47 @@
+2026-12-04T20:51:59Z
+98fd86ae
+graft-m4a today $4.79; the row $0.04 since $4.75 (stop $3)
+graft-cell today $0.01; the row $0.01 since $0 (stop $1)
+row Apps on the front's install Authz: mrow-m1r3-agent (8323072), mrow-m1r3-workspace (8388608), mrow-m1r3-ci (8454144)
+ok   the cell's repositories carry cell bits 1: 35184372285440, 35184372350976
+seeded mold-m1r3, mnew-m1r3, ta-m1r3, tb-m1r3, tc-m1r3 with Placement on 3,4,5; repos 35184372285440, 35184372350976
+wrote 2 SetTenantAppKey commands for ta-m1r3 to <out>/agents-tenant-ta-m1r3.request.json
+wrote 2 SetTenantAppKey commands for tb-m1r3 to <out>/agents-tenant-tb-m1r3.request.json
+client addresses: the orb's one egress address
+ok   with 8 leases held, an anonymous POST: 429 retry-after 5
+ok   with one free: 200, then 7 leases held (its own given back)
+ok   anonymous advertisements at 598 of 600: 200, 200, 429
+ok   the 429 carries retry-after 3184 and no git byte
+ok   (one egress address hosted: no other-address control) an authenticated one from the spent address 200
+ok   the front's own /meta from the spent address: 200
+ok   creations into mold at 49 of 50: 201, 429; a fork 429
+ok   the creation's 429 carries retry-after 2323
+MEASURE content limits behind a front: mnew's 22 labels in a minute answered [201,201,201,201,201,201,201,201,201,201,201,201,201,201,201,201,201,201,201,201,201,201] (0 refused); off in cells by ruling (c)
+ok   mnew's labels answer 201 or 429 only: 201
+ok   a second agents tenant for ta answers the keys its OrgSlots drew first
+ok   the controller's OrgSlots signed a JWT for ta and for tb
+ok   ta's key on its own installation: 201
+ok   ta's key on the other tenant's installation: 401
+ok   tb's key on its own installation: 201
+ok   tb's key on the other tenant's installation: 401
+ok   the row App's own key on ta's installation: 401
+ok   the row App's own key on tb's installation: 401
+ok   the row App's own key on tc's installation: 401
+ok   GET /orgs/ta/installation: 200, want 200
+ok   GET /orgs/ta/installation: 401, want 401
+ok   GET /orgs/tb/installation: 200, want 200
+ok   GET /orgs/ta/installation: 401, want 401
+ok   the non-agent App with its record's key: 201
+ok   the tenant route without the token: 503, no key
+ok   a JWT for tc, whose keys were never drawn: 404
+ok   tb's OrgSlots wiped (200): its JWT 404
+ok   tb's JWT signed before the wipe still mints until a new key commits: 201
+ok   after the rerun and the commit, tb's new key mints (201) and the old is 401
+MEASURE F245: wipe to agents tenant 4697 ms, commit 1804 ms, to the next 201 mint 6560 ms (1 tries); 13061 ms in all
+ok   five label writes through the front: 201,201,201,201,201
+ok   the pages at per_page=2: 3, each 200 and by id after the first, the five labels once each
+answers of 400 or more with x-graft-trace kept: 10
+every check passed
+driver exit 0
+graft-m4a today $4.82; the row $0.07 since $4.75 (stop $3)
+graft-cell today $0.03; the row $0.03 since $0 (stop $1)

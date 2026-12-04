@@ -354,10 +354,12 @@ frontedge)
   } 2>&1 | log ;;
 run)
   { stopped && exit 3
-    jq -n --arg t "$TAG" --arg f "https://$FH" --arg c "https://$CH" --arg k "https://$CTLH" --arg r "https://$RATEH" \
-      --arg fb "$W/bed.token" --arg cb "$C/bed.token" --arg st "$C/status.token" --arg rt "$C/ratebed.token" --arg o "$O/run" \
+    # Each run seeds its own Apps and accounts: the first run's tag is the row's, a rerun's adds its count.
+    RUN_TAG=$TAG$( [ "$N" -gt 0 ] && echo "r$((N + 1))" )
+    jq -n --arg t "$RUN_TAG" --arg f "https://$FH" --arg c "https://$CH" --arg k "https://$CTLH" --arg r "https://$RATEH" \
+      --arg fb "$W/bed.token" --arg cb "$C/bed.token" --arg st "$C/status.token" --arg rt "$C/ratebed.token" --arg o "$O/run" --arg sd "$S" \
       '{mode: "hosted", tag: $t, front: $f, cell: $c, controller: $k, ratebed: $r, front_bed: $fb, cell_bed: $cb,
-        status_token: $st, ratebed_token: $rt, out: $o, front_sites: [0, 1, 2], cell_sites: [3, 4, 5]}' >"$S/row.json"
+        status_token: $st, ratebed_token: $rt, out: $o, state_dir: $sd, front_sites: [0, 1, 2], cell_sites: [3, 4, 5]}' >"$S/row.json"
     GRAFTYARD_BIN=$G node tests/m7/managed/driver.mjs run "$S/row.json"; echo "driver exit $?"
     # The run's tokens stay out of the checkout: the CLI's status token copy goes.
     rm -f "$O/run/status.token"

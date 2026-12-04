@@ -1,0 +1,187 @@
+{
+ "at": {
+  "start": "2026-12-04T20:52:03.164Z",
+  "seeded": 167907,
+  "git": [
+   200,
+   200,
+   429,
+   null,
+   200
+  ],
+  "content": {
+   "statuses": [
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201,
+    201
+   ],
+   "refused": 0
+  },
+  "f245": {
+   "tenant_ms": 4697,
+   "commit_ms": 1804,
+   "first_mint_ms": 6560,
+   "mint_tries": 1,
+   "wipe_to_mint_ms": 13061
+  }
+ },
+ "results": [
+  {
+   "ok": true,
+   "line": "the cell's repositories carry cell bits 1: 35184372285440, 35184372350976"
+  },
+  {
+   "ok": true,
+   "line": "with 8 leases held, an anonymous POST: 429 retry-after 5"
+  },
+  {
+   "ok": true,
+   "line": "with one free: 200, then 7 leases held (its own given back)"
+  },
+  {
+   "ok": true,
+   "line": "anonymous advertisements at 598 of 600: 200, 200, 429"
+  },
+  {
+   "ok": true,
+   "line": "the 429 carries retry-after 3184 and no git byte"
+  },
+  {
+   "ok": true,
+   "line": "(one egress address hosted: no other-address control) an authenticated one from the spent address 200"
+  },
+  {
+   "ok": true,
+   "line": "the front's own /meta from the spent address: 200"
+  },
+  {
+   "ok": true,
+   "line": "creations into mold at 49 of 50: 201, 429; a fork 429"
+  },
+  {
+   "ok": true,
+   "line": "the creation's 429 carries retry-after 2323"
+  },
+  {
+   "ok": true,
+   "line": "mnew's labels answer 201 or 429 only: 201"
+  },
+  {
+   "ok": true,
+   "line": "a second agents tenant for ta answers the keys its OrgSlots drew first"
+  },
+  {
+   "ok": true,
+   "line": "the controller's OrgSlots signed a JWT for ta and for tb"
+  },
+  {
+   "ok": true,
+   "line": "ta's key on its own installation: 201"
+  },
+  {
+   "ok": true,
+   "line": "ta's key on the other tenant's installation: 401"
+  },
+  {
+   "ok": true,
+   "line": "tb's key on its own installation: 201"
+  },
+  {
+   "ok": true,
+   "line": "tb's key on the other tenant's installation: 401"
+  },
+  {
+   "ok": true,
+   "line": "the row App's own key on ta's installation: 401"
+  },
+  {
+   "ok": true,
+   "line": "the row App's own key on tb's installation: 401"
+  },
+  {
+   "ok": true,
+   "line": "the row App's own key on tc's installation: 401"
+  },
+  {
+   "ok": true,
+   "line": "GET /orgs/ta/installation: 200, want 200"
+  },
+  {
+   "ok": true,
+   "line": "GET /orgs/ta/installation: 401, want 401"
+  },
+  {
+   "ok": true,
+   "line": "GET /orgs/tb/installation: 200, want 200"
+  },
+  {
+   "ok": true,
+   "line": "GET /orgs/ta/installation: 401, want 401"
+  },
+  {
+   "ok": true,
+   "line": "the non-agent App with its record's key: 201"
+  },
+  {
+   "ok": true,
+   "line": "the tenant route without the token: 503, no key"
+  },
+  {
+   "ok": true,
+   "line": "a JWT for tc, whose keys were never drawn: 404"
+  },
+  {
+   "ok": true,
+   "line": "tb's OrgSlots wiped (200): its JWT 404"
+  },
+  {
+   "ok": true,
+   "line": "tb's JWT signed before the wipe still mints until a new key commits: 201"
+  },
+  {
+   "ok": true,
+   "line": "after the rerun and the commit, tb's new key mints (201) and the old is 401"
+  },
+  {
+   "ok": true,
+   "line": "five label writes through the front: 201,201,201,201,201"
+  },
+  {
+   "ok": true,
+   "line": "the pages at per_page=2: 3, each 200 and by id after the first, the five labels once each"
+  }
+ ],
+ "apps": [
+  {
+   "slug": "mrow-m1r3-agent",
+   "id": 8323072
+  },
+  {
+   "slug": "mrow-m1r3-workspace",
+   "id": 8388608
+  },
+  {
+   "slug": "mrow-m1r3-ci",
+   "id": 8454144
+  }
+ ]
+}

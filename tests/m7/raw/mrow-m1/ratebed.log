@@ -1,0 +1,10 @@
+2026-12-04T20:41:08Z
+98fd86ae
+graft-m4a today $4.76; the row $0.01 since $4.75 (stop $3)
+graft-cell today $0; the row $0 since $0 (stop $1)
+Current Version ID: 17ca1688-42d8-40c2-83e3-52dc70b33024
+✨ Success! Uploaded secret RATEBED_TOKEN
+without the token: 404
+with it: {"leases":0,"windows":[]}
+graft-m4a today $4.76; the row $0.01 since $4.75 (stop $3)
+graft-cell today $0; the row $0 since $0 (stop $1)

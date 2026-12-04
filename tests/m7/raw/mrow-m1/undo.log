@@ -1,0 +1,13 @@
+2026-12-04T20:57:24Z
+98fd86ae
+row debris kept in the front's install Authz history: mrow-m1-agent (8126464), mrow-m1-workspace (8192000), mrow-m1-ci (8257536)
+row debris kept in the front's install Authz history: mrow-m1r3-agent (8323072), mrow-m1r3-workspace (8388608), mrow-m1r3-ci (8454144)
+DeleteAgentApp committed for mrow-m1r3-agent and mrow-m1r3-workspace
+ok   after the undo, the row App's record key mints on tc again: 201
+every check passed
+driver undo exit 0
+the ring the row started with (generation 32): []
+before: {"count":652,"prev":"f2cb7f22afc0","generation":33} ring [[3,"57ea4b29ea4ead880c33e854fc70e7b65b8f676a984b2508247bc893edcdad05"],[4,"628ff788f6cda053dbbe219c1871b3fb88198f998e55065b5258d9a3c1f6dc69"],[5,"8fd22bd5a0da1570010e1c2785b9a2fdeb53ee900598e47e0ad7989d3dd8e4ed"]]
+{"digest":"cefd73cbe36fd0b48dfab11ba16629775d0d37b553ba6560e66997267c132bbb","index":1586,"status":201}
+after: {"count":653,"prev":"cefd73cbe36f","generation":34,"controller_pin":null} ring []
+Keys.ring read back equal to the start: yes ([])

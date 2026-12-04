@@ -9,7 +9,8 @@
 //
 // <row.json>: {mode, tag, front, cell, controller, ratebed, front_bed, cell_bed, status_token, ratebed_token, out,
 // front_sites, cell_sites, front_mk?, cell_mk?}. The tokens are read from files when they name one (hosted: 0600 files).
-// `front_mk` and `cell_mk` (the bed only) make each system group the seed writes; a hosted install creates them.
+// `state_dir` (hosted, outside the checkout) holds each run's state, with the row Apps' private keys `undo` signs with;
+// without it, `out`. `front_mk` and `cell_mk` (the bed only) make each system group the seed writes; a hosted install creates them.
 // GRAFTYARD_BIN names the CLI. Writes <out>/requests.jsonl (one line per request: status, the rate and trace headers,
 // 300 bytes of body) and <out>/run.json. No token or key is printed.
 //
@@ -39,7 +40,7 @@
 // Exits 0 when every check passes, 1 on a failed check, and 3 on a 5xx no check expects (the row's stop).
 import { createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
@@ -52,7 +53,9 @@ const STATUS = secret(cfg.status_token), RATEBED = secret(cfg.ratebed_token);
 const BED = cfg.mode === "bed";
 if (verb !== "prefix") mkdirSync(cfg.out, { recursive: true, mode: 0o700 });
 const LOG = `${cfg.out}/requests.jsonl`;
-const STATE = `${cfg.out}/state.json`;
+const T = cfg.tag;
+const STATE_DIR = cfg.state_dir ?? cfg.out;
+const STATE = `${STATE_DIR}/state-${T}.json`;
 const OP = { account: null, key: null };
 const DAY = 24 * 3600 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -164,13 +167,14 @@ async function fill(key, resource, len, own) {
   if (got !== own) throw new Error(`fill ${key} ${resource}: ${have} then ${got}, not ${own}`);
 }
 
-// The two client addresses: in the bed, two documentation addresses; hosted, the orb's own, as Cloudflare sees them.
+// The client addresses: in the bed, two documentation addresses; hosted, the orb's one egress address as Cloudflare
+// sees it (every connection leaves through one proxy, so there is no second address: `b` is null and the
+// other-address control runs in the bed only).
 async function addresses() {
   if (BED) return { a: { ip: "203.0.113.7", key: "203.0.113.7" }, b: { ip: "2001:db8:7:1::5", key: "2001:db8:7:1::/64" } };
-  const trace = async (family) => (await http("https://cloudflare.com/cdn-cgi/trace", { family })).text.toString().match(/^ip=(.+)$/m)?.[1];
-  const v4 = await trace(4), v6 = await trace(6);
-  if (!v4 || !v6) throw new Error("hosted runs need both an IPv4 and an IPv6 address");
-  return { a: { family: 4, key: v4 }, b: { family: 6, key: prefix64(v6) } };
+  const ip = (await http("https://cloudflare.com/cdn-cgi/trace")).text.toString().match(/^ip=(.+)$/m)?.[1];
+  if (!ip) throw new Error("no egress address from /cdn-cgi/trace");
+  return { a: { key: ip.includes(":") ? prefix64(ip) : ip }, b: null };
 }
 
 // `graftyard_wire::IpPrefix::parse` of an IPv6 address: its /64, the last four segments zeroed, in RFC 5952's form
@@ -192,8 +196,6 @@ function prefix64(v6) {
   return `${out}/64`;
 }
 if (verb === "prefix") { console.log(prefix64(cfgPath)); process.exit(0); }
-
-const T = cfg.tag;
 async function run() {
   const t0 = Date.now();
   const at = { start: new Date(t0).toISOString() };
@@ -274,10 +276,29 @@ async function run() {
   const api = (method, path, { bearer, body, family, ip, headers } = {}) =>
     http(`${cfg.front}/api/v3${path}`, { method, headers: { ...(bearer ? H(bearer) : { accept: "application/vnd.github+json" }), ...headers }, body, family, ip });
   const { a: A, b: Bv6 } = await addresses();
-  console.log(`client addresses: ${BED ? `${A.key}, ${Bv6.key}` : "the orb's IPv4 and its IPv6 /64"}`);
+  console.log(`client addresses: ${BED ? `${A.key}, ${Bv6.key}` : "the orb's one egress address"}`);
 
-  // ---- 1. anonymous git: the hour window ----
   const gitH = { "git-protocol": "version=2", "user-agent": "git/2.43.0", accept: "*/*" };
+  // ---- 1. anonymous git: concurrent negotiations (on a key with no window spent) ----
+  const pkt = (s) => { const b = Buffer.from(s); return Buffer.concat([Buffer.from((b.length + 4).toString(16).padStart(4, "0")), b]); };
+  const lsRefs = Buffer.concat([pkt("command=ls-refs\n"), Buffer.from("0001"), pkt("peel\n"), pkt("ref-prefix refs/heads/\n"), Buffer.from("0000")]);
+  const post = (addr) => http(`${cfg.front}/${login("mold")}/pub.git/git-upload-pack`, { method: "POST", body: lsRefs,
+    headers: { ...gitH, "content-type": "application/x-git-upload-pack-request" }, family: addr.family, ip: addr.ip, expect5xx: true });
+  const C = Bv6 ?? A;
+  const gkey = `rate:git:${C.key}`;
+  const held0 = (await rate("push_state", gkey)).json?.leases ?? 0;
+  for (let i = held0; i < 8; i++) await rate("hold", gkey, { id: `mrow-${i}`, max: 100 });
+  const full = await post(C);
+  check(full.status === 429 && /concurrent/.test(full.text.toString()) && full.headers["retry-after"] === "5",
+    `with 8 leases held, an anonymous POST: ${full.status} retry-after ${full.headers["retry-after"]}`);
+  await rate("release", gkey, { id: `mrow-${held0}` });
+  const through = await post(C);
+  let held = -1;
+  for (let i = 0; i < 40 && held !== 7; i++) { await sleep(250); held = (await rate("push_state", gkey)).json?.leases; }
+  check(through.status !== 429 && held === 7, `with one free: ${through.status}, then ${held} leases held (its own given back)`);
+  for (let i = 0; i < 8; i++) await rate("release", gkey, { id: `mrow-${i}` });
+
+  // ---- 2. anonymous git: the hour window ----
   const adv = (addr, bearer) => http(`${cfg.front}/${login("mold")}/pub.git/info/refs?service=git-upload-pack`,
     { headers: { ...gitH, ...(bearer ? { authorization: bearer } : {}) }, family: addr.family, ip: addr.ip, expect5xx: true });
   await fill(`rate:git:${A.key}`, "core", 3600, 598);
@@ -286,29 +307,12 @@ async function run() {
     `anonymous advertisements at 598 of 600: ${g.map((x) => x.status).join(", ")}`);
   check(Number(g[2].headers["retry-after"]) > 0 && !g[2].text.toString().includes("version 2") && /^text\/plain/.test(g[2].headers["content-type"] ?? ""),
     `the 429 carries retry-after ${g[2].headers["retry-after"]} and no git byte`);
-  const [other, authed] = [await adv(Bv6), await adv(A, `token ${pats.mold}`)];
-  check(other.status !== 429 && authed.status !== 429, `the other address ${other.status}, an authenticated one from the first ${authed.status}`);
+  const other = Bv6 ? await adv(Bv6) : null, authed = await adv(A, `token ${pats.mold}`);
+  check((!other || other.status !== 429) && authed.status !== 429,
+    `${other ? `the other address ${other.status}, ` : "(one egress address hosted: no other-address control) "}an authenticated one from the spent address ${authed.status}`);
   const meta = await http(`${cfg.front}/api/v3/meta`, { family: A.family, ip: A.ip });
   check(meta.status === 200, `the front's own /meta from the spent address: ${meta.status}`);
-  at.git = g.map((x) => x.status).concat(other.status, authed.status);
-
-  // ---- 2. anonymous git: concurrent negotiations ----
-  const pkt = (s) => { const b = Buffer.from(s); return Buffer.concat([Buffer.from((b.length + 4).toString(16).padStart(4, "0")), b]); };
-  const lsRefs = Buffer.concat([pkt("command=ls-refs\n"), Buffer.from("0001"), pkt("peel\n"), pkt("ref-prefix refs/heads/\n"), Buffer.from("0000")]);
-  const post = (addr) => http(`${cfg.front}/${login("mold")}/pub.git/git-upload-pack`, { method: "POST", body: lsRefs,
-    headers: { ...gitH, "content-type": "application/x-git-upload-pack-request" }, family: addr.family, ip: addr.ip, expect5xx: true });
-  const gkey = `rate:git:${Bv6.key}`;
-  const held0 = (await rate("push_state", gkey)).json?.leases ?? 0;
-  for (let i = held0; i < 8; i++) await rate("hold", gkey, { id: `mrow-${i}`, max: 100 });
-  const full = await post(Bv6);
-  check(full.status === 429 && /concurrent/.test(full.text.toString()) && full.headers["retry-after"] === "5",
-    `with 8 leases held, an anonymous POST: ${full.status} retry-after ${full.headers["retry-after"]}`);
-  await rate("release", gkey, { id: `mrow-${held0}` });
-  const through = await post(Bv6);
-  let held = -1;
-  for (let i = 0; i < 40 && held !== 7; i++) { await sleep(250); held = (await rate("push_state", gkey)).json?.leases; }
-  check(through.status !== 429 && held === 7, `with one free: ${through.status}, then ${held} leases held (its own given back)`);
-  for (let i = 0; i < 8; i++) await rate("release", gkey, { id: `mrow-${i}` });
+  at.git = g.map((x) => x.status).concat(other?.status ?? null, authed.status);
 
   // ---- 3. repository creation and forks ----
   await fill(`rate:creates:${ids.mold}`, "core", 3600, 49);
@@ -400,17 +404,17 @@ async function run() {
   const errs = readFileSync(LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.at >= t0 && l.status >= 400 && l.headers["x-graft-trace"]);
   console.log(`answers of 400 or more with x-graft-trace kept: ${errs.length}`);
 
-  writeFileSync(`${cfg.out}/run.json`, JSON.stringify({ at, results, apps: Object.values(apps).map((a) => ({ slug: a.slug, id: a.id })) }, null, 1));
+  writeFileSync(`${cfg.out}/run-${T}.json`, JSON.stringify({ at, results, apps: Object.values(apps).map((a) => ({ slug: a.slug, id: a.id })) }, null, 1));
 }
 
 async function undo() {
+  // Every run's row Apps under this out folder (a rerun seeds new ones), then the read back on the last run's.
+  const runs = readdirSync(STATE_DIR).filter((f) => /^state-.*\.json$/.test(f)).map((f) => JSON.parse(readFileSync(`${STATE_DIR}/${f}`, "utf8")));
+  for (const r of runs) for (const k of ["agent", "workspace"]) await commit("front", "authz:1", { DeleteAgentApp: { app: r.apps[k].id } });
+  for (const r of runs) console.log(`row debris kept in the front's install Authz history: ${Object.values(r.apps).map((a) => `${a.slug} (${a.id})`).join(", ")}`);
   const s = JSON.parse(readFileSync(STATE, "utf8"));
-  for (const k of ["agent", "workspace"]) {
-    await commit("front", "authz:1", { DeleteAgentApp: { app: s.apps[k].id } });
-  }
   // Read back: neither row App is a GraftyardRun App on the cell's edge any more, so the record's own key verifies
   // again (`for_owner`), and a JWT signed with a key nobody holds answers 401 as before.
-  console.log(`row debris kept in the front's install Authz history: ${Object.values(s.apps).map((a) => `${a.slug} (${a.id})`).join(", ")}`);
   console.log(`DeleteAgentApp committed for ${s.apps.agent.slug} and ${s.apps.workspace.slug}`);
   // Read back through the cell's edge: the workspace App is no GraftyardRun App now, so on tc, which has no tenant key,
   // its record's own key mints again, where the run's check 2 answered 401.
