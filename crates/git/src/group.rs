@@ -174,6 +174,11 @@ impl RefusedWire {
             PushErr::TooManyRefs { got } => (format!("too many refs: {got}"), 422),
             PushErr::Duplicate(n) => (format!("duplicate ref {}", n.display()), 422),
             PushErr::Agent(a) => (a.text.to_string(), 422),
+            // 503: the client sends it again, validated once the shard has rehydrated past the expiring run.
+            PushErr::GcBehind { walked, expired } => (
+                format!("the git cache is behind object GC (at {}, GC expired at {}); retry", walked.0, expired.0),
+                503,
+            ),
         };
         RefusedWire { err, status, index }
     }

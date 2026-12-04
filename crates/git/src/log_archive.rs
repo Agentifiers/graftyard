@@ -598,8 +598,8 @@ pub trait ArchiveHost {
     /// in wasm, and pauses every `PAUSE_EVERY` bytes of rows so its loop never falls behind by a whole range.
     async fn pause(&self) {}
     /// Object GC's plan for this chain at wall time `now` (`crate::gc::plan`): `Wait` unless the site's `GRAFTYARD_GC`
-    /// is on.
-    fn gc_plan(&self, _now: Timestamp) -> crate::gc::Plan {
+    /// is on. Async because expiry reads how many member chains the network has.
+    async fn gc_plan(&self, _now: Timestamp) -> crate::gc::Plan {
         crate::gc::Plan::Wait
     }
     /// A GC run's inputs, read from the leader's fold at its applied index (`crate::gc::RunInputs::read`).
@@ -754,7 +754,7 @@ async fn gc<H: ArchiveHost>(h: &H, run: &mut Run, v: &View, range_max: u64, prom
     if !h.rollup() {
         return Ok(Step::Idle);
     }
-    let expire = match h.gc_plan(Timestamp(h.wall_ms())) {
+    let expire = match h.gc_plan(Timestamp(h.wall_ms())).await {
         Plan::Wait => return Ok(Step::Idle),
         Plan::Start => {
             let index =

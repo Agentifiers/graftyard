@@ -296,7 +296,7 @@ impl ArchiveHost for Bed {
         Ok(held)
     }
 
-    fn gc_plan(&self, now: graftyard_types::Timestamp) -> graftyard_git::gc::Plan {
+    async fn gc_plan(&self, now: graftyard_types::Timestamp) -> graftyard_git::gc::Plan {
         let w = self.w.borrow();
         let fold = &w.repo.members[self.leader()].group_fold().fold;
         graftyard_git::gc::plan(&*fold.core, now, graftyard_git::gc::enabled(self.gc), 1, true)

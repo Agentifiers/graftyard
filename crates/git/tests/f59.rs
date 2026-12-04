@@ -205,6 +205,7 @@ impl Harness {
             test_format: false,
             base_owner: None,
             audit: None,
+            walked: None,
         };
         match self.repo_cmd(RepoCmd::Push(push)).unwrap().out {
             RepoOut::Push(out) => assert!(out.refs.iter().all(|(_, r)| *r == graftyard_git::repo::RefOutcome::Ok)),

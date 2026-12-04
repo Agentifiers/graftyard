@@ -436,6 +436,9 @@ struct Log {
     default_branch: RefCell<Option<String>>,
     /// The chain's GC, which the `ranges` read answers beside the head (`graftyard_git::gc::read`).
     gc: RefCell<Option<graftyard_git::gc::GcRead>>,
+    /// An entry and the GC read after it, committed while the first refs page is read: the chain moved on, through a
+    /// GC run, between a rehydrate's heads read and its pages.
+    on_refs: RefCell<Option<(LogPacks, graftyard_git::gc::GcRead)>>,
 }
 
 impl Log {
@@ -468,6 +471,10 @@ impl ChainLog for Log {
         })
     }
     async fn refs_page(&self, _c: ChainId, after: Option<String>) -> Result<(RefsPage, Index), StoreError> {
+        if let Some((e, g)) = self.on_refs.borrow_mut().take() {
+            self.entries.borrow_mut().push(e);
+            *self.gc.borrow_mut() = Some(g);
+        }
         let all = self.refs();
         let rest: Vec<(String, String)> =
             all.into_iter().filter(|(n, _)| after.as_ref().is_none_or(|a| n > a)).take(self.refs_page + 1).collect();
@@ -569,6 +576,7 @@ fn bed(n: u64, pad: usize, stored_every: u64) -> Bed {
         rolls: RefCell::new(Vec::new()),
         default_branch: RefCell::new(None),
         gc: RefCell::new(None),
+        on_refs: RefCell::new(None),
     };
     Bed { disk, store: Store::default(), log }
 }
@@ -1996,6 +2004,12 @@ fn a_disk_behind_an_expiring_collect_rehydrates_from_the_kept_packs_only() {
     let keep = PackRef::Stored { id, checksum: sum(&bytes), bytes: bytes.len() as u64, sites: SiteSet(3) };
     *b.log.gc.borrow_mut() =
         Some(GcRead { runs: vec![run], keep: vec![keep], windows: Windows::DEFAULT, expired: Some(Index(at)) });
+    // Before the leader's marker for the live pack lands, the rehydrate would load the replaced packs, expired objects
+    // and all, under a cursor past the run: it fails instead, and the next call rehydrates from the kept packs.
+    let marker = b.disk.markers.borrow_mut().pop().unwrap();
+    let r = b.run();
+    assert!(r.is_err(), "a rehydrate behind an expiring run whose kept packs are unmarked: {r:?}");
+    b.disk.markers.borrow_mut().push(marker);
     // A push after the run.
     let p = Pack { brings: vec![at + 1], needs: vec![30], pad: 0 };
     b.log.entries.borrow_mut().push(LogPacks {
@@ -2027,6 +2041,30 @@ fn a_disk_behind_an_expiring_collect_rehydrates_from_the_kept_packs_only() {
     });
     assert!(b.run().unwrap().rehydrated.is_none(), "a disk past the run catches up");
     b.assert_serves_head();
+}
+
+/// A run that expires objects while a rehydrate reads its refs pages: the marked phase loaded the generation it
+/// expires, and the catch-up from the pages would carry the cursor past it, which GC's push guard trusts. The cursor
+/// is dropped instead, and the next call rehydrates from the run's kept packs.
+#[test]
+fn a_rehydrate_whose_pages_pass_an_expiring_collect_keeps_no_cursor() {
+    use graftyard_git::gc::{GcRead, Windows};
+    let b = bed(12, 0, 0);
+    b.promote_range(1, 12);
+    let at = b.log.head() + 1;
+    let run = LogPacks {
+        index: Index(at),
+        packs: vec![],
+        promoted: None,
+        compacted: None,
+        consumed: vec![],
+        refs: Some(vec![]),
+    };
+    let expired = GcRead { runs: vec![], keep: vec![], windows: Windows::DEFAULT, expired: Some(Index(at)) };
+    *b.log.on_refs.borrow_mut() = Some((run, expired));
+    let r = b.run();
+    assert!(r.is_err(), "{r:?}");
+    assert!(block_on(b.store.cursor()).unwrap().is_none(), "no cursor past the run");
 }
 
 impl Bed {

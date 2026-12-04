@@ -1248,7 +1248,14 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
         }
     }
     let all = io.markers().await?;
+    let expiring: Vec<ChainId> = gc.iter().filter(|(_, g)| g.expired.is_some()).map(|(c, _)| *c).collect();
     let gc = marked_gc(gc, &all);
+    // Behind an expiring run whose kept packs are not all marked yet, the replaced packs would load, expired objects
+    // with them, under a cursor past the run, which GC's push guard trusts (`crate::repo::Push::walked`). The
+    // leader marks them right after the `Collect` commits, so the next call rehydrates.
+    if let Some(c) = expiring.iter().find(|c| !gc.contains_key(c)) {
+        return Err(StoreError(format!("{c}: the packs GC keeps are not all marked yet; rehydrate again shortly")));
+    }
     let mut marks: BTreeMap<PackId, Marker> = BTreeMap::new();
     for (id, m) in unreplaced(all, &gc) {
         marks.entry(id).or_insert(m);
@@ -1511,6 +1518,25 @@ async fn rehydrate<I: ShardIo, S: Saved, L: ChainLog>(
             Err(Stop::NoRefs) => {
                 return Err(StoreError("an entry carries no ref changes (an older member release)".into()));
             }
+        }
+    }
+    // The pages may be read past the heads read above, and the catch-up from them past a GC run that expired objects
+    // the marked phase loaded as kept cruft. A cursor past such a run would tell GC's push guard the disk holds none
+    // (`crate::repo::Push::walked`), so it is dropped and the next call rehydrates from the run's kept packs.
+    for (i, chain) in chains.iter().enumerate() {
+        if cursor.at(*chain) <= applied[i] {
+            continue;
+        }
+        if let Some(e) = log.head(*chain).await?.gc.and_then(|g| g.expired)
+            && applied[i] < e
+            && e <= cursor.at(*chain)
+        {
+            saved.drop_cursor().await?;
+            saved.drop_rehydrating().await?;
+            return Err(StoreError(format!(
+                "{chain}: GC expired objects at {} during the rehydrate; it runs again",
+                e.0
+            )));
         }
     }
     // The place is dropped only now: until the catch-up from the first ref page reached the head, the disk could not

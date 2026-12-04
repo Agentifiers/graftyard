@@ -1457,6 +1457,15 @@ pub(crate) async fn admission(
         .map(|a| graftyard_git::group::AdmitWire { placement_ok: !placement_failing(c), ..a })
 }
 
+/// GC's push guard (format 32.53, `graftyard_git::gc::REPO_FORMAT_GC_GUARD`), once `FormatsEnable` enabled it: the index
+/// the disk that validated the push had caught up to, 0 when the shard named none, so the push is refused rather than
+/// trusted after an expiring `Collect` (`graftyard_git::repo::Push::walked`). Until then `None`, so every push keeps its
+/// bytes and the site's GC expires nothing (`git::gc::plan`'s `expiry`).
+pub(crate) fn gc_walked(c: &Ctx<'_>) -> Option<graftyard_types::Index> {
+    let on = c.cfg.enabled.contains(&graftyard_git::gc::REPO_FORMAT_GC_GUARD);
+    on.then(|| c.walked.get().unwrap_or_default())
+}
+
 /// AM3-WP6's audit mark (format 32.55, `graftyard_git::repo::REPO_FORMAT_AUDIT`), once `FormatsEnable` enabled it, with
 /// whether the request sent `X-Graftyard-Agent-Session`: the push's entry then carries `RepoEvent::Audit`. Until then
 /// `None`, so every push keeps its bytes.
@@ -2611,6 +2620,9 @@ struct Ctx<'a> {
     ssh_front: bool,
     /// The repository chain this request resolved first, for its traffic point (`traffic`).
     chain: std::rc::Rc<std::cell::Cell<Option<ChainId>>>,
+    /// GC's push guard: the chain index the disk that answered this request's last `validate` had caught up to (the
+    /// shard's `x-graft-walked`), which `gc_walked` puts on the push (`graftyard_git::repo::Push::walked`).
+    walked: std::cell::Cell<Option<graftyard_types::Index>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -2685,6 +2697,7 @@ impl<'a> Ctx<'a> {
             install: std::cell::RefCell::new(None),
             ssh_front,
             chain: Default::default(),
+            walked: std::cell::Cell::new(None),
         }
     }
 }
@@ -2873,6 +2886,7 @@ async fn receive_pack(
         test_format: false,
         base_owner: None,
         audit: None,
+        walked: None,
     };
     // A push under a `ghs_` token is format 32.7, sent only once `FormatsEnable` enabled it (M3-WP4); one whose token
     // carries a `task` claim is 32.12 (AM1-WP3), on the same terms; one over SSH is 32.26 (M6-WP2).
@@ -3020,6 +3034,7 @@ async fn receive_pack(
     }
     // BM-5's test format stays as it is, unwrapped.
     if !push.test_format {
+        push.walked = gc_walked(c);
         push.audit = audit_mark(c);
     }
     let len = push.encoded_len();
@@ -3146,6 +3161,8 @@ async fn receive_pack(
         Ok(PushOutcome::Refused(r)) => match r.status {
             401 => unauthorized(c.rid, "Bad credentials"),
             403 => text(c.rid, 403, "Permission denied\n"),
+            // GC's push guard: a 503 before any byte of a git result, so the client sends the push again.
+            503 => text(c.rid, 503, &format!("{}\n", r.err)),
             _ => refuse(Refusal::refused(&r.err)),
         },
         Ok(PushOutcome::Full(f)) => refuse(Refusal::agent_full(f.retry_after_s)),
@@ -3730,6 +3747,8 @@ async fn validate_on(
     for (name, ms) in validate_timing(&r.headers().get("x-graft-validate-timing")?.unwrap_or_default()) {
         c.timing.put(name, ms as f64);
     }
+    // GC's push guard: how far the disk that validated had caught up (a shard before it sends none).
+    c.walked.set(r.headers().get("x-graft-walked")?.and_then(|v| v.parse().ok()).map(graftyard_types::Index));
     if detail.is_empty() {
         return Ok(Ok((Some(r.json::<PackIndex>().await?), Vec::new())));
     }
@@ -3802,6 +3821,8 @@ pub(crate) async fn commit_objects(
         base_owner: None,
         // An object write applies no ref, so its entry would carry no `Audit`.
         audit: None,
+        // Its pack may be thin against objects on the disk that validated it.
+        walked: gc_walked(c),
     };
     let mut body = serde_json::to_value(CommitReq { rid: c.rid.to_string(), cmd: push }).map_err(|e| e.to_string())?;
     if let Some(a) = admission(c, who, &[], true, pack.len()).await {
@@ -3860,6 +3881,7 @@ pub(crate) async fn push_init(
         test_format: false,
         base_owner: None,
         audit: None,
+        walked: None,
     };
     let body = serde_json::to_value(CommitReq { rid: rid.to_string(), cmd: push }).map_err(|e| e.to_string())?;
     match commit(c, repo, &body, None, None, None).await.map_err(|e| e.to_string())? {
@@ -4755,6 +4777,7 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
                 test_format: false,
                 base_owner: None,
                 audit: None,
+                walked: None,
             };
             let t0 = now().0;
             // lifeboatbed's check 8: a real git pack (`pack`, base64), inline or placed as a stored pack.
@@ -5173,6 +5196,7 @@ async fn serve(
         install: std::cell::RefCell::new(None),
         ssh_front: ssh::from_front(ctx),
         chain,
+        walked: std::cell::Cell::new(None),
         #[cfg(feature = "test-faults")]
         kill: req.headers().get("x-graft-kill")?,
         #[cfg(feature = "test-faults")]
@@ -6048,6 +6072,7 @@ mod tests {
             test_format: false,
             base_owner: None,
             audit: None,
+            walked: None,
         };
         let body = super::lookup_body(rid, &push);
         assert!(body.len() < 4 << 10, "{} bytes: the pack went with it", body.len());

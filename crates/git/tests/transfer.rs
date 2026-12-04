@@ -281,6 +281,7 @@ impl G {
             test_format: false,
             base_owner: None,
             audit: None,
+            walked: None,
         };
         self.commit(RepoCmd::Push(p))
     }
@@ -307,6 +308,7 @@ impl G {
             test_format: false,
             base_owner: None,
             audit: None,
+            walked: None,
         })
         .deps(&self.m(SITES[0]).group_fold().fold)
         .to_vec()

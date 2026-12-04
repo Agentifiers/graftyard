@@ -4,8 +4,9 @@
 shorter windows, a quiet chain is not repacked, a GC run promotes the tail before it collects, and a leader answers a
 recorded entry its fold refuses rather than append it for its followers to refuse. Plants one mutant at a time, runs
 the GC and archive tests, and restores the file byte for byte. Step 2b's mutants (the sweeper's deletion of replaced
-packs and blobs, and a shard's rehydrate at an expiring `Collect`) run the sweeper's and catch-up's tests. Run from
-the repository root:
+packs and blobs, and a shard's rehydrate at an expiring `Collect`) run the sweeper's and catch-up's tests. Step 3's (the
+push guard, `walked`, and a rehydrate that keeps no cursor past an expiring run) run `gc_guard` and catch-up's. Run
+from the repository root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -24,6 +25,10 @@ ARCHIVE = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'log_archive'
 S = 'crates/git/src/sweep.rs'
 SWEEP = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'packs_a_gc_run_replaced']
 CATCHUP = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_disk_behind_an_expiring']
+P = 'crates/git/src/repo.rs'
+C = 'crates/git/src/catchup.rs'
+GUARD = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'gc_guard']
+PAGES = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_rehydrate_whose_pages']
 MUTANTS = [
     ("a window hook commits in an entry below its format", G,
      '            if format.is_none_or(|f| f < REPO_FORMAT_GC_GUARD) {', '            if format.is_none() {', GC),
@@ -64,6 +69,21 @@ MUTANTS = [
     ("a blob goes a millisecond early", G,
      '    !referenced && now.0 >= first_unreferenced.0.saturating_add(keep_ms)',
      '    !referenced && now.0 + 1 >= first_unreferenced.0.saturating_add(keep_ms)', GC),
+    ("a push validated behind an expiring Collect commits", P,
+     '            Some(expired) if names && walked < expired => Err(PushErr::GcBehind { walked, expired }),',
+     '            Some(expired) if names && walked < expired && false => Err(PushErr::GcBehind { walked, expired }),',
+     GUARD),
+    ("a push in a form without walked is trusted", P,
+     '        let walked = self.walked.unwrap_or_default();', '        let walked = self.walked.unwrap_or(Index(u64::MAX));',
+     GUARD),
+    ("a push of deletes alone is refused too", P,
+     '        let names = self.pack.is_some() || self.updates.iter().any(|u| u.new.is_some());',
+     '        let names = true;', GUARD),
+    ("a rehydrate loads replaced packs while the kept ones are unmarked", C,
+     '    if let Some(c) = expiring.iter().find(|c| !gc.contains_key(c)) {',
+     '    if let Some(c) = expiring.iter().find(|c| false && !gc.contains_key(c)) {', CATCHUP),
+    ("a rehydrate keeps a cursor its pages carried past an expiring Collect", C,
+     '            && applied[i] < e\n', '            && false && applied[i] < e\n', PAGES),
 ]
 
 if __name__ == '__main__':
