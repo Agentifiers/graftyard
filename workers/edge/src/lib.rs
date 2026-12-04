@@ -4514,6 +4514,24 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
             .fetch_with_request(Request::new_with_init(&format!("https://registry/export_hold{q}"), &init)?)
             .await;
     }
+    // BF-84: every non-spare site's bucket readiness verdict, read from its `Registry` object `bucket_probe` as the
+    // isolates' refresh reads it (`probe::refresh`), with the edge's clock, so a driver times the red and green edges.
+    if path == "/_bed/probe" {
+        let mut out = Vec::new();
+        for s in c.sites.0.iter().filter(|s| !s.spare) {
+            let r = async {
+                let mut r = c
+                    .bindings()
+                    .registry(s.id, "bucket_probe")?
+                    .fetch_with_str("https://registry/bucket_probe")
+                    .await?;
+                r.json::<serde_json::Value>().await
+            }
+            .await;
+            out.push(json!({ "site": s.id.0, "probe": r.unwrap_or_else(|e| json!({ "error": e.to_string() })) }));
+        }
+        return Response::from_json(&json!({ "now": now().0, "sites": out }));
+    }
     // The sweeper cron's cursor and last report on site `?site=N` (`workers/site/src/sweep.rs`); with `&now=MS`, one
     // run of the site's sweeper with its clock at MS (BF-19), in that site's `Registry` object `sweep`.
     if path == "/_bed/sweep" {
