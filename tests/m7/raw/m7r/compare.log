@@ -1,0 +1,20 @@
+0 of 1601 read
+authz:1: index 3 served 20 byte-equal
+authz:7310001: index 6 served 23 byte-equal
+authz:7310002: index 3 served 18 byte-equal
+authz:7310010: index 7 served 24 byte-equal
+identity:7310001: index 9 served 28 byte-equal
+identity:7310002: index 5 served 20 byte-equal
+ids: index 8 served 19 byte-equal
+repo:131072: index 11 served 28 byte-equal
+repo:65536: index 12 served 30 byte-equal
+200 of 1601 read
+400 of 1601 read
+600 of 1601 read
+800 of 1601 read
+1000 of 1601 read
+1200 of 1601 read
+1400 of 1601 read
+1600 of 1601 read
+1601 of 1601 chains byte-equal to the vault through their plan index
+compare exit 0

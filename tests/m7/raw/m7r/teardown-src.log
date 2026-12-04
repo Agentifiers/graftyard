@@ -1,0 +1,28 @@
+git#0#net:65536 200
+{"torn_down": 9, "codes": {"200": 9}}
+sweep: no shard container running
+{"consumer_deleted":true}
+{"consumer_deleted":true}
+{"consumer_deleted":true}
+{"script":"graft-m7r-src-edge","deleted":true,"errors":[]}
+{"script":"graft-m7r-src-site-a","deleted":true,"errors":[]}
+{"script":"graft-m7r-src-site-b","deleted":true,"errors":[]}
+{"script":"graft-m7r-src-site-c","deleted":true,"errors":[]}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+graft-m7r-src-export: {"emptied": 23, "refused": [], "left": 0}
+graft-m7r-src-export: {"bucket_delete": 200, "errors": []}
+graft-m7r-src-site-a-packs: {"emptied": 33, "refused": [], "left": 0}
+graft-m7r-src-site-a-packs: {"bucket_delete": 200, "errors": []}
+graft-m7r-src-site-b-packs: {"emptied": 22, "refused": [], "left": 0}
+graft-m7r-src-site-b-packs: {"bucket_delete": 200, "errors": []}
+graft-m7r-src-site-c-packs: {"emptied": 26, "refused": [], "left": 0}
+graft-m7r-src-site-c-packs: {"bucket_delete": 200, "errors": []}
+{"queue_deleted":true}
+{"queue_deleted":true}
+{"queue_deleted":true}
+read-back graft-m7r-src: scripts [] containers [] buckets [] queues []

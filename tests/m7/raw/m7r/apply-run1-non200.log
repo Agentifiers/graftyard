@@ -1,0 +1,9 @@
+copied 2 packs into the site buckets; 0 chains held read-only
+tokens:367: 503 index 4 leader null opened null
+graftyard: https://graft-m7r-dst-edge.<subdomain>.workers.dev/api/graftyard/v1/release/restore: https://graft-m7r-dst-edge.<subdomain>.workers.dev/api/graftyard/v1/release/restore: Connection Failed: tls connection init failed: Connection timed out (os error 110)
+
+real	18m27.455s
+user	0m26.132s
+sys	0m5.199s
+apply exit 1
+2957 chains answered 200
