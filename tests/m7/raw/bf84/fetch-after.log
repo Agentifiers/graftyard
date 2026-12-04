@@ -1,0 +1,3 @@
+shard 0: fatal: remote error: upload-pack: not our ref ed800c4c4aceb83d6f69b9c15d27883046e873ed | fatal: git cat-file: could not get object info
+shard 1: fatal: remote error: upload-pack: not our ref ed800c4c4aceb83d6f69b9c15d27883046e873ed | fatal: git cat-file: could not get object info
+shard 2: fatal: remote error: upload-pack: not our ref ed800c4c4aceb83d6f69b9c15d27883046e873ed | fatal: git cat-file: could not get object info

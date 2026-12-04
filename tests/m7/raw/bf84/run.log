@@ -1,0 +1,7 @@
+{"at":"2026-12-04T02:56:27.180Z","phase":"windows","windows":{"cruft_keep_ms":600000,"ref_log_keep_ms":600000,"consumed_keep_ms":600000,"every_ms":120000},"status":200,"answer":{"meta":{"admit":{"retryAfterS":1,"waitMs":250},"configIndex":5,"leader":0,"term":2},"recorded":15}}
+{"at":"2026-12-04T02:56:28.052Z","phase":"watch","since_forcepush_s":null,"since_asset_delete_s":null,"gc":null,"packs":[],"blob":[],"fetchable":null}
+{"at":"2026-12-04T02:56:46.671Z","phase":"push","ms":8219,"doomedCommit":"4fd9a26ed08f52bfdc0c0246389eaa9860bf9ea0","objects":1002,"stored":[{"buckets":[{"marker":true,"pack":true,"site":0},{"marker":true,"pack":true,"site":1},{"marker":false,"pack":true,"site":2}],"id":"01M8ZFQ6Z1FZTGWAZ1HHXJC98V","index":16,"stored":true}],"git":""}
+{"at":"2026-12-04T02:57:06.098Z","phase":"asset","release":201,"upload":201,"asset":16973824,"deleted":204,"oid":"3efaf2670aa7318f"}
+{"at":"2026-12-04T02:57:14.894Z","phase":"forcepush","ms":3043,"git":""}
+{"at":"2026-12-04T02:57:19.230Z","phase":"watch","since_forcepush_s":7,"since_asset_delete_s":13,"gc":null,"packs":[{"id":"HHXJC98V","buckets":"0:PM 1:PM 2:P-"}],"blob":["a:B","b:B","c:B"],"fetchable":true}
+{"at":"2026-12-04T03:30:18.742Z","phase":"doomed2","deleted_at":"2026-12-04T03:30:16.309Z"}

@@ -13055,6 +13055,8 @@ restore that finds a config index past 0 on one of its members.
 
 **Evidence.** `crates/release/src/pager.rs` tests: a page is due until its marker or this isolate says it went, oldest first, capped at `SEND_MAX`; the query reads a page with its marker and takes only a dataset name; a point's line is cut on a char boundary; each destination's body, PagerDuty's `dedup_key`, and https-only URLs. `workers/ops/src/lib.rs`: the minute trigger runs the pager every minute, the executor on its minutes and the daily jobs once.
 
+Hosted (BF-84 on graft-m2b, 2026-12-04, `tests/m7/results/bf84.md`): 9 executor `PAGE`s each reached a webhook destination 59 to 120 s after their point, within BF-84's 5 minutes; three were delivered a second time 60 s later by a run in a fresh isolate, before the `sent` marker was queryable, which PagerDuty's `dedup_key` absorbs and a plain webhook does not.
+
 **Flip.** A published Monitors price that is included or small, a documented create API, and a cadence of 5 minutes or less on Analytics Engine or log datasets: then `alerts init` creates a Monitor and the pager cron goes.
 
 ### `bucket-probe`: each site probes its own bucket from a `Registry` alarm, and the edge reads every verdict per isolate, 2026-12-03
@@ -13071,6 +13073,8 @@ restore that finds a config index past 0 on one of its members.
 - **The probe taking a bucket out even when the rest cannot meet two regions.** It would turn one red bucket in a two-region placement into a refused push that the buckets themselves might still take.
 
 **Evidence.** `crates/git/src/probe.rs` tests: a verdict flips only after strikes in a row both ways; a stale red is no verdict; red buckets leave placement only while the rest span two regions; a round fails on a refused put or an unreadable bucket and leaves no canary. Edgeboot in both modes.
+
+Hosted (BF-84 on graft-m2b, 2026-12-04, `tests/m7/results/bf84.md`): site 1's bucket failed through the bed hook for 30 minutes; the verdict went red 91 s after the fault began and green 52 s after it ended, both within 2 minutes, and sites 0 and 2 never went red.
 
 **Flip.** A false red on a healthy install (a flip with no R2 incident): raise `PROBE_STRIKES`. A real outage the probe saw after placement failed on its own: lower `PROBE_EVERY_MS`.
 
@@ -13159,6 +13163,8 @@ Step 2: `the_window_hook_shortens_every_rule_and_never_lengthens_one` (`crates/g
 Step 2b: `sweep::tests::packs_a_gc_run_replaced_go_after_the_keep_while_its_kept_packs_are_marked` (`crates/git/src/sweep.rs`: a consumed promotion and a covered push go at the keep, not a millisecond before, with their `.idx` and markers; the kept pack and a push above the cover stay; a kept pack unmarked, or missing from one bucket, holds every deletion); `a_disk_behind_an_expiring_collect_rehydrates_from_the_kept_packs_only` (`crates/git/tests/catchup.rs`: the live pack loads first and no replaced pack loads; a disk past the run catches up); `a_blob_goes_only_after_the_window_unreferenced` (`crates/git/tests/gc.rs`, with `blob_sweep`); plant362's mutants 8 to 14.
 
 Step 3: `the_guard_form_wraps_the_inner_form_and_round_trips` and `a_push_validated_behind_an_expiring_collect_is_refused_and_history_replays` (`crates/git/tests/gc_guard.rs`, on three real members: no refusal before an expiring `Collect`, then refused at `walked` one below it and in the old form, a delete and a caught-up push commit, and every committed entry from before GC on passes a fresh follower's `verify`); `a_disk_behind_an_expiring_collect_rehydrates_from_the_kept_packs_only`, extended with the unmarked live pack, and `a_rehydrate_whose_pages_pass_an_expiring_collect_keeps_no_cursor` (`crates/git/tests/catchup.rs`); plant362's mutants 15 to 19. Each test fails with its check removed.
+
+Hosted (BF-84 on graft-m2b, 2026-12-04, `tests/m7/results/bf84.md`), with the window hook at 10 minutes and runs every 2: a 1,003-object stored pack force-pushed away went to cruft at run 36, expired at run 45 ten minutes later, and left every bucket 10 to 13 minutes after that, never earlier; a deleted 50 MB asset's blob left every bucket 23 minutes after the sweep dated it (one sweep lost to the subrequest limit). A shard stopped across the expiring `Collect` rehydrated past it on waking and took a push first try; one left running caught up past the next before the guard's push, so the 503 was not seen hosted (F231). Not met: the clone cache still served an expired object (F290).
 
 **Flip.**
 - A shard asleep longer than half CONSUMED_KEEP mid-catch-up behind a run, so its catch-up after waking fails on a deleted pack before it rehydrates: then the sweeper also waits for each shard's warm `/status` past the run, as roll-up's rule does.

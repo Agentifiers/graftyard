@@ -123,6 +123,23 @@ const phases = {
     out({ phase: "asset", release: rel.status, upload: up.status, asset: aid, deleted: del?.status, oid: oid.slice(0, 16), body: up.status >= 300 ? up.text : undefined });
   },
 
+  // A second doomed set for the push guard's 503 line: 400 blobs on `doomed2`, pushed and deleted at once, so the next
+  // expiring `Collect` comes a ref_log keep plus a cruft keep later.
+  async doomed2() {
+    const dir = `${HOME}/work`;
+    git(dir, "checkout", "-q", "-B", "doomed2", "main");
+    mkdirSync(`${dir}/d2`, { recursive: true });
+    for (let i = 0; i < 400; i++) writeFileSync(`${dir}/d2/${i}`, randomBytes(4096));
+    git(dir, "add", "d2"); git(dir, "commit", "-qm", "doomed2");
+    execFileSync("git", ["-C", dir, "push", remote(), "doomed2"], { stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+    const t0 = Date.now();
+    execFileSync("git", ["-C", dir, "push", remote(), ":doomed2"], { stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 });
+    git(dir, "checkout", "-q", "main");
+    state.doomed2 = { at: t0, commit: git(dir, "rev-parse", "doomed2").trim() };
+    save();
+    out({ phase: "doomed2", deleted_at: new Date(t0).toISOString() });
+  },
+
   async forcepush() {
     const dir = `${HOME}/work`;
     const t0 = Date.now();
@@ -161,6 +178,68 @@ const phases = {
       packs: held, blob, fetchable });
   },
 
+  // One run of each site's sweeper at the edge's real clock (`/_bed/sweep?site=N&now=..`), as its cron would run it.
+  async sweep() {
+    const res = [];
+    for (const site of [0, 1, 2]) {
+      const r = await bed(`/_bed/sweep?site=${site}&now=${Date.now()}`, undefined, "POST");
+      const v = r.json ?? {};
+      res.push({ site, status: r.status, blobs: v.blobs, net: (v.swept ?? []).filter((s) => s.network === REPO).map((s) => ({ kinds: s.kinds, done: s.done, failed: s.failed })), err: r.json ? undefined : r.text?.slice(0, 200) });
+    }
+    out({ phase: "sweep", sites: res });
+  },
+
+  // Object-level proof in the buckets: every `pack/65541/*.idx` in each bucket, read through the R2 API, and how many
+  // of the 1,000 doomed blobs (and the doomed tree and commit) each pack's index names.
+  async objects() {
+    const dir = `${HOME}/work`;
+    if (!state.doomed) {
+      state.doomed = git(dir, "rev-list", "--objects", state.push.doomedCommit, "--not", "main").trim().split("\n").map((l) => l.split(" ")[0]);
+      save();
+    }
+    const doomed = new Set(state.doomed);
+    const H = { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` };
+    const base = `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/r2/buckets`;
+    const per = {};
+    for (const b of ["a", "b", "c"]) {
+      const list = await fetch(`${base}/graft-m2b-site-${b}-packs/objects?prefix=${encodeURIComponent(`pack/${REPO}/`)}&per_page=1000`, { headers: H }).then((r) => r.json());
+      const idx = (list.result ?? []).filter((o) => o.key.endsWith(".idx"));
+      per[b] = [];
+      for (const o of idx) {
+        const buf = Buffer.from(await fetch(`${base}/graft-m2b-site-${b}-packs/objects/${encodeURIComponent(o.key)}`, { headers: H }).then((r) => r.arrayBuffer()));
+        // Pack index v2: magic, version, 256 fanout entries, then the object names.
+        const n = buf.readUInt32BE(8 + 255 * 4);
+        let hit = 0;
+        for (let i = 0; i < n; i++) if (doomed.has(buf.subarray(8 + 1024 + i * 20, 8 + 1024 + (i + 1) * 20).toString("hex"))) hit++;
+        per[b].push({ pack: o.key.slice(-12, -4), objects: n, doomed: hit });
+      }
+    }
+    out({ phase: "objects", doomed_total: doomed.size, buckets: per });
+  },
+
+  // F231 and the push guard: a commit on `main` pushed with `x-graft-shard: N` (the bed's pin), so the stopped shard N
+  // validates it from a cold start behind the expiring `Collect`. Each try's git output, status and time, up to 4.
+  async guardpush() {
+    const [shard] = args;
+    const dir = `${HOME}/work`;
+    git(dir, "checkout", "-q", "main");
+    writeFileSync(`${dir}/guard-${Date.now()}`, randomBytes(64).toString("hex"));
+    git(dir, "add", "-A"); git(dir, "commit", "-qm", "BF-84 guard push");
+    const tries = [];
+    for (let i = 0; i < 4; i++) {
+      const t0 = Date.now();
+      try {
+        const o = execFileSync("git", ["-C", dir, "-c", `http.extraHeader=x-graft-shard: ${shard}`, "-c", `http.extraHeader=x-bed-token: ${BED}`, "push", "--porcelain", remote(), "main"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 600_000 });
+        tries.push({ ok: true, ms: Date.now() - t0, out: o.trim().split("\n").filter((l) => !l.startsWith("To ")).join(" | ").slice(0, 200) });
+        break;
+      } catch (e) {
+        tries.push({ ok: false, ms: Date.now() - t0, err: String(e.stderr ?? e).split("\n").filter((l) => /error|fatal|remote|503|GC|behind/i.test(l)).join(" | ").replaceAll(BED, "<bed>").slice(0, 400) });
+        await sleep(5000);
+      }
+    }
+    out({ phase: "guardpush", shard: Number(shard), tries });
+  },
+
   async probe() {
     const r = await bed("/_bed/probe");
     out({ phase: "probe", now: r.json?.now, sites: (r.json?.sites ?? []).map((s) => ({ site: s.site, failed: s.probe?.failed, streak: s.probe?.streak, at: s.probe?.at, since: s.probe?.since, why: s.probe?.why })) });
@@ -176,21 +255,107 @@ const phases = {
   },
 
   async load() {
-    const [secs, rps] = args.map(Number);
-    const end = Date.now() + secs * 1000;
-    let n = 0, bad = 0, statuses = {};
-    const one = async () => {
-      const r = await fetch(`${EDGE}/api/v3/repos/${OWNER}/${NAME}`, { headers: { authorization: `token ${OWNER_TOKEN}` } }).catch(() => null);
-      n++; const s = r?.status ?? 0; statuses[s] = (statuses[s] ?? 0) + 1; if (!r || s >= 500) bad++;
-      await r?.arrayBuffer().catch(() => {});
+    // `secs` of reads with `conc` in flight at once, each a REST repository read (journey `read` on repo:65541), and
+    // the rate each whole minute reached.
+    const [secs, conc] = args.map(Number);
+    const t0 = Date.now(), end = t0 + secs * 1000;
+    let n = 0, bad = 0;
+    const statuses = {}, perMin = {};
+    const worker = async () => {
+      while (Date.now() < end) {
+        const r = await fetch(`${EDGE}/api/v3/repos/${OWNER}/${NAME}`, { headers: { authorization: `token ${OWNER_TOKEN}` } }).catch(() => null);
+        await r?.arrayBuffer().catch(() => {});
+        n++; const s = r?.status ?? 0; statuses[s] = (statuses[s] ?? 0) + 1; if (!r || s >= 500) bad++;
+        const m = new Date().toISOString().slice(11, 16); perMin[m] = (perMin[m] ?? 0) + 1;
+      }
     };
-    while (Date.now() < end) {
-      const t = Date.now();
-      await Promise.all(Array.from({ length: rps }, one));
-      const left = 1000 - (Date.now() - t);
-      if (left > 0) await sleep(left);
+    await Promise.all(Array.from({ length: conc }, worker));
+    out({ phase: "load", secs, conc, sent: n, rps: Math.round(n / ((Date.now() - t0) / 1000)), bad, statuses, per_minute: perMin });
+  },
+
+  // F237's hosted check on BF-85's accounts (tests/m7/wp13/bf85.mjs): `bf85-site` (7850001) and `bf85-bfuser`
+  // (7850005), suspended at BF-85's teardown, are unsuspended and the site admin added to `authz:1` through the edge's
+  // `/_bed/identity` with the operator credential; both go back as they were at the end.
+  async f237() {
+    const toks = JSON.parse(readFileSync(`${process.env.HOME}/.graft-m2b/bf85/tokens.json`, "utf8"));
+    const OP = { account: null, key: null };
+    const be64 = (n) => { const b = Buffer.alloc(8); b.writeBigInt64BE(BigInt(n)); return b; };
+    const names = (id) => `names:${createHash("sha256").update("graftyard/names/account/").update(be64(id)).digest().readUInt32BE(0) % 1024}`;
+    const commit = async (chain, op) => {
+      const r = await bed("/_bed/identity", { chain, cmd: { cred: OP, op } });
+      if (!r.json?.outcome?.ok) throw new Error(`${chain}: ${JSON.stringify(r.json ?? r.text).slice(0, 300)}`);
+    };
+    const SITE = 7850001, USER = 7850005, LOGIN = "bf85-bfuser";
+    const user = () => api(toks.bfuser, "GET", "/api/v3/user");
+    const reason = { reason: "BF-84 F237 check" };
+    try {
+      for (const id of [SITE, USER]) await commit(names(id), { PutAccount: { id, suspended: false, sessions_not_before: 0 } });
+      await commit("authz:1", { SetMember: { user: SITE, role: "Admin" } });
+      // The admin routes answer 404 until the edge's read of `authz:1` sees the new member (run 1's delete came 11 s
+      // after the `SetMember` and was 404): wait until the admin's account read answers 200, up to 90 s.
+      let adminMs = null;
+      for (const t0 = Date.now(); Date.now() - t0 < 90_000; await sleep(2000)) {
+        if ((await api(toks.site, "GET", `/api/graftyard/v1/admin/accounts/${LOGIN}`)).status === 200) { adminMs = Date.now() - t0; break; }
+      }
+      out({ phase: "f237", admin_seen_ms: adminMs });
+      const before = await user();
+      const t0 = Date.now();
+      const del = await api(toks.site, "DELETE", `/api/graftyard/v1/admin/accounts/${LOGIN}`, reason);
+      // Each second from the delete: the user's own GET /user, until it answers 401 or 30 s pass.
+      let first401 = null, polls = [];
+      while (Date.now() - t0 < 30_000) {
+        const s = (await user()).status;
+        polls.push(s);
+        if (s === 401) { first401 = Date.now() - t0; break; }
+        await sleep(1000);
+      }
+      const profile = await api(toks.site, "GET", `/api/v3/users/${LOGIN}`);
+      const t1 = Date.now();
+      const undel = await api(toks.site, "POST", `/api/graftyard/v1/admin/accounts/${LOGIN}/undelete`, reason);
+      let back200 = null;
+      while (Date.now() - t1 < 60_000) {
+        if ((await user()).status === 200) { back200 = Date.now() - t1; break; }
+        await sleep(1000);
+      }
+      const pass = before.status === 200 && del.status === 204 && first401 !== null && first401 <= 11_000 && profile.status === 404 && undel.status === 200 && back200 !== null;
+      out({ phase: "f237", pass, before: before.status, delete: del.status, delete_body: del.status === 204 ? undefined : del.text, first_401_ms: first401, polls, profile_while_deleted: profile.status, undelete: undel.status, back_200_ms: back200 });
+    } finally {
+      await commit("authz:1", { SetMember: { user: SITE, role: null } });
+      for (const id of [SITE, USER]) await commit(names(id), { PutAccount: { id, suspended: true, sessions_not_before: Date.now() } });
+      out({ phase: "f237", teardown: "site admin out of authz:1; 7850001 and 7850005 suspended again" });
     }
-    out({ phase: "load", secs, rps, sent: n, bad, statuses });
+  },
+
+  // F237's edge half when the admin routes sit behind Cloudflare Access (another thread's F233 application on
+  // graft-m2b, 2026-12-04): `bf85-bfuser`'s account row unsuspended, its token's GET /user until 200, the row suspended
+  // as a delete's in-band `put_suspended` writes it, then GET /user each second until 401. The row stays suspended,
+  // as BF-85's teardown left it.
+  async f237row() {
+    const toks = JSON.parse(readFileSync(`${process.env.HOME}/.graft-m2b/bf85/tokens.json`, "utf8"));
+    const OP = { account: null, key: null };
+    const be64 = (n) => { const b = Buffer.alloc(8); b.writeBigInt64BE(BigInt(n)); return b; };
+    const USER = 7850005;
+    const chain = `names:${createHash("sha256").update("graftyard/names/account/").update(be64(USER)).digest().readUInt32BE(0) % 1024}`;
+    const put = async (suspended) => {
+      const r = await bed("/_bed/identity", { chain, cmd: { cred: OP, op: { PutAccount: { id: USER, suspended, sessions_not_before: 0 } } } });
+      if (!r.json?.outcome?.ok) throw new Error(`${chain}: ${JSON.stringify(r.json ?? r.text).slice(0, 300)}`);
+    };
+    const until = async (want, maxMs) => {
+      const t0 = Date.now(), polls = [];
+      while (Date.now() - t0 < maxMs) {
+        const s = (await api(toks.bfuser, "GET", "/api/v3/user")).status;
+        polls.push(s);
+        if (s === want) return { ms: Date.now() - t0, polls };
+        await sleep(1000);
+      }
+      return { ms: null, polls };
+    };
+    const first = (await api(toks.bfuser, "GET", "/api/v3/user")).status;
+    await put(false);
+    const up = await until(200, 30_000);
+    await put(true);
+    const down = await until(401, 30_000);
+    out({ phase: "f237row", pass: up.ms !== null && down.ms !== null && down.ms <= 11_000, while_suspended_before: first, unsuspended_200_ms: up.ms, suspended_401_ms: down.ms, polls: down.polls });
   },
 
   async learners() {

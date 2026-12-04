@@ -1,0 +1,14 @@
+2026-12-04T02:49:18Z
+733bf271
+{"usd":0.08,"containers_usd":0.04,"do_requests":79232}
+FORMATS_ENABLED adds: ,32.53
+before {"script":"graft-m2b-edge","created_on":"2026-12-03T14:12:50.924082Z","versions":["d0e4363f 100"]}
+deploy exit 0
+Current Version ID: ce30b589-3d56-4921-9b4f-aa360a1e6a6d
+plain-text diff (only FORMATS_ENABLED may change):
+<   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,32.18,18.3,18.11,32.17,32.45,32.46,18.18",
+>   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,32.18,18.3,18.11,32.17,32.45,32.46,18.18,32.53",
+bindings: [{"name":"PAGES","type":"analytics_engine"},{"name":"SLO_STREAM","type":"pipelines"},{"name":"TRAFFIC","type":"analytics_engine"}]
+after {"script":"graft-m2b-edge","created_on":"2026-12-04T02:50:07.719104Z","versions":["ce30b589 100"]}
+edge: graft-m2b-edge serves ce30b589 at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/workspace/repo/tests/m7/raw/bf84/edge-deploy.raw deployed
+edgever exit 0

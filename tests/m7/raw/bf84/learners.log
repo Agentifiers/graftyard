@@ -1,0 +1,4 @@
+[{"chain":"repo:65541","region":"wnam","rate":454.55}]
+[{"m":"2026-12-04 03:02:00","rows":"3","n":"3"},{"m":"2026-12-04 03:04:00","rows":"3","n":"3"},{"m":"2026-12-04 03:06:00","rows":"3","n":"3"},{"m":"2026-12-04 03:08:00","rows":"6","n":"6"},{"m":"2026-12-04 03:09:00","rows":"1324","n":"10885"},{"m":"2026-12-04 03:10:00","rows":"3949","n":"40348"},{"m":"2026-12-04 03:11:00","rows":"322","n":"3016"}]
+[{"chain":"repo:65541","region":"wnam","rate":672.4666666666667}]
+{"at":"2026-12-04T03:16:12.633Z","phase":"learners","config":{"config":{"normal":{"generation":2,"home":0,"learners":[],"voters":[{"do_name":"repo:65541#1#f0","generation":1,"kind":"full","site":0,"slot":0},{"do_name":"repo:65541#2#f1","generation":2,"kind":"full","site":1,"slot":1},{"do_name":"repo:65541#1#f2","generation":1,"kind":"full","site":2,"slot":2}]}},"index":39}}

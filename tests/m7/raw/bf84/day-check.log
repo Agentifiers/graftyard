@@ -1,0 +1,8 @@
+2026-12-04T03:58:34Z
+733bf271
+{"usd":1.05,"containers_usd":0.36,"do_requests":342645}
+{"script":"graft-m2b-site-a","created_on":"2026-12-04T03:53:29.202022Z","versions":["71515c18 100"]} {"FORMATS_ENABLED":null,"GRAFTYARD_GC":null,"GRAFTYARD_GC_EXPIRE":null,"GRAFTYARD_ROLLUP":null,"PAGES_DATASET":null,"TRAFFIC_DATASET":null,"OPS_DAILY_EVERY_MIN":null}
+{"script":"graft-m2b-site-b","created_on":"2026-12-04T03:53:38.128687Z","versions":["86b40d89 100"]} {"FORMATS_ENABLED":null,"GRAFTYARD_GC":null,"GRAFTYARD_GC_EXPIRE":null,"GRAFTYARD_ROLLUP":null,"PAGES_DATASET":null,"TRAFFIC_DATASET":null,"OPS_DAILY_EVERY_MIN":null}
+{"script":"graft-m2b-site-c","created_on":"2026-12-04T03:53:46.289303Z","versions":["edca94ea 100"]} {"FORMATS_ENABLED":null,"GRAFTYARD_GC":null,"GRAFTYARD_GC_EXPIRE":null,"GRAFTYARD_ROLLUP":null,"PAGES_DATASET":null,"TRAFFIC_DATASET":null,"OPS_DAILY_EVERY_MIN":null}
+{"script":"graft-m2b-edge","created_on":"2026-12-04T02:50:07.719104Z","versions":["ce30b589 100"]} {"FORMATS_ENABLED":"32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,32.18,18.3,18.11,32.17,32.45,32.46,18.18,32.53","GRAFTYARD_GC":null,"GRAFTYARD_GC_EXPIRE":null,"GRAFTYARD_ROLLUP":null,"PAGES_DATASET":null,"TRAFFIC_DATASET":null,"OPS_DAILY_EVERY_MIN":null}
+{"script":"graft-m2b-ops","created_on":"2026-12-04T02:58:58.746225Z","versions":["46cd412d 100"]} {"FORMATS_ENABLED":null,"GRAFTYARD_GC":null,"GRAFTYARD_GC_EXPIRE":null,"GRAFTYARD_ROLLUP":null,"PAGES_DATASET":"graft_m2b_pages","TRAFFIC_DATASET":"graft_m2b_traffic","OPS_DAILY_EVERY_MIN":"5"}
