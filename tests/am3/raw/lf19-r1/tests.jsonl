@@ -1,0 +1,4 @@
+{"t":1796348364061,"tasks":{"fail":"01a23eb4-db7a-88ae-b070-dfe9da4246fe","pass":"01a23eb4-e4d9-8f6f-9c9e-120e4e0677a2"}}
+{"t":1796348403124,"check":"the failing task's push is refused: no ref under its prefix moved","ok":true,"state":"failed","commits":0}
+{"t":1796348403125,"check":"the failing task ends failed","ok":true,"state":"failed"}
+{"t":1796348405653,"check":"the control (test: true) pushes","ok":true,"commits":1}

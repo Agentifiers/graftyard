@@ -19,10 +19,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { createRequire } from "node:module";
-import { BED, EDGE, HOST, OP, api, must, secret, scan, state, tokens } from "../am1/hosted/lib.mjs";
-import { webSession } from "../m3/websession.mjs";
+import { BED, EDGE, HOST, OP, api, must, secret, scan, state, tokens } from "../../am1/hosted/lib.mjs";
+import { webSession } from "../../m3/websession.mjs";
 
-const need = createRequire(new URL("../m0/wp15/node_modules/", import.meta.url));
+const need = createRequire(new URL("../../m0/wp15/node_modules/", import.meta.url));
 const { Octokit } = await import(need.resolve("@octokit/rest"));
 const { createAppAuth } = await import(need.resolve("@octokit/auth-app"));
 const run = promisify(execFile);

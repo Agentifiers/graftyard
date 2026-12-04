@@ -1,0 +1,13 @@
+2026-12-04T01:17:18Z
+2b37ba3da
+{"script":"graft-m4a-site-a","created_on":"2026-12-04T00:47:53.935115Z","versions":["3aa0ffb2 100"]}
+{"script":"graft-m4a-site-b","created_on":"2026-12-04T00:48:04.223499Z","versions":["e11e5995 100"]}
+{"script":"graft-m4a-site-c","created_on":"2026-12-04T00:48:14.833641Z","versions":["061eae95 100"]}
+{"script":"graft-m4a-edge","created_on":"2026-12-04T00:58:16.432069Z","versions":["3808f847 100"]}
+edge FORMATS_ENABLED: {"formats":59,"missing":[]}
+site a: {"GRAFTYARD_INSIGHTS":"1","GRAFTYARD_REPO_AUDIT":"1","GRAFTYARD_AUDIT":"1"}
+{"count":599,"current":null,"controller_pin":null,"agents_slots":{"AgentsAppKey":null,"WorkspaceAppKey":null}}
+runner scripts graft-agents-m4a-: ["graft-agents-m4a-controller","graft-agents-m4a-front","graft-agents-m4a-ops","graft-agents-m4a-probe"]
+jq: error (at <stdin>:0): Cannot index array with string ("status")
+agents containers: [{"app":"graft-agents-m4a-controller-taskbox","running":0}]
+graft-m4a today $0.12 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0; the row $0.04 (stop $4)

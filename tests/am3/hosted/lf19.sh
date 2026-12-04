@@ -115,7 +115,7 @@ tb_extra() { echo "{\"slots\": $TB_SLOTS, \"org_concurrency\": {\"m3org\": 2}, \
 containers() {
   rapi "/containers/applications" | jq -r --arg p "$P-" '.result[]? | select(.name | startswith($p)) | "\(.id) \(.name)"' |
     while read -r id name; do
-      n=$(rapi "/containers/applications/$id/instances?per_page=1000" | jq '[.result.instances[]? // .result[]? | select(.status.state == "running" or .state == "running")] | length')
+      n=$(rapi "/containers/applications/$id/instances?per_page=1000" | jq '[.result | (if type == "object" then .instances else . end) // [] | .[] | select(.status.state? == "running" or .state? == "running")] | length')
       echo "{\"app\": \"$name\", \"running\": ${n:-0}}"
     done
 }
@@ -208,7 +208,7 @@ agents)
     jq -c '{webhook_secret, workspace_app_id, slots}' "$K/agents-ops.json"
     for s in probe-deploy install hook; do kr $s >/dev/null 2>&1; e=$?; echo "$s exit $e"; [ $e -eq 0 ] || exit 1; done
     BUNDLES="c1 c2" day bundles 2>&1 | tail -4
-    for n in controller front ops; do echo "$(deployment $P-$n "$RB" rapi)"; done
+    for n in controller front ops; do echo "$(deployment $P-$n "" rapi)"; done
     spend
   } 2>&1 | log ;;
 repos)
@@ -293,23 +293,28 @@ c7)
   { stopped && { echo "not run: past the stop"; exit 3; }
     c1=$(jq -r .release "$K/rel-c1.json"); c2=$(jq -r .release "$K/rel-c2.json"); echo "N c1 $c1, N+1 c2 $c2"
     node tests/m5/bf46/view.mjs pages "$K/pages.json" >/dev/null
-    "$G" --config "$W/install.toml" release roll "$c2" --entries "$K/pages.json" --key "$W/customer.key" --ttl-s 21600 \
-      --edge "$GRAFT_EDGE" 2>&1 | tail -2
+    # RESUME=1 picks up a roll already posted (its last Intent) instead of posting another.
+    [ -n "${RESUME:-}" ] || "$G" --config "$W/install.toml" release roll "$c2" --entries "$K/pages.json" --key "$W/customer.key" \
+      --ttl-s 21600 --edge "$GRAFT_EDGE" 2>&1 | tail -2
     ROLL=$(view 0 | jq -r '[.entries[] | select(.kind == "Intent")][-1].entry' | sed 's/.* id //'); echo "roll $ROLL"
     # c2's controller version, then wait for the agents graft-ops to deploy it at 100% (FIRST_DAY 5 minutes at 1%).
-    for i in $(seq 1 40); do
+    # The 1% step commits only after the agents graft-ops's next cron and holds FIRST_DAY (5 min): up to 30 minutes.
+    for i in $(seq 1 90); do
       d=$(rapi "/workers/scripts/$P-controller/deployments" | jq -c '[.result.deployments[0].versions[] | [.version_id, .percentage]]')
       echo "$(date -u +%T) $d" >>"$O/c7-deploys.txt"
       top=$(echo "$d" | jq -r 'max_by(.[1]) | .[0]'); pct=$(echo "$d" | jq -r 'max_by(.[1]) | .[1]')
-      [ "$pct" = 100 ] && [ "$(echo "$d" | jq length)" -ge 2 ] && break
+      [ -n "${v0:-}" ] || v0=${C1_VERSION:-$(echo "$d" | jq -r 'max_by(.[1]) | .[0]')}
+      [ "$pct" = 100 ] && [ "$top" != "$v0" ] && break
       sleep 20
     done
     tail -2 "$O/c7-deploys.txt"; echo "N+1 at 100%: ${top:0:8}"
-    : >"$O/c7-tasks"
-    for l in A B; do
-      t=$(mjs task "$O" "$TAG" "lf19-$TAG" "pointer $l" | tail -1); echo "$t" >>"$O/c7-tasks"
-      mjs hold "$O" "$TAG" "lf19-$TAG" "$(echo "$t" | jq -r .id)"
-    done
+    if [ -z "${RESUME:-}" ] || [ ! -s "$O/c7-tasks" ]; then
+      : >"$O/c7-tasks"
+      for l in A B; do
+        t=$(mjs task "$O" "$TAG" "lf19-$TAG" "pointer $l" | tail -1); echo "$t" >>"$O/c7-tasks"
+        mjs hold "$O" "$TAG" "lf19-$TAG" "$(echo "$t" | jq -r .id)"
+      done
+    fi
     for id in $(jq -r .id "$O/c7-tasks"); do
       for i in $(seq 1 30); do b=$(box "$id"); [ "$(echo "$b" | jq -r .version)" = "$top" ] && [ "$(echo "$b" | jq -r .running)" = true ] && break; sleep 10; done
       echo "task $id: $(echo "$b" | jq -c '{state: .box.task.state, version: (.version[0:8]), box_version: (.box.version // "" | .[0:8]), running}')"
@@ -340,7 +345,7 @@ c7)
     done
     day unblock >/dev/null 2>&1; echo "deploy token unblocked at $(date -u +%T): the undo deploys c1, and the boxes resume there"
     for i in $(seq 1 20); do c=$(view 0 | jq -c '{count, current: (.current != null), controller_pin}'); [ "$(echo "$c" | jq -r .current)" = false ] && break; sleep 20; done
-    echo "after: $c; $(deployment $P-controller "$RB" rapi)"
+    echo "after: $c; $(deployment $P-controller "" rapi)"
     for id in $(jq -r .id "$O/c7-tasks"); do echo "task $id: $(box "$id" | jq -c '{state: .box.task.state, hold: .box.hold, running, version: (.version // "" | .[0:8])}')"; done
     spend
   } 2>&1 | log ;;
@@ -359,7 +364,7 @@ n)
     day unblock >/dev/null 2>&1; echo "deploy token unblocked"
     for i in $(seq 1 30); do c=$(view 0 | jq -c '{count, current: (.current != null), controller_pin, rolled: .rolled.Controller}'); [ "$(echo "$c" | jq -r .current)" = false ] && break; sleep 20; done
     echo "after: $c"
-    echo "$(deployment $P-controller "$RB" rapi)"
+    echo "$(deployment $P-controller "" rapi)"
   } 2>&1 | log ;;
 free | teardown)
   { for f in "$O"/c2-task "$O"/caps.json "$O"/c7-tasks; do

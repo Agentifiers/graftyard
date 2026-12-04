@@ -47,7 +47,9 @@ def reader(fmt, build):
     fam, ver = (int(x) for x in fmt.split('.'))
     # Either spelling of the family, and nothing after the version digits but the closing brace.
     pat = rf'Format \{{ family: (0x{fam:x}|0x{fam:X}|{fam}), version: {ver} \}}'
-    r = git('log', '--format=%H', '--reverse', '-G', pat, build, '--', 'crates', 'workers/site')
+    # -m: a format renumbered in a merge (AM3-WP6's 32.40 to 32.55 at merge, `format-order`) shows only in the merge's
+    # own diff, which `git log -G` skips without it (LF-19 r1's edge day refused 32.55 and 0x12.21 the build defines).
+    r = git('log', '-m', '--format=%H', '--reverse', '-G', pat, build, '--', 'crates', 'workers/site')
     hits = [h for h in r.stdout.split() if h]
     # -G also matches a commit that removed the line; keep the first whose tree still defines it.
     for h in hits:

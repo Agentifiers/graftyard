@@ -1,0 +1,25 @@
+2026-12-04T02:13:12Z
+2b37ba3da
+graft-m4a today $0.92 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.03; the row $0.87 (stop $4)
+N c1 05012d65d99a1d8cedff871d929c43983fb3744f9d81dc364d636582873d469d, N+1 c2 d3bde25791380eb55136140521155b0202d1b2ecc01e099b16959c38753a5c45
+roll 01M8ZCFJASW4NTHGGVZD3Q49C5
+02:11:02 [["3bcf128a-f1f4-4dab-a2e4-5325f24f34e9",100],["1b3c315d-7be1-4f17-bc60-778e0b749c76",0]]
+02:13:21 [["3bcf128a-f1f4-4dab-a2e4-5325f24f34e9",100],["1b3c315d-7be1-4f17-bc60-778e0b749c76",0]]
+N+1 at 100%: 3bcf128a
+task 01a23ed1-ea88-89d8-bdd2-1ee11aa2ab54: {"state":{"Running":{"last_push":[62,109,7,169,58,176,127,131,132,145,49,29,67,121,92,30,128,180,165,23],"sandbox":"01a23ed1-ea88-89d8-bdd2-1ee11aa2ab54-1"}},"version":"3bcf128a","box_version":"3bcf128a","running":true}
+task 01a23ed2-22e3-8307-ab47-8d125240622a: {"state":{"Running":{"last_push":[197,66,152,61,12,39,182,40,13,40,182,108,135,61,176,158,237,54,159,109],"sandbox":"01a23ed2-22e3-8307-ab47-8d125240622a-1"}},"version":"3bcf128a","box_version":"3bcf128a","running":true}
+deploy token blocked at 02:13:26
+{"count":614,"state":"Running { step: 1 }","next":1}
+ControllerPointer pin c1: {"digest":"2f12d94cf2b7630271c5f95f0046a42f0b64dfc4237dfd35a8ac0b0302ba71f0","index":1488,"status":201} (1796350429177..1796350429806)
+{"count":615,"controller_pin":"1b3c315d-7be1-4f17-bc60-778e0b749c76","state":"Undoing"}
+jq: parse error: Unmatched '}' at line 43, column 77
+task 01a23ed1-ea88-89d8-bdd2-1ee11aa2ab54 held NEVER in 120 s
+  pushes on its branch committed after the pointer: 3
+jq: parse error: Unmatched '}' at line 43, column 77
+task 01a23ed2-22e3-8307-ab47-8d125240622a held NEVER in 120 s
+  pushes on its branch committed after the pointer: 3
+deploy token unblocked at 02:17:47: the undo deploys c1, and the boxes resume there
+after: {"count":617,"current":false,"controller_pin":"1b3c315d-7be1-4f17-bc60-778e0b749c76"}; {"script":"graft-agents-m4a-controller","created_on":"2026-12-04T02:20:53.129674Z","versions":["1b3c315d 100","3bcf128a 0"]}
+task 01a23ed1-ea88-89d8-bdd2-1ee11aa2ab54: {"state":{"Running":{"last_push":[164,38,114,145,40,141,182,50,5,17,27,71,50,234,43,53,194,73,216,126],"sandbox":"01a23ed1-ea88-89d8-bdd2-1ee11aa2ab54-2"}},"hold":null,"running":true,"version":"1b3c315d"}
+task 01a23ed2-22e3-8307-ab47-8d125240622a: {"state":{"Running":{"last_push":[7,231,32,61,241,233,50,216,160,245,10,162,92,217,48,220,28,45,53,11],"sandbox":"01a23ed2-22e3-8307-ab47-8d125240622a-1"}},"hold":null,"running":true,"version":"1b3c315d"}
+graft-m4a today $1.04 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.05; the row $1.01 (stop $4)

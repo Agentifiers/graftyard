@@ -1,0 +1,10 @@
+2026-12-04T01:39:15Z
+2b37ba3da
+graft-m4a today $0.45 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.01; the row $0.38 (stop $4)
+2026-12-04T01:39:24.062Z {"tasks":{"fail":"01a23eb4-db7a-88ae-b070-dfe9da4246fe","pass":"01a23eb4-e4d9-8f6f-9c9e-120e4e0677a2"}}
+2026-12-04T01:40:03.125Z {"check":"the failing task's push is refused: no ref under its prefix moved","ok":true,"state":"failed","commits":0}
+2026-12-04T01:40:03.125Z {"check":"the failing task ends failed","ok":true,"state":"failed"}
+2026-12-04T01:40:05.654Z {"check":"the control (test: true) pushes","ok":true,"commits":1}
+VERDICT tests PASS 
+c4 exit 0
+graft-m4a today $0.47 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.02; the row $0.41 (stop $4)

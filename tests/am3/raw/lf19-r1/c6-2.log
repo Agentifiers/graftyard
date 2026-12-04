@@ -1,0 +1,28 @@
+2026-12-04T01:50:06Z
+2b37ba3da
+graft-m4a today $0.66 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.03; the row $0.61 (stop $4)
+Current Version ID: f238c57b-bfc7-4689-a662-b8a27db2ec61
+✨ Success! Uploaded secret M0_TOKEN
+ok   vendor's cross-site post: a page that posts it again from this origin, framing denied {"status":200}
+ok   signed in: the Create GitHub App page names the App and m3org {"status":200}
+ok   Create GitHub App redirects to redirect_url with code and state {"status":302,"location":"https://graft-agents-m4a-lf19sink.<runner-sub>.workers.dev/vendor/claude/callback"}
+POST /app-manifests/00000000006c56611c9b6beca0f014e41cf44fe04dff4bcca351315c/conversions - 404 with id 01A2:3EBF:2000FE6C:D8B49708:D113B30C in 410ms
+ok   conversion returns id, client secret, webhook secret, pem; second use refused {"id":7143424,"slug":"claude-lf19-r1","again":404}
+ok   installed on m3org/lf19-r1, marked AgentApp {"installation":7190007,"repo":65654,"agent_app":{"app_id":7143424,"confine":"refs/heads/claude/**","kind":"third_party","slug":null}}
+GET /app - 404 with id 01A2:3EBF:4047A8B9:33347220:AA64D429 in 67ms
+FAIL App JWT: GET /app, /app/installations, /repos/{o}/{r}/installation "404 Not Found - https://docs.github.com/enterprise-server@3.22/rest"
+ok   installation token minted (POST /app/installations/{id}/access_tokens) {"expiresAt":"2026-12-04T02:50:51Z","permissions":{"actions":"read","checks":"write","contents":"write","issues":"write","members":"read","metadata":"read","pull_requests":"write","repository_hooks":"write","statuses":"read"}}
+ok   git clone with the installation token 
+ok   git push to claude/fix-mx8bu80z 
+ok   push outside the confine prefix refused (AgentApp with confine) " ! [remote rejected] HEAD -> elsewhere-claude-mx8bughv (refused: app 7143424 may push only refs/heads/claude/**)"
+ok   PR opened (REST) {"number":11,"draft":false}
+ok   check run written (POST /check-runs) {"id":6946816}
+ok   check runs read through GET /commits/{sha}/check-runs (its own) {"names":["claude review"]}
+ok   GraphQL read with the installation token {"data":{"repository":{"pullRequest":{"headRefOid":"64bd27e81cdc3fa68ab4bb98402e8a98de325c6a","number":11}}}}
+FAIL webhooks received, signatures valid {"kinds":{},"badSignatures":0}
+ok   DELETE /installation/token {"status":204}
+GET /repos/m3org/lf19-r1/pulls/11 - 401 with id 01A2:3EC2:7FA9ED9F:B3E43743:4FA4BA58 in 170ms
+ok   pushes 1 s after revoke refused 100 of 100 {"accepted":0,"texts":{"remote: No anonymous write access.":100},"restReadAfterRevoke":401}
+claude SOME FAILED
+c6 exit 1
+graft-m4a today $0.71 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.03; the row $0.66 (stop $4)
