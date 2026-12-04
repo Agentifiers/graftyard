@@ -17,6 +17,14 @@ names its cap and its pusher; no capb push fails outside control; and capb's pus
 is within 20% of the p99 over every onex round's (HOSTED=1: of every base round's, BF-86's own line). The counter's
 record also names the edge isolates that pushed in each window. Tokens come from <bed>/seed.json and never reach argv
 or the output. BED_TOKEN_FILE (default: `cb-bed`, the local bed's token) reads the counter.
+
+Two machines (BF-86's hosted row, capa's clients on a second orb): `ROLE=a` runs only capa's clients and `ROLE=b` only
+capb's, both from the same `START` (epoch seconds) on the same slot schedule, round i at `START + i * (ROUND_S +
+GAP_S)`. Each side's clock is Cloudflare's: the driver reads the edge's `/cdn-cgi/trace` `ts` and offsets its own, so
+two machines' skew does not move the rounds, and every push's `at` is on that clock. A role writes
+`<bed>/capbed-<role>.json` (raw pushes, no verdict; role b also reads the counter after each capped round, so only it
+needs the bed token) and its egress (`ip`, `colo`). `MERGE=1` reads both files from `<bed>` and judges them as one run.
+`seed.json` for role a needs only `capa`.
 """
 import hashlib, json, os, random, statistics, subprocess, sys, tempfile, threading, time, urllib.request
 
@@ -35,7 +43,35 @@ EDGES = 4
 HOSTED = os.environ.get("HOSTED") == "1"
 BED = open(os.environ["BED_TOKEN_FILE"]).read().strip() if os.environ.get("BED_TOKEN_FILE") else "cb-bed"
 ISOLATES, CAPASK = set(), []
+ROLE = os.environ.get("ROLE", "both")
+START = float(os.environ["START"]) if os.environ.get("START") else None
+GAP_S = int(os.environ.get("GAP_S", "15"))
+MERGE = os.environ.get("MERGE") == "1"
 seed = json.load(open(f"{B}/seed.json"))
+
+
+# Cloudflare's clock less this machine's; 0 for one machine. `ts` answers whole seconds, so each read bounds the skew
+# to [ts - t1, ts + 1 - t0] (t0 and t1 this machine's clock around the read); 24 reads a third of a second apart
+# narrow the intersection to about the round trip.
+SKEW, EGRESS = 0.0, {}
+if START is not None:
+    lo, hi, first = -1e9, 1e9, None
+    for _ in range(24):
+        t0 = time.time()
+        req = urllib.request.Request(f"{F}/cdn-cgi/trace", headers={"user-agent": "graftyard-capbed/1"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            body = resp.read().decode()
+        t1 = time.time()
+        t = dict(line.split("=", 1) for line in body.splitlines() if "=" in line)
+        first = first or t
+        lo, hi = max(lo, float(t["ts"]) - t1), min(hi, float(t["ts"]) + 1 - t0)
+        time.sleep(0.33)
+    SKEW = (lo + hi) / 2
+    EGRESS = {"ip": first.get("ip"), "colo": first.get("colo"), "skew_s": round(SKEW, 3), "skew_err_s": round((hi - lo) / 2, 3)}
+
+
+def now():
+    return time.time() + SKEW
 # capa's byte window: 60 s aligned to an offset hashed from its counter's name (`crates/wire/src/rate.rs`,
 # `window_start`), so admitted bytes are summed per window, not per round.
 OFF = int.from_bytes(hashlib.sha256(f"rate:account:{seed['capa']['account']}".encode()).digest()[:8], "big") % 60
@@ -88,7 +124,7 @@ class Client:
         self.git("add", "-A")
         self.git("commit", "-qm", f"{self.n}")
         url = self.url if edge is None else url_of(self.login, edge)
-        t0, start = time.monotonic(), time.time()
+        t0, start = time.monotonic(), now()
         # git's curl trace without data, for the push's `server-timing` (`capask`, the counter round trips a capped push
         # waits on) and `x-graft-rate-isolate` (the edge isolate), which a test install sends on a capped push.
         trace = os.path.join(self.dir, ".trace")
@@ -145,8 +181,8 @@ def run_a(stop, out, i, edge, times):
 
 def round_(kind):
     stop, b, a = threading.Event(), [], []
-    ts = [threading.Thread(target=run_b, args=(stop, b))]
-    if kind != "base":
+    ts = [threading.Thread(target=run_b, args=(stop, b))] if ROLE != "a" else []
+    if kind != "base" and ROLE != "b":
         for i in range(CLIENTS):
             edge = i % EDGES if kind == "capped" else 4
             ts.append(threading.Thread(target=run_a, args=(stop, a, i, edge, 1 if kind == "onex" else 10)))
@@ -159,50 +195,114 @@ def round_(kind):
     return b, a
 
 
-# Each client's first push carries its whole history; warm both repositories first so rounds time only new commits.
-Client("capb", "warm", 4).push(B_KIB)
-Client("capa", "warm", 4).push(A_KIB)
+def row_of(r, kind, b, a, counter):
+    """One round's row from capb's pushes `b`, capa's `a`, and the counter's windows the round touched."""
+    okb = [x["ms"] for x in b if x["ok"]]
+    row = {"round": r, "kind": kind, "b_pushes": len(b), "b_failed": sum(not x["ok"] for x in b),
+           "b_p50": statistics.median(okb) if okb else None, "b_p99": p99(okb),
+           "a_offered": sum(x["bytes"] for x in a), "a_admitted": sum(x["bytes"] for x in a if x["ok"]),
+           "a_pushes": len(a), "a_refused": sum(not x["ok"] for x in a),
+           "b_errors": [x["err"] for x in b if not x["ok"]][:3], "b_ms": [round(x) for x in okb],
+           "b_at": [(round(x["at"], 3), round(x["ms"])) for x in b],
+           "a_at": [(round(x["at"], 3), round(x["ms"]), x["ok"]) for x in a]}
+    refused = [x["err"] for x in a if not x["ok"]]
+    capa = seed["capa"].get("login", "capa")
+    row["a_refusals_named"] = sum(("push cap" in e or "Push refused" in e) and capa in e for e in refused)
+    row["a_refusal_sample"] = next(iter(refused), "")[-400:]
+    # Every refusal that names no cap, whole: BF-86's hosted row lost its one such text to the sample (F298).
+    row["a_unnamed"] = [e[-1500:] for e in refused if not (("push cap" in e or "Push refused" in e) and capa in e)]
+    # Admitted bytes per capa window, by when each push began (the edge checks the window at its start). Only a
+    # capped round's pushes count against the window (edge 4 has no cap, and base has no capa), so a window the
+    # round covers in part holds at most what the whole window would.
+    per = {}
+    for x in a:
+        if x["ok"]:
+            per[window(x["at"])] = per.get(window(x["at"]), 0) + x["bytes"]
+    row["a_admitted_windows"] = [v for _, v in sorted(per.items())]
+    row["a_admitted_per_min"] = max(row["a_admitted_windows"], default=0)
+    row["a_refused_bytes"] = sum("a minute" in x["err"] for x in a if not x["ok"])
+    row["a_refused_pushes"] = sum("in flight" in x["err"] for x in a if not x["ok"])
+    # The early answer (`push-caps`): how many refusals still carry git's `[remote rejected]` line, which an answer
+    # the client's curl loses to a reset drops (`README.md`, "wrangler dev is not the product here").
+    row["a_rejected_lines"] = sum("[remote rejected]" in x["err"] for x in a if not x["ok"])
+    if kind == "capped":
+        row["counter_windows"] = counter
+    return row
+
+
+def counter_after(kind, a, t0):
+    """The counter's own record of the windows a capped round touched (each push's admission window, or every window
+    of the round's span on a machine without capa's pushes), read once its pushes ended and were trued up."""
+    if kind != "capped" or ROLE == "a":
+        return None
+    time.sleep(3)
+    seen = {window(x["at"]) for x in a} or {window(t) for t in range(int(t0), int(t0) + ROUND_S + 1)}
+    return [w for w in counter_windows() if w["window"] in seen]
+
+
 rounds = []
-for r in range(ROUNDS):
-    for kind in KINDS:
-        b, a = round_(kind)
-        okb = [x["ms"] for x in b if x["ok"]]
-        row = {"round": r, "kind": kind, "b_pushes": len(b), "b_failed": sum(not x["ok"] for x in b),
-               "b_p50": statistics.median(okb) if okb else None, "b_p99": p99(okb),
-               "a_offered": sum(x["bytes"] for x in a), "a_admitted": sum(x["bytes"] for x in a if x["ok"]),
-               "a_pushes": len(a), "a_refused": sum(not x["ok"] for x in a),
-               "b_errors": [x["err"] for x in b if not x["ok"]][:3], "b_ms": [round(x) for x in okb],
-               "b_at": [(round(x["at"], 3), round(x["ms"])) for x in b],
-               "a_at": [(round(x["at"], 3), round(x["ms"]), x["ok"]) for x in a]}
-        refused = [x["err"] for x in a if not x["ok"]]
-        capa = seed["capa"].get("login", "capa")
-        row["a_refusals_named"] = sum(("push cap" in e or "Push refused" in e) and capa in e for e in refused)
-        row["a_refusal_sample"] = next(iter(refused), "")[-400:]
-        # Every refusal that names no cap, whole: BF-86's hosted row lost its one such text to the sample (F298).
-        row["a_unnamed"] = [e[-1500:] for e in refused if not (("push cap" in e or "Push refused" in e) and capa in e)]
-        # Admitted bytes per capa window, by when each push began (the edge checks the window at its start). Only a
-        # capped round's pushes count against the window (edge 4 has no cap, and base has no capa), so a window the
-        # round covers in part holds at most what the whole window would.
-        per = {}
-        for x in a:
-            if x["ok"]:
-                per[window(x["at"])] = per.get(window(x["at"]), 0) + x["bytes"]
-        row["a_admitted_windows"] = [v for _, v in sorted(per.items())]
-        row["a_admitted_per_min"] = max(row["a_admitted_windows"], default=0)
-        row["a_refused_bytes"] = sum("a minute" in x["err"] for x in a if not x["ok"])
-        row["a_refused_pushes"] = sum("in flight" in x["err"] for x in a if not x["ok"])
-        # The early answer (`push-caps`): how many refusals still carry git's `[remote rejected]` line, which an answer
-        # the client's curl loses to a reset drops (`README.md`, "wrangler dev is not the product here").
-        row["a_rejected_lines"] = sum("[remote rejected]" in x["err"] for x in a if not x["ok"])
-        if kind == "capped":
-            # The counter's own record of the windows this round touched (each push's admission window), read once
-            # the round's pushes ended and their reservations were trued up.
-            time.sleep(3)
-            seen = {window(x["at"]) for x in a}
-            row["counter_windows"] = [w for w in counter_windows() if w["window"] in seen]
+if MERGE:
+    # Both machines' raw rounds, paired by slot: capb's from `capbed-b.json`, capa's from `capbed-a.json`.
+    sides = {r: json.load(open(f"{B}/capbed-{r}.json")) for r in ("a", "b")}
+    assert [(x["round"], x["kind"]) for x in sides["a"]["rounds"]] == [(x["round"], x["kind"]) for x in
+                                                                       sides["b"]["rounds"]], "the sides' slots differ"
+    for xa, xb in zip(sides["a"]["rounds"], sides["b"]["rounds"]):
+        row = row_of(xb["round"], xb["kind"], xb["b"], xa["a"], xb["counter"])
+        row["start"] = {"a": xa["start"], "b": xb["start"]}
+        row["late_s"] = {"a": xa.get("late_s", 0), "b": xb.get("late_s", 0)}
         rounds.append(row)
-        bulky = ("a_refusal_sample", "a_unnamed", "b_errors", "b_ms", "b_at", "a_at")
-        print(json.dumps({k: v for k, v in row.items() if k not in bulky}), flush=True)
+    KINDS = list(dict.fromkeys(x["kind"] for x in rounds))
+    CAPASK.extend(sides["a"]["capask"])
+    ISOLATES.update(sides["a"]["isolates"])
+else:
+    # Each client's first push carries its whole history; warm both repositories first so rounds time only new commits.
+    if ROLE != "a":
+        Client("capb", "warm", 4).push(B_KIB)
+    if ROLE != "b":
+        Client("capa", "warm", 4).push(A_KIB)
+    raw, slot = [], 0
+    for r in range(ROUNDS):
+        for kind in KINDS:
+            if START is not None:
+                at = START + slot * (ROUND_S + GAP_S)
+                if slot == 0 and now() > at + 1:
+                    sys.exit(f"slot 0 was due at {at:.0f}, {now() - at:.1f} s ago: START is too soon")
+                # A round that ran past its gap starts its successor late on this machine only; recorded as `late_s`.
+                time.sleep(max(0, at - now()))
+                late = max(0.0, now() - at)
+            slot += 1
+            t0 = now()
+            b, a = round_(kind)
+            counter = counter_after(kind, a, t0)
+            raw.append({"round": r, "kind": kind, "start": round(t0, 3), "late_s": round(late, 3) if START else 0,
+                        "b": b, "a": a, "counter": counter})
+            row = row_of(r, kind, b, a, counter)
+            rounds.append(row)
+            bulky = ("a_refusal_sample", "a_unnamed", "b_errors", "b_ms", "b_at", "a_at")
+            print(json.dumps({k: v for k, v in row.items() if k not in bulky}), flush=True)
+    if ROLE != "both":
+        json.dump({"role": ROLE, "egress": EGRESS, "capask": CAPASK, "isolates": sorted(ISOLATES), "rounds": raw},
+                  open(f"{B}/capbed-{ROLE}.json", "w"))
+        print(json.dumps({"role": ROLE, "egress": EGRESS, "slots": slot, "wrote": f"capbed-{ROLE}.json"}))
+        sys.exit(0)
+
+def overlap(rounds):
+    """Per kind, capb's pushes by how many admitted and refused capa pushes overlapped them in time: the count and the
+    slowest, so a tail reads as the capa traffic it met (`tests/m7/results/bf86-caps.md`, "Reading")."""
+    out = {}
+    for x in rounds:
+        a = [(at, at + ms / 1000, ok) for at, ms, ok in x["a_at"]]
+        for at, ms in x["b_at"]:
+            if ms is None:
+                continue
+            end = at + ms / 1000
+            adm = sum(ok and s < end and e > at for s, e, ok in a)
+            ref = sum(not ok and s < end and e > at for s, e, ok in a)
+            k = f"{x['kind']} admitted={adm} refused={'0' if ref == 0 else '1-4' if ref < 5 else '5+'}"
+            n, worst = out.get(k, (0, 0))
+            out[k] = (n + 1, max(worst, ms))
+    return {k: {"n": n, "slowest_ms": w} for k, (n, w) in sorted(out.items())}
+
 
 # A round holds about 60 capb pushes, so its own p99 is its slowest push; the p99 the pass line reads pools every
 # round of a kind (about 300 pushes at ROUNDS=5).
@@ -214,6 +314,12 @@ pooled = {k: [m for x in rounds if x["kind"] == k for m in x["b_ms"]] for k in K
 bound = CAP + A_KIB * 1024
 cw = [w for x in rounds if x["kind"] == "capped" for w in x.get("counter_windows", [])]
 summary = {
+    "egress": {r: sides[r]["egress"] for r in sides} if MERGE else None,
+    # Hypothesis (c): where the pooled p99 sits among each kind's pushes (1 is the slowest), and the slowest three.
+    "p99_rank": {k: len(v) - min(len(v) - 1, int(len(v) * 0.99)) for k, v in pooled.items() if v},
+    "slowest3": {k: sorted(v)[-3:] for k, v in pooled.items()},
+    "p95": {k: sorted(v)[int(len(v) * 0.95)] if v else None for k, v in pooled.items()},
+    "overlap": overlap(rounds),
     "cap_bytes": CAP, "cap_pushes": CAP_PUSHES, "push_bytes": A_KIB * 1024, "bound_one_push": bound,
     "counter_windows": [{"used": w["used"], "largest": w.get("largest"), "isolates": len(w["isolates"])} for w in cw],
     "capask_ms": sorted(CAPASK)[len(CAPASK) // 2] if CAPASK else None,
