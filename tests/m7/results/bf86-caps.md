@@ -1,0 +1,60 @@
+# BF-86's tenant-caps row on graft-m2b (2026-12-04)
+
+**Verdict: fails three of its four lines.**
+- **Throttled:** capa was refused 133 times, but its admitted bytes went past the only bound the row could read.
+- **Named:** 132 of 133 refusals named the cap.
+- **Other account:** capb's push p99 over the capped rounds was 1.47 times its base.
+- **Unset:** passes.
+
+The edge is back on `ce30b589` with the same bindings as before the row. The sites stay on main at migration tag v7, and every shard container was torn down. The row cost $0.57 against a $1 stop. The plan is `tests/m7/bf86/caps-plan.md`. The lead's GO was given on 2026-12-04, with a site day from main and two edge days. Logs are in `tests/m7/raw/bf86-1/`, and `capbed.json` holds every push.
+
+## What ran
+
+| Step | When (UTC) | What |
+| --- | --- | --- |
+| `state` | 05:02 | Edge `ce30b589-3d56-…` at 100%, no migration tag, 47 bindings saved for the revert. Sites a `71515c18`, b `86b40d89` and c `edca94ea`, each at tag v7. m2b was at $1.12 for the day |
+| `seed` | 05:03 | Users `bf86capa` (7860001) and `bf86capb` (7860002), seeded through `/_bed/identity` (`tests/m7/bf86/seed.mjs`). Each has a login, an `AccountLogin` row, `Placement`, `Authz`, one repository `r` (repo 17039360 and repo 17104896) and a PAT in a 0600 file |
+| `probe` | 05:03 | The Unset probe on `ce30b589` (`tests/m7/bf86/probe.py`) |
+| `site` | 05:07 to 05:09 | `live_guard` passed on all three sites. main `26341f12` test-faults, `--skip-build`, with `GRAFTYARD_AUDIT=1`, `SHARD_INSTANCE=standard-4` and BF-84's image `…gitshard-git@sha256:e0dac143…` carried. Sites a `36f7c53a`, b `70e9e0e7` and c `087bd4dc`, still at **v7** (main adds no migration). `/api/v3/meta` returned 200 |
+| `edge` | 05:09 to 05:14 | `live_guard` with `LIVE_SETTINGS_OK=1`, which stopped on F297's known mismatch (`/settings` has GRAFTYARD_CELL, the deployed version has SLO_STREAM). main's edge, every live var kept, PAGES and TRAFFIC kept, plus `PUSH_CAPS={"bf86capa":{"bytes":2097152,"pushes":3}}`. The plain-text diff was **only `PUSH_CAPS` added**. The binding names diff was PUSH_CAPS added and SLO_STREAM dropped, since its stream was deleted, as on BF-9's cell day. Version `36976aca`; `/api/v3/meta` returned 200 |
+| `run` | 05:15 to 05:41 | `tests/capbed/driver.py` with `HOSTED=1 KINDS=base,onex,capped ROUNDS=5`, from this orb |
+| `revert` | 05:41 | `wrangler rollback ce30b589-3d56-4921-9b4f-aa360a1e6a6d`, after which the deployment was `ce30b589-…` at 100%. The bindings match those saved at `state`: yes |
+| `probe` | 05:42 | The Unset probe again |
+| `sweep` | 05:43 | `teardown.py --sweep`: 6 shards torn down, then "no shard container running". m2b was at $1.69, so the row cost **$0.57** |
+
+The driver's hosted mode has no `/e<N>/` front, so every push goes to the install's own edge. It reads colos from `cf-ray` in git's curl trace and judges BF-86's own line, capb's p99 within 20% of base. Rounds run 60 s each:
+- capb pushes 64 KiB a second.
+- In onex rounds, capa pushes exactly its cap from 8 clients at 512 KiB a push.
+- In capped rounds, capa offers ten times its cap.
+
+## Lines
+
+| Line | Result | Verdict |
+| --- | --- | --- |
+| Throttled | capa offered 19.5 to 21 MiB a minute and was refused 133 times: 74 on the byte window, 58 at 3 pushes in flight, and 1 not matching either cap message (see Named). Its admitted bytes in each round's heaviest window were 8.5, 5.0, 4.0, 3.5 and 4.5 MiB. Every push came through one colo (LAX), so the bound the row could read was the cap plus 1 × (1 MiB + 512 KiB), 3.5 MiB. Four of five rounds passed it. The bound counts isolates, and git pushes do not carry `x-graft-rate-isolate` (only REST answers do), so the real isolate count is unknown. The 8.5 MiB window is within the bound with 5 or more isolates | **Fail** as measured. Not judgeable as written without an isolate count |
+| Named | 132 of 133 refusals named the cap, `bf86capa` and the pusher. The other refusal, in round 4, matched neither cap message: it was a failed capa push of some other kind. The driver kept only one sample refusal text, so its text is lost | **Fail** (1 unnamed, unexplained) |
+| Other account (BF-86) | No capb push failed: 0 of 260. capb's pooled p99 was 5,284 ms in base rounds (89 pushes), 5,136 ms in onex rounds (90) and **7,769 ms** in capped rounds (81). Capped over base is **1.47**, against a line of 1.20. The p50s were level: 3,497, 3,469 and 3,556 ms. Per-round p99: base 3.9 to 5.3 s, onex 3.9 to 5.1 s, capped 5.6 to 7.8 s | **Fail** |
+| Unset | After the revert, both accounts' receive-pack advertisements had the same status and the same headers, and the same `--porcelain` lines (`* [new branch]`, `Done`), as before edge day 1. `diff` of `probe.log` and `probe-2.log` (timestamps dropped) is empty | **Pass** |
+
+## Reading
+
+- **capb's tail comes from capa's admitted pushes, not its refusals.** These are timings of capb pushes grouped by how many of capa's *admitted* pushes they overlapped (from `capbed.json`):
+
+  | Overlapping admitted capa pushes | capb pushes | Slowest |
+  | --- | --- | --- |
+  | 0 (capped rounds) | 31 | 4,316 ms |
+  | 3 | 21 | 7,769 ms |
+
+  Every capped round's slowest capb push overlapped 3 admitted capa pushes, the in-flight cap. With capa at exactly its cap (onex), capb's p99 was 0.97 times base. Refusals cost little: a refused push took a p50 of 3.3 s end to end, an admitted one 5.2 s.
+- **The cap admitted 2 to 4 times its bytes a minute.** The byte check reads the isolate's view: the counter's last answer plus the isolate's own unsent bytes. An isolate asks again only once its own unacked bytes reach `PUSH_FLUSH_BYTES` (1 MiB). Bytes count only after a push's body is read, and pushes took about 5 s each. So up to 3 pushes in flight per window are admitted on a stale view, isolate by isolate. That is the slack the bound allows per isolate. At 8 clients over one colo, the slack was larger than the cap.
+- So capb saw more of capa's load than the cap means to allow, and the onex control shows load at the cap itself is within 20%. Both readings point at the byte cap's admission, not at the shard.
+  - The `push-caps` Flip ("capb past 20% with capa throttled: the cap moves into the shard's admission as well") would add a second gate. It would not stop the edge admitting past the cap.
+
+## Open, for the lead
+
+F298 (`decisions/OPEN-QUESTIONS.md`) records the open questions:
+- whether the byte check should ask the counter on every capped push, or reserve a push's bytes at admission;
+- the isolate header git pushes lack, without which the Throttled line cannot be judged;
+- the one unnamed refusal.
+
+A rerun would need another edge day, after a fix and the driver keeping every refusal text. This row does not chase F285: none of the 260 capb pushes failed.
