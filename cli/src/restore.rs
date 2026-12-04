@@ -51,6 +51,13 @@ use crate::config::{InstallToml, Res, hex, now, read_private_key};
 
 /// The edge's restore route (`workers/edge/src/restore.rs`).
 pub const RESTORE_PATH: &str = "/api/graftyard/v1/release/restore";
+/// How many chains `restore apply` posts at a time. Each call waits out its chain's election, about 12 s hosted, so
+/// one at a time would take about 11 h for M7-WP7's 3,407 chains; 32 took them at about 180 a minute
+/// (`tests/m7/results/m7-wp7-restore.md`), well under the edge's per-isolate subrequest and connection limits.
+const RESTORE_AT_ONCE: usize = 32;
+/// How long one restore call may take before it counts as failed: the edge's feed (60 s) and election (about 20 s)
+/// with room to spare.
+const RESTORE_CALL_FOR: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// The prefixes the planner reads: the feed objects and entry pages hold the rows; only the snapshot keys are needed.
 const READ: [&str; 2] = ["feed/", "entries/"];
@@ -620,32 +627,70 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
     // chain answered 200 at its index, the customer's open statement over this manifest, which opens every chain the
     // manifest does not hold for a missing pack.
     let url = format!("{}{RESTORE_PATH}", edge.trim_end_matches('/'));
+    // One agent for every call, so the threads reuse their connections: a new TLS handshake per call, thousands of
+    // them 32 at a time, failed now and then with EAGAIN on M7-WP7's hosted pair.
+    let agent =
+        ureq::AgentBuilder::new().timeout(RESTORE_CALL_FOR).max_idle_connections_per_host(RESTORE_AT_ONCE).build();
+    // Each `restore_order` class finishes before the next starts (`Names` before the owners' chains, repositories
+    // last); within a class, RESTORE_AT_ONCE chains are posted at a time, since each call waits out its own election.
     let pass = |open: Option<&str>, report: &mut serde_json::Map<String, Value>| -> Res<usize> {
-        let mut failed = 0;
-        for (c, cp) in &order {
-            let owner = match c {
-                ChainId::Repo(r) | ChainId::RepoMeta(r) => owners.get(r).copied(),
-                ChainId::Network(n) => owners.get(&n.root()).copied(),
-                _ => None,
-            };
-            let body = json!({
-                "chain": c,
-                "manifest": signed,
-                "rows": cp.rows.iter().map(|r| hex(r)).collect::<Vec<_>>(),
-                "owner": owner,
-                "reapply": again.get(c).cloned().unwrap_or_default(),
-                "open": open,
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let failed = AtomicUsize::new(0);
+        let shared = Mutex::new((std::mem::take(report), None::<String>));
+        for class in order.chunk_by(|a, b| restore_order(a.0) == restore_order(b.0)) {
+            let next = AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                for _ in 0..RESTORE_AT_ONCE.min(class.len()) {
+                    s.spawn(|| {
+                        while let Some((c, cp)) = class.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            if shared.lock().expect("no thread panics holding it").1.is_some() {
+                                return;
+                            }
+                            let owner = match c {
+                                ChainId::Repo(r) | ChainId::RepoMeta(r) => owners.get(r).copied(),
+                                ChainId::Network(n) => owners.get(&n.root()).copied(),
+                                _ => None,
+                            };
+                            let body = json!({
+                                "chain": c,
+                                "manifest": signed,
+                                "rows": cp.rows.iter().map(|r| hex(r)).collect::<Vec<_>>(),
+                                "owner": owner,
+                                "reapply": again.get(c).cloned().unwrap_or_default(),
+                                "open": open,
+                            });
+                            // A call that fails in transport counts as a chain not restored yet, as a 503 does: over
+                            // thousands of calls one TLS connect fails now and then, and the rerun repeats it.
+                            let (status, v) = post(&agent, &url, &body).unwrap_or_else(|e| (0, json!({ "error": e })));
+                            if status != 200 {
+                                failed.fetch_add(1, Ordering::Relaxed);
+                            }
+                            let mut g = shared.lock().expect("no thread panics holding it");
+                            println!(
+                                "{c}: {status} index {} leader {} opened {}",
+                                cp.index().0,
+                                v["leader"],
+                                v["opened"]
+                            );
+                            g.0.insert(c.to_string(), json!({ "status": status, "answer": v }));
+                            if let Err(e) = fs::write(out, serde_json::to_vec_pretty(&g.0).expect("json")) {
+                                g.1.get_or_insert(format!("{}: {e}", out.display()));
+                            }
+                        }
+                    });
+                }
             });
-            let (status, v) = post(&url, &body)?;
-            if status != 200 {
-                failed += 1;
+            if shared.lock().expect("no thread panicked").1.is_some() {
+                break;
             }
-            println!("{c}: {status} index {} leader {} opened {}", cp.index().0, v["leader"], v["opened"]);
-            report.insert(c.to_string(), json!({ "status": status, "answer": v }));
-            fs::write(out, serde_json::to_vec_pretty(&*report).expect("json"))
-                .map_err(|e| format!("{}: {e}", out.display()))?;
         }
-        Ok(failed)
+        let (r, err) = shared.into_inner().expect("no thread panicked");
+        *report = r;
+        match err {
+            Some(e) => Err(e),
+            None => Ok(failed.into_inner()),
+        }
     };
     let mut failed = pass(None, &mut report)?;
     if failed == 0 && !open {
@@ -691,8 +736,10 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
     Ok(())
 }
 
-fn post(url: &str, body: &Value) -> Res<(u16, Value)> {
-    let r = ureq::post(url).set("user-agent", "graftyard-cli").send_json(body.clone());
+/// One restore call. The edge feeds the voters for up to a minute and then elects (`workers/edge/src/restore.rs`,
+/// `FEED_FOR` and `ELECT_FOR_MS`), so an answer later than RESTORE_CALL_FOR is lost: M7-WP7's hosted pass hung on one.
+fn post(agent: &ureq::Agent, url: &str, body: &Value) -> Res<(u16, Value)> {
+    let r = agent.post(url).set("user-agent", "graftyard-cli").send_json(body.clone());
     let (status, r) = match r {
         Ok(r) => (r.status(), r),
         Err(ureq::Error::Status(s, r)) => (s, r),
