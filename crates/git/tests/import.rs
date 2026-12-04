@@ -725,3 +725,89 @@ fn a_rest_export_archive_unpacks_checks_and_imports_again() {
     assert_eq!(again, first, "the archive's import exports the same records");
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// The hosted row's re-import (`tests/migbed/driver.py`; M7-WP6 piece 2b): `MIGRATION_ARCHIVE_DIR` is a downloaded REST
+/// export unpacked, `MIGRATION_SOURCE` one of its repositories. Its records import into `repo:8` here, with every
+/// archive user an account, and the import exports the archive's records back, kind for kind. Ignored: the driver runs
+/// it with both variables set.
+#[test]
+#[ignore]
+fn a_downloaded_rest_export_imports_to_the_same_records() {
+    let dir = std::path::PathBuf::from(std::env::var("MIGRATION_ARCHIVE_DIR").expect("MIGRATION_ARCHIVE_DIR"));
+    let source = std::env::var("MIGRATION_SOURCE").expect("MIGRATION_SOURCE");
+    let mut recs = Records::default();
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let p = e.unwrap().path();
+        let file = p.file_name().unwrap().to_str().unwrap().to_owned();
+        if file != "schema.json" && file.ends_with(".json") {
+            recs.add_file(&file, &std::fs::read(&p).unwrap()).expect("a record file").unwrap();
+        }
+    }
+    let host = recs.of("repositories").iter().find_map(|r| {
+        let u = r["url"].as_str()?;
+        (migration::repo_of(u).as_deref() == Some(&*source)).then(|| u.split('/').nth(2).unwrap().to_owned())
+    });
+    let host = host.expect("the source's repository record");
+    let logins: Vec<String> = recs.of("users").iter().filter_map(|u| u["login"].as_str().map(str::to_owned)).collect();
+    struct All(Vec<String>);
+    impl Accounts for All {
+        fn account(&self, login: &str) -> Option<AccountId> {
+            self.0.iter().position(|l| l.eq_ignore_ascii_case(login)).map(|i| AccountId(DbId(200 + i as i64)))
+        }
+        fn login(&self, id: AccountId) -> Option<String> {
+            self.0.get(usize::try_from(id.0.0 - 200).ok()?).cloned()
+        }
+    }
+    let who = All(logins);
+    let bare = dir.join(format!("repositories/{source}.git"));
+    let refs = if bare.exists() {
+        let o = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&bare)
+            .args(["for-each-ref", "--format=%(objectname) %(refname)"])
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let (o, n) = l.split_once(' ').unwrap();
+                (name(n), graftyard_git::refs::ObjectId::parse_hex(o.as_bytes()).unwrap())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut w = world();
+    let other = RepoId(DbId(8));
+    w.add_repo(other);
+    w.ident.owner.apply(&AuthzEvent::RepoName {
+        key: RepoName::parse("again").unwrap().key(),
+        entry: Some(RepoEntry::Live { repo: other, epoch: NameEpoch(1) }),
+    });
+    w.switch(other);
+    let p = plan(&recs, &source, other, Ulid(80), &who, Git { refs, pack: None }, 8).expect("the archive maps");
+    let issues = p.issues;
+    for b in p.steps {
+        step(&mut w, b).expect("the archive imports");
+    }
+    let g = w.fold();
+    let again = migration::export(&host, &source, &*g.core, &*g.meta, &who);
+    let mut n = 0;
+    for (kind, v) in &again.0 {
+        if kind == "repositories" {
+            continue;
+        }
+        let mine: Vec<Value> = recs
+            .of(kind)
+            .iter()
+            .filter(|x| {
+                x["repository"].as_str().or(x["url"].as_str()).and_then(migration::repo_of).as_deref() == Some(&*source)
+            })
+            .cloned()
+            .collect();
+        assert_eq!(&mine, v, "{kind} comes back as the archive holds it");
+        n += v.len();
+    }
+    println!("{source}: {issues} issues, {n} records the same");
+}
