@@ -1472,21 +1472,24 @@ impl ShardHost<'_> {
     }
 
     /// The chain's next step on the container, to the repository's HEAD (`/compose?start=1`): a base when there is no
-    /// chain, a part, or a fold. Answers the head after it and the files it built.
+    /// chain or `base` (`&base=1`, `crate::compose::builder_step`), a part, or a fold. Answers the head after it, and
+    /// whether the container rebuilt it as a base for `base`: an image without the flag answers `false` and keeps its
+    /// chain.
     pub async fn compose_step(
         &self,
         network: NetworkId,
-    ) -> Result<(Option<crate::compose::ChainHead>, Vec<String>), StoreError> {
+        base: bool,
+    ) -> Result<(Option<crate::compose::ChainHead>, bool), StoreError> {
         #[derive(Deserialize)]
         struct Out {
             head: Option<crate::compose::ChainHead>,
             #[serde(default)]
-            built: Vec<String>,
+            rebased: bool,
         }
-        let path = format!("/compose?net={}&start=1", network.0.0);
+        let path = format!("/compose?net={}&start=1{}", network.0.0, if base { "&base=1" } else { "" });
         let mut r = self.ok(Method::Post, &path, None).await?;
         let o: Out = r.json().await.map_err(worker_err)?;
-        Ok((o.head, o.built))
+        Ok((o.head, o.rebased))
     }
 
     /// One chain file from the container to `b` under its `R2Key::Compose`.
@@ -1518,12 +1521,14 @@ impl ShardHost<'_> {
     /// new head does not name; `synced`, the head it last put to the buckets, skips that when nothing moved. Any other
     /// shard installs the chain the first of `buckets` names, fetching only the files its container lacks; one missing
     /// file leaves its chain as it was, so its misses go to stock upload-pack. Answers the chain the container holds.
+    /// `cut`: the newest expiring `Collect`'s cut once passed, before which the builder keeps no chain (`builder_step`).
     pub async fn ready_chain(
         &self,
         network: NetworkId,
         buckets: &[&R2],
         builder: bool,
         synced: Option<&crate::compose::ChainHead>,
+        cut: Option<Timestamp>,
     ) -> Result<Option<crate::compose::ChainHead>, StoreError> {
         use crate::compose::HeadObject;
         let head_key = R2Key::Compose { network, file: "head".into() }.to_string();
@@ -1534,6 +1539,7 @@ impl ShardHost<'_> {
                 network: NetworkId,
                 buckets: &'a [&'a R2],
                 head_key: &'a str,
+                rebased: std::cell::Cell<bool>,
             }
             impl crate::compose::BuilderIo for Builder<'_, '_> {
                 async fn held(&self) -> Result<Option<crate::compose::ChainHead>, StoreError> {
@@ -1547,20 +1553,42 @@ impl ShardHost<'_> {
                     }
                     Ok(None)
                 }
+                async fn uploaded(&self, head: &crate::compose::ChainHead) -> Result<Option<Timestamp>, StoreError> {
+                    let files = head.files();
+                    for b in self.buckets {
+                        let held = Bucket::list(*b, &format!("compose/{}/", self.network.0.0)).await?;
+                        let at: Vec<Timestamp> = files
+                            .iter()
+                            .filter_map(|f| held.iter().find(|o| o.key.ends_with(&format!("/{f}"))).map(|o| o.uploaded))
+                            .collect();
+                        if at.len() == files.len() {
+                            return Ok(at.into_iter().min());
+                        }
+                    }
+                    Ok(None)
+                }
                 async fn install(&self, head: &crate::compose::ChainHead) -> Result<bool, StoreError> {
                     Ok(self.host.install_from(self.network, self.buckets, head, None).await?.as_ref() == Some(head))
                 }
-                async fn step(&self) -> Result<Option<crate::compose::ChainHead>, StoreError> {
-                    Ok(self.host.compose_step(self.network).await?.0)
+                async fn step(&self, base: bool) -> Result<Option<crate::compose::ChainHead>, StoreError> {
+                    let (head, rebased) = self.host.compose_step(self.network, base).await?;
+                    self.rebased.set(rebased);
+                    Ok(head)
                 }
             }
-            let io = Builder { host: self, network, buckets, head_key: &head_key };
-            let Some(head) = crate::compose::builder_step(&io).await? else { return Ok(None) };
-            if synced == Some(&head) {
+            let io = Builder { host: self, network, buckets, head_key: &head_key, rebased: Default::default() };
+            let Some(head) = crate::compose::builder_step(&io, cut).await? else { return Ok(None) };
+            // A base over a chain built before the cut puts every file again, even one of the same name (a base at
+            // the same tip), so no bucket keeps a file uploaded before the cut and the next step does not rebase. An
+            // image without `base=1` answers `rebased: false`, and its chain is synced as before, never put afresh,
+            // so the sweeper's cut still finds it.
+            let rebased = io.rebased.get();
+            if synced == Some(&head) && !rebased {
                 return Ok(Some(head));
             }
             for b in buckets {
-                let old = read_head(b).await?;
+                let had = read_head(b).await?;
+                let old = had.clone().filter(|_| !rebased);
                 let Some(fetch) = HeadObject::plan(old.as_ref(), &head) else { continue };
                 for f in &fetch {
                     self.store_chain_file(network, b, f).await?;
@@ -1582,7 +1610,7 @@ impl ShardHost<'_> {
                 }
                 let object = HeadObject::new(head.clone(), packs);
                 b.0.put(&head_key, serde_json::to_vec(&object).map_err(err)?).execute().await.map_err(err)?;
-                if old.is_some_and(|o| o.chain.base != head.base) {
+                if had.is_some_and(|o| rebased || o.chain.base != head.base) {
                     let keep = head.files();
                     let stale: Vec<String> = Bucket::list(*b, &format!("compose/{}/", network.0.0))
                         .await?

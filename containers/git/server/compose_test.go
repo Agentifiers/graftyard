@@ -975,3 +975,43 @@ func TestARestartedContainerStepsAPartFirstAndDropsAKeptFold(t *testing.T) {
 		t.Fatalf("the restarted container kept the earlier fold: %v", err)
 	}
 }
+
+// F313 (`builder-cut`): base=1 builds a base at the tip over the chain the container holds, even when the tip is the
+// chain's, and drops the old chain's files; without it, the same call keeps the chain (a no-op at its tip, a part after
+// a move), so an image or caller without the flag steps as before.
+func TestBaseFlagRebuildsTheChainOnlyWhenAsked(t *testing.T) {
+	s := serve(t)
+	call(t, s, "POST", "/init?net=7")
+	wt := t.TempDir()
+	history(t, wt, 10, 20, 2)
+	first := pushTip(t, wt)
+	h := compose(t, s.URL, "&start=1")["head"].(map[string]any)
+	if h["base"] != first {
+		t.Fatalf("first base %v, want %s", h, first)
+	}
+	commit(t, wt, map[string]string{"d0/moved.txt": "moved\n"})
+	tip := pushTip(t, wt)
+	h = compose(t, s.URL, "&start=1")["head"].(map[string]any)
+	if h["base"] != first || len(h["parts"].([]any)) != 1 {
+		t.Fatalf("without base=1 a move is a part: %v", h)
+	}
+	if o := compose(t, s.URL, "&start=1"); len(o["built"].([]any)) != 0 || o["rebased"] == true {
+		t.Fatalf("without base=1 the chain's own tip builds nothing: %v", o)
+	}
+	o := compose(t, s.URL, "&start=1&base=1")
+	h = o["head"].(map[string]any)
+	if h["base"] != tip || len(h["parts"].([]any)) != 0 {
+		t.Fatalf("base=1 at the chain's tip: %v, want a base at %s", h, tip)
+	}
+	if b := o["built"].([]any); len(b) != 2 || b[0] != "base-"+tip+".pack" || o["rebased"] != true {
+		t.Fatalf("base=1 built %v", b)
+	}
+	for _, name := range []string{"base-" + first, "part-" + first + "-" + tip} {
+		if _, err := os.Stat(chainFile("7", name, "idx")); !os.IsNotExist(err) {
+			t.Fatalf("the old chain's %s stayed: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(chainFile("7", "base-"+tip, "pack")); err != nil {
+		t.Fatalf("the new base is missing: %v", err)
+	}
+}

@@ -402,20 +402,30 @@ impl GcRead {
         self.runs.iter().find(|r| r.index == e).map(|r| r.at)
     }
 
-    /// The upload time before which the sweeper deletes the network's cached answers (`R2Key::answer_prefixes`: the
-    /// clone cache and the archive cache) at `now` (F290). An entry built while the newest expiring `Collect`'s objects
-    /// were still kept may hold one it expired, and BF-84's unpinned clone was served the expired blob from one after
-    /// every pack holding it was gone. The cut is that `Collect`'s time plus `consumed_keep_ms`, when its replaced
-    /// packs go, so an object leaves the cache in the sweep it leaves the packs, never inside its window. An entry a
-    /// shard built from a disk still behind the run before the cut goes too; one built after it is clean, since the
-    /// leader's keep-warm catches up every running shard once the `Collect` applies and a disk behind it rehydrates
-    /// (`rehydrates`). `None` before the cut and from `RUNS_KEPT - 1` keeps after it, about when the run's `gc_runs`
-    /// row goes: the sweep lists the prefixes only in that window, which several cron runs fall in, not on every run.
+    /// When the newest expiring `Collect`'s replaced packs may go, its time plus `consumed_keep_ms`, while its
+    /// `gc_runs` row is kept: from then no derived object built before it may serve, since it may hold an object the
+    /// run expired. The builder drops a composed-miss chain built before it (`crate::compose::builder_step`, F313).
+    pub fn expired_cut(&self) -> Option<Timestamp> {
+        Some(Timestamp(self.expired_run_at()?.0.saturating_add(self.windows.consumed_keep_ms)))
+    }
+
+    /// The upload time before which the sweeper deletes the network's derived answers (`R2Key::answer_prefixes`: the
+    /// clone cache, the archive cache and the composed-miss chain) at `now`, unless the network's `R2Key::AnswersCut`
+    /// record says this run's cut was purged (F290, F313). An entry built while the newest expiring `Collect`'s
+    /// objects were still kept may hold one it expired, and BF-84's unpinned clone was served the expired blob from
+    /// one after every pack holding it was gone. While the run's row is kept the cut is `expired_cut`, so an object
+    /// leaves the caches in the sweep it leaves the packs, never inside its window; an entry built after it is clean,
+    /// since the leader's keep-warm catches up every running shard once the `Collect` applies, a disk behind it
+    /// rehydrates (`rehydrates`), and the builder drops a chain built before it. Once the row is gone the run's time
+    /// is unknown, so the cut is `now`: every derived answer goes once, and the record then covers the run. `None`
+    /// before the cut and for a chain whose runs expired nothing. No upper bound: GC-on's sweep reached the network 42
+    /// minutes after the cut, past the earlier window of `RUNS_KEPT - 1` keeps, and its cached answers stayed.
     pub fn answers_cut(&self, now: Timestamp) -> Option<Timestamp> {
-        let keep = self.windows.consumed_keep_ms;
-        let cut = self.expired_run_at()?.0.saturating_add(keep);
-        let until = cut.saturating_add(keep.saturating_mul(RUNS_KEPT - 1));
-        (now.0 >= cut && now.0 < until).then_some(Timestamp(cut))
+        self.expired?;
+        match self.expired_cut() {
+            Some(cut) => (now >= cut).then_some(cut),
+            None => Some(now),
+        }
     }
 
     /// Whether a disk whose cursor on the chain is `cursor` rehydrates rather than catch up to `applied` at `now`

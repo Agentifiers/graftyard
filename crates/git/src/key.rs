@@ -93,6 +93,11 @@ pub enum R2Key {
     },
     /// The change-feed consumer's `FeedState` in the export bucket: the newest batch it folded in and its cursors.
     ExportState,
+    /// The sweeper's record of the network's purged cuts in each of its buckets (JSON, chain to index): per chain, the
+    /// newest expiring `Collect` whose cut the network's cached answers and composed-miss chain were purged at.
+    AnswersCut {
+        network: NetworkId,
+    },
 }
 
 impl R2Key {
@@ -113,12 +118,12 @@ impl R2Key {
         format!("upload/{}/", network.0.0)
     }
 
-    /// The network's cached answers, each a function of the objects it names and rebuilt on a miss: the clone cache
-    /// (`CloneCache`, `CloneManifest`) and the archive cache (`ArchiveCache`). Not the composed-miss chain
-    /// (`Compose`), which its builder's container holds too and steps from.
-    pub fn answer_prefixes(network: NetworkId) -> [String; 2] {
+    /// The network's derived answers, each a function of the objects it names and rebuilt on a miss: the clone cache
+    /// (`CloneCache`, `CloneManifest`), the archive cache (`ArchiveCache`) and the composed-miss chain (`Compose`),
+    /// whose builder steps from a chain the buckets hold and drops one built before an expiring run's cut (F313).
+    pub fn answer_prefixes(network: NetworkId) -> [String; 3] {
         let n = network.0.0;
-        [format!("clone/{n}/"), format!("archive-cache/{n}/")]
+        [format!("clone/{n}/"), format!("archive-cache/{n}/"), format!("compose/{n}/")]
     }
 }
 
@@ -157,6 +162,7 @@ impl fmt::Display for R2Key {
             R2Key::Upload { network, id } => write!(f, "upload/{}/{id}", network.0.0),
             R2Key::Export { minute, seq } => write!(f, "export/{minute:012}/{seq:010}"),
             R2Key::ExportState => f.write_str("export-state"),
+            R2Key::AnswersCut { network } => write!(f, "answers-cut/{}/record", network.0.0),
         }
     }
 }
@@ -238,6 +244,7 @@ impl FromStr for R2Key {
                 R2Key::Export { minute: m.parse().map_err(|_| bad())?, seq: q.parse().map_err(|_| bad())? }
             }
             ["export-state"] => R2Key::ExportState,
+            ["answers-cut", n, "record"] => R2Key::AnswersCut { network: net(n)? },
             _ => return Err(bad()),
         };
         Ok(key)
@@ -301,6 +308,7 @@ mod tests {
             R2Key::Upload { network, id },
             R2Key::Export { minute: 29_891_520, seq: 3 },
             R2Key::ExportState,
+            R2Key::AnswersCut { network },
         ]
     }
 

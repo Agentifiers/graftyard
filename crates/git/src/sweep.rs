@@ -21,8 +21,9 @@
 //! - An upload journal older than `ORPHAN_AFTER` has its multipart upload aborted and is deleted.
 //! - A committed pack a GC run replaced is deleted, with its `.idx` and its markers, once that run is
 //!   `consumed_keep_ms` old and every pack the chain's set keeps has a marker (`crate::gc::GcRead::deletable`).
-//! - From the same point after an expiring run, the network's clone-cache and archive-cache entries uploaded before it
-//!   are deleted (`crate::gc::GcRead::answers_cut`, F290).
+//! - From the same point after an expiring run, the network's clone-cache, archive-cache and composed-miss chain
+//!   objects uploaded before it are deleted, once per run, which the network's `R2Key::AnswersCut` record then names
+//!   (`crate::gc::GcRead::answers_cut`, F290, F313).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -598,9 +599,29 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
         }
     }
     let mut plan = decide(network, &views, &lookups, &gc, now);
-    // F290: once an expiring `Collect`'s replaced packs are due, every cached answer built before then goes with them,
-    // so no clone or archive serves an object the run expired (`GcRead::answers_cut`).
-    if let Some(cut) = gc.values().filter_map(|g| g.answers_cut(now)).max() {
+    // F290, F313: once an expiring `Collect`'s replaced packs are due, every derived answer built before then goes
+    // with them, so no clone, archive or composed miss serves an object the run expired (`GcRead::answers_cut`). The
+    // network's `AnswersCut` record, read from every bucket and taken at its lowest, names the run each chain was
+    // purged at, so a purged cut is not listed again; a chain it does not cover is purged however late the sweep is.
+    let record_key = R2Key::AnswersCut { network }.to_string();
+    let mut purged: Option<BTreeMap<ChainId, Index>> = None;
+    for (_, b) in buckets {
+        let r: BTreeMap<ChainId, Index> =
+            b.get(&record_key).await?.and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default();
+        purged = Some(match purged {
+            None => r,
+            Some(p) => p.into_iter().filter_map(|(c, i)| Some((c, i.min(*r.get(&c)?)))).collect(),
+        });
+    }
+    let mut purged = purged.unwrap_or_default();
+    let due: Vec<(ChainId, Index, Timestamp)> = gc
+        .iter()
+        .filter_map(|(c, g)| {
+            let e = g.expired.filter(|e| purged.get(c) < Some(e))?;
+            Some((*c, e, g.answers_cut(now)?))
+        })
+        .collect();
+    if let Some(cut) = due.iter().map(|d| d.2).max() {
         for (site, b) in buckets {
             for prefix in R2Key::answer_prefixes(network) {
                 let stale = b.list(&prefix).await?.into_iter().filter(|o| o.uploaded < cut);
@@ -665,6 +686,19 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
                 Ok(()) => report.done += chunk.len(),
                 Err(StoreError(e)) => report.failed.push((Action::Delete { site, key: chunk[0].clone() }, e)),
             }
+        }
+    }
+    // The record moves only once every delete of the cut ran and none failed: a run cut by its budget, or a failed
+    // delete, leaves the chain uncovered, so the next run lists and deletes again.
+    if !due.is_empty()
+        && plan.actions.len() <= budget
+        && !report.failed.iter().any(|(a, _)| matches!(a, Action::Delete { .. }))
+    {
+        purged.extend(due.iter().map(|d| (d.0, d.1)));
+        let body = serde_json::to_vec(&purged).map_err(|e| StoreError(e.to_string()))?;
+        for (_, b) in buckets {
+            // A bucket whose put fails keeps its older record, and the lowest record wins, so the next run purges again.
+            let _ = b.put(&record_key, &body).await;
         }
     }
     report.plan = plan;
@@ -1124,10 +1158,11 @@ mod tests {
 
     /// F290: on BF-84 every pack holding a force-pushed blob left the buckets after its windows and every shard
     /// answered "not our ref", yet an unpinned clone of the repository was served the blob from a clone-cache entry
-    /// written while the blob was live. Once an expiring `Collect`'s replaced packs are due, the network's clone-cache
-    /// and archive-cache entries uploaded before then go in the same sweep, and an unpinned clone's lookup is a miss,
-    /// so the shard answers from its rehydrated disk. Not a millisecond inside the window; an entry uploaded after the
-    /// cut, another network's entry, and the composed-miss chain stay.
+    /// written while the blob was live. Once an expiring `Collect`'s replaced packs are due, the network's clone-cache,
+    /// archive-cache and composed-miss chain objects uploaded before then go in the same sweep, and an unpinned clone's
+    /// lookup is a miss, so the shard answers from its rehydrated disk. Not a millisecond inside the window; an entry
+    /// uploaded after the cut and another network's entry stay. F313: the purge is recorded in `answers-cut/` only once
+    /// all its deletes ran, a sweep however late still purges, and with no record it purges again.
     #[test]
     fn an_expiring_run_takes_the_cached_answers_built_before_it_and_an_unpinned_clone_misses() {
         use crate::compose::{Lookup, clone_lookup};
@@ -1186,20 +1221,59 @@ mod tests {
         bed.run(&rows, T0 + keep_ms - 1);
         assert_eq!(clone(), Lookup::Ready(doomed.to_vec()), "inside the window the entry still serves");
         assert!((0..3).all(|s| bed.b[s].keys().contains(&archive.to_owned())), "and the archive stays");
+        assert!(bed.b.iter().all(|b| !b.keys().iter().any(|k| k.starts_with("answers-cut/"))), "no record yet");
+        // F313: a budget too small for the cut's deletes runs some of them and records nothing.
+        let record = R2Key::AnswersCut { network: NET }.to_string();
+        block_on(sweep(NET, &bed.buckets(), &rows, Timestamp(T0 + keep_ms), 2)).unwrap();
+        assert!(bed.b.iter().all(|b| !b.keys().contains(&record)), "a cut run short is not recorded");
         bed.run(&rows, T0 + keep_ms);
         assert_eq!(clone(), Lookup::Miss, "at the cut the unpinned clone misses and the shard answers");
         for (s, b) in bed.b.iter().enumerate() {
             let keys = b.keys();
-            assert!(![entry, manifest, archive].iter().any(|k| keys.contains(&(*k).to_owned())), "site {s}: {keys:?}");
-            assert!(keys.contains(&other.to_owned()) && keys.contains(&chain.to_owned()), "site {s}: {keys:?}");
+            let doomed_keys = [entry, manifest, archive, chain];
+            assert!(!doomed_keys.iter().any(|k| keys.contains(&(*k).to_owned())), "site {s}: {keys:?}");
+            assert!(keys.contains(&other.to_owned()), "site {s}: another network's entry stays: {keys:?}");
+            assert!(keys.contains(&record), "site {s}: the purge is recorded once its deletes all ran");
         }
         assert!(bed.b[0].keys().contains(&fresh.to_owned()), "an entry built after the cut stays");
-        // Past the window the sweep lists no cache prefix: an entry written now is a live one, and stays.
+        // A recorded cut is not listed again: an answer written now is a live one, and stays.
         bed.b[0].plant(entry, b"PACK of what is live", Timestamp(T0 + keep_ms + 1), &[]);
-        let late = T0 + keep_ms * crate::gc::RUNS_KEPT;
-        assert_eq!(g.answers_cut(Timestamp(late)), None);
-        bed.run(&rows, late);
+        bed.run(&rows, T0 + keep_ms * crate::gc::RUNS_KEPT);
         assert_eq!(clone(), Lookup::Ready(b"PACK of what is live".to_vec()));
+        // The lead's condition: with the record deleted after the purge, the next sweep deletes again, so nothing from
+        // before the cut serves; here a copy the purge missed (one bucket put it back with its old upload time).
+        bed.b[0].plant(manifest, doomed, Timestamp(T0 - H), &[]);
+        bed.b[0].plant(chain, doomed, Timestamp(T0 - H), &[]);
+        for b in &bed.b {
+            block_on(b.delete(std::slice::from_ref(&record))).unwrap();
+        }
+        // F313: GC-on's sweep came 42 minutes after the cut, past the old window of `RUNS_KEPT - 1` keeps; no bound now.
+        let late = T0 + keep_ms * 100;
+        assert_eq!(g.answers_cut(Timestamp(late)), Some(Timestamp(T0 + keep_ms)));
+        bed.run(&rows, late);
+        let keys = bed.b[0].keys();
+        assert!(!keys.contains(&manifest.to_owned()) && !keys.contains(&chain.to_owned()), "{keys:?}");
+        assert_eq!(clone(), Lookup::Ready(b"PACK of what is live".to_vec()), "an answer after the cut stays");
+        assert!(bed.b.iter().all(|b| b.keys().contains(&record)), "and the record is written again");
+        // A record one bucket lacks counts for none: the lowest wins, so a bucket that missed the put purges again.
+        block_on(bed.b[2].delete(std::slice::from_ref(&record))).unwrap();
+        bed.b[1].plant(chain, doomed, Timestamp(T0 - H), &[]);
+        bed.run(&rows, late);
+        assert!(!bed.b[1].keys().contains(&chain.to_owned()), "a record missing from one bucket purges again");
+        // Once the run's `gc_runs` row is gone its time is unknown, so a chain the record does not cover cuts at now:
+        // every derived answer goes once, then the record covers the run and an answer after it stays.
+        let gone = GcRead { runs: vec![run(12, T0 - 3 * H)], ..g.clone() };
+        assert_eq!(gone.answers_cut(Timestamp(late)), Some(Timestamp(late)));
+        for b in &bed.b {
+            block_on(b.delete(std::slice::from_ref(&record))).unwrap();
+        }
+        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(gone));
+        bed.run(&rows, late);
+        assert_eq!(clone(), Lookup::Miss, "with no row, every answer before now goes");
+        assert!(bed.b[0].keys().contains(&record));
+        bed.b[0].plant(entry, b"PACK rebuilt", Timestamp(late + 1), &[]);
+        bed.run(&rows, late + 10 * H);
+        assert_eq!(clone(), Lookup::Ready(b"PACK rebuilt".to_vec()), "and only once");
         // A chain whose runs expired nothing never cuts.
         assert_eq!(GcRead { expired: None, ..g }.answers_cut(Timestamp(T0 + keep_ms)), None);
     }

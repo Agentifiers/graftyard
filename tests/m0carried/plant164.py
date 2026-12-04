@@ -25,7 +25,7 @@ MUTANTS = [
      '\t\tstartFold(net, rp, env, next)\n',
      '\t\tstartFold(net, rp, env, next)\n\t\tv, _ := folds.Load(net)\n\t\t<-v.(*foldRun).done\n', GO),
     ("164: main's rule, the fold inline as the 20th step", CG,
-     '\tbase := !have || len(h.Parts)+1 >= partsMax\n', '\tbase := !have || len(h.Parts)+1 >= 20\n', GO),
+     '\tbase := rebase || !have || len(h.Parts)+1 >= partsMax\n', '\tbase := rebase || !have || len(h.Parts)+1 >= 20\n', GO),
     ("165: the swap's part leaves out what the old chain holds, as if the parts after T were kept", CG,
      '\tif objs, err = missingIn(foldObjects(net), rp, objs, m.gitLow); err != nil {\n',
      '\tif objs, err = missingIn(composeObjects(net), rp, objs, m.gitLow); err != nil {\n', GO),
@@ -35,7 +35,7 @@ MUTANTS = [
      '\t\tif f.err == nil && !base && have && h.extends(f.at) && tip != f.at.tip() {\n',
      '\t\tif f.err == nil && !base && have && tip != f.at.tip() {\n', GO),
     ("168: no ceiling at partsMax", CG,
-     '\tbase := !have || len(h.Parts)+1 >= partsMax\n', '\tbase := !have\n', GO),
+     '\tbase := rebase || !have || len(h.Parts)+1 >= partsMax\n', '\tbase := rebase || !have\n', GO),
     ("a restarted container keeps a fold its disk held", CG,
      '\t} else {\n\t\tos.RemoveAll(foldDir(net))\n\t}\n', '\t}\n', GO),
 ]

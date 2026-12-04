@@ -612,26 +612,51 @@ pub trait BuilderIo {
     async fn held(&self) -> Result<Option<ChainHead>, crate::StoreError>;
     /// The chain the first warm bucket that has a `head` names.
     async fn bucket_head(&self) -> Result<Option<ChainHead>, crate::StoreError>;
+    /// The oldest R2 upload time of `head`'s files in the first warm bucket that holds them all; `None` when none does.
+    async fn uploaded(&self, head: &ChainHead) -> Result<Option<graftyard_types::Timestamp>, crate::StoreError>;
     /// Stages `head`'s files from the buckets and installs it on the container: `false` when a file is missing.
     async fn install(&self, head: &ChainHead) -> Result<bool, crate::StoreError>;
     /// The container's next step to HEAD (`/compose?start=1`): a base when it holds no chain, else a part or a fold.
-    async fn step(&self) -> Result<Option<ChainHead>, crate::StoreError>;
+    /// `base`: a base whatever it holds (`&base=1`); a container image without the flag steps as before.
+    async fn step(&self, base: bool) -> Result<Option<ChainHead>, crate::StoreError>;
 }
 
-/// The builder's step (`decisions/DECISIONS.md`, "`builder-install`"). A container that holds no chain (a new one, after
-/// a kill or a restart) first installs the chain the warm buckets name, so its step is a part from that chain's tip,
-/// not a new base. A container that holds a chain never installs one over it. If there is no bucket head, or the install
-/// fails, the step builds a base, as before. On B0-34 mt20b and mt14 the restarted builder rebuilt a 260 MB base at nice
-/// 19 for 2 and 4.5 minutes while the buckets held the chain it had put before the kill, and the home answered 25 and
-/// 45 forwarded misses `warming` at the 2 s chain wait (`tests/am1/results/g37-design.md`).
-pub async fn builder_step<I: BuilderIo>(io: &I) -> Result<Option<ChainHead>, crate::StoreError> {
-    if io.held().await?.is_none()
-        && let Ok(Some(head)) = io.bucket_head().await
-    {
-        // A failed install leaves the container with no chain, and the step below builds a base, as before.
-        let _ = io.install(&head).await;
+/// The builder's step (`decisions/DECISIONS.md`, "`builder-install`" and "`builder-cut`"). A container that holds no
+/// chain (a new one, after a kill or a restart) first installs the chain the warm buckets name, so its step is a part
+/// from that chain's tip, not a new base. A container that holds a chain never installs one over it. If there is no
+/// bucket head, or the install fails, the step builds a base, as before. On B0-34 mt20b and mt14 the restarted builder
+/// rebuilt a 260 MB base at nice 19 for 2 and 4.5 minutes while the buckets held the chain it had put before the kill,
+/// and the home answered 25 and 45 forwarded misses `warming` at the 2 s chain wait (`tests/am1/results/g37-design.md`).
+///
+/// `cut`: the newest expiring `Collect`'s cut once it has passed (`crate::gc::GcRead::expired_cut`). A chain built
+/// before it may hold an object the run expired, so the builder neither installs nor steps from one: a chain the
+/// buckets hold is built before it when a file in them was uploaded before the cut, and the held chain when no warm
+/// bucket holds it whole either, as after the sweeper deleted it. Then the step is a base at HEAD, which holds only
+/// HEAD's objects, and the sync after it drops the old chain from the buckets. On M7-WP12's GC-on row a part holding
+/// 302 of a force-pushed tip's 303 objects stayed in buckets a and b after the cut (F313,
+/// `tests/m7/results/gcon.md`): a rehydrate drops the container's chain, and the builder put the buckets' chain back.
+pub async fn builder_step<I: BuilderIo>(
+    io: &I,
+    cut: Option<graftyard_types::Timestamp>,
+) -> Result<Option<ChainHead>, crate::StoreError> {
+    let before = async |h: &ChainHead| -> Result<bool, crate::StoreError> {
+        let Some(cut) = cut else { return Ok(false) };
+        Ok(io.uploaded(h).await?.is_none_or(|at| at < cut))
+    };
+    match io.held().await? {
+        Some(h) if before(&h).await? => return io.step(true).await,
+        Some(_) => {}
+        None => {
+            if let Ok(Some(head)) = io.bucket_head().await {
+                if before(&head).await? {
+                    return io.step(true).await;
+                }
+                // A failed install leaves the container with no chain, and the step below builds a base, as before.
+                let _ = io.install(&head).await;
+            }
+        }
     }
-    io.step().await
+    io.step(false).await
 }
 
 /// Whether a composable miss goes on to ask its container (`true`) or the shard answers 503 `warming` (`false`), once

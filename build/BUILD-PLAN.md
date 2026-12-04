@@ -2277,6 +2277,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **F291 closed; F314 fixed in code (2026-12-04, branch `m7-f314`, $0), the lead's order.** `graftyard slo query --since` compares `minute` with the day's start in ms, not `to_unix_timestamp`, and `graftyard slo sql --since` prints the query. `tests/slobed/run.sh` runs it in DataFusion, where main's query fails with Basin's own planner error. `tests/m0carried/plant362.py` mutant 31. Left: F313 (the builder drops a pre-cut chain; the sweeper backstop) and F295's per-R2-call budget, both at $0, then their hosted checks on the next GC-on row after BF-86.
 
+**F313 fixed in code (2026-12-04, branch `m7-f313`, $0), the lead's ruling (a).** Past an expiring `Collect`'s cut the builder drops a composed-miss chain built before it and builds a base (`/compose?start=1&base=1`, off by default), and the sweeper deletes `clone/`, `archive-cache/` and `compose/` objects uploaded before the cut however late it runs, recording each purged run in `answers-cut/<network>/record` once all its deletes succeed (`decisions/DECISIONS.md`, "`builder-cut`"). `tests/m0carried/plant362.py` mutants 32 to 36. Hosted proof rides the next GC-on row after BF-86's rerun.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

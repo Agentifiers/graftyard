@@ -210,7 +210,17 @@ pub fn retire_plan(
 /// network 13132 from matching 131322.
 pub fn prefixes(network: NetworkId) -> Vec<String> {
     let n = network.0.0;
-    let by_net = ["pack", "committed/pack", "upload", "compose", "clone", "archive-cache", "blob", "committed/blob"];
+    let by_net = [
+        "pack",
+        "committed/pack",
+        "upload",
+        "compose",
+        "clone",
+        "archive-cache",
+        "blob",
+        "committed/blob",
+        "answers-cut",
+    ];
     let by_chain = ["archive", "snapshot", "inline-idx"];
     let mut out: Vec<String> = by_net.iter().map(|p| format!("{p}/{n}/")).collect();
     for p in by_chain {
