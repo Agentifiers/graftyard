@@ -17,7 +17,7 @@
 //
 //   node tests/m7/wp4/row.mjs <before|split|after>
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { EDGE, ROW, api, leaderOf, log, row, seed, sleep, statuses, voter } from "./lib.mjs";
 
 const [line] = process.argv.slice(2);
@@ -26,6 +26,7 @@ const OUT = `${ROW}/bf62.jsonl`;
 const SINK = process.env.SINK;
 const RATE = Number(process.env.RATE ?? 300);
 const STOP_LOAD = Number(process.env.STOP_LOAD ?? 9);
+const MAX_MIN = Number(process.env.MAX_MIN ?? 180);
 const SAMPLE = 100;
 const seeded = JSON.parse(readFileSync(`${ROW}/seedrows.json`, "utf8"));
 const keys = Array.from({ length: SAMPLE }, (_, i) => 2 ** 40 + Math.floor((i * seeded.rows) / SAMPLE));
@@ -33,7 +34,7 @@ const ev = (v) => { row(OUT, { line, at: new Date().toISOString(), ...v }); log(
 const size = async (s) => (await voter(C, s, "/bench_seed", { b030: { size: true } }, 60_000).catch((e) => ({ v: { error: String(e).slice(0, 120) } }))).v;
 const spend = () => {
   const o = execFileSync("python3", ["tests/fanout/acctcost.py", readFileSync(`${process.env.HOME}/.graft-m7w4/start.iso`, "utf8").trim()],
-    { env: { ...process.env, PREFIX: "graft-m7w4" }, encoding: "utf8", timeout: 120_000 });
+    { env: { ...process.env, PREFIX: "graft-m7w4-" }, encoding: "utf8", timeout: 120_000 });
   return JSON.parse(o.split("\n")[0]).prefix_usd;
 };
 
@@ -41,7 +42,13 @@ async function bodies() {
   const q = { q: { rows: { keys: keys.map((k) => ["comment", [{ Int: k }]]) } } };
   for (let i = 0; i < 20; i++) {
     if (i) await sleep(10_000);
-    const v = (await voter(C, await leaderOf(C), "/read", q, 120_000).catch((e) => ({ v: { error: String(e) } }))).v;
+    // Each voter in turn: a member answers only while it leads, and on this tier the leader can change within the
+    // seconds `leaderOf` takes (F276's rerun), so the first voter that answers is the leader at that moment.
+    let v = null;
+    for (const s of [0, 1, 2]) {
+      v = (await voter(C, s, "/read", q, 120_000).catch((e) => ({ v: { error: String(e) } }))).v;
+      if (Array.isArray(v?.value)) break;
+    }
     if (Array.isArray(v?.value)) {
       const out = {};
       for (const [, key, cols] of v.value) if (cols) out[key[0].Int] = Buffer.from(cols[0].Blob).toString("base64");
@@ -89,7 +96,12 @@ if (line === "before") {
   let stop = false, stopped = null, inFlight = 0, opened = 0, branches = 0;
   const IN_FLIGHT = Number(process.env.IN_FLIGHT ?? 64);
   const pairs = [];
-  const mainSha = (await api("GET", `${V3}/git/ref/heads/main`)).body?.object?.sha;
+  // Through git's ref advertisement: `GET git/ref` reads the whole tiers, 503 on this tier (F275's rerun).
+  const cred = `${ROW}/.row-cred.sh`;
+  writeFileSync(cred, `#!/bin/sh\n[ "$1" = get ] || exit 0\necho username=x\necho "password=$(cat "${ROW}/m7w.pat")"\n`, { mode: 0o700 });
+  const mainSha = execFileSync("git", ["-c", "credential.helper=", "-c", `credential.helper=${cred}`, "ls-remote", `${EDGE}/${R}.git`, "refs/heads/main"],
+    { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, encoding: "utf8" }).split("\t")[0];
+  unlinkSync(cred);
   async function one(i) {
     const r = i % 100;
     if (r < 70) {
@@ -138,7 +150,7 @@ if (line === "before") {
         ev({ spend: usd, counts, s503: s503.length });
         if (usd >= STOP_LOAD && !stop) { stop = true; stopped = { at: new Date().toISOString(), usd }; ev({ stopLoad: stopped }); }
       }
-      if (Date.now() - t0 > 3 * 3600_000) { ev({ timeout: "no slim end in 3 h" }); break; }
+      if (Date.now() - t0 > MAX_MIN * 60_000) { ev({ timeout: `no slim end in ${MAX_MIN} min` }); break; }
       await sleep(10_000);
     }
     done = true;

@@ -135,6 +135,143 @@ Under `tests/m7/wp4/`, all self-contained: no other install's files, and no toke
 - `seed.mjs`: the user, the repository, the agent refs and PRs, the hook, the insights install and the issues.
 - `push.mjs`: a new head on an agent ref.
 - `seedrows.mjs`: the comment seed on each member's current voter.
-- `row.mjs`: the `before`, `split` and `after` lines. Only `before` ran.
+- `row.mjs`: the `before`, `split` and `after` lines. Only `before` ran in the first run; all three ran in the rerun.
+- `f275.mjs`: F275's routes, each tried in a row with its status and time (rerun).
+- `f276.mjs`: each voter's role, applied index and memory every 5 s (rerun).
 - `lib.mjs`: shared helpers.
 - `hooksink/`: a hook receiver that records each delivery in arrival order.
+
+# Rerun after F107 (2026-12-04): fails, $1.75, torn down
+
+The lead's GO (T-01a17bda, 2026-12-04): the same row on a fresh graft-m7w4 from main `73ed50e5` (F107 merged as
+`8452aaad`), the same $10 stop, the prefix `graft-m7w4-` read every 30 minutes; record which of F275's routes answer
+and how fast; if F276's traps show, capture one trapping member's reads and memory, stop that clause, and carry on.
+
+**Result: BF-62 fails.** F107 works: on the seeded ~422 MB tier the four writes F275 named answered 201, and no write
+answered "too large for this edge's tier read". But site a's member of `repo:196608` went into a trap loop 12 s after
+the seed ended and stayed in it for the rest of the row, so the group lost its leader every few seconds. Under the split's
+load every metadata write answered 503: 2,980 of 2,980 in 11 minutes, by "not leader", "every member asked shed the
+read: overloaded" or "the leader answered no member's read index". The split recorded `MetaSplit` and `MetaSeed` and
+created the child, but never reached `MetaDropped`. The load was stopped at 03:30:14Z, and the install was torn down.
+
+## Steps (rerun)
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| Builds from `73ed50e5` | 02:10 to 02:22 | CLI; site with `test-faults`; image `graft-m7w4-gitshard:73ed50e5`, pinned by digest |
+| Row start | 02:12:10 | $0 on `graft-m7w4-` |
+| `init`, `sites add` a, b, c | 02:16 to 02:25 | All three on the first try (the probe fix held); rtt 0 -> 1 100 ms, 0 -> 2 192 ms |
+| `apps init`, site day, genesis, edge, `install --genesis` | 02:25 to 02:33 | Same flags and 70-format list as the first run; genesis `e457e9c8…` at `Release` index 3; precreate loop stopped |
+| Apps claims and registration, tools edge, hook sink | 02:33 to 02:34 | App 65536 and 131072, seven commands `ok` |
+| Mint key kid 1, `graft-m7w4-ops`, edge with `--ops` | 02:34 to 02:36 | Before the seed this time, so the insights consumer has tokens when the agent refs land |
+| Seed, agent heads `pre1` | 02:36 to 02:41 | Same as the first run; PRs #1 and #2 `overlap:1`, #3 none |
+| F275 probe `small` | 02:41 | Every route 200 or 201 (table below) |
+| Comment seed | 02:41:20 to 02:42:43 | 140,000 rows; 422,055,936, 422,002,688 and 422,002,688 bytes; digests equal |
+| F275 probes `seeded`, `seeded2` | 02:43 to 02:50 | Below |
+| F276 trace | 02:50 to 03:00 | Below; the clause stopped there |
+| `before` | 03:18:31 | 100 of 100 bodies; feed 200 with a cursor; clusters empty (labels and `/overlaps` answered 503); `sqliteFull` 0 on all three |
+| `split` | 03:18:49 to 03:30:14 | `splitAt` 421,801,408 on each member, `force` on the leader; `MetaSplit` and `MetaSeed` at 03:19:39; load stopped by hand at 03:30:14 |
+| F275 probe `quiet` | 03:31 to 03:39 | Writes and narrow reads still 503 with no load |
+| `after` | 03:40 | Stopped at LF-17's clone: 503 "the repository's access rows did not answer" |
+| Teardown | 03:42 to 03:49 | Below |
+
+## F275's routes on the ~422 MB tier
+
+Each route tried in a row through the edge as m7w (`tests/m7/wp4/f275.mjs`); times are wall times from the orb.
+
+| Route | Small repository (02:41) | Seeded, group led (02:43 to 02:46) | Seeded, member trapping (02:46 to 02:50, and 03:31 to 03:39) |
+| --- | --- | --- | --- |
+| `POST issues/{n}/comments` | 3 of 3 201, median 1.3 s | **5 of 5 201**, median 5.4 s, max 13.8 s | 0 of 10: 503 not leader / overloaded |
+| `POST issues` | 3 of 3 201, 1.1 s | **5 of 5 201**, 6.7 s, max 13.4 s | 0 of 10: 503 |
+| `POST releases` | 3 of 3 201, 1.1 s | **5 of 5 201**, 3.0 s, max 7.0 s | 0 of 10: 503 |
+| `POST git/refs` | 3 of 3 201, 1.2 s | not measured (the driver sent no sha: 4 x 422, then 503) | 0 of 10: 503 not leader |
+| `GET git/ref/{ref}` | not probed | not probed | 0 of 10: **503 "too large for this edge's tier read"** |
+| `GET .../activity` | 3 of 3 200, 1.2 s | 4 of 5 200, 1.7 s | 10 of 10 200, 2.1 to 2.3 s |
+| `GET issues/{n}`, `issues/{n}/labels`, `check-runs`, `/overlaps` | 200, 0.3 s | 3 of 5 each, 0.35 to 1.1 s | 0: 503 leader / overload |
+
+No write answered "too large": F107 removed F275's cause on every route it names. One whole-tier route is left: `GET
+git/ref/{ref}` (and so any client that reads a ref through REST) still reads `Rows::All` and answers 503 at this size; it is
+a read, not one of BF-62's writes, and `row.mjs` now reads `main`'s sha through `git ls-remote`.
+
+## F276: the trapping member
+
+Site a's member `repo:196608#1#f0` (the group's home and usual leader) [measured, Workers Logs and `/stats`]:
+
+- **The first error** is at 02:42:55.502Z, 12 s after the seed's last `/bench_seed` and before any probe: "Cannot invoke
+  closure from previous WASM instance" on `/status`. 70 ms earlier the member logged "names no release seq", which a
+  member logs once per Wasm instance (`host::this_release`), so a new instance had just started. At 02:42:56 the first
+  `memory access out of bounds` follows on `/entries`. In the 80 s before it the member's events all ended `ok` (no
+  exception, `exceededMemory` or `exceededCpu`), and no panic was logged in the whole row.
+- **The traps** are in callbacks, not in a request's own code: `worker::delay::Delay`'s poll closure (a timer) and
+  `js_sys::futures::queue::Queue`'s closure (a promise's continuation), each reached through
+  `wasm_bindgen::convert::closures::invoke`.
+- **The loop.** Each trap marks a critical error, and the next call logs "Reinitializing Wasm application"
+  (workers-rs's reinit). Closures left over from the replaced instance then fire into the new one and trap again.
+  "Reinitializing" counts on site a: 13 from 02:47, 56 from 02:50, 19 from 03:10, 266 from 03:20 (under the split's load),
+  89 from 03:30. `memory access out of bounds`: 100 from 02:43:45 to 02:50:24 (the query's cap), 38 from 03:18 to 03:26,
+  15 from 03:30 to 03:36. Sites b and c logged 1 to 9 in the same windows.
+- **Memory is not the cause.** Through 48 samples from 02:51 to 02:56 the trapping member read `wasmMemMb` 2.8 and
+  `heapPeak` 0.47 to 0.75 MB (wasm memory only grows, so no instance grew past 2.8 MB), and `heapPeak` fell between
+  samples 26 times, each a new instance. Its
+  followers read `wasmMemMb` 113 MB (site b) and 179 MB (site c), with 32 MB of dump cache (`memSplit.fold.caches.dumps`)
+  and no restart from memory. F65's member memory bound does not explain the trapping member.
+- **What it does to the group.** The member leads for a few seconds after each reinit, then loses it: `/status` flips
+  leader and follower between 5 s samples, and the edge's reads find "not leader" or no read index.
+
+Why a new instance started at 02:42:55, and why closures of the old one were still pending, is not in the logs. A
+candidate is the workers-rs reinit itself: it replaces the instance while timers and promise continuations of the old
+one are still queued in the same isolate, and each of those traps or throws on its next call, which marks the new
+instance critical in turn [inference]; nothing yet shows what started the first one. The trace is in
+`tests/m7/raw/bf62/f276.jsonl`, the route probes in `f275.jsonl` and the row's lines in `bf62.jsonl`.
+
+## Split line (rerun)
+
+`MetaSplit` and `MetaSeed` committed at 03:19:39Z: the child `repo-meta:196608` was created, seeded from snapshot
+`…/00000000000000000000-00000000000000000004-c6c2e53e…`. The parent members also started 69 multipart uploads of a
+metadata snapshot through index 2804 (43 in site a's bucket, 26 in site b's), from 03:19:24 to 03:22:23, and none
+completed. In 11 minutes the split never reached `childLoaded` or `MetaDropped`, and the slim never began. `sqliteFull`
+read 0 throughout.
+
+Load: `RATE` 300, `IN_FLIGHT` 64. Counts at 03:29:55Z: comments 1,620, issues 100, refs 357, commits 340, PRs 333,
+releases 230: **every one 503** (2,980 of 2,980). Spend reads at 03:24:43 and 03:29:55: $1.61 and $1.66.
+
+`after`: not reached beyond its first step. The bodies and feed reads were not recorded, because the line stopped at
+LF-17's clone (503 "the repository's access rows did not answer").
+
+## Teardown (rerun)
+
+1. `tests/fanout/teardown.py --sweep`: two shard containers torn down, none left running.
+2. Three queue consumers, seven scripts (`edge`, `tools-edge`, `hooksink`, `ops`, `site-{a,b,c}`, deleted with `?force=true`),
+   three container applications, three queues and five Secrets Store secrets were deleted.
+3. Buckets: site c's emptied (4) and deleted. Sites a and b answered 10008 "not empty" with no object listed: the split's
+   69 open multipart uploads. Each was aborted over R2's S3 API (43 and 26, all `ok`), and both buckets were then deleted.
+   The buckets' default lifecycle rule would have aborted them only after 7 days.
+4. Both image tags were deleted from the registry (`73ed50e5`, and the first run's `518e8a0b`, which that teardown left).
+
+Read-back at 03:48:35Z: no script, container application, bucket, queue, secret or Durable Object namespace with the
+`graft-m7w4-` prefix, and no `graft-m7w4` image.
+
+## Spend (rerun)
+
+`PREFIX=graft-m7w4- tests/fanout/acctcost.py` from 02:12:10Z:
+
+| Read | `graft-m7w4-` |
+| --- | --- |
+| 02:12:10Z, start | $0 |
+| 02:38:02Z, seeded | $0.01 |
+| 02:58:26Z, after the comment seed | $1.50 |
+| 03:15:31Z | $1.55 |
+| 03:38:28Z, load stopped | $1.72 |
+| 03:42:49Z, before teardown | **$1.75** |
+| 03:48:37Z, after teardown | $0 (the meter prices live scripts and namespaces only) |
+| 03:48:35Z to 04:03:40Z, idle meter | No `graft-m7w4-` Worker or Durable Object invocation and no container usage row for an application not listed (GraphQL `workersInvocationsAdaptive`, `durableObjectsInvocationsAdaptiveGroups`, `containersUsageAdaptiveGroups`; `tests/m7/raw/bf62/idle.json`); no `graft-m7w4` container application listed; the prefix read $0 over the window |
+
+The row's figure is $1.75. Both runs together: $3.25 of the two $10 stops.
+
+## What it means for BF-62
+
+- F107 did what F275 asked: at ~422 MB the writes no longer read the whole tiers, and they answer while the group is led.
+- BF-62 cannot pass until F276 is fixed. A member at this size goes into a reinit loop after the seed, with no load and
+  no split, and the loop takes the group's leader with it. This is the second run in a row to show it, on a fresh
+  install from a newer main.
+- `GET git/ref/{ref}` is a whole-tier read F107 does not cover (F275).

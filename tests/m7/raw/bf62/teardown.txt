@@ -1,0 +1,42 @@
+{"consumer_deleted":true}
+{"consumer_deleted":true}
+{"consumer_deleted":true}
+{"script":"graft-m7w4-edge","deleted":true,"errors":[]}
+{"script":"graft-m7w4-hooksink","deleted":true,"errors":[]}
+{"script":"graft-m7w4-ops","deleted":true,"errors":[]}
+{"script":"graft-m7w4-site-a","deleted":true,"errors":[]}
+{"script":"graft-m7w4-site-b","deleted":true,"errors":[]}
+{"script":"graft-m7w4-site-c","deleted":true,"errors":[]}
+{"script":"graft-m7w4-tools-edge","deleted":true,"errors":[]}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"emptied": 10, "refused": [], "left": 1}
+{"bucket":"graft-m7w4-site-a-packs","deleted":false,"errors":[10008]}
+{"emptied": 10, "refused": [], "left": 0}
+{"bucket":"graft-m7w4-site-b-packs","deleted":false,"errors":[10008]}
+{"emptied": 4, "refused": [], "left": 0}
+{"bucket":"graft-m7w4-site-c-packs","deleted":true,"errors":[]}
+{"queue_deleted":true}
+{"queue_deleted":true}
+{"queue_deleted":true}
+{"secret_deleted":true}
+{"secret_deleted":true}
+{"secret_deleted":true}
+{"secret_deleted":true}
+{"secret_deleted":true}
+{"emptied": 1, "refused": [], "left": 0}
+{"bucket":"graft-m7w4-site-a-packs","deleted":false,"errors":[10008]}
+{"emptied": 0, "refused": [], "left": 0}
+{"bucket":"graft-m7w4-site-b-packs","deleted":false,"errors":[10008]}
+{"emptied": 0, "refused": [], "left": 0}
+{"bucket":"graft-m7w4-site-a-packs","deleted":false,"errors":[10008]}
+{"emptied": 0, "refused": [], "left": 0}
+{"bucket":"graft-m7w4-site-b-packs","deleted":false,"errors":[10008]}
+{"emptied": 0, "refused": [], "left": 0}
+{"bucket":"graft-m7w4-site-a-packs","deleted":false,"errors":[10008]}
+{"emptied": 0, "refused": [], "left": 0}
+{"bucket":"graft-m7w4-site-b-packs","deleted":false,"errors":[10008]}
+{"bucket":"a","deleted":true,"e":[]}
+{"bucket":"b","deleted":true,"e":[]}
+read-back 2026-12-04T03:48:35Z: scripts [] apps [] buckets [] queues [] secrets [] ns []
