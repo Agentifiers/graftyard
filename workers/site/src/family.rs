@@ -1825,6 +1825,17 @@ fn identity_dep(chain: ChainId, bytes: &[u8]) -> Result<IdentityDep, String> {
     }
 }
 
+/// The owners on a `Names` shard whose record is `Solo` on `site` (a `/read` with `{"solo": site}`).
+fn solo_owners(f: &id::NamesFold, site: u64) -> Vec<i64> {
+    f.placements
+        .iter()
+        .filter(|(_, r)| {
+            r.name == graftyard_types::PlacementName::Solo && r.sites.iter().map(|s| u64::from(s.0)).eq([site])
+        })
+        .map(|(o, _)| o.0.0)
+        .collect()
+}
+
 fn q_id(q: &Value, k: &str) -> Option<AccountId> {
     q.get(k).and_then(Value::as_i64).map(|v| AccountId(DbId(v)))
 }
@@ -1874,13 +1885,18 @@ impl Family for Names {
             _ => refusal(e, 422),
         }
     }
-    /// `{"placement": owner}`, `{"login": key}`, `{"account": id}`, `{"email": digest hex}`, `{"accountLogins": [id, ..]}`,
+    /// `{"placement": owner}`, `{"solo": site}`, `{"login": key}`, `{"account": id}`, `{"email": digest hex}`, `{"accountLogins": [id, ..]}`,
     /// `{"repoOwner": id}`, `{"ids": true}`, `{"slug": s}`, `{"app": id}`, `{"client": id}`, `{"installation": id}`.
     fn read_json(f: &id::NamesFold, q: &Value) -> Value {
         use id::NamesRead;
         let mut out = serde_json::Map::new();
         if let Some(o) = q_id(q, "placement") {
             out.insert("placement".into(), json!(f.placement(o)));
+        }
+        // F251: the owners whose record is `Solo` on site `solo`, which `LeaveEvaluation`'s owners' step moves, owners
+        // whose `Authz` chain was never created included.
+        if let Some(site) = q.get("solo").and_then(Value::as_u64) {
+            out.insert("solo".into(), json!(solo_owners(f, site)));
         }
         if let Some(k) = q.get("login").and_then(Value::as_str)
             && let Ok(l) = id::Login::parse(k)
@@ -2406,7 +2422,31 @@ impl Family for Ids {
 
 #[cfg(test)]
 mod tests {
-    use super::{Family, Repo};
+    use super::{Family, Names, Repo};
+
+    /// F251: `{"solo": site}` names every owner whose record is `Solo` on that site, and none whose record is `Solo`
+    /// elsewhere, `Tri` with the site among its three, or moving with a `Solo` record behind it.
+    #[test]
+    fn a_names_shard_reads_its_solo_owners_on_a_site() {
+        use graftyard_types::{AccountId, DbId, PlacementName, PlacementRecord, SiteId, Timestamp};
+        let rec = |name, sites: &[u8], moving: Option<PlacementRecord>| PlacementRecord {
+            name,
+            sites: sites.iter().map(|s| SiteId(*s)).collect(),
+            home: SiteId(sites[0]),
+            generation: 1,
+            moving_from: moving.map(Box::new),
+            at: Timestamp(1),
+        };
+        let mut f = graftyard_identity::NamesFold::default();
+        let solo0 = rec(PlacementName::Solo, &[0], None);
+        f.placements.insert(AccountId(DbId(5)), solo0.clone());
+        f.placements.insert(AccountId(DbId(3)), solo0.clone());
+        f.placements.insert(AccountId(DbId(4)), rec(PlacementName::Solo, &[1], None));
+        f.placements.insert(AccountId(DbId(6)), rec(PlacementName::Tri, &[0, 1, 2], Some(solo0)));
+        let q = serde_json::json!({ "solo": 0 });
+        assert_eq!(Names::read_json(&f, &q)["solo"], serde_json::json!([3, 5]));
+        assert_eq!(Names::read_json(&f, &serde_json::json!({ "solo": 2 }))["solo"], serde_json::json!([]));
+    }
 
     /// Repository formats the site deliberately does not read, each with why. Every other `REPO_FORMAT_*` constant in
     /// `crates/git/src` must be in `Repo::reads()`: a member refuses an entry in a format it does not read as

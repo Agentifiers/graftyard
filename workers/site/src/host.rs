@@ -978,6 +978,7 @@ pub const READ_QUERIES: &[&str] = &[
     "refs",
     "core",
     "lsRefs",
+    "solo",
 ];
 
 /// A `/read` body's query code (`READ_QUERIES`): what it selects, not its first key, because `serde_json` sorts a
