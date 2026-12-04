@@ -14,6 +14,8 @@ from plant121 import run  # noqa: E402
 
 STATUS = 'crates/release/src/status.rs'
 BOX = 'workers/runners/box.mjs'
+VLIB = 'workers/vault/src/lib.rs'
+VAULT = ['cargo', 'test', '-q', '-p', 'graftyard-vault', '--test', 'vault', 'only_a_pass']
 REL = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', 'status']
 NODE = ['node', '--test', 'workers/runners/tests/box.test.mjs']
 MUTANTS = [
@@ -24,9 +26,13 @@ MUTANTS = [
     ("a vault status exactly at the stale bound pages as stale", STATUS,
      '    if age > VAULT_STALE_MS {', '    if age >= VAULT_STALE_MS {', REL),
     ("the vault's lag pages at its bound", STATUS,
-     's.lag_ms.filter(|l| *l > VAULT_LAG_ALARM_MS)', 's.lag_ms.filter(|l| *l >= VAULT_LAG_ALARM_MS)', REL),
+     's.behind_ms.filter(|l| *l > VAULT_LAG_ALARM_MS)', 's.behind_ms.filter(|l| *l >= VAULT_LAG_ALARM_MS)', REL),
+    ("the feed's age pages, so an idle install pages hourly", STATUS,
+     's.behind_ms.filter(|l| *l > VAULT_LAG_ALARM_MS)', 's.lag_ms.filter(|l| *l > VAULT_LAG_ALARM_MS)', REL),
     ("missed copies are keyed without their total, so a new loss stays quiet", STATUS,
      '            format!("vault missed {}", s.missed),', '            "vault missed".to_string(),', REL),
+    ("a pass that stops at its page bound does not say the feed has pages left", VLIB,
+     '            r.more = true;\n            r.feed_left = true;\n', '            r.more = true;\n', VAULT),
     ("a vCPU stop pages however old it is", STATUS,
      's.stop.filter(|x| now.saturating_sub(x.at) <= RUNNERS_STALE_MS)', 's.stop', REL),
     ("a repeating page never repeats", STATUS,

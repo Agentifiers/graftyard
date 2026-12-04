@@ -332,6 +332,9 @@ pub struct Report {
     pub deleted: usize,
     /// How far the newest stored object trails `now`, by its feed minute.
     pub lag_ms: Option<u64>,
+    /// The pass stopped reading the feed at `PAGES_PER_PASS` with pages left: only then does `lag_ms` say the vault
+    /// trails the feed, since an install that commits nothing writes no feed object and its lag grows too.
+    pub feed_left: bool,
     /// A bound stopped the pass with work left.
     pub more: bool,
     /// Another pass moved the state first; this one stopped.
@@ -627,6 +630,7 @@ pub async fn pass<H: Host>(h: &H) -> Result<(Report, VaultState), String> {
     for page in 0.. {
         if page == PAGES_PER_PASS {
             r.more = true;
+            r.feed_left = true;
             break;
         }
         let path = match after {

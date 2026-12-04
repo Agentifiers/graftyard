@@ -1022,3 +1022,28 @@ fn a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds() {
     assert_eq!((six.snapshot.clone(), six.first), (vec![snap], Index(16)));
     assert_eq!(six.stuck.as_deref(), Some("entry 16 is not in the vault"));
 }
+
+/// What `graft-ops` pages the vault's lag on (`status-pull`, `behind_ms`): a pass that stops at `PAGES_PER_PASS` with
+/// feed pages left says so; one that reads the feed to its end does not, however old its newest object is, as on an
+/// install that committed nothing for 30 minutes.
+#[test]
+fn only_a_pass_that_left_feed_pages_unread_says_it_trails_the_feed() {
+    let inst = RefCell::new(Install::default());
+    let v = Vault::new(&inst);
+    inst.borrow_mut().fill(ChainId::Release, 1);
+    inst.borrow_mut().feed(T0);
+    v.now.set(T0 + 30 * 60_000);
+    let idle = v.run();
+    assert_eq!((idle.lag_ms, idle.feed_left), (Some(30 * 60_000), false), "{idle:?}");
+
+    let objects = graftyard_vault::PAGES_PER_PASS * export::BATCHES_PAGE + 5;
+    for n in 0..objects as u64 {
+        inst.borrow_mut().fill(ChainId::Release, 1);
+        inst.borrow_mut().feed(T0 + 31 * 60_000 + n);
+    }
+    let behind = v.run();
+    assert!(behind.feed_left && behind.more, "{behind:?}");
+    let caught_up = v.run();
+    assert!(!caught_up.feed_left, "{caught_up:?}");
+    assert_eq!(kept_from_1(&v, &[])[&ChainId::Release].len(), objects + 1);
+}
