@@ -929,3 +929,79 @@ runs: $11.12 + $3.41 = $14.53 on the prefix, plus the fourth run's orphan ($0.35
 | Durable Object namespaces, image | Namespaces gone with their scripts; image `graft-m7w4-gitshard:4e52e2b0` deleted |
 | 21:42:33Z, read-back | No script, container application, bucket, queue, secret or Durable Object namespace with the prefix; the image list holds none for `m7w4` |
 | 22:06:43Z, container usage by application | Sites a, b and c's gitshard applications (`dda1385b`, `d5203fb7`, `78df766f`, deleted 21:36:40Z) have usage through the 21:30Z bucket (113.0, 109.1 and 23.0 GiB-min) and none in the 21:45Z or 22:00Z buckets: no container of this run outlived its application, unlike the fourth run's site b. Usage in those buckets belongs only to applications outside the prefix |
+
+## The idle restarts after the sixth run, traced ($0)
+
+The lead's ruling of 2026-12-04: find what a restart is, what wakes the members, and why the first read after an idle
+spell sheds, before any fix. Read from the three site scripts' saved Workers Logs (every event, 21:21 to 21:26 and
+21:30:20 to 21:31:10) and the edge's 503 line, then reproduced in local workerd (`tests/idlebed`). Nothing hosted ran.
+
+### What a restart is: an idle eviction, woken by the reads that saw it
+
+No event in the window ends `exceededMemory`, `exceededCpu`, in an exception or with a deploy; every outcome is `ok`,
+except three `canceled` alarms of other objects on site b [measured]. Sites b and c's repository members (`72d4be14…`,
+`4e0a464e…`) took their last request at 21:24:06 and then nothing for 374 s; site a's (`84ee3c9d…`) took alarms about
+every 2 s until 21:25:04 and then nothing for 316 s. The next event on all three was one of the four `/status` reads my
+probes sent at 21:30:21 [measured]. A restore draws a new `boot`, and `boots` stayed `[0, 0]`, because a boot more than
+`BOOT_IDLE` (5 s) after `saved_at` is an idle eviction and is not counted (`design/DESIGN.md`, Shape, `boots`). So the
+"restart about once a minute" was the cadence of my own `/status` reads, each waking an evicted object. No self-armed
+alarm and no reconnect woke the members in the silent spans, and site a's 2 s alarms stopped on their own.
+
+### Why the feed cursor got 410
+
+A member's feed ring lives in memory, keyed by object and boot (`workers/site/src/feed.rs`, `of`; `feed-per-member`),
+and a new boot starts it at the first poll (`Ring::start`). Site b's ring held the cursor at 21:21:53 (floor 839) and
+read floor = through = 8,929 at 21:22:58, the first poll after its restart at 21:22:55 (the isolate's first-log line)
+[measured]. Any eviction of the member that holds a cursor loses it, and a follower of an idle group is evicted within
+seconds of its last request. BF-62's line passed only because `after` polled within 80 s of the load. The ring rule
+(`design/AGENT-LAYER.md`, "Activity feed": "An install or a first poll ... restarts the ring") allows this 410, so
+it is a design gap, not a code bug.
+
+### Why the first write after the idle spell got 503
+
+The edge's line for `POST issues/4/comments` at 21:31:00: `spread: "shed"`, members `repo:196608#1#f1` and `#f2`, each
+`ms: 2000`, `shed: false`: neither follower answered its read-index `/read` inside `FOLLOWER_CALL` (2 s), so the write's
+tier read failed "every member asked shed the read" (`graftyard_lookup::spread_verdict`) [measured]. On the members,
+site b's `/read` ran 4,421 ms wall with 2,614 ms CPU and site c's 1,999 ms wall with 1,611 ms CPU; after the load, no
+other `/read` on them took over 500 ms of CPU except site c's first one after the load (1,473 ms at 21:21:34)
+[measured]. Site a had resumed its term by 21:31:04 (`/commit`), so the leader was not the cause.
+
+The cost is the account index's rebuild. The write's read is a narrow write answer
+(`graftyard_api::narrow::write_answer`), which calls `named_accounts` for its login picks; that reads each tier's kept
+`NamedIndex` (`workers/site/src/tier.rs`, `TierSql::named`), held in memory only, so a new boot finds it empty and
+`NamedIndex::build` scans every `NAMING` table, `comment`'s 140,000 rows among them. F276 put this index in so the scan
+would not run per hook delivery; it still runs once per boot, and an idle group's members boot on every wake.
+
+The bed (`tests/idlebed`, F276's bed at about 422 MB, the site's own build of `cfc6dfb3`, with a log line around
+`NamedIndex::build` added for the run and removed after):
+
+| Read on each follower | Site 1 | Site 2 |
+| --- | --- | --- |
+| First narrow write read of a boot (three boots each) | 2,009 to 2,245 ms | 1,952 to 2,302 ms |
+| The same read again, same boot | 97 to 571 ms | 113 to 457 ms |
+| Access rows alone, first of a boot (no account index) | 202 ms | 118 ms |
+| `NamedIndex::build` of the metadata tier, logged | 1,523 and 1,529 ms | 1,538 and 1,456 ms |
+| `NamedIndex::build` of the core tier, logged | 0 ms | 0 ms |
+
+So on a woken follower the first write read spends about 1.5 s scanning the metadata tier, and with the read itself
+it passes 2 s, as hosted [measured, local workerd; hosted CPU was 1.6 to 2.6 s]. Every repository write and every
+narrow API read that needs logins (`narrow::answer`, `command_rows`) and every hook directory
+(`hookseq::directory`) pays it once per boot. The scan grows with the tier: this is 140,000 comments.
+
+Site a's first `/entries` after its own restore (2,586 ms CPU, 21:30:48) is a log read, not this index, and did not
+shed anything; it is noted, not traced.
+
+### What a fix would change (not built)
+
+The 503 and the 410 have one trigger, a woken member, and separate causes:
+
+1. **The account index.** Persist `NamedIndex` with the tier (a table of account and count, written in the same
+   transaction as the rows that change it), so a boot reads it instead of scanning; or build it on the alarm after a
+   restore, off the read path, and let a read before then answer `whole: true` for its picks. The first moves the
+   cost to every apply that touches a `NAMING` row; the second leaves the first read slower but never past 2 s.
+2. **The feed ring.** A ring that dies with the boot cannot keep a cursor across an idle eviction on any member. The
+   edge's ring-miss fallback (`feed-ring-miss`) ends at the leader, whose ring is also in memory. Either the ring
+   restarts from the member's applied log back to its floor on the first poll after a boot (the events are a fold
+   of the log the member still holds), or the design's 410 rule names an idle eviction and BF-62's line is read
+   against it. Which one is the lead's call; the first changes `Ring::start` and costs a log scan of up to
+   `FEED_RING` entries per boot of a polled member.
