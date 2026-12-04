@@ -2130,8 +2130,9 @@ fn merged_fork(b: &Bed, whole: bool) -> Log {
 /// with the fork gone it still fails as before, whole: the disk serves none of it.
 #[test]
 fn a_fork_merge_on_the_root_chain_loads_without_the_forks_chain() {
-    let serves = |b: &Bed, r: Result<Report, StoreError>, case: &str| {
+    let serves = |b: &Bed, r: Result<Report, StoreError>, case: &str, backstop: usize| {
         let r = r.unwrap_or_else(|e| panic!("{case}: {}", e.0));
+        assert_eq!(r.backstop, backstop, "{case}: the backstop's retries");
         assert_eq!(r.cursor.at(CHAIN), Index(32), "{case}");
         for o in [1000, 1001] {
             assert!(b.disk.objects.borrow().contains(&o), "{case}: object {o}, of the merge and the push after it");
@@ -2149,7 +2150,7 @@ fn a_fork_merge_on_the_root_chain_loads_without_the_forks_chain() {
             let b = bed(30, 10, 0);
             let fork = merged_fork(&b, whole);
             let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
-            serves(&b, go(&b, &net, chains), &format!("{new}: rehydrate of {chains:?}"));
+            serves(&b, go(&b, &net, chains), &format!("{new}: rehydrate of {chains:?}"), usize::from(!whole));
         }
         // (c): the disk served both chains with the fork at 4; the fork pushes 505 and the root merges it.
         let b = bed(30, 10, 0);
@@ -2157,13 +2158,13 @@ fn a_fork_merge_on_the_root_chain_loads_without_the_forks_chain() {
         let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
         go(&b, &net, &[CHAIN, FORK]).unwrap();
         fork.entries.replace(merged_fork(&b, whole).entries.into_inner());
-        serves(&b, go(&b, &net, &[CHAIN, FORK]), &format!("{new}: catch-up after the fork moved"));
+        serves(&b, go(&b, &net, &[CHAIN, FORK]), &format!("{new}: catch-up after the fork moved"), usize::from(!whole));
     }
     // (d): the fork is deleted after the merge; its group answers nothing, and a new disk rehydrates the root.
     let b = bed(30, 10, 0);
     let fork = merged_fork(&b, true);
     let net = Net { root: &b.log, fork: &fork, down: Cell::new(true) };
-    serves(&b, go(&b, &net, &[CHAIN, FORK]), "a whole merge pack: rehydrate after the fork's deletion");
+    serves(&b, go(&b, &net, &[CHAIN, FORK]), "a whole merge pack: rehydrate after the fork's deletion", 0);
     // The known gap: a thin merge written before the fix, its fork deleted. It fails as before, with no ref served.
     let b = bed(30, 10, 0);
     let fork = merged_fork(&b, false);
