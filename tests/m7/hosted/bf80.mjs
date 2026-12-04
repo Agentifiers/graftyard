@@ -342,7 +342,9 @@ const steps = {
     const fresh = await fetch(EDGE + "/_t/ui/login/session", { method: "POST", headers: { "content-type": "application/json", "user-agent": "graftyard-bf81/1" },
       body: JSON.stringify({ login, password: u.password }) });
     const device = fresh.headers.getSetCookie().find((c) => c.startsWith("__Host-gy_device="))?.split(";")[0];
-    const { key, m } = await waitFor((k, m) => k.endsWith(addr(name)) && m.h("subject") === `A new sign-in to ${login}`, 120_000, "sign-in notice");
+    // The driver's own `signin` sends no device cookie either, so only a notice that arrived after this sign-in counts.
+    const since = new Date(t0).toISOString();
+    const { key, m } = await waitFor((k, m) => k.endsWith(addr(name)) && k.slice(5, 29) >= since && m.h("subject") === `A new sign-in to ${login}`, 120_000, "sign-in notice");
     (state.seen ??= []).push(key);
     save();
     log(`notice ${login}: sign-in ${fresh.status}, device cookie ${Boolean(device)}; mail ${key} "${m.h("subject")}" ${(Date.parse(key.slice(5, 29)) - t0) / 1000} s after`);
