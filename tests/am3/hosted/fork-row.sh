@@ -63,6 +63,17 @@ spend() {  # graft-m4a and the runner account (graft-agents-m4a- and graft-runne
   echo "row since $from: graft-m4a \$$a, graft-agents-m4a- \$$r, graft-runners \$$h, total \$$(python3 -c "print(round($a + $r + $h, 3))") (stop \$$STOP)"
   python3 -c "import sys; sys.exit(0 if $a + $r + $h < $STOP else 1)" || echo "STOP: the row passed its \$$STOP stop"
 }
+# The agents Release view (fh5's `roll` and `pin`): every page replayed by relview against the install's anchor, and a
+# customer-signed entry bound to its last digest, as lf19.sh's.
+ANCHOR=$(grep -E '^(install|customer_key) ' "$W/install.toml" | sed -E 's/.*= *"([^"]*)"/\1/' | xargs)
+view() { node tests/m5/bf46/view.mjs pages "$K/pages.json" >/dev/null && "${RELVIEW:?}" $ANCHOR "${1:-0}" <"$K/pages.json"; }
+post() { "${G:?}" --config "$W/install.toml" release post "$1" --edge "$GRAFT_EDGE" 2>&1; }
+sign() {
+  local v; v=$(view 0)
+  echo "$v" | jq -r .keys_entry | python3 -c "import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read().strip()))" >"$K/keys.entry"
+  "$G" --config "$W/install.toml" release entry "$1" --out "$K/$2.unsigned" --prev "$(echo "$v" | jq -r .prev)" --keys "$K/keys.entry" >/dev/null &&
+    "$G" sign "$K/$2.unsigned" --out "$K/$2.signed" --key "$W/customer.key" >/dev/null
+}
 # graft-runners' Sandboxes that run, as one number (L0-04's runner; teardown fails while any runs).
 runners_running() {
   rapi "$RB/containers/applications" | jq -r '.result[]? | select(.name | startswith("graft-runners-")) | .id' |
@@ -124,6 +135,7 @@ agents)
   } 2>&1 | log ;;
 repo | reader | big | forks | stopped | cross | j2forks | j2 | forksgone | siteclones | leader | lf9 | b036 | a3 | a3inrepo | l012)
   { spend | tee /dev/stderr | grep -q "^STOP" && { echo "not run: past the stop"; exit 3; }
+    [ "$STEP" = a3 ] && date +%s%3N >"$O/a3.t0"
     PROBE_URL=$PROBE_URL node tests/am3/hosted/fork.mjs "$STEP" "$O" "fork-$TAG" "$K/ctrl.token" "$FRONT_URL"; echo "$STEP exit $?"
   } 2>&1 | log ;;
 teardown)
@@ -206,6 +218,129 @@ ok = tally["full_windows"] == 0 and tally["bases"] == 0 and tally["no_count"] ==
 print("bslog", "PASS" if ok else "FAIL", "(windows still full at 1 s, unread:", tally["full_windows"], ")")
 PY
   } 2>&1 | log ;;
+agents2)
+  # fh5 (F304): the agents half LF-19 r2 ran (`lf19.sh agents`, PUTAPPS=1) for one fork-mode repository: slot B of both
+  # Apps staged and both rotate PutApps committed at once (each record then lists the B key the scripts sign with on
+  # slot 1, as the view says); every script bound to slots A and B; the agents graft-ops (`webhook_secret`, the
+  # workspace App, the slots) and its first cron run; `hook` after the PutApps (they clear graftyard-agent's webhook);
+  # then c1, this checkout's TaskBox controller, signed into the agents bucket for `roll`. c1's formats.txt is the one
+  # of the install's last rolled release (FMT_FROM, default r9), so c1 reads every enabled format.
+  { spend | tee /dev/stderr | grep -q "^STOP" && { echo "not run: past the stop"; exit 3; }
+    P=$AP; RSTORE=$(cat "$W/runner-store")
+    TB_SLOTS="{\"AGENT_APP_KEY\": [\"$P-AGENTS_APP_KEY_A\", \"$P-AGENTS_APP_KEY_B\"], \"WORKSPACE_APP_KEY\": [\"$P-WORKSPACE_APP_KEY_A\", \"$P-WORKSPACE_APP_KEY_B\"]}"
+    export HARNESS_REPO=m3org/fork-$TAG HARNESS_PUSHES=2 WEBHOOK_URL=$FRONT_URL/
+    day() { ROW=kill TB=1 bash tests/am3/hosted/lf7-day.sh "$TAG" "$@"; }
+    kr() { bash tests/am3/hosted/kill-row.sh "$TAG" "$@"; }
+    runner() { CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN "$@"; }
+    for s in init register keys infra; do kr $s >/dev/null 2>&1; e=$?; echo "$s exit $e"; [ $e -eq 0 ] || exit 1; done
+    read -r APP WS <"$K/app-ids"; echo "app ids $APP $WS"
+    for app in graftyard-agent:$APP graftyard-workspace:$WS; do
+      rm -f "$K/agents/agents-rotate-${app%%:*}.request.json"
+      runner "$G" --config "$W/install.toml" agents rotate --app "${app%%:*}" --app-id "${app##*:}" \
+        --account "$CLOUDFLARE_RUNNER_ACCOUNT_ID" --out "$K/agents" 2>&1 | grep -E "written|exit" | cut -c1-160
+      echo "rotate ${app%%:*} exit ${PIPESTATUS[0]}"
+    done
+    for appn in graftyard-agent graftyard-workspace; do
+      node -e "import('./tests/am1/hosted/lib.mjs').then(async ({must}) => { const [r] = JSON.parse(require('fs').readFileSync('$K/agents/agents-rotate-$appn.request.json')); const o = await must(r.chain, r.cmd); console.log('PutApp ($appn) on ' + r.chain + ': ' + JSON.stringify(o?.ok ? 'ok' : o)); })"
+    done
+    TB_EXTRA="{\"slots\": $TB_SLOTS}" kr taskbox >/dev/null 2>&1; echo "taskbox exit $?"
+    day controller >/dev/null 2>&1; echo "controller exit $?"
+    FRONT_SLOTS=$P-AGENTS_APP_KEY_A,$P-AGENTS_APP_KEY_B day front >/dev/null 2>&1; echo "front exit $?"
+    FRONTB=1 TB_EXTRA="{\"slots\": $TB_SLOTS}" kr taskbox >/dev/null 2>&1; echo "taskbox (front) exit $?"
+    jq -c '{slots, agents_front, harness}' "$K/taskbox.json"
+    day controller >/dev/null 2>&1; echo "controller (front) exit $?"
+    OPS_EXTRA="{\"webhook_secret\": \"$P-AGENTS_WEBHOOK_SECRET_A\", \"workspace_app_id\": $WS, \"slots\": $TB_SLOTS}" \
+      day ops 2>&1 | tail -3; echo "ops exit ${PIPESTATUS[0]}"
+    for s in probe-deploy install hook; do kr $s >/dev/null 2>&1; e=$?; echo "$s exit $e"; [ $e -eq 0 ] || exit 1; done
+    tail -3 "tests/am3/raw/kill-$TAG/hook.log"
+    mkdir -p "$W/wp3"; api "$B/r2/buckets/graft-m4a-releases/objects/${FMT_FROM:-r9}/formats.txt" >"$W/wp3/formats.txt"
+    echo "formats.txt from ${FMT_FROM:-r9}: $(tr '\n' ' ' <"$W/wp3/formats.txt")"
+    BUNDLES=c1 day bundles 2>&1 | tail -3
+    for n in controller front ops; do echo "$(deployment $P-$n "$RB" rapi)"; done
+  } 2>&1 | log ;;
+roll)
+  # fh5 (F304, the lead's ruling): a ControllerRoll to c1 made as LF-19's N was (`lf19.sh n`). The deploy token is
+  # blocked so the agents graft-ops cannot step R in beside N (N's version, the pin LF-19 r2 left, is deleted), the
+  # customer's Abort to c1 at step 0 has graft-ops deploy c1 at 100%, then the token is unblocked. The roll clears
+  # the view's ControllerPointer (`group.rs`: the next intent that rolls a pinned script clears its pin).
+  { spend | tee /dev/stderr | grep -q "^STOP" && { echo "not run: past the stop"; exit 3; }
+    day() { ROW=kill TB=1 bash tests/am3/hosted/lf7-day.sh "$TAG" "$@"; }
+    rel=$(jq -r .release "$K/rel-c1.json"); echo "c1 release $rel"
+    for i in $(seq 1 30); do view 0 | jq -e --arg r "${rel:0:8}" '.uploads | index($r)' >/dev/null && break; sleep 20; done
+    echo "uploads hold c1: $(view 0 | jq -c --arg r "${rel:0:8}" '.uploads | index($r) != null')"
+    echo "before: $(view 0 | jq -c '{count, current: (.current != null), controller_pin, rolled: .rolled.Controller}')"
+    day block >/dev/null 2>&1; echo "deploy token blocked"
+    node tests/m5/bf46/view.mjs pages "$K/pages.json" >/dev/null
+    "$G" --config "$W/install.toml" release roll "$rel" --entries "$K/pages.json" --key "$W/customer.key" --ttl-s 21600 \
+      --edge "$GRAFT_EDGE" 2>&1 | tail -2
+    ROLL=$(view 0 | jq -r '[.entries[] | select(.kind == "Intent")][-1].entry' | sed 's/.* id //')
+    echo "{\"Abort\": {\"intent\": \"$ROLL\", \"target\": \"$rel\"}}" >"$K/abort.json"
+    sign "$K/abort.json" abort && echo "Abort: $(post "$K/abort.signed")"
+    day unblock >/dev/null 2>&1; echo "deploy token unblocked"
+    for i in $(seq 1 30); do c=$(view 0 | jq -c '{count, current: (.current != null), controller_pin, rolled: .rolled.Controller}'); [ "$(echo "$c" | jq -r .current)" = false ] && break; sleep 20; done
+    echo "after: $c"
+    echo "$(deployment $AP-controller "$RB" rapi)"
+  } 2>&1 | log ;;
+pin)
+  # fh5, before the task: what a box's alarm will read. The view's ControllerPointer (`controller_pin`), the
+  # controller's deployment, and graft-agents-front's own view (`/_agents_front/status`, `view.controller`, what its
+  # pointer answer carries). PASS when the controller runs one version at 100% and neither view names another
+  # version, so `TaskBox::held_for` holds no box (F304).
+  { v=$(view 0 | jq -c '{count, current: (.current != null), controller_pin, rolled: .rolled.Controller}'); echo "view: $v"
+    dep=$(rapi "$RB/workers/scripts/$AP-controller/deployments" | jq -c '[.result.deployments[0].versions[]? | [.version_id, .percentage]]')
+    echo "controller deployment: $dep"
+    st=$(curl -s -H "x-front-token: $(cat "$K/front.token")" "$FRONT_URL/_agents_front/status" | jq -c '{agentsFront, view: (.view | {controller, index, failing})}')
+    echo "front: $st"
+    live=$(echo "$dep" | jq -r 'if length == 1 and .[0][1] == 100 then .[0][0] else "" end')
+    pin=$(echo "$v" | jq -r '.controller_pin // ""'); fpin=$(echo "$st" | jq -r '.view.controller // ""')
+    if [ -n "$live" ] && { [ -z "$pin" ] || [ "$pin" = "$live" ]; } && { [ -z "$fpin" ] || [ "$fpin" = "$live" ]; }; then
+      echo "pin PASS: controller $live at 100%, view pin ${pin:-none}, front pin ${fpin:-none}"
+    else
+      echo "pin FAIL: controller ${live:-split $dep}, view pin ${pin:-none}, front pin ${fpin:-none}"
+    fi
+  } 2>&1 | log ;;
+alarms)
+  # fh5, F299 hosted: every TaskBox alarm of the controller and every `/_agents_front/pointer` call since `a3.t0`, from
+  # Workers Logs on the runner account. A pointer call over POINTER_READ_MS (2 s) or not answered 200 is a read the box
+  # took as `Pointer::Unread`; F299 then wants the box's next alarm within POINTER_TTL (5 s), and HEARTBEAT (30 s)
+  # after every answered read. Prints each Unread with the gap to the next alarm, and the gap distribution.
+  { FROM=$(cat "$O/a3.t0") TO=${ALARMS_TO:-$(date +%s%3N)} CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID \
+      CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN AP=$AP python3 - <<'PY'
+import json, os, urllib.request
+acct, tok, ap = os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["CLOUDFLARE_API_TOKEN"], os.environ["AP"]
+url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/workers/observability/telemetry/query"
+def query(script, a, b):
+    body = {"queryId": "q", "timeframe": {"from": a, "to": b}, "view": "events", "limit": 100, "parameters": {"filters": [
+        {"key": "$metadata.service", "operation": "eq", "type": "string", "value": script}]}}
+    r = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                               headers={"authorization": f"Bearer {tok}", "content-type": "application/json"})
+    return json.load(urllib.request.urlopen(r, timeout=60)).get("result", {}).get("events", {}).get("events", [])
+def events(script, a, b):
+    out, todo, full = {}, [(a, b)], 0
+    while todo:
+        x, y = todo.pop(); ev = query(script, x, y)
+        if len(ev) >= 100:
+            if y - x > 1000: todo += [(x, (x + y) // 2), ((x + y) // 2, y)]; continue
+            full += 1
+        for e in ev: out[(e["timestamp"], e.get("$workers", {}).get("requestId"))] = e
+    return sorted(out.values(), key=lambda e: e["timestamp"]), full
+frm, to = int(os.environ["FROM"]), int(os.environ["TO"])
+ctl, f1 = events(f"{ap}-controller", frm, to)
+alarms = sorted({e["timestamp"] for e in ctl if e.get("$workers", {}).get("eventType") == "alarm"})
+fr, f2 = events(f"{ap}-front", frm, to)
+reads = [(e["timestamp"], e["$workers"].get("wallTimeMs"), ((e["$workers"].get("event") or {}).get("response") or {}).get("status"))
+         for e in fr if (e.get("$workers", {}).get("event") or {}).get("path") == "/_agents_front/pointer"]
+unread = [r for r in reads if r[2] != 200 or (r[1] or 0) > 2000]
+for t, wall, st in unread:
+    nxt = next((a for a in alarms if a > t + (wall or 0)), None)
+    print(json.dumps({"unread_at": t, "wall_ms": wall, "status": st, "next_alarm_after_ms": nxt and nxt - t}))
+gaps = [b - a for a, b in zip(alarms, alarms[1:])]
+print(json.dumps({"alarms": len(alarms), "pointer_reads": len(reads), "unread": len(unread),
+                  "gaps_le_6s": sum(g <= 6000 for g in gaps), "gaps_29_32s": sum(29000 <= g <= 32000 for g in gaps),
+                  "gaps_other": sorted(g for g in gaps if not (g <= 6000 or 29000 <= g <= 32000))[:20],
+                  "max_wall_ms": max((r[1] or 0 for r in reads), default=None), "full_windows": f1 + f2}))
+PY
+  } 2>&1 | log ;;
 cost) spend 2>&1 | log ;;
-*) echo "step: state site edge agents repo reader big forks stopped cross j2forks j2 forksgone shardstop siteclones bslog leader lf9 b036 a3 a3inrepo l012 teardown cost"; exit 2 ;;
+*) echo "step: state site edge agents agents2 roll pin repo reader big forks stopped cross j2forks j2 forksgone shardstop siteclones bslog leader lf9 b036 a3 alarms a3inrepo l012 teardown cost"; exit 2 ;;
 esac
