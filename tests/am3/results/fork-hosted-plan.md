@@ -963,3 +963,48 @@ $0.00. Total $0.16 of the $1.50 stop; the graft-m4a prefix's day total was $4.73
 **Left on graft-m4a.** Sites `040f4836` / `16678fad` / `de139973`, edge `5a1de79d`, ops `ac4cd9a5`, 59 formats, image
 `graft-m4a-gitshard@sha256:7efb8455…`. The Release view's `ControllerPointer` is **null**; its last entries are the roll
 (1573) and the `Abort` (1574). m4a was handed to WP3 (`T-01a23b8b-a466-7465-ba7f-6e8f0df509a6`) for its managed row.
+
+## After fh7: F319 built and F299 judged by the fixed reader ($0, 2026-12-04)
+
+The lead's rulings after fh7: F319 (b), and the F299 reader's pairing. Built on branch `f319-token-gate`, from main
+`202d6f59`; no hosted row.
+
+**F319 (b).** A fork-mode box starts no Sandbox until its workspace token answers 201 (`TaskBox::first_start`,
+`crates/git/src/taskbox.rs`). The controller's first start (`queued_start`, `workers/controller/src/taskbox.rs`) mints
+the workspace token for the fork it just named, before the start: a 201 starts the Sandbox with the token cached for
+it; a 503 with a numeric `retry-after` (`TokenAnswer::Unready`) stores the box queued, counts no try, and arms the next
+alarm at `retry-after`, not a `HEARTBEAT`; still 503 at `TOKEN_WAIT` (120 s) from the box's store (`stored`, set at
+`/start`), the task fails with the base's reason, which `report_base` then owes the base. Any other answer, a 503
+without `retry-after` included, is one failed try toward `START_TRIES` as before (F156). In fh7's sequence the first
+Sandbox would have started at 20:06:55Z on the 201, not at 20:06:11.9Z, and no `ReceivePackBase` refusal would follow.
+
+- Test: `crates/git/tests/taskbox.rs`, `a_fork_mode_box_starts_its_first_sandbox_only_after_its_workspace_token_is_minted`.
+  The first two mints 503 with `retry-after: 5`, the third 201: no Sandbox before the 201, exactly one after it, each
+  wait 5 s, no try counted. 503 at 119,999 ms after the store waits, at 120,000 ms fails with the base's message; a
+  422 three times fails as F156 does; a box stored before F319 counts from its first 503.
+- Plants: `tests/m0carried/plant452.py`, **8 of 8 caught**: a 503 starting the Sandbox (main's behaviour, fh7's bug),
+  a 503 counted as a try, a `HEARTBEAT` wait, the bound at 60 s, inclusive at 120 s, or none, the bound counted from
+  the first 503, and a 503 with no `retry-after` taken as a wait.
+- Not covered natively: the host's alarm at `retry-after` and the token cache are wasm-only code (`queued_start`,
+  `workspace_token`); ctlboot does not serve a task start (its local workerd has no edge to mint against), so no
+  local run drives them. Checked by wasm32 clippy with and without test-faults.
+
+**F299: judged from fh6's and fh7's raw logs [measured, Workers Logs, runner account].** `tests/am3/hosted/f299.py`
+pairs each Unread read with the next alarm that starts after the read ends, due by the read's end plus `POINTER_TTL`
+(plus 1 s of dispatch slack), or as the read's alarm ends when that alarm ran past it. The read's alarm is the last
+that started before the read ends. A read in the task's last alarm, or in an alarm that ended on an error (whose host
+arms a `HEARTBEAT` without `next_alarm`), is excluded. `fork-row.sh <tag> alarms` now saves the window's events as
+`f299-events.json` and runs it; fh6's and fh7's are saved from the same windows.
+
+| Row | Unread read ended | Wall | Next alarm after the read | Verdict |
+| --- | --- | --- | --- | --- |
+| fh6 | 14:52:57.2Z | 2,020 ms | 4,058 ms | **PASS** |
+| fh6 | 14:53:52.2Z | 2,664 ms | none | excluded: the task's last alarm |
+| fh7 | 20:06:15.2Z | 3,434 ms | 35,741 ms | excluded: its alarm ended on F305's 503 (F319) |
+| fh7 | 20:07:17.8Z | 3,320 ms | 2,879 ms | **PASS** |
+| fh7 | 20:07:54.4Z | 3,182 ms | 3,012 ms | **PASS** |
+
+So F299's re-arm from the read is hosted in three cases and failed in none. `tests/am3/hosted/test_f299.py` (6 cases,
+no network) checks the pairing, the bound and slack, the long-alarm case, only Unread reads judged, both exclusions,
+and both rows' totals; pairing by the alarm that holds the read (the old reader), dropping the error exclusion, or no
+slack each fail it. The hold under a slow answer with a pin set is still not hosted.

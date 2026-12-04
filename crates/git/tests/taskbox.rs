@@ -632,7 +632,7 @@ fn a_paused_and_resumed_task_gets_one_log_before_its_final_state() {
 #[test]
 fn a_cancel_before_or_during_the_first_start_is_final() {
     // Before: the cancel came first.
-    let mut b = TaskBox::queued(task(), true);
+    let mut b = TaskBox::queued(task(), true, 0);
     assert_eq!(b.task.state, TaskState::Cancelled);
     assert!(!b.start_due(), "a cancelled box owes no start");
     assert_eq!(b.start("v1", 0), Err(StepErr::Final));
@@ -641,7 +641,7 @@ fn a_cancel_before_or_during_the_first_start_is_final() {
     assert_eq!(b.after_start(false), Act::Keep);
     assert_eq!(b.unreported(), None, "the cancel endpoint set the state");
     // A created delivery with no cancel before it: queued until its alarm's start.
-    let mut q = TaskBox::queued(task(), false);
+    let mut q = TaskBox::queued(task(), false, 0);
     assert!(q.start_due());
     assert_eq!(q.on(alarm(false, "v1"), 0), Ok(Act::Keep), "the heartbeat itself starts nothing");
     // During: the start named its Sandbox, and the cancel landed across the launch's awaits.
@@ -654,7 +654,7 @@ fn a_cancel_before_or_during_the_first_start_is_final() {
     assert_eq!(q.on(alarm(false, "v1"), 20), Ok(Act::Keep), "and starts none");
     assert_eq!(q.on(pushed(sb(1), ObjectId([3; 20])), 30), Err(Report::Refused(StepErr::Final)));
     // A start not cancelled keeps its container.
-    let mut r = TaskBox::queued(task(), false);
+    let mut r = TaskBox::queued(task(), false, 0);
     r.start("v1", 0).unwrap();
     assert_eq!(r.after_start(true), Act::Keep);
 }
@@ -665,7 +665,7 @@ fn a_cancel_before_or_during_the_first_start_is_final() {
 fn a_first_start_that_keeps_failing_fails_the_task_and_tells_the_base() {
     use graftyard_git::task::TaskApiState::Failed;
     use graftyard_git::taskbox::START_TRIES;
-    let mut b = TaskBox::queued(task(), false);
+    let mut b = TaskBox::queued(task(), false, 0);
     for _ in 1..START_TRIES {
         b.unstarted("graftyard-workspace installation: 503");
         assert!(b.start_due(), "still queued before the last try");
@@ -674,14 +674,14 @@ fn a_first_start_that_keeps_failing_fails_the_task_and_tells_the_base() {
     assert!(matches!(b.task.state, TaskState::Failed { .. }), "{:?}", b.task.state);
     assert!(!b.start_due());
     assert_eq!(b.unreported(), Some(Failed));
-    let mut s = TaskBox::queued(task(), false);
+    let mut s = TaskBox::queued(task(), false, 0);
     s.start("v1", 0).unwrap();
     s.unstarted("late");
     assert_eq!(s.start_tries, 0);
     // A box paused before its first start waits for it again on resume, rather than starting without its inputs.
     use graftyard_git::task::TaskApiState::{Queued, WaitingForUser};
     let base = |state| Input::Base { state };
-    let mut p = TaskBox::queued(task(), false);
+    let mut p = TaskBox::queued(task(), false, 0);
     assert_eq!(p.on(base(WaitingForUser), 0), Ok(Act::Stop));
     assert_eq!(p.on(base(Queued), 10), Ok(Act::Keep));
     assert!(p.start_due());
@@ -699,7 +699,7 @@ fn a_cancel_inside_the_heartbeat_stops_the_box_at_the_cancels_alarm_not_a_heartb
         }
     };
     // The alarm at t = 1,000 starts the first Sandbox; the handler reads no alarm armed.
-    let mut b = TaskBox::queued(task(), false);
+    let mut b = TaskBox::queued(task(), false, 0);
     let mut armed: Option<u64> = None;
     assert_eq!(b.start("v1", 1_000), Ok(Act::Start { sandbox: sb(1), from: Resume::Base }));
     let stale = b.clone();
@@ -976,7 +976,7 @@ fn a_push_goes_through_only_with_a_passing_report_from_the_current_sandbox() {
 fn the_box_asks_renews_and_releases_its_org_slot() {
     use graftyard_git::task::TaskApiState::{Queued, WaitingForUser};
     use graftyard_git::taskbox::SlotOp;
-    let mut b = TaskBox::queued(task(), false);
+    let mut b = TaskBox::queued(task(), false, 0);
     assert_eq!(b.slot_op(), Some(SlotOp::Ask));
     b.start("v1", 0).unwrap();
     b.slot = true;
@@ -1070,4 +1070,68 @@ fn an_org_capped_at_two_runs_two_tasks_and_the_third_waits() {
     for bad in [r#"{"acme": 0}"#, r#"{"acme": "2"}"#, "[2]", "x"] {
         assert!(org_cap(Some(bad), "acme").is_err(), "{bad}");
     }
+}
+
+/// F319, the lead's ruling (b): a fork-mode box starts no Sandbox until its workspace token is minted. A 503 with
+/// `retry-after` waits that long and counts no try, so a fork still forming (F305, fh7) never gets a Sandbox that
+/// pushes to the base; two 503s then a 201 start exactly one Sandbox, after the 201. Still 503 at `TOKEN_WAIT` from the
+/// store, the task fails with the base's reason; any other answer is a failed try as before (F156).
+#[test]
+fn a_fork_mode_box_starts_its_first_sandbox_only_after_its_workspace_token_is_minted() {
+    use graftyard_git::taskbox::{FirstStart, START_TRIES, TOKEN_WAIT, TokenAnswer};
+    use std::time::Duration;
+    let forming = "the workspace fork is still forming (…); retry";
+    let unready = || TokenAnswer::of(503, Some("5"), forming);
+    assert_eq!(unready(), TokenAnswer::Unready { retry_after: Duration::from_secs(5), why: forming.into() });
+    // The two 503s, then the 201, as the box's alarms would meet them: stored at t = 1,000.
+    let mut b = TaskBox::queued(task(), false, 1_000);
+    let mut started = Vec::new();
+    for (now, answer) in [(1_200, unready()), (6_300, unready()), (11_400, TokenAnswer::of(201, None, ""))] {
+        match b.first_start("v1", answer, now).unwrap() {
+            FirstStart::Started(act) => started.push((now, act)),
+            FirstStart::Wait(after) => {
+                assert_eq!(after, Duration::from_secs(5), "the next alarm comes at retry-after, not a HEARTBEAT");
+                assert!(b.start_due(), "still queued");
+                assert_eq!(b.generation, 0, "no Sandbox named before the 201");
+                assert_eq!(b.start_tries, 0, "a forming fork's 503 is no failed try");
+            }
+            FirstStart::NotStarted => panic!("{now}: {:?}", b.task.state),
+        }
+    }
+    assert_eq!(
+        started,
+        vec![(11_400, Act::Start { sandbox: sb(1), from: Resume::Base })],
+        "one Sandbox, after the 201"
+    );
+    assert_eq!(b.generation, 1);
+    assert_eq!(b.first_start("v1", unready(), 12_000), Err(StepErr::NotNow), "a started box owes no first start");
+    // Still 503 past TOKEN_WAIT from the store: the task fails with the base's reason, and no Sandbox ever started.
+    let wait = TOKEN_WAIT.as_millis() as u64;
+    let mut late = TaskBox::queued(task(), false, 1_000);
+    assert_eq!(late.first_start("v1", unready(), 1_000 + wait - 1), Ok(FirstStart::Wait(Duration::from_secs(5))));
+    assert_eq!(late.first_start("v1", unready(), 1_000 + wait), Ok(FirstStart::NotStarted));
+    match &late.task.state {
+        TaskState::Failed { reason } => assert!(reason.contains(forming) && reason.contains("120 s"), "{reason}"),
+        s => panic!("{s:?}"),
+    }
+    assert_eq!(late.generation, 0);
+    assert_eq!(late.unreported(), Some(graftyard_git::task::TaskApiState::Failed));
+    assert_eq!(late.first_start("v1", TokenAnswer::Granted, 1_000 + wait + 1), Err(StepErr::Final));
+    // A 503 with no retry-after, or any other refusal, is one failed try of the start (F156), not a wait.
+    assert!(matches!(TokenAnswer::of(503, None, "x"), TokenAnswer::Failed(_)));
+    assert!(matches!(TokenAnswer::of(503, Some("soon"), "x"), TokenAnswer::Failed(_)));
+    let mut refused = TaskBox::queued(task(), false, 0);
+    for i in 1..=START_TRIES {
+        assert_eq!(
+            refused.first_start("v1", TokenAnswer::of(422, None, "no task"), i as u64),
+            Ok(FirstStart::NotStarted)
+        );
+    }
+    assert!(matches!(refused.task.state, TaskState::Failed { .. }), "{:?}", refused.task.state);
+    assert_eq!(refused.generation, 0);
+    // A box stored before F319 has no store time: it counts TOKEN_WAIT from its first unready answer.
+    let mut old = TaskBox::new(task());
+    assert_eq!(old.first_start("v1", unready(), 50_000), Ok(FirstStart::Wait(Duration::from_secs(5))));
+    assert_eq!(old.first_start("v1", unready(), 50_000 + wait - 1), Ok(FirstStart::Wait(Duration::from_secs(5))));
+    assert_eq!(old.first_start("v1", unready(), 50_000 + wait), Ok(FirstStart::NotStarted));
 }
