@@ -872,6 +872,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "flate2",
+ "futures-channel",
  "futures-util",
  "graftyard-actions",
  "graftyard-api",

@@ -175,6 +175,10 @@ fn field_error(field: &'static str, code: &'static str, message: &str) -> Reply 
 /// (BF-81's "usable only after verification"): `ui::sign_in` refuses an account whose addresses are all unverified, and
 /// with no session or token it can do nothing else.
 async fn signup(c: &Ctx<'_>, req: &mut Request) -> Result<Reply> {
+    // Managed: signups per source address and autonomous system (`crate::rate::signup_spent`), before any read.
+    if let Some(retry) = crate::rate::signup_spent(c, req).await {
+        return Ok(Reply::secondary_rate_limit(u32::try_from(retry).unwrap_or(u32::MAX)));
+    }
     let b: Value = req.json().await.unwrap_or(Value::Null);
     let Ok(login) = Login::parse(b["login"].as_str().unwrap_or_default().trim()) else {
         return Ok(field_error("login", "invalid", "Username may only contain letters, digits, and single hyphens"));

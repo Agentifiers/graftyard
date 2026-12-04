@@ -27,7 +27,9 @@ const auth = { authorization: "Basic " + Buffer.from(`x:${seed.token}`).toString
 const tok = { authorization: `token ${seed.token}`, "user-agent": "gh/2.102.1" };
 const p = `/${seed.login}/${seed.repo}.git`;
 const VOL = new Set(["date", "cf-ray", "x-github-request-id", "server-timing", "report-to", "nel", "alt-svc",
-  "x-ratelimit-reset", "cf-cache-status", "content-length", "x-graft-timing", "x-graftyard-edge-version"]);
+  "x-ratelimit-reset", "cf-cache-status", "content-length", "x-graft-timing", "x-graftyard-edge-version",
+  // A test install's edge isolate id (`rate::isolate`), random per isolate: two edges never share one.
+  "x-graft-rate-isolate"]);
 const pkt = (s) => { const b = Buffer.from(s); return Buffer.concat([Buffer.from((b.length + 4).toString(16).padStart(4, "0")), b]); };
 const lsRefs = Buffer.concat([pkt("command=ls-refs\n"), Buffer.from("0001"), pkt("peel\n"), pkt("ref-prefix refs/heads/\n"), Buffer.from("0000")]);
 // A fetch of an object no shard holds: no git cache shard runs here, so the shard read answers non-200 and the edge

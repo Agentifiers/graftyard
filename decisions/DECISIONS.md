@@ -13843,6 +13843,37 @@ state across tasks, so it is the only new failure domain.
 
 **Flip.** If a hosted BF-9 run shows the front-to-cell hop adds over 60 ms at p50 (B0-17's bound for a signed hop), the front caches an owner's cell per isolate and the cell edge's answer names its cell, so a page follows without the front's `Names` read. If a cell needs the client's TLS or `cf` facts beyond the address, they join the signed call.
 
+### `managed-rules`: managed mode's public-service rules run on the edge behind `MANAGED=on`, each counted in a `RateCounter`, 2026-12-04
+
+**Status.** M7-WP3 piece 5, built at $0 on branch `m7-managed` for the lead (T-01a17bda). No format version, R number, refusal in any `decide`, or site-script change: the counters are the existing `RateCounter` class's `/flush`, `/hold` and `/release`. Turning `MANAGED` on for a hosted edge is an edge day, which waits on the lead's GO. The limits are [guess]es (`decisions/OPEN-QUESTIONS.md`, F244).
+
+**Decision.**
+- **The switch.** A new edge variable `MANAGED`, apart from `RATE_LIMITS`. Unset, no rule below counts, reads, or answers anything, so a BYOC or self-hosted install answers as before (`tests/plaindiff/run.sh`, byte for byte). The content limits below ride the issue-family write count, which also needs `RATE_LIMITS=on`; managed sets both.
+- **Anonymous git** (`RateKey::Git`, by address, apart from the address's REST window). Every upload-pack request without a caller that the read gate allowed, the advertisement and each POST, counts one against `ANON_GIT_HOUR` (600) an hour; each upload-pack POST also holds one of `ANON_GIT_CONCURRENT` (8) leases until its answer's body ends or the client goes away, and at most `PUSH_LEASE_MS`. Past either, 429 with `Retry-After` and a plain-text line, before any git byte. A counter that does not answer lets the request through without a lease, as a push cap's does.
+- **Shed anonymous first.** An anonymous fetch asks only its network's home shard, with `wait=ANON_SHARD_WAIT_S` (2 s) and no `next`: a shard still catching up, or whose stock upload-pack slots stay full past that wait, answers it `warming`, which the edge answers 503 with `Retry-After`. An authenticated fetch keeps `VALIDATE_WAIT_HOME_S` and the other shards.
+- **Signups** (`RateKey::Signup` by address, `RateKey::SignupAsn` by `cf.asn`): `POST /_t/ui/signup` past `SIGNUP_IP_HOUR` (5) or `SIGNUP_ASN_HOUR` (100) an hour answers GitHub's secondary rate limit, 429 with `Retry-After`, before any read.
+- **New accounts.** A user whose `Identity` fold records its creation less than `NEW_ACCOUNT_MS` (24 h) ago, or ahead of the edge's clock, has content limits of 20 a minute and 100 an hour (`content_limits`), against GitHub's 80 and 500. An account with no recorded creation keeps GitHub's. Each isolate keeps an account's creation time once read.
+- **Repository creation and forks** (`RateKey::Creates`, by owner): `POST /user/repos`, `POST /orgs/{org}/repos`, gh's `createRepository`, and `POST .../forks` past `CREATES_HOUR` (50) an hour into one owner answer the secondary rate limit before the owner's `Authz` chain is written.
+
+- **With cells** ("`front-cells`"). The front serves signup (`/_t/ui/` is the install's own path), so its signup limits count in the front account. Git, repository creation, forks and issue writes go to the owner's cell, so those rules run on the cell's edge with `MANAGED=on` and its own `RATE_<site>` binding, in the cell account's `RateCounter`s: an owner's keys live in one cell, but one address cloning from several cells gets `ANON_GIT_HOUR` in each [inference]. The content limits, a new account's included, count only where `RATE_LIMITS=on`, which a cell's edge runs without, so behind a front they do not run yet; the hosted managed row settles both (F244).
+
+**Why.** SHARED's "Public service concerns" names each rule; managed serves anonymous clients and open signup, which BYOC and self-hosted do not. Counting in `RateCounter` keeps the bound "limits do not multiply with the number of serving processes" for each rule, at the cost the class already has, and needs no site day.
+
+**What it beat.**
+- **One switch, `RATE_LIMITS`.** A BYOC or self-hosted install that turns GHES rate limits on would also get managed's signup, git and new-account rules, which GHES does not have.
+- **Counting anonymous git in the address's REST window.** A clone would spend 3 of its 60 REST requests; SHARED gives git its own 600.
+- **A lease per negotiation from the advertisement on.** Stateless HTTP has no negotiation end the edge sees; a POST's answer is the one span that holds the shard.
+- **Shedding by the shard's CPU.** The edge reads no load; the shard's own catch-up and stock line already say "not now", and a short wait turns them into a shed.
+
+**Evidence.**
+- `crates/wire/src/rate.rs`, `managed_keys_count_one_hour_window_each_and_a_new_account_is_new_for_24_hours`; `workers/edge/src/lib.rs`, `every_shard_try_but_the_last_says_another_follows`, which now covers an anonymous fetch's `read_url` [measured, native].
+- `tests/managedbed/run.sh`: the edge's own wasm in local workerd, edge 0 with `MANAGED=on`, edge 1 without: anonymous advertisements admitted to 600 and the next 429 with `Retry-After` and no git byte, while edge 1, an authenticated fetch and another address answer 200; with 8 leases held a POST 429, with one free it goes through and its lease comes back; the sixth signup from an address and one past an autonomous system's 100 are 429, edge 1 and another autonomous system sign up; the 51st create and a fork into one owner 429, edge 1 creates and forks; a new account's 21st label a minute 429 while a two-day-old account's goes through. 15 of 15, 0 wasm traps [measured].
+- `tests/plaindiff/run.sh` against main 03e65f78, `MANAGED` unset on both: 44 request pairs, 0 unexpected differences [measured].
+
+**Activation.** None: no `decide` changed. The rules start when an edge day sets `MANAGED=on`.
+
+**Flip.** A hosted managed row whose anonymous clones from one CI address hit 429 below SHARED's numbers, or whose signups from one large network's address are refused, moves the limits or the key (an address range, an ASN allowlist). A shed that answers anonymous 503s while the shard's CPU stays low moves `ANON_SHARD_WAIT_S`.
+
 ### `write-rows`: a REST write or GraphQL mutation reads only the rows its plan reads, 2026-12-03
 
 **Status.** M7-WP4 owns F107 (the lead's assignment of 2026-12-03, after F275 found BF-62 blocked on it). It extends "`narrow-reads`" and "`command-rows`" to the writes whose plan reads the fold. No format, no refusal, no activation point: nothing committed changes, and the leader still renders every reply from its own tiers.

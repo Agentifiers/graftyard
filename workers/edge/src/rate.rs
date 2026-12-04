@@ -59,6 +59,155 @@ pub(crate) fn on(env: &Env) -> bool {
     env.var("RATE_LIMITS").is_ok_and(|v| v.to_string() == "on")
 }
 
+/// Whether this install runs managed mode's public-service rules (`design/SHARED.md`, "Public service concerns";
+/// `decisions/DECISIONS.md`, "`managed-rules`"): the edge's `MANAGED` is `on`. Unset, none of them counts, reads, or
+/// answers anything, so a BYOC or self-hosted install answers byte for byte as before.
+pub(crate) fn managed(env: &Env) -> bool {
+    env.var("MANAGED").is_ok_and(|v| v.to_string() == "on")
+}
+
+/// How long an anonymous fetch waits on its network's home shard, in its catch-up and in line for a stock
+/// upload-pack slot, before the shard answers 503 `warming` and the edge sheds it with `Retry-After` [guess]. An
+/// authenticated fetch waits `VALIDATE_WAIT_HOME_S` there and then tries the other shards, so under load anonymous
+/// fetches are shed first.
+pub(crate) const ANON_SHARD_WAIT_S: u32 = 2;
+
+/// One request of a managed key in its hour window: the seconds until the window resets when it is spent.
+async fn managed_spent(c: &Ctx<'_>, key: &RateKey) -> Option<u64> {
+    match admit(c, key, Resource::Core).await {
+        Admit::No(w) => Some(w.reset.saturating_sub(crate::now().0 / 1_000).max(1)),
+        _ => None,
+    }
+}
+
+/// The source address's key, `None` without one.
+fn ip_of(req: &Request) -> Option<graftyard_wire::IpPrefix> {
+    graftyard_wire::IpPrefix::parse(&req.headers().get("cf-connecting-ip").ok().flatten()?)
+}
+
+/// An anonymous negotiation's lease on its address's `RateCounter`, given back when its answer ends (`git_end`).
+pub(crate) struct GitLease {
+    key: RateKey,
+    id: String,
+}
+
+/// Managed: anonymous git from one address. Every upload-pack request, the advertisement and each POST (a v2 clone
+/// spends three), counts against the address's git window (`ANON_GIT_HOUR`), so a client that skips the advertisement
+/// is counted too; a POST, which streams the pack, also holds one of the address's `ANON_GIT_CONCURRENT` leases until
+/// its answer ends, or `PUSH_LEASE_MS` at most. Past either, 429 with `Retry-After` before any git byte. A counter
+/// that does not answer lets the request through without a lease, as a push cap's does.
+pub(crate) async fn anon_git(
+    c: &Ctx<'_>,
+    req: &Request,
+    post: bool,
+) -> Result<std::result::Result<Option<GitLease>, Response>> {
+    let Some(ip) = ip_of(req) else { return Ok(Ok(None)) };
+    let key = RateKey::Git(ip);
+    if let Some(retry) = managed_spent(c, &key).await {
+        let r = crate::text(c.rid, 429, "Too many anonymous git requests from this address; retry later\n")?;
+        r.headers().set("retry-after", &retry.to_string())?;
+        return Ok(Err(r));
+    }
+    if !post {
+        return Ok(Ok(None));
+    }
+    let id = c.rid.0.to_string();
+    let body = json!({ "id": id, "max": graftyard_wire::rate::ANON_GIT_CONCURRENT });
+    match lease_send(c.env, c.sites, &key, "/hold", &body).await {
+        Some(200) => Ok(Ok(Some(GitLease { key, id }))),
+        Some(429) => {
+            let r = crate::text(c.rid, 429, "Too many concurrent anonymous git requests from this address; retry\n")?;
+            r.headers().set("retry-after", "5")?;
+            Ok(Err(r))
+        }
+        _ => Ok(Ok(None)),
+    }
+}
+
+/// `r` with its body passed through unread, and `lease` given back once the body ended or the client went away.
+pub(crate) fn git_end(c: &Ctx<'_>, lease: GitLease, r: Response) -> Result<Response> {
+    let (tx, rx) = futures_channel::oneshot::channel::<()>();
+    let (env, sites) = (c.env.clone(), c.sites.clone());
+    c.ctx.wait_until(async move {
+        let _ = rx.await;
+        lease_send(&env, &sites, &lease.key, "/release", &json!({ "id": lease.id })).await;
+    });
+    let worker::ResponseBody::Stream(body) = r.body().clone() else { return Ok(r) };
+    // The sender lives in the stream, so the stream's end or its drop (a client that went away) wakes the release.
+    let chunks = wasm_streams::ReadableStream::from_raw(body).into_stream();
+    let chunks = futures_util::StreamExt::map(chunks, move |c| {
+        let _held = &tx;
+        c
+    });
+    let raw = wasm_streams::ReadableStream::from_stream(chunks).into_raw();
+    let (status, headers) = (r.status_code(), r.headers().clone());
+    Ok(Response::from_body(worker::ResponseBody::Stream(raw))?.with_status(status).with_headers(headers))
+}
+
+/// Managed: one signup from the request's address and autonomous system (`cf.asn`), against `SIGNUP_IP_HOUR` and
+/// `SIGNUP_ASN_HOUR`: the seconds until the spent window resets.
+pub(crate) async fn signup_spent(c: &Ctx<'_>, req: &Request) -> Option<u64> {
+    if !managed(c.env) {
+        return None;
+    }
+    if let Some(ip) = ip_of(req)
+        && let Some(retry) = managed_spent(c, &RateKey::Signup(ip)).await
+    {
+        return Some(retry);
+    }
+    let cf = js_sys::Reflect::get(req.inner().as_ref(), &"cf".into()).ok().filter(|v| v.is_object())?;
+    let asn = js_sys::Reflect::get(&cf, &"asn".into()).ok()?.as_f64()?;
+    managed_spent(c, &RateKey::SignupAsn(asn as u32)).await
+}
+
+/// Managed: one repository created or forked into `owner`, against `CREATES_HOUR`; past it GitHub's secondary rate
+/// limit, before the owner's `Authz` chain is written.
+pub(crate) async fn creates_spent(c: &Ctx<'_>, owner: graftyard_types::AccountId) -> Option<Reply> {
+    if !managed(c.env) {
+        return None;
+    }
+    let retry = managed_spent(c, &RateKey::Creates(owner)).await?;
+    Some(Reply::secondary_rate_limit(u32::try_from(retry).unwrap_or(u32::MAX)))
+}
+
+thread_local! {
+    /// Each account's creation time as its `Identity` fold records it, `None` for an account created before the
+    /// fold recorded one. It never changes, so an isolate keeps it.
+    static CREATED: RefCell<std::collections::HashMap<graftyard_types::AccountId, Option<u64>>> =
+        RefCell::new(Default::default());
+}
+
+/// `a`'s creation time in ms, from its `Identity` fold; `None` when unrecorded or unread, so a read that fails leaves
+/// GitHub's limits.
+async fn account_created(c: &Ctx<'_>, a: graftyard_types::AccountId) -> Option<u64> {
+    if let Some(t) = CREATED.with(|m| m.borrow().get(&a).copied()) {
+        return t;
+    }
+    let record = crate::placement(c, a).await.ok()??;
+    let body = json!({ "q": {} }).to_string();
+    let chain = graftyard_types::ChainId::Identity(a);
+    let (v, _, _) =
+        graftyard_lookup::call_opt(&c.bindings(), chain, &record, "/read", body.as_bytes()).await.ok()??;
+    let t = v["value"]["created"]["created"].as_u64();
+    CREATED.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= graftyard_wire::rate::MAX_KEYS {
+            m.clear();
+        }
+        m.insert(a, t);
+    });
+    t
+}
+
+async fn lease_send(env: &Env, sites: &SiteTable, key: &RateKey, path: &str, body: &Value) -> Option<u16> {
+    let stub = stub(env, sites, key).ok()?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_body(Some(body.to_string().into()));
+    let req = Request::new_with_init(&format!("https://rate{path}"), &init).ok()?;
+    let r = graftyard_lookup::within(CALL, stub.fetch_with_request(req)).await?.ok()?;
+    Some(r.status_code())
+}
+
 /// A minted token's key: the SHA-256 of its `jti`, so the object's name never carries the token's id.
 fn token_key(jti: &graftyard_identity::Jti) -> RateKey {
     use sha2::Digest as _;
@@ -279,8 +428,15 @@ pub(crate) async fn content(c: &Ctx<'_>, exempt: bool) -> Option<Reply> {
     if exempt || !on(c.env) {
         return None;
     }
-    for r in [Resource::ContentMinute, Resource::ContentHour] {
-        if let Admit::No(w) = admit(c, &key, r).await {
+    // Managed: a user's first 24 hours take the reduced limits (`graftyard_wire::rate::content_limits`).
+    let (minute, hour) = match &key {
+        RateKey::User(a) if managed(c.env) => {
+            graftyard_wire::rate::content_limits(account_created(c, *a).await, crate::now().0)
+        }
+        _ => (key.limit(Resource::ContentMinute)?, key.limit(Resource::ContentHour)?),
+    };
+    for (r, limit) in [(Resource::ContentMinute, minute), (Resource::ContentHour, hour)] {
+        if let Admit::No(w) = admit_n(c, &key, r, limit, 1).await {
             if r == Resource::ContentHour {
                 let now = crate::now().0;
                 ISOLATE.with(|i| i.borrow_mut().release(&key, Resource::ContentMinute, now));
