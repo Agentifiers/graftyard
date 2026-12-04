@@ -191,6 +191,9 @@ for r in range(ROUNDS):
         row["a_admitted_per_min"] = max(row["a_admitted_windows"], default=0)
         row["a_refused_bytes"] = sum("a minute" in x["err"] for x in a if not x["ok"])
         row["a_refused_pushes"] = sum("in flight" in x["err"] for x in a if not x["ok"])
+        # The early answer (`push-caps`): how many refusals still carry git's `[remote rejected]` line, which an answer
+        # the client's curl loses to a reset drops (`README.md`, "wrangler dev is not the product here").
+        row["a_rejected_lines"] = sum("[remote rejected]" in x["err"] for x in a if not x["ok"])
         if kind == "capped":
             # The counter's own record of the windows this round touched (each push's admission window), read once
             # the round's pushes ended and their reservations were trued up.
@@ -229,6 +232,7 @@ summary = {
     "b_failed": sum(x["b_failed"] for x in rounds),
     "a_refused": sum(x["a_refused"] for x in rounds if x["kind"] == "capped"),
     "a_refusals_named": sum(x["a_refusals_named"] for x in rounds if x["kind"] == "capped"),
+    "a_rejected_lines": sum(x["a_rejected_lines"] for x in rounds if x["kind"] == "capped"),
     "refusal_sample": next((x["a_refusal_sample"] for x in rounds if x["kind"] == "capped" and x["a_refusal_sample"]),
                            ""),
     "b_errors": [e for x in rounds for e in x["b_errors"]][:5],

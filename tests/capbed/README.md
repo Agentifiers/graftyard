@@ -45,6 +45,20 @@ Run it from the repository root. It needs `worker-build`, `go`, `git`, `python3`
 - `capb`'s push p99 over every capped round's pushes is within 20% of its p99 over every onex round's.
 - workerd logs no wasm trap.
 
+`early.py` then checks the early answer (`decisions/DECISIONS.md`, "`push-caps`"). `capa` holds its lease cap with
+slowed pushes, then pushes 8 MiB through a proxy passing 1 MiB a second. It exits 1 unless that push is refused naming
+the cap and `capa`, and the refusal came back before the client had sent 256 KiB. It runs again with `CHUNKED=1`: the
+same push sent chunked (`http.postBuffer` 64 KiB) is drained as before and must keep git's `[remote rejected]` line
+(OPEN-QUESTIONS F308). `EARLY_ONLY=1 bash tests/capbed/run.sh` runs both without the driver.
+
+**wrangler dev is not the product here.** Its ProxyWorker answers 500 "Network connection lost" to a push of a few MB
+that a Worker answers before reading the body: the dev server's own hop drops it (workerd issue 7634's class). The
+same push against the same script in raw `workerd serve` gets the answer, and capbed's 512 KiB pushes do not hit it.
+Through the same hop, an 8 MiB push refused early can also lose git's `[remote rejected]` line and end `curl 55 Send
+failure: Broken pipe` after its `remote:` lines (`early.py`, 2026-12-04), where raw workerd behind the same 1 MiB/s
+proxy kept it in 3 of 3 pushes of 512 KiB and 4 MiB [measured, scratch]. Do not chase either as a product bug; the
+driver counts `a_rejected_lines` so the hosted row reads what Cloudflare's edge does.
+
 BF-86's own line is `capb`'s p99 within 20% of base. This bed cannot hold it, even with `capa` at its cap: every script
 runs in one workerd process on one thread on this 4-CPU orb, so any `capa` push that the cap admits delays `capb`'s
 pushes queued behind it (Results). So the bed judges what the cap controls, capped against onex, and prints the ratio
@@ -69,6 +83,20 @@ every shard is on image `git`. A product build has no `SHARD_URL` code: `PRODUCT
 the product edge, and the site's build without features has no `SHARD_URL` string in its `index.js` or wasm.
 
 ## Results
+
+### The early answer (2026-12-04, branch `m7-wp14-early`)
+
+`EARLY_ONLY=1 bash tests/capbed/run.sh`: `capa` at its 3-push lease cap, then an 8 MiB push through a proxy passing
+1 MiB a second [measured]:
+
+| Edge | Body | Client bytes sent when the refusal came back | Took | git's output | Check |
+| --- | --- | --- | --- | --- | --- |
+| main `9b607faf` | Content-Length | 8,392,431 (the whole body) | 9.0 s | `remote:` lines and `[remote rejected]` | **Fail** |
+| branch | Content-Length | 33,277 | 0.9 s | `remote:` lines, then `curl 55 Send failure: Broken pipe` (wrangler dev's hop; see above) | Pass |
+| main | chunked | 8,393,776 | 9.0 s | `remote:` lines and `[remote rejected]` | Pass |
+| branch | chunked | 8,393,816 | 9.0 s | `remote:` lines and `[remote rejected]` | Pass |
+
+The branch's chunked row is the same as main's: a chunked body is drained as before (OPEN-QUESTIONS F308).
 
 ### F298's fix: the counter admits each push (2026-12-04, branch `m7-wp14-f298`)
 

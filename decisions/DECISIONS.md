@@ -13892,6 +13892,17 @@ only under `RATE_LIMITS=on`. Proved in local workerd by `tests/capbed/run.sh` (B
   cap, so a window holds at most the cap plus one push, however many isolates push. The first version admitted on the
   isolate's view, asking the counter only after `PUSH_FLUSH_BYTES` (1 MiB) of its own unacked bytes, and BF-86's
   hosted row measured windows of up to 8.5 MiB against a 2 MiB cap (`tests/m7/results/bf86-caps.md`).
+- **The early answer (2026-12-04, the lead's ruling).** A push refused at admission, by a cap or the gate, whose body
+  has a `Content-Length` is answered once its commands parse; the edge never reads its pack. git's curl reads the answer
+  and stops its upload, and the push prints what it printed before (`remote:` lines and `[remote rejected]`). A Worker
+  cannot send `Connection: close`, so workerd reads and drops at most 64 KiB more within 1 s, then closes: that bounds
+  what a refused push still uploads. A chunked body (git's past `http.postBuffer`) is drained as before, because git
+  would send its pack's tail as a second request and print "RPC failed" with no line naming the cap (OPEN-QUESTIONS
+  F308). The drained version sent every refused body through the edge: BF-86's rerun had 5 refused 512 KiB pushes in
+  each capped round's opening burst beside the 3 admitted ones, where capb's slowest pushes sat.
+  Evidence [measured, `tests/capbed/README.md`, "The early answer"]: in capbed an 8 MiB push at 1 MiB a second, refused
+  at its lease cap, was answered after 33,277 of its bytes in 0.9 s, against all 8,392,431 bytes and 9.0 s on main;
+  sent chunked it kept git's `[remote rejected]` line on both. plant436 (3 of 3).
 - **Unset.** With `PUSH_CAPS` unset or empty, or naming no cap for the owner or the network, `receive_pack` calls the
   same body path with no counter call, no lease and no new header: the advertisement and every push answer the bytes
   they answered before this change.

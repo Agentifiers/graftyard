@@ -383,6 +383,16 @@ impl BodyReader {
         BodyReader { next_try: usize::MAX, ..BodyReader::new(cap) }
     }
 
+    /// The commands, once they parsed: a push refused before its pack is answered from them alone (`push-caps`).
+    pub fn commands(&self) -> Option<&ReceivePack> {
+        self.head.as_ref()
+    }
+
+    /// Bytes of the body read so far.
+    pub fn read(&self) -> u64 {
+        self.n
+    }
+
     /// The body's first `CAP_HEAD` bytes.
     pub fn cap_head(&self) -> &[u8] {
         &self.first
@@ -838,6 +848,22 @@ mod tests {
             assert!(held.len() > INLINE_MAX && held.len() <= INLINE_MAX + chunk, "held {} of {n}", held.len());
             assert_eq!(read as usize, at + held.len(), "it held every byte it read past the commands");
             assert_eq!(&body[at..read as usize], &held[..]);
+        }
+        // A push refused at admission is answered from its commands alone (`push-caps`, the early answer): they are
+        // known once at most twice their bytes are read, however the body is cut (a parse waits for the buffer to
+        // double), and they stay known, so the edge reads at most the commands' length of pack.
+        let body = request(&cmds, caps, &["ci.skip"], &pack(4 << 20));
+        for chunk in [1, 7, 100, 4096] {
+            let mut r = BodyReader::new(1 << 40);
+            let first = body.chunks(chunk).position(|c| {
+                assert_eq!(r.push(c), Read::More);
+                r.commands().is_some()
+            });
+            let n = r.read() as usize;
+            assert!(first.is_some() && n >= at && n <= (2 * at).max(chunk), "{chunk}: known at {n} of {at}");
+            assert_eq!(r.commands(), Some(&parse_receive_pack(&body).unwrap()));
+            assert_eq!(r.push(&body[n..n + 4096]), Read::More);
+            assert_eq!(r.commands(), Some(&parse_receive_pack(&body).unwrap()), "{chunk}: still known");
         }
         // Deletes only: no pack, read whole.
         let del = request(&[cmd(oid(2), ObjectId::ZERO, "refs/heads/old")], "report-status", &[], b"");
