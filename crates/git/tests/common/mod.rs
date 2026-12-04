@@ -367,6 +367,7 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::gc::REPO_FORMAT_GC,
         graftyard_git::gc::REPO_FORMAT_GC_GUARD,
         graftyard_git::import::REPO_FORMAT_IMPORT,
+        graftyard_git::lifecycle::REPO_FORMAT_DETACH,
     ]
 }
 

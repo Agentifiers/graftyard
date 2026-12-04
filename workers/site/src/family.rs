@@ -934,6 +934,8 @@ impl Family for Repo {
             git::issue_ops::call::REPO_FORMAT_PULL_CREATE,
             // M7-WP6: an import's steps (`RepoEvent::Imported`), which only the operator's `graftyard import ghes` sends.
             git::import::REPO_FORMAT_IMPORT,
+            // M7-WP14 residency: a detached fork's first touch (`git::lifecycle`, `Detach`), which only the finisher sends.
+            git::lifecycle::REPO_FORMAT_DETACH,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -2111,6 +2113,9 @@ impl Family for Authz {
             id::AUTHZ_FORMAT_V19,
             id::AUTHZ_FORMAT_V20,
             id::AUTHZ_FORMAT_V21,
+            // M7-WP14 residency: `ReserveTransferResident` and `CreateDetachedFork`, which the edge sends only once
+            // `FormatsEnable` enabled it.
+            id::AUTHZ_FORMAT_V22,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's

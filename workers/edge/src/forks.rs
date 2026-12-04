@@ -13,6 +13,11 @@
 //! the commit point leaves the rest to the `Audit` consumer's cursor on that chain.
 //!
 //! Sent only once `FormatsEnable` enabled every format the finish writes.
+//!
+//! M7-WP14 residency (`decisions/DECISIONS.md`, "`residency`"): when the fork's owner is resident and the parent's
+//! network is not in that residency, the commit point is `CreateDetachedFork` (Authz 0x12.22) instead, the fork's
+//! network is its own id, and the finish copies the parent's objects into the fork's buckets (`RepoStep::Detach`,
+//! repository 32.58). An install that has not enabled both answers that fork 503; every other fork is as before.
 
 use graftyard_api::repos::{DOC_CREATE, defaults, taken};
 use graftyard_identity::{AccountKind, Actor, RepoName};
@@ -34,6 +39,19 @@ const NEEDS: [Format; 4] = [
     graftyard_git::network::NETWORK_FORMAT,
     graftyard_git::issue_ops::call::REPO_FORMAT_FORKS,
 ];
+
+/// The formats a detached fork's commit point and first touch write, beside `NEEDS`.
+const DETACH_NEEDS: [Format; 2] = [graftyard_identity::AUTHZ_FORMAT_V22, graftyard_git::lifecycle::REPO_FORMAT_DETACH];
+
+/// Whether a fork owned by `owner` of `rd` is detached: the owner's placement is resident and the parent's network's
+/// root owner's is not the same (`PlacementName::residency`).
+async fn detaches(c: &Ctx<'_>, rd: &Read, owner: AccountId) -> std::result::Result<bool, String> {
+    let mine = crate::placement(c, owner).await?.ok_or_else(|| format!("{owner:?} has no placement record"))?;
+    let Some(r) = mine.name.residency() else { return Ok(false) };
+    let root = rd.repo.network().root();
+    let net = if root == rd.repo.id { rd.repo.record.clone() } else { crate::repo_by_id(c, root).await?.record };
+    Ok(net.name.residency() != Some(r))
+}
 
 /// The first format of `NEEDS` that `FormatsEnable` has not enabled on this install.
 fn missing(c: &Ctx<'_>) -> Option<Format> {
@@ -134,7 +152,18 @@ async fn commit(
     settings.enterprise = None;
     let network = rd.repo.network();
     let init = serde_json::to_string(&settings)?;
-    let cmd = json!({ "cred": cred, "op": create_op(name, &init, rd.repo.id, network) });
+    let detached = match detaches(c, rd, owner).await {
+        Ok(d) => d,
+        Err(e) => return Ok(Err(crate::api::unavailable(&format!("the fork's residency could not be read: {e}")))),
+    };
+    if let Some(f) = DETACH_NEEDS.iter().find(|f| detached && !c.cfg.enabled.contains(f)) {
+        return Ok(Err(crate::api::unavailable(&format!(
+            "a fork outside its owner's residency needs record format {}.{}, which FormatsEnable has not enabled on \
+             this install",
+            f.family, f.version
+        ))));
+    }
+    let cmd = json!({ "cred": cred, "op": create_op(name, &init, rd.repo.id, network, detached) });
     let done = match crate::ident::commit_owner(c, ChainId::Authz(owner), owner, cmd).await {
         Ok(d) => d,
         Err(x) => return Ok(Err(x)),
@@ -156,6 +185,8 @@ async fn commit(
         return Ok(Err(crate::api::unavailable(&format!("CreateFork answered {done}"))));
     };
     let repo = RepoId(graftyard_types::DbId(id));
+    // A detached fork roots its own network, as its `ForkCreate` names it.
+    let network = if detached { NetworkId::of_root(repo) } else { network };
     // Test installs: the edge dies right after the commit point, so only the `Audit` consumer can finish it.
     #[cfg(feature = "test-faults")]
     let killed = c.kill.as_deref() == Some("after_fork");
@@ -259,8 +290,12 @@ pub async fn workspace(
     })
 }
 
-/// `CreateFork`'s op as the edge sends it to the owner's `Authz` leader.
-fn create_op(name: &RepoName, init: &str, parent: RepoId, network: NetworkId) -> Value {
+/// `CreateFork`'s op as the edge sends it to the owner's `Authz` leader, or `CreateDetachedFork`'s, which names no
+/// network, for a detached fork.
+fn create_op(name: &RepoName, init: &str, parent: RepoId, network: NetworkId, detached: bool) -> Value {
+    if detached {
+        return json!({ "CreateDetachedFork": { "name": name.as_str(), "init": init, "parent": parent } });
+    }
     json!({ "CreateFork": { "name": name.as_str(), "init": init, "parent": parent, "network": network } })
 }
 
@@ -446,7 +481,10 @@ pub(crate) async fn with_fork_fields(c: &Ctx<'_>, rd: &Read, mut r: Reply, index
         console_error!("{network:?}: the fork counts of {:?} did not answer: {e}", rd.repo.id);
         None
     });
-    let f = ForkFields::of(answer.as_ref(), row.is_some());
+    // A detached fork (M7-WP14 residency) is a fork with its own network: `parent` from its `detached` row, and
+    // `source` its parent's network's root.
+    let detached = graftyard_git::tiers::detached(&rd.core);
+    let f = ForkFields::of(answer.as_ref(), row.is_some() || detached.is_some());
     if !f.moves() {
         return r;
     }
@@ -462,6 +500,13 @@ pub(crate) async fn with_fork_fields(c: &Ctx<'_>, rd: &Read, mut r: Reply, index
             };
         }
         body["source"] = source;
+    } else if let Some((parent, _)) = detached {
+        let p = crate::repo_by_id(c, parent).await.ok();
+        let root_id = p.as_ref().map_or(parent, |p| p.network().root());
+        let parent_fork = root_id != parent;
+        let root = if parent_fork { crate::repo_by_id(c, root_id).await.ok() } else { None };
+        body["parent"] = member_json(c, p, parent, parent_fork).await;
+        body["source"] = if parent_fork { member_json(c, root, root_id, false).await } else { body["parent"].clone() };
     }
     let tag = graftyard_wire::etag(&f.resource(rd.repo.id), graftyard_types::Index(index));
     r.with("etag", tag)
@@ -480,10 +525,18 @@ mod tests {
     fn a_forks_commit_and_finish_bodies_decode_as_the_site_reads_them() {
         let (parent, network) = (RepoId(DbId(41)), NetworkId(DbId(40)));
         let name = RepoName::parse("tool").unwrap();
-        let cmd =
-            json!({ "cred": { "account": 7, "key": null }, "op": super::create_op(&name, "{}", parent, network) });
-        let cmd: AuthzCmd = serde_json::from_value(cmd).unwrap();
-        assert_eq!(cmd.op, AuthzOp::CreateFork { name: name.clone(), init: "{}".into(), parent, network });
+        let decode = |detached| {
+            let op = super::create_op(&name, "{}", parent, network, detached);
+            serde_json::from_value::<AuthzCmd>(json!({ "cred": { "account": 7, "key": null }, "op": op })).unwrap().op
+        };
+        assert_eq!(decode(false), AuthzOp::CreateFork { name: name.clone(), init: "{}".into(), parent, network });
+        // M7-WP14 residency: a detached fork's op (Authz 0x12.22) names no network; its own id is its network.
+        let detached = decode(true);
+        assert_eq!(detached, AuthzOp::CreateDetachedFork { name: name.clone(), init: "{}".into(), parent });
+        assert_eq!(
+            graftyard_raft::Command::format(&AuthzCmd { cred: graftyard_types::CredentialShard::NONE, op: detached }),
+            graftyard_identity::AUTHZ_FORMAT_V22
+        );
 
         let owner = AccountId(DbId(7));
         let v = super::owed(owner, &name, RepoId(DbId(42)), "{}", parent, network, Timestamp(9));

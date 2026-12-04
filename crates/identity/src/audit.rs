@@ -336,11 +336,14 @@ impl Owed {
             }
             Owed::Account { account, .. } => vec![ChainId::Authz(*account), ChainId::Names(account_shard(*account))],
             // As for `Create`, the repository chain is asked for later through the plan's `Err`.
-            Owed::Fork { owner, repo, network, .. } => vec![
-                ChainId::Authz(*owner),
-                ChainId::Names(name_shard(&NameKey::Repo(*repo))),
-                ChainId::Network(*network),
-            ],
+            // A detached fork (its network is its own id) has no network chain to read.
+            Owed::Fork { owner, repo, network, .. } => {
+                let mut v = vec![ChainId::Authz(*owner), ChainId::Names(name_shard(&NameKey::Repo(*repo)))];
+                if network.root() != *repo {
+                    v.push(ChainId::Network(*network));
+                }
+                v
+            }
         }
     }
 
@@ -469,7 +472,10 @@ pub fn plan<'a>(
             let Some(AuditRead::Authz(authz)) = read(a) else { return Err(a) };
             let repo_owner = names(ChainId::Names(name_shard(&NameKey::Repo(*repo))))?.repo_owner(*repo);
             let nc = ChainId::Network(*network);
+            // A detached fork's network is its own id: no network chain, so nothing is read for it.
+            let detached = NetworkRead::default();
             let net = match read(nc) {
+                _ if network.root() == *repo => &detached,
                 Some(AuditRead::Network(n)) => n,
                 _ => return Err(nc),
             };

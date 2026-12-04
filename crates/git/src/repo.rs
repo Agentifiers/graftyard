@@ -1040,6 +1040,13 @@ impl Scratch for RepoScratch<'_> {
                     Some(f) if f.network != *network => {
                         Err(format!("the fork's network is {:?}, the Genesis names {network:?}", f.network).into())
                     }
+                    // A detached fork's network is its own (`crate::lifecycle`, `Detach`), and only 32.58 writes one.
+                    None if Some(network.root()) == self.base.repo
+                        && self.format.is_some_and(|f| f.version < crate::lifecycle::REPO_FORMAT_DETACH.version) =>
+                    {
+                        Err(format!("a Genesis on the chain's own network needs 32.58, the entry is {:?}", self.format)
+                            .into())
+                    }
                     _ => Ok(()),
                 };
             }

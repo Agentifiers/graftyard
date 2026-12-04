@@ -93,6 +93,9 @@ pub enum RepoStep {
     },
     /// M7-WP13: a site admin's undelete of the chain (32.46), after its name went `Live` again on the owner's chain.
     Undelete { admin: AccountId, reason: Box<str> },
+    /// M7-WP14: a detached fork's first touch (`AuthzOp::CreateDetachedFork`, repository format 32.58): as `Fork`, but
+    /// its network is its own id, and the site copies the parent's objects at the cut into the fork's own buckets.
+    Detach { owner: AccountId, enterprise: Option<AccountId>, init: Box<str>, name: RepoName, parent: RepoId },
 }
 
 /// How long the finisher keeps trying a create's first settings before it aborts the create and releases its name
@@ -189,7 +192,12 @@ pub fn fork(
         _ => None,
     });
     let Some(key) = live else { return Ok(None) };
+    // A detached fork (`AuthzOp::CreateDetachedFork`) roots its own network: a root's `RepoOwner` row, no `ForkAdded`.
+    let detached = f.network.root() == f.repo;
     match repo_owner {
+        None if detached => {
+            return Ok(Some(names(NameKey::Repo(f.repo), NamesOp::RepoOwner { repo: f.repo, owner: f.owner })));
+        }
         None => {
             return Ok(Some(names(
                 NameKey::Repo(f.repo),
@@ -208,6 +216,16 @@ pub fn fork(
                     ChainId::Authz(f.owner),
                     Box::new(AuthzCmd { cred: CredentialShard::NONE, op }),
                 )));
+            }
+            if detached {
+                let detach = RepoStep::Detach {
+                    owner: f.owner,
+                    enterprise: authz.enterprise(),
+                    init: f.init.into(),
+                    name: f.name.clone(),
+                    parent: f.parent,
+                };
+                return Ok(Some(Step::Repo(f.repo, detach)));
             }
             if !network.forks.contains_key(&f.repo) {
                 return Ok(Some(Step::Network(f.network, NetworkStep::ForkAdded { repo: f.repo, parent: f.parent })));

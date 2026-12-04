@@ -570,6 +570,12 @@ fn authz_batch(
                         false
                     }
                     RepoStep::Fork { .. } => unreachable!("this harness has no fork chain"),
+                    // A detached fork's first touch: `Genesis` on its own network, its settings, and `Created`.
+                    RepoStep::Detach { owner, enterprise, .. } => {
+                        repo.read.life = RepoLife::Created;
+                        (repo.read.owner, repo.read.enterprise) = (*owner, *enterprise);
+                        false
+                    }
                     RepoStep::Undelete { .. } => {
                         repo.read.life = RepoLife::Created;
                         false
@@ -1194,6 +1200,68 @@ fn create_fork_needs_an_admin_and_records_its_parent_and_network() {
     );
 
     assert!(matches!(w.authz_cmd(owner, create), Err(CommitError::Refused { err: AuthzErr::Taken, .. })));
+}
+
+/// M7-WP14: a detached fork's commit point (Authz 0x12.22) is `CreateFork`'s, `Live` and `ForkCreate` in one entry,
+/// with the network the fork's own id. Its edge dies; a minute later the finisher, driven through the consumer, owes
+/// the root's `RepoOwner` row (no network on it) and then `RepoStep::Detach`, and never reads or writes a network
+/// chain: the harness has none, so a `ChainId::Network` read or a `NetworkStep` would fail the test.
+#[test]
+fn a_detached_fork_is_its_own_network_and_is_finished_without_a_network_chain() {
+    use graftyard_identity::{AuthzErr, AuthzEvent, AuthzOut};
+    use graftyard_raft::{Command, EntryBody};
+    use graftyard_types::NetworkId;
+
+    let mut w = World::default();
+    let (owner, admin) = create_owner(&mut w, None);
+    let outsider = acct(0, 12, 9);
+    created(&mut w, outsider, "NotAdmin");
+    let name = RepoName::parse("a-detached-fork").unwrap();
+    let init = r#"{"description":"detached payload"}"#;
+    let parent = RepoId(DbId(4_001));
+    let create = AuthzCmd {
+        cred: as_user(admin),
+        op: AuthzOp::CreateDetachedFork { name: name.clone(), init: init.into(), parent },
+    };
+    assert_eq!(create.format(), graftyard_identity::AUTHZ_FORMAT_V22);
+    assert_eq!((create.format().family, create.format().version), (0x12, 22));
+    assert!(matches!(
+        w.authz_cmd(owner, AuthzCmd { cred: as_user(outsider), op: create.op.clone() }),
+        Err(CommitError::Refused { err: AuthzErr::Forbidden, .. })
+    ));
+    let acked = w.authz_cmd(owner, create.clone()).unwrap();
+    let AuthzOut::Repo { repo, .. } = acked.out else { panic!("fork returned {:?}", acked.out) };
+    let network = NetworkId::of_root(repo);
+    {
+        let g = w.authz(owner);
+        let entry = g.m(g.leader().unwrap()).entry_at(acked.index).unwrap();
+        assert_eq!(entry.format, graftyard_identity::AUTHZ_FORMAT_V22);
+        let EntryBody::Events(events) = &entry.body else { panic!("fork committed no events") };
+        let live = RepoEntry::Live { repo, epoch: graftyard_identity::NameEpoch(1) };
+        let marker =
+            AuthzEvent::ForkCreate { key: name.key(), name: name.clone(), repo, init: init.into(), parent, network };
+        assert_eq!(events.as_slice(), [AuthzEvent::RepoName { key: name.key(), entry: Some(live) }, marker]);
+        let owed = audit::authz_owed(owner, entry);
+        assert!(
+            matches!(&owed[..], [o @ Owed::Fork { .. }] if !o.reads().iter().any(|c| matches!(c, ChainId::Network(_))))
+        );
+    }
+    assert!(matches!(w.authz_cmd(owner, create), Err(CommitError::Refused { err: AuthzErr::Taken, .. })));
+
+    let mut chain = create_chain(acct(0, 19, 99), RepoLife::NoGroup);
+    assert_eq!(authz_batch(&mut w, owner, &mut chain, false).unwrap(), None, "nothing is due inside the minute");
+    advance_all(&mut w, MINUTE + 1_000);
+    let report = authz_batch(&mut w, owner, &mut chain, false).unwrap().expect("the fork is due");
+    assert_eq!((report.owed, report.steps, report.refused), (1, 2, 0), "RepoOwner, then Detach");
+    assert_eq!(
+        chain.steps,
+        vec![RepoStep::Detach { owner, enterprise: None, init: init.into(), name: name.clone(), parent }]
+    );
+    let names: NamesFold = w.names(ChainId::Names(name_shard(&NameKey::Repo(repo)))).fresh_leader();
+    assert_eq!(names.repo_owner(repo), Some(owner));
+    assert_eq!(names.repo_network(repo), None, "a root's row: the fork roots its own network");
+    assert_live(&mut w, owner, &name, repo);
+    assert_quiescent(&mut w, owner, repo, &mut chain);
 }
 
 /// A created repository whose delete committed only on `Authz` gets the repository tombstone with precisely the

@@ -22,6 +22,11 @@ use crate::Ctx;
 
 const NEEDS: [Format; 2] = [graftyard_git::transfer::REPO_FORMAT_TRANSFER, graftyard_identity::AUTHZ_FORMAT_V4];
 
+/// The 422 for a transfer `ReserveTransferResident` refused (`decisions/DECISIONS.md`, "`residency`").
+const RESIDENCY: &str = "This transfer would move the repository's data out of its data residency region: a network's \
+                         root keeps its owner's residency, and a resident owner takes only repositories of its own \
+                         residency";
+
 /// GHES 3.22's `minimal-repository` for the repository under its new owner: every required field.
 pub(crate) fn minimal_repository(c: &Ctx<'_>, id: i64, owner: AccountId, login: &str, name: &str, org: bool) -> Value {
     let api = format!("https://{}/api/v3", c.cfg.host);
@@ -125,8 +130,28 @@ pub async fn transfer(c: &Ctx<'_>, req: &mut Request, owner: &str, name: &str) -
     let Ok(rn) = RepoName::parse(new_name) else {
         return Ok(Reply::error(422, "Invalid new_name", "rest/repos/repos#transfer-a-repository"));
     };
-    let cmd = json!({ "cred": who.credential_shard(),
-        "op": { "ReserveTransfer": { "name": rn.as_str(), "repo": repo.id, "from": repo.owner } } });
+    // M7-WP14 residency: from Authz 0x12.22 the commit point also refuses a move across a residency boundary, reading
+    // the repository's network (fixed here by its `RepoOwner` row) and that network root's owner.
+    let op = if c.cfg.enabled.contains(&graftyard_identity::AUTHZ_FORMAT_V22) {
+        let fixed = match crate::repo_by_id(c, repo.id).await {
+            Ok(r) => r,
+            Err(e) => return Ok(crate::api::unavailable(&format!("the repository's network could not be read: {e}"))),
+        };
+        let network = fixed.network();
+        let network_owner = if network.root() == repo.id {
+            repo.owner
+        } else {
+            match crate::repo_by_id(c, network.root()).await {
+                Ok(r) => r.owner,
+                Err(e) => return Ok(crate::api::unavailable(&format!("the network's root could not be read: {e}"))),
+            }
+        };
+        json!({ "ReserveTransferResident": { "name": rn.as_str(), "repo": repo.id, "from": repo.owner,
+            "network": network, "network_owner": network_owner } })
+    } else {
+        json!({ "ReserveTransfer": { "name": rn.as_str(), "repo": repo.id, "from": repo.owner } })
+    };
+    let cmd = json!({ "cred": who.credential_shard(), "op": op });
     let done = match crate::ident::commit_owner(c, ChainId::Authz(to), to, cmd).await {
         Ok(d) => d,
         Err(x) => return Ok(x),
@@ -148,6 +173,7 @@ pub async fn transfer(c: &Ctx<'_>, req: &mut Request, owner: &str, name: &str) -
             ));
         }
         Some("Unauthorized") => return Ok(Reply::error(401, "Bad credentials", "rest")),
+        Some("Residency") => return Ok(Reply::error(422, RESIDENCY, "rest/repos/repos#transfer-a-repository")),
         Some(e) => return Ok(crate::api::unavailable(&format!("the transfer did not commit: {e}"))),
     }
     // Test installs: the edge dies right after the commit point, so only the `Audit` consumer can finish it.
