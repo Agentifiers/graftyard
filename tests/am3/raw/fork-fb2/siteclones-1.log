@@ -1,0 +1,12 @@
+2026-12-04T03:13:14Z
+1243da907
+row since 2026-12-04T02:47:51Z: graft-m4a $0.24, graft-agents-m4a- $0, graft-runners $0.0, total $0.24 (stop $1.00)
+2026-12-04T03:13:23.454Z {"cells":10,"main":null,"last_b":"ae748a6ddcd588965581af2c9b619a8ee4a2e757"}
+2026-12-04T03:13:29.000Z {"site":0,"clone":true,"tries":1,"head":"e9746d0750caeca9ee573818b6e49bd4c01dedd0","merged_b":true,"fsck":true,"bases":false}
+2026-12-04T03:13:29.001Z {"check":"site 0: the base clones from its own shard, main undefined (cell 9's merge of B), fsck clean","ok":false}
+2026-12-04T03:13:41.259Z {"site":1,"clone":true,"tries":1,"head":"e9746d0750caeca9ee573818b6e49bd4c01dedd0","merged_b":true,"fsck":true,"bases":false}
+2026-12-04T03:13:41.259Z {"check":"site 1: the base clones from its own shard, main undefined (cell 9's merge of B), fsck clean","ok":false}
+2026-12-04T03:14:05.107Z {"site":2,"clone":true,"tries":2,"head":"e9746d0750caeca9ee573818b6e49bd4c01dedd0","merged_b":true,"fsck":true,"bases":false}
+2026-12-04T03:14:05.107Z {"check":"site 2: the base clones from its own shard, main undefined (cell 9's merge of B), fsck clean","ok":false}
+VERDICT siteclones FAIL site 0: the base clones from its own shard, main undefined (cell 9's merge of B), fsck clean; site 1: the base clones from its own shard, main undefined (cell 9's merge of B), fsck clean; site 2: the base clones from its own shard, main undefined (cell 9's merge of B), fsck clean
+siteclones exit 1

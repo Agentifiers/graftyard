@@ -1,0 +1,14 @@
+2026-12-04T03:11:06Z
+1243da907
+row since 2026-12-04T02:47:51Z: graft-m4a $0.21, graft-agents-m4a- $0, graft-runners $0.0, total $0.21 (stop $1.00)
+2026-12-04T03:11:17.884Z {"delete":"m3fj0/fork-fb2","status":204}
+2026-12-04T03:11:21.390Z {"delete":"m3fj1/fork-fb2","status":204}
+2026-12-04T03:11:23.251Z {"delete":"m3fj2/fork-fb2","status":204}
+2026-12-04T03:11:26.714Z {"delete":"m3fj3/fork-fb2","status":204}
+2026-12-04T03:11:30.668Z {"delete":"m3fj4/fork-fb2","status":204}
+2026-12-04T03:11:33.920Z {"delete":"m3fj5/fork-fb2","status":204}
+2026-12-04T03:11:37.283Z {"delete":"m3fj6/fork-fb2","status":204}
+2026-12-04T03:11:40.171Z {"delete":"m3fj7/fork-fb2","status":204}
+2026-12-04T03:11:43.762Z {"delete":"m3fj8/fork-fb2","status":204}
+2026-12-04T03:11:46.039Z {"delete":"m3fj9/fork-fb2","status":204}
+forksgone exit 0

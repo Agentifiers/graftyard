@@ -571,6 +571,47 @@ if (line === "repo") {
   await endTask(g, id);
   if (ht.body?.id) await api("POST", `${V1}/tasks/${encodeURIComponent(ht.body.id)}/cancel`, ci);
   ev({ policy_back: (await api("PUT", `${V1}/agents/policy`, admin, { leases: "advisory" })).status });
+} else if (line === "forksgone") {
+  // fb2, F282's clause: the j2 forks deleted first, so the base's clone below has no fork chain to lean on.
+  const j2 = JSON.parse(readFileSync(join(out, "j2forks.json"), "utf8"));
+  for (const f of j2) ev({ delete: f, status: (await api("DELETE", `/api/v3/repos/${f}`, admin)).status });
+} else if (line === "siteclones") {
+  // fb2, F282's clause (1): after the forks are gone and every shard stopped (`fork-row.sh fb2 shardstop`), the base
+  // cloned from each site's shard (`x-graft-shard` with the bed token, a test-faults edge's pin), so each site's shard
+  // loads the base's chain from nothing: each clone answers, its main is cell 9's merge, and it is complete.
+  const cells = readFileSync(join(out, "j2.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((x) => "i" in x);
+  // The edge serves the branch list and protection, not `GET /branches/{branch}` (fb2's first run read null here).
+  const want = (await api("GET", `${V3}/git/ref/heads/main`, admin)).body?.object?.sha ?? null;
+  const last = cells.at(-1);
+  ev({ cells: cells.length, main: want, last_b: last?.b });
+  for (const site of [0, 1, 2]) {
+    const g = new Git(R).as(admin);
+    const pin = ["-c", `http.extraHeader=x-graft-shard: ${site}`, "-c", `http.extraHeader=x-bed-token: ${BED}`];
+    let r, tries = 0;
+    for (; tries < 12; tries++) { r = g.run([...pin, "clone", "-q", g.url, g.wt], g.dir); if (r.ok) break; await sleep(5000); }
+    const head = r.ok ? g.run(["rev-parse", "HEAD"]).out.trim() : null;
+    const parents = r.ok ? g.run(["show", "-s", "--format=%P", "HEAD"]).out.trim().split(" ") : [];
+    const fsck = r.ok ? g.run(["fsck", "--connectivity-only", "--no-progress"]) : { ok: false, out: "" };
+    const bases = /have bases no pack provides/.test(r.out ?? "");
+    ev({ site, clone: r.ok, tries: tries + 1, head, merged_b: parents[1] === last?.b, fsck: fsck.ok, bases, err: r.ok ? undefined : String(r.out).replace(/x-bed-token: \S+/g, "x-bed-token: <bed>").slice(0, 300) });
+    check(r.ok && head === want && parents[1] === last?.b && fsck.ok && !bases,
+      `site ${site}: the base clones from its own shard, main ${want?.slice(0, 8)} (cell ${last?.i}'s merge of B), fsck clean`);
+  }
+} else if (line === "leader") {
+  // fb2, F282's note: after a request to the base, its group has a leader within 60 s (`/status` on each member).
+  const base = await repoGet(R);
+  const chain = `repo:${base.body?.id}`;
+  const t0 = Date.now();
+  let leaders = [];
+  for (let i = 0; Date.now() - t0 < 60_000; i++) {
+    if (i % 3 === 0) await repoGet(R);
+    const sts = await statuses(chain);
+    leaders = sts.filter((s) => s.role === "leader").map((s) => ({ site: s.site, term: s.term }));
+    ev({ at_ms: Date.now() - t0, roles: sts.map((s) => `${s.site}:${s.role ?? s.error}:${s.term ?? ""}`) });
+    if (leaders.length) break;
+    await sleep(5000);
+  }
+  check(leaders.length === 1, `one leader within 60 s of a request (${JSON.stringify(leaders)})`);
 } else if (line === "teardown") {
   const t = forker();
   const names = existsSync(join(out, "forks.json")) ? JSON.parse(readFileSync(join(out, "forks.json"), "utf8")) : [];
@@ -587,7 +628,7 @@ if (line === "repo") {
     ev({ forker_pat: "revoked" });
   }
 } else {
-  console.error("line: repo reader big forks stopped cross j2forks j2 lf9 b036 a3 a3inrepo l012 teardown");
+  console.error("line: repo reader big forks stopped cross j2forks j2 forksgone siteclones leader lf9 b036 a3 a3inrepo l012 teardown");
   process.exit(2);
 }
-if (!["repo", "teardown"].includes(line)) verdict();
+if (!["repo", "teardown", "forksgone"].includes(line)) verdict();

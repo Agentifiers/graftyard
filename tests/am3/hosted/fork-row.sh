@@ -15,7 +15,9 @@
 #              three sites on the site day's versions. ADDFMT defaults to the forks formats (18.16, 16.4, 33.1, 32.34),
 #              32.39, and AM4-WP3's 18.17, 20.4 and 17.4, so this one edge day also serves LF-18 (lead, 2026-12-03)
 #   agents     the kill row's agents half under this tag (as inrepo-row.sh)
-#   repo | reader | big | forks | stopped | cross | j2forks | j2 | lf9 | b036 | a3 | a3inrepo | l012      `fork.mjs <line>`
+#   repo | reader | big | forks | stopped | cross | j2forks | j2 | forksgone | siteclones | leader | lf9 | b036 | a3 |
+#   a3inrepo | l012      `fork.mjs <line>`
+#   shardstop  every shard container stopped (fb2, F282's clause (1)); bslog  the base network's backstop counts
 #   teardown   as inrepo-row.sh's, plus the row's forks deleted
 #   cost       graft-m4a and the runner account since `site`
 #
@@ -119,7 +121,7 @@ agents)
       echo "kill-row $s exit $e"; [ $e -eq 0 ] || break
     done
   } 2>&1 | log ;;
-repo | reader | big | forks | stopped | cross | j2forks | j2 | lf9 | b036 | a3 | a3inrepo | l012)
+repo | reader | big | forks | stopped | cross | j2forks | j2 | forksgone | siteclones | leader | lf9 | b036 | a3 | a3inrepo | l012)
   { spend | tee /dev/stderr | grep -q "^STOP" && { echo "not run: past the stop"; exit 3; }
     PROBE_URL=$PROBE_URL node tests/am3/hosted/fork.mjs "$STEP" "$O" "fork-$TAG" "$K/ctrl.token" "$FRONT_URL"; echo "$STEP exit $?"
   } 2>&1 | log ;;
@@ -145,6 +147,64 @@ teardown)
     python3 tests/fanout/teardown.py --sweep --shardkill 2>&1 | tail -4; echo "sweep exit ${PIPESTATUS[0]}"
   } 2>&1 | log
   if grep -q "TEARDOWN FAILED\|SWEEP FAILED\|teardown exit [^0]\|sweep exit [^0]" "$L"; then echo "FAIL: containers left running or teardown failed" >&2; exit 2; fi ;;
+shardstop)
+  # fb2, F282's clause (1): every shard container of the install stopped, so the next clone of each site loads the
+  # base's chain from nothing (`siteclones`). The sweep exits 2 if one is still running.
+  { python3 tests/fanout/teardown.py --sweep --shardkill 2>&1 | tail -6; echo "shardstop exit ${PIPESTATUS[0]}"; } 2>&1 | log ;;
+bslog)
+  # fb2, F282's clause (1): every shard catch-up and rehydrate line of the base's network in Workers Logs since `site`,
+  # each site, with its `backstop` count, and every "have bases no pack provides" line. Passes only with no such line
+  # and every catch-up and rehydrate at "backstop":0. A query answers at most 100 events, so a full window is unread:
+  # it is halved until no window is full, and one still full at 1 s fails the step (the lead, 2026-12-04).
+  { NET=$(head -1 "$O/j2.jsonl" | jq -r .base) FROM=$(( $(cat "$O/cost.from") * 1000 )) TO=$(( $(date +%s) * 1000 )) python3 - <<'PY'
+import json, os, re, urllib.request
+acct, tok, net = os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["CLOUDFLARE_API_TOKEN"], os.environ["NET"]
+url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/workers/observability/telemetry/query"
+def query(script, needle, a, b):
+    body = {"queryId": "q", "timeframe": {"from": a, "to": b}, "view": "events", "limit": 100, "parameters": {"filters": [
+        {"key": "$metadata.service", "operation": "eq", "type": "string", "value": script},
+        {"key": "$metadata.message", "operation": "includes", "type": "string", "value": needle}]}}
+    r = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                               headers={"authorization": f"Bearer {tok}", "content-type": "application/json"})
+    return json.load(urllib.request.urlopen(r, timeout=60)).get("result", {}).get("events", {}).get("events", [])
+frm, to = int(os.environ["FROM"]), int(os.environ["TO"])
+tally = {"catchup": {}, "rehydrate": {}, "bases": 0, "full_windows": 0, "no_count": 0}
+for site in "abc":
+    script = f"graft-m4a-site-{site}"
+    for needle, kind in ((f"shard catch-up stored {net}:", "catchup"), (f"shard rehydrate {net}:", "rehydrate"),
+                         ("have bases no pack provides", "bases")):
+        seen = set()
+        todo = [(a, min(to, a + 60_000)) for a in range(frm, to, 60_000)]
+        while todo:
+            a, b = todo.pop()
+            evs = query(script, needle, a, b)
+            if len(evs) >= 100:
+                if b - a > 1_000:
+                    todo += [(a, (a + b) // 2), ((a + b) // 2, b)]
+                    continue
+                tally["full_windows"] += 1
+            for e in evs:
+                msg = e.get("$metadata", {}).get("message") or ""
+                if (e["timestamp"], msg) in seen:
+                    continue
+                seen.add((e["timestamp"], msg))
+                if kind == "bases":
+                    if f"repo:{net}" in msg or f" {net}" in msg:
+                        tally["bases"] += 1
+                        print(json.dumps({"site": site, "at": e["timestamp"], "bases": msg[:300]}))
+                    continue
+                m = re.search(r'"backstop":(\d+)', msg)
+                if not m:
+                    tally["no_count"] += 1
+                    continue
+                k = m.group(1)
+                tally[kind][k] = tally[kind].get(k, 0) + 1
+print(json.dumps({"net": int(net), **tally}))
+ok = tally["full_windows"] == 0 and tally["bases"] == 0 and tally["no_count"] == 0 and all(set(tally[k]) <= {"0"} for k in ("catchup", "rehydrate")) \
+    and sum(tally["catchup"].values()) + sum(tally["rehydrate"].values()) > 0
+print("bslog", "PASS" if ok else "FAIL", "(windows still full at 1 s, unread:", tally["full_windows"], ")")
+PY
+  } 2>&1 | log ;;
 cost) spend 2>&1 | log ;;
-*) echo "step: state site edge agents repo reader big forks stopped cross j2forks j2 lf9 b036 a3 a3inrepo l012 teardown cost"; exit 2 ;;
+*) echo "step: state site edge agents repo reader big forks stopped cross j2forks j2 forksgone shardstop siteclones bslog leader lf9 b036 a3 a3inrepo l012 teardown cost"; exit 2 ;;
 esac
