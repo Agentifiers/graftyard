@@ -354,7 +354,8 @@ alarms)
   # after every answered read. Since F299's fix (main `dc812845`) the POINTER_TTL counts from the read, so an Unread
   # passes when the next alarm starts by the read's end plus 5 s, or as its alarm ends if the alarm ran past that.
   # Prints each Unread with both gaps and its verdict, and the distribution of gaps between one alarm's end and the
-  # next one's start. No Unread in the window means F299 was not exercised.
+  # next one's start. No Unread in the window means F299 was not exercised. An Unread inside the alarm that ends the
+  # task (its `PATCH completed|failed|cancelled|timed_out` line) is excluded: a finished box arms no alarm (fh6).
   { FROM=$(cat "$O/a3.t0") TO=${ALARMS_TO:-$(date +%s%3N)} CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID \
       CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN AP=$AP python3 - <<'PY'
 import json, os, urllib.request
@@ -387,8 +388,21 @@ fr, f2 = events(f"{ap}-front", frm, to)
 reads = [(e["timestamp"], e["$workers"].get("wallTimeMs"), ((e["$workers"].get("event") or {}).get("response") or {}).get("status"))
          for e in fr if (e.get("$workers", {}).get("event") or {}).get("path") == "/_agents_front/pointer"]
 unread = [r for r in reads if r[2] != 200 or (r[1] or 0) > 2000]
+# The box's PATCHes that end its task (`graft-controller: task <id> PATCH <state>: <status>`): an alarm that sends one
+# is the box's last, and a finished box arms no next alarm (fh6's second Unread read).
+FINAL = (" PATCH completed: ", " PATCH failed: ", " PATCH cancelled: ", " PATCH timed_out: ")
+finals = [e["timestamp"] for e in ctl if any(f in ((e.get("$metadata") or {}).get("message") or "") for f in FINAL)]
+excluded = 0
 for t, wall, st in unread:
-    end = next((b for a, b in alarms if a <= t - (wall or 0) <= b), None)
+    # The read ran inside its alarm, so the alarm holds the read's end. Its start (end less wall) is not used: the
+    # front's wall and the alarm's wall are clocked apart, and fh6's read started 23 ms before its alarm by them.
+    alarm = next(((a, b) for a, b in alarms if a <= t <= b), None)
+    end = alarm and alarm[1]
+    if alarm and any(alarm[0] <= f <= alarm[1] for f in finals):
+        excluded += 1
+        print(json.dumps({"unread_end": t, "wall_ms": wall, "status": st, "alarm_end": end,
+                          "f299": "excluded: the task's last alarm, which arms none"}))
+        continue
     nxt = next((a for a, _ in alarms if end is not None and a > end), None)
     # F299 as built (`next_alarm`, from the read): the next alarm by the read's end plus POINTER_TTL, or as the alarm
     # ends when it ran past that; 1 s of slack for the runtime's alarm dispatch.
@@ -398,7 +412,7 @@ for t, wall, st in unread:
                       "next_alarm_after_alarm_end_ms": nxt and nxt - end, "next_alarm_after_read_ms": nxt and nxt - t,
                       "f299": "PASS" if ok else "FAIL"}))
 gaps = [c - b for (_, b), (c, _) in zip(alarms, alarms[1:])]
-print(json.dumps({"alarms": len(alarms), "pointer_reads": len(reads), "unread": len(unread),
+print(json.dumps({"alarms": len(alarms), "pointer_reads": len(reads), "unread": len(unread), "excluded": excluded,
                   "gaps_le_6s": sum(g <= 6000 for g in gaps), "gaps_29_32s": sum(29000 <= g <= 32000 for g in gaps),
                   "gaps_other": sorted(g for g in gaps if not (g <= 6000 or 29000 <= g <= 32000))[:20],
                   "max_wall_ms": max((r[1] or 0 for r in reads), default=None), "full_windows": f1 + f2}))

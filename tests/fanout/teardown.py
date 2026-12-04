@@ -33,6 +33,13 @@ install = os.environ.get("INSTALL", "graft-m2b")
 kill = None
 if "--shardkill" in sys.argv[1:]:
     wrangler = os.environ.get("WRANGLER", os.path.abspath("tests/m0/node_modules/.bin/wrangler"))
+    # A fresh worktree has no `tests/m0/node_modules`: fh6's sweep stopped on the missing wrangler with every other
+    # teardown step done. `npm ci` installs the lockfile's wrangler first.
+    if "WRANGLER" not in os.environ and not os.path.exists(wrangler):
+        print("tests/m0/node_modules missing: npm ci", flush=True)
+        r = subprocess.run(["npm", "ci", "--silent"], cwd="tests/m0", capture_output=True, text=True)
+        if r.returncode or not os.path.exists(wrangler):
+            sys.exit(f"npm ci in tests/m0 failed: {(r.stdout + r.stderr)[-400:]}")
     name, tok_k = f"{install}-shardkill", secrets.token_hex(24)
     work = tempfile.mkdtemp()
     with open(f"{work}/wrangler.json", "w") as f:
