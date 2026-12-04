@@ -73,12 +73,21 @@ fn rest_key(p: &str) -> Option<CellKey<'_>> {
 }
 
 /// One cell the front routes to: its cell bits, the account its sites are in (the front's `GRAFTYARD_SITES` lists
-/// them as `Https` sites of that account), and the host of its edge Worker.
+/// them as `Https` sites of that account), and the host of its edge Worker. With the cell's trust anchor (`install`,
+/// `customer_key`, as the cell's own scripts carry them) and its edge's script name (`script`), the front also reads
+/// the cell's `Release` view and pins the cell's edge while its `Pointers.edge` is `Some`; without them it reads no
+/// view and pins nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Cell {
     pub cell: u8,
     pub account: String,
     pub host: String,
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default)]
+    pub install: Option<String>,
+    #[serde(default)]
+    pub customer_key: Option<String>,
 }
 
 /// The front edge's cells (`GRAFTYARD_CELLS`) and its own cell bits (`GRAFTYARD_CELL`), the bits the front's `Ids`
@@ -186,7 +195,14 @@ mod tests {
 
     #[test]
     fn an_id_routes_by_its_bits_unless_they_are_the_fronts_and_a_record_by_its_home() {
-        let cell = |n: u8, a: &str| Cell { cell: n, account: a.into(), host: format!("cell{n}.example") };
+        let cell = |n: u8, a: &str| Cell {
+            cell: n,
+            account: a.into(),
+            host: format!("cell{n}.example"),
+            script: None,
+            install: None,
+            customer_key: None,
+        };
         let cells = Cells { own: 4, cells: vec![cell(1, "acct-c1"), cell(2, "acct-c2")] };
         let id = |c: u8| DbId::pack(c, 7, 3).unwrap().0;
         assert_eq!(cells.by_id(id(2)).map(|c| c.cell), Some(2));

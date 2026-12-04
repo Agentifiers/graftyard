@@ -2,7 +2,7 @@
 """cellbed's driver (`run.sh`): seeds one owner per cell, pages each owner's labels through the front, and checks
 which cell served every page. Prints one line per check; exits 1 on any failure.
 
-    python3 tests/cellbed/drive.py <bed dir>
+    python3 tests/cellbed/drive.py <bed dir> <repository root>
 """
 import base64
 import hashlib
@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import struct
+import subprocess
 import sys
 import time
 import urllib.error
@@ -20,7 +21,7 @@ import zlib
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization as ser
 
-B = sys.argv[1]
+B, ROOT = sys.argv[1], sys.argv[2]
 bed = json.load(open(f"{B}/bed.json"))
 seeds = {int(k): bytes.fromhex(v) for k, v in json.load(open(f"{B}/seeds.json")).items()}
 PORT, HOST = bed["port"], bed["host"]
@@ -244,5 +245,145 @@ check("a signed call for another host is refused", s == 401, str(s))
 s, _, _ = call(f"http://{CELL[1]['host']}{path}", None, {"x-graftyard-cell-authority": HOST,
                                                           "authorization": f"token {o['token']}"})
 check("cell headers with no signature are refused", s == 401, str(s))
+
+# The cell's pointers (`design/DESIGN.md`, Shape, "Managed cells": the front reads each cell's `Release` pointers over
+# the same signed call). Cell 1's `Release` group starts from its signed genesis, whose `Keys.ring` lists the front's
+# keys; a customer-signed `Keys` names an executor key this run holds, which uploads release R (its edge version V);
+# an `EdgeRoll` to R carries a pre-signed `EdgePointer` undo to R, and the undo commits, so the cell's `Pointers.edge`
+# is V. Until the undo, the front's calls to cell 1 carry no override; within POINTER_TTL after it, every call carries
+# `cell1-edge="V"`. Cell 2's entry names no anchor, so its calls never do.
+CELL1 = f"http://{CELL[1]['host']}"
+C1 = f"{B}/cell1"
+GHEX = open(f"{C1}/genesis.signed", "rb").read().hex()
+A = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def ulid():
+    v = int(time.time() * 1000) << 80 | int.from_bytes(os.urandom(10), "big")
+    return "".join(A[(v >> (5 * i)) & 31] for i in range(25, -1, -1))
+
+
+def member(path, body=None, slot=0):
+    site = [8, 9, 10][slot]
+    s_, v, _ = call(f"{CELL1}/call", {"site": site, "name": f"release#1#f{slot}", "path": path, "body": body})
+    return v
+
+
+def G(*args):
+    r = subprocess.run([f"{ROOT}/target/debug/graftyard", "--config", f"{C1}/install.toml", *args],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"graftyard {args[0]}: {r.stderr or r.stdout}")
+    return r.stdout
+
+
+def commit_entry(spec, name, key, prev, *extra):
+    json.dump(spec, open(f"{C1}/{name}.json", "w"))
+    G("release", "entry", f"{C1}/{name}.json", "--out", f"{C1}/{name}.unsigned", *(["--prev", prev] if prev else []),
+      *extra)
+    out = G("sign", f"{C1}/{name}.unsigned", "--out", f"{C1}/{name}.signed", "--key", key)
+    digest = re.search(r"digest ([0-9a-f]{64})", out).group(1)
+    v = member("/commit", {"rid": ulid(), "cmd": open(f"{C1}/{name}.signed", "rb").read().hex()})
+    done = v.get("body", {}).get("done") or v.get("body", {})
+    if "ok" not in done:
+        raise SystemExit(f"{name}: {str(v)[:400]}")
+    return digest
+
+
+ZERO = {"name": "Tri", "sites": [8, 9, 10], "home": 8, "generation": 1, "moving_from": None, "at": 0}
+r = member("/join", {"chain": "release", "me": {"site": 8, "kind": "full", "slot": 0, "generation": 1,
+                                                  "do_name": "release#1#f0"}, "record": ZERO, "genesis": GHEX})
+rec = ((r.get("body") or {}).get("refused") or {}).get("notTheGenesisRecord") if isinstance(r.get("body"), dict) else None
+if rec is None:
+    raise SystemExit(f"no Release record from cell 1's refusal: {r}")
+for slot in range(3):
+    me = {"site": [8, 9, 10][slot], "kind": "full", "slot": slot, "generation": 1, "do_name": f"release#1#f{slot}"}
+    r = member("/join", {"chain": "release", "me": me, "record": rec, "genesis": GHEX}, slot)
+    if r.get("status") != 200:
+        raise SystemExit(f"cell 1's Release member {slot} did not join: {r}")
+for _ in range(50):
+    member("/campaign", {})
+    if (member("/status").get("body") or {}).get("role") == "leader":
+        break
+    time.sleep(0.2)
+r = member("/commit", {"rid": ulid(), "cmd": GHEX})
+if "ok" not in (r.get("body", {}).get("done") or r.get("body", {})):
+    raise SystemExit(f"cell 1's genesis did not commit: {str(r)[:400]}")
+prev = hashlib.sha256(bytes.fromhex(GHEX)).hexdigest()
+print("cell 1's Release group committed its genesis")
+
+executor = os.urandom(32)
+open(f"{C1}/executor.seed", "w").write(executor.hex())
+pub = lambda k: Ed25519PrivateKey.from_private_bytes(k).public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)
+prev = commit_entry({"Keys": {"executor": pub(executor).hex()}}, "keys1", f"{C1}/customer.pem", prev,
+                    "--keys", f"{C1}/genesis.signed")
+reads = ["32.1"]
+files = "".join(f"{f}\n" for f in reads)
+record = json.dumps({"label": "cellbed-edge", "files": [{"name": "formats.txt",
+                                                         "sha256": hashlib.sha256(files.encode()).hexdigest()}]},
+                    sort_keys=True).encode()
+open(f"{C1}/release.json", "wb").write(record)
+subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", f"{C1}/release.pem", "-in", f"{C1}/release.json",
+                "-out", f"{C1}/release.sig"], check=True)
+V = "5e1c0d1e-0000-4000-8000-00000000c311"
+rid = hashlib.sha256(record).hexdigest()
+prev = commit_entry({"ReleaseUploaded": {"record": f"{C1}/release.json",
+                                         "record_sig": open(f"{C1}/release.sig", "rb").read().hex(),
+                                         "versions": [["Edge", V]], "reads": reads}},
+                    "upload", f"{C1}/executor.seed", prev)
+intent = ulid()
+prev = commit_entry({"Intent": {"id": intent, "intent": {"EdgeRoll": {"release": rid}},
+                                "undo": [{"EdgePointer": {"pin": rid}}], "undo_key": f"{C1}/customer.pem"}},
+                    "roll", f"{C1}/customer.pem", prev)
+
+
+def overrides(n):
+    """The override each verified front call to cell n carried, in order (`cellcall` lines, test-faults)."""
+    return [m.group(2) for m in re.finditer(r"cellcall path=(\S+) override=(.*)", log_lines(n))
+            if m.group(1) != "/_graftyard/cell/view"]
+
+
+def page_twice(o):
+    for _ in range(2):
+        s_, _, _ = api(o, f"/api/v3/repositories/{o['repo_id']}/labels?per_page=2")
+        if s_ != 200:
+            return s_
+    return 200
+
+
+start = {n: len(overrides(n)) for n in (1, 2)}
+time.sleep(6)
+check("the front reaches cell 1 while its view holds no pin", page_twice(owners[1]) == 200)
+unpinned = overrides(1)[start[1]:]
+check("no call to cell 1 carries an override before the undo", unpinned and all(x == "none" for x in unpinned),
+      str(unpinned))
+views = [m for m in re.finditer(r"cellcall path=/_graftyard/cell/view", log_lines(1))]
+check("the front read cell 1's view over the signed call", len(views) > 0, str(len(views)))
+# The undo, as graft-ops or the edge would submit it: the intent's pre-signed `EdgePointer`, bound to the intent.
+json.dump({"Undo": {"intent": intent, "entry": {"EdgePointer": {"pin": rid}}}}, open(f"{C1}/undo.json", "w"))
+G("release", "entry", f"{C1}/undo.json", "--out", f"{C1}/undo.unsigned")
+G("sign", f"{C1}/undo.unsigned", "--out", f"{C1}/undo.signed", "--key", f"{C1}/customer.pem")
+r = member("/commit", {"rid": ulid(), "cmd": open(f"{C1}/undo.signed", "rb").read().hex()})
+check("the undo committed on cell 1", "ok" in (r.get("body", {}).get("done") or r.get("body", {})), str(r)[:300])
+t_undo = time.time()
+mark = {n: len(overrides(n)) for n in (1, 2)}
+want = f'cell1-edge="{V}"'
+seen = None
+while time.time() - t_undo < 15:
+    page_twice(owners[1])
+    if want in overrides(1)[mark[1]:]:
+        seen = time.time() - t_undo
+        break
+    time.sleep(0.5)
+check("a call to cell 1 carries the pin within 2 x POINTER_TTL of the undo", seen is not None and seen < 10,
+      f"{seen if seen is None else round(seen, 1)} s")
+mark1 = len(overrides(1))
+for o in owners.values():
+    page_twice(o)
+after = overrides(1)[mark1:]
+check("every later call to cell 1 carries it", after and all(x == want for x in after), str(after))
+c2 = overrides(2)
+check("no call to cell 2, which names no anchor, ever carries an override", c2 and all(x == "none" for x in c2),
+      str(c2[-4:]))
 print(f"503s retried: {len(RETRIES)}" + "".join(f"\n  {u}: {w}" for u, w in RETRIES))
 sys.exit(0 if ok else 1)

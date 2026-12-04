@@ -333,6 +333,33 @@ async fn members(b: &Bindings<'_>) -> Result<Vec<Target>, (String, bool)> {
     Ok(out)
 }
 
+/// One page of the group's committed entries from position `from`, as a member's `/view` answers it (`{count, entries,
+/// pending, meta}`), for a managed cell's edge to serve the front (`design/DESIGN.md`, Shape, "Managed cells"): the
+/// members a refresh would ask (`members`), on this script's own `Binding` sites only, because a cell's table also
+/// lists the front's sites as `Https` sites, whose `MemberRegistry` rows name the front's own `Release` group. The
+/// first member that names itself leader, else the last that answered. `Err` when none answered.
+pub async fn page(b: &Bindings<'_>, from: u64) -> Result<Value, String> {
+    let own = |site: graftyard_types::SiteId| {
+        b.sites.get(site).is_some_and(|s| matches!(s.link, graftyard_types::SiteLink::Binding { .. }))
+    };
+    let mut last = Err("no Release member answered".to_string());
+    let body = json!({ "from": from }).to_string();
+    for t in members(b).await.map_err(|(e, _)| e)?.into_iter().filter(|t| own(t.site)) {
+        let deadline = Duration::from_millis(VIEW_CALL_MS);
+        let Some((200, v)) = post_within(b, t.site, &t.do_name, "/view", body.as_bytes(), deadline).await else {
+            continue;
+        };
+        if v.get("count").and_then(Value::as_u64).is_none() {
+            continue;
+        }
+        if v.pointer("/meta/leader").and_then(Value::as_u64) == Some(u64::from(t.site.0)) {
+            return Ok(v);
+        }
+        last = Ok(v);
+    }
+    last
+}
+
 /// Reads members in `members` order and stops after the first that names itself leader. A follower applies an entry
 /// only once a later round carries its commit, and an idle group sends none, so a follower's applied state can lag a
 /// commit until the group's next entry (BF-43's first run: 59 s, `tests/m5/results/m5-wp2.md`). A follower's page is
@@ -390,7 +417,17 @@ async fn read(b: &Bindings<'_>, anchor: &Anchor) -> Result<(), (String, bool)> {
             match applied {
                 Err(e) => {
                     last = format!("{}: refused its page at {from}: {}: {e}", t.do_name, e.variant());
+                    // Another group's member, such as the front's on a managed cell's table, whose `MemberRegistry`
+                    // row a cold refresh reads like any site's: it is not this view's leader, and its page moved
+                    // nothing, so the next member is asked.
                     answered = false;
+                    leads = false;
+                    VIEW.with(|w| {
+                        let mut w = w.borrow_mut();
+                        if w.leader == Some(t.site) {
+                            w.leader = None;
+                        }
+                    });
                     break;
                 }
                 Ok(0) => break,

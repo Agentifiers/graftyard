@@ -167,9 +167,13 @@ impl InstallToml {
         self.rtt.sort_by_key(|r| (r.from, r.peer));
     }
 
-    /// The install separates accounts when any site lives outside the install's own account.
+    /// The install separates accounts (each site in its own account, `design/DESIGN.md`, Shape, "Account-separated
+    /// sites (option)") when a site lives outside the install's own account and that account holds at most one active
+    /// site. A managed cell's table also lists the front's sites, as `Https` sites of the front account, beside the
+    /// cell's own three in the cell's account, and is not separated: its groups go on its own sites ("Managed cells").
     pub fn separate_accounts(&self) -> bool {
-        self.sites.iter().any(|s| s.account != self.account)
+        let own = self.sites.iter().filter(|s| s.account == self.account && !s.spare).count();
+        own <= 1 && self.sites.iter().any(|s| s.account != self.account)
     }
 }
 
@@ -297,6 +301,36 @@ mod tests {
         };
         let text = toml::to_string(&t).unwrap();
         assert_eq!(toml::from_str::<InstallToml>(&text).unwrap(), t, "{text}");
+    }
+
+    /// A managed cell lists the front's three sites (`Https`, the front account) beside its own three: not separated,
+    /// so its system chains go on its own sites, which share its account. An account-separated install, each site in
+    /// its own account, still is.
+    #[test]
+    fn a_cell_with_the_fronts_sites_is_not_account_separated() {
+        let site = |id: u8, account: &str| Site {
+            id: SiteId(id),
+            script: format!("s{id}"),
+            account: account.into(),
+            region: Region::Enam,
+            jurisdiction: None,
+            bucket: format!("b{id}"),
+            release: None,
+            link: SiteLink::Binding { member_class: "Member".into() },
+            spare: false,
+        };
+        let mut t: InstallToml = toml::from_str(&format!(
+            "install = \"{}\"\naccount = \"cell\"\nzone = \"z.example\"\ncustomer_key = \"{}\"\n",
+            mint_install(),
+            public_key(&[7; 32]).hex()
+        ))
+        .unwrap();
+        t.sites = (3..6).map(|i| site(i, "cell")).chain((0..3).map(|i| site(i, "front"))).collect();
+        assert!(!t.separate_accounts());
+        t.sites = vec![site(0, "cell"), site(1, "a1"), site(2, "a2")];
+        assert!(t.separate_accounts());
+        t.sites = vec![site(0, "cell"), site(1, "cell"), site(2, "cell")];
+        assert!(!t.separate_accounts());
     }
 
     /// M7-WP1: the install, vault and runner accounts are distinct, and a vault or runner command on a mode install
