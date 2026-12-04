@@ -10,8 +10,8 @@
 //!   bucket, through the R2 binding (`home_bucket`). No chain holds a migration, and nothing here calls the
 //!   Cloudflare API.
 //! - **Run.** The start answers 201 `pending` and exports after the reply (`waitUntil`): `exporting`, each repository's
-//!   tiers and its whole history from the git cache shard, the archive, then `exported`, or `failed` (any read after
-//!   `DEAD_MS` fails a run that died).
+//!   tiers, its whole history from the git cache shard and its files from the blob store (`file_data`), the archive,
+//!   then `exported`, or `failed` (any read after `DEAD_MS` fails a run that died).
 //! - **Lock.** `lock_repositories: true` is 422, a feature this install lacks (F283); the unlock route answers 204,
 //!   since no repository is ever locked.
 //! - **Off** unless `GRAFTYARD_MIGRATIONS` is `1`: every route answers 404 then, as before, so no reply changes for an
@@ -349,12 +349,13 @@ async fn export(c: &Ctx<'_>, o: &Owner, who: &Principal, s: &Status) -> std::res
     let name_of = |a: AccountId| logins.get(&a.0.0).cloned();
     let mut repos = Vec::new();
     let mut gits = Vec::new();
+    let mut files = Vec::new();
     for (name, rd) in &reads {
         let git = if s.options.exclude_git_data { None } else { Some(git_data(c, rd).await?) };
         gits.push(git);
-        let _ = name;
+        files.push(file_data(c, &format!("{}/{name}", o.login), rd, &s.options).await?);
     }
-    for ((name, rd), git) in reads.iter().zip(gits) {
+    for (((name, rd), git), files) in reads.iter().zip(gits).zip(files) {
         let collaborators = o
             .authz
             .grants
@@ -368,6 +369,7 @@ async fn export(c: &Ctx<'_>, o: &Owner, who: &Principal, s: &Status) -> std::res
             meta: &rd.meta,
             collaborators,
             git,
+            files,
         });
     }
     let by_repo: std::collections::BTreeMap<_, _> =
@@ -444,6 +446,37 @@ async fn git_data(c: &Ctx<'_>, rd: &crate::api::Read) -> std::result::Result<mig
         return Err(format!("the repository's pack is over the export's {} bytes (F293)", mig::EXPORT_PACK_MAX));
     }
     Ok((refs, pack))
+}
+
+/// The repository's files the export carries (`mig::export_files`, F254), each read from the blob store at its
+/// `BlobRef` and checked against its SHA-256 there. A file no bucket holds fails the export, as a missing pack would, and
+/// so do files over `EXPORT_PACK_MAX` in all, which the edge holds in memory beside the pack (F293).
+async fn file_data(
+    c: &Ctx<'_>,
+    source: &str,
+    rd: &crate::api::Read,
+    o: &mig::Options,
+) -> std::result::Result<Vec<(String, Vec<u8>)>, String> {
+    let want = mig::export_files(source, &rd.meta, o);
+    if want.values().map(|b| b.bytes).sum::<u64>() > mig::EXPORT_PACK_MAX as u64 {
+        return Err(format!("{source}'s files are over the export's {} bytes (F293)", mig::EXPORT_PACK_MAX));
+    }
+    let raw = crate::api::buckets(c, &rd.repo).map_err(|e| e.to_string())?;
+    let refs: Vec<(graftyard_types::SiteId, &R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
+    let store = graftyard_git::blob::BlobStore {
+        sites: c.sites,
+        buckets: &refs,
+        copies: graftyard_git::Copies::of(&rd.repo.record),
+    };
+    let mut out = Vec::with_capacity(want.len());
+    for (path, blob) in want {
+        match store.read(rd.repo.id, &blob).await {
+            Ok(Some(f)) => out.push((path, f.bytes)),
+            Ok(None) => return Err(format!("{source}: no bucket holds {path}")),
+            Err(e) => return Err(format!("{source}: {path}: {}", e.0)),
+        }
+    }
+    Ok(out)
 }
 
 /// `/_services/migration/<owner>/<id>/<ticket>`: the archive, streamed from the bucket, while the ticket the `archive`

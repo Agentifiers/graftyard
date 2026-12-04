@@ -1011,7 +1011,7 @@ async fn authz(c: &Ctx<'_>, repo: &Repo) -> Option<AuthzFold> {
 }
 
 /// The placement's buckets, home site first.
-fn buckets(c: &Ctx<'_>, repo: &Repo) -> Result<Vec<(SiteId, R2)>> {
+pub(crate) fn buckets(c: &Ctx<'_>, repo: &Repo) -> Result<Vec<(SiteId, R2)>> {
     let mut out: Vec<(SiteId, R2)> =
         crate::buckets(c.env, c.sites)?.into_iter().filter(|(s, _)| repo.record.sites.contains(s)).collect();
     out.sort_by_key(|(s, _)| *s != repo.record.home);
@@ -1596,6 +1596,38 @@ pub(crate) async fn session_log(
         Err(r) if r.status == 404 => Ok(Ok(None)),
         Err(r) => Ok(Err(r)),
     }
+}
+
+/// `GET /{owner}/{repo}/files/{sha256}/{name}` (F254): an imported attachment, behind the repository's read gate, from
+/// the blob store at the `BlobRef` its `attachment` row names (`graftyard_git::tiers::attachments`), the first row with
+/// that SHA-256 and name. Any miss is raw's 404, so a reader cannot tell a private repository from a missing file.
+pub(crate) async fn attachment_file(
+    c: &Ctx<'_>,
+    req: &Request,
+    owner: &str,
+    name: &str,
+    oid: graftyard_types::Digest,
+    file: &str,
+) -> Result<Reply> {
+    use graftyard_api::raw;
+    c.read_class.set(true);
+    let who = authenticate(c, req).await?;
+    let rd = match read(c, owner, name, who.as_ref()).await? {
+        Ok(r) => r,
+        Err(x) if x.status == 404 => return Ok(raw::not_found()),
+        Err(x) => return Ok(x),
+    };
+    let file = crate::ui::decode(file);
+    let rows = graftyard_git::tiers::attachments(&rd.meta, &oid);
+    let Some(a) = rows.iter().find(|a| *a.rec.name == *file) else { return Ok(raw::not_found()) };
+    let refs_raw = buckets(c, &rd.repo)?;
+    let refs: Vec<(SiteId, &R2)> = refs_raw.iter().map(|(s, b)| (*s, b)).collect();
+    let store = BlobStore { sites: c.sites, buckets: &refs, copies: Copies::of(&rd.repo.record) };
+    Ok(match store.read(rd.repo.id, &a.rec.blob).await {
+        Ok(Some(f)) => raw::attachment(f.bytes, &a.rec.content_type, &oid.hex()),
+        Ok(None) => raw::not_found(),
+        Err(e) => read_failed("the blob store did not answer; retry", &e.0),
+    })
 }
 
 /// `GET /{owner}/{repo}/_graftyard/sessions/{id}` (`design/AGENT-LAYER.md`, Shape, `SessionLog`): the base's task
