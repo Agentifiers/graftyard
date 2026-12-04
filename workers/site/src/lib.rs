@@ -248,6 +248,21 @@ pub(crate) fn site_down(env: &Env) -> bool {
     env.var("GRAFTYARD_SITE_DOWN").is_ok_and(|v| v.to_string() == "1")
 }
 
+thread_local! {
+    static CELL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads `GRAFTYARD_CELL`, the cell bits this install's or managed cell's `Ids` group leases with (0 when unset), for
+/// `cell_bits`. A `Member` reads it when it is built, before any fold is.
+pub(crate) fn read_cell(env: &Env) {
+    let bits = env.var("GRAFTYARD_CELL").ok().and_then(|v| v.to_string().parse().ok()).unwrap_or(0);
+    CELL.with(|c| c.set(bits));
+}
+
+pub(crate) fn cell_bits() -> u8 {
+    CELL.with(std::cell::Cell::get)
+}
+
 pub(crate) fn now_ms() -> u64 {
     #[cfg(target_arch = "wasm32")]
     return Date::now().as_millis();

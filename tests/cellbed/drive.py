@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""cellbed's driver (`run.sh`): seeds one owner per cell, pages each owner's labels through the front, and checks
+which cell served every page. Prints one line per check; exits 1 on any failure.
+
+    python3 tests/cellbed/drive.py <bed dir>
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import struct
+import sys
+import time
+import urllib.error
+import urllib.request
+import zlib
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization as ser
+
+B = sys.argv[1]
+bed = json.load(open(f"{B}/bed.json"))
+seeds = {int(k): bytes.fromhex(v) for k, v in json.load(open(f"{B}/seeds.json")).items()}
+PORT, HOST = bed["port"], bed["host"]
+FRONT = f"http://127.0.0.1:{PORT}"
+FRONT_SITE0 = f"http://127.0.0.1:{PORT + 1}"
+CELL = {c["cell"]: c for c in bed["cells"]}
+BED = {"x-bed-token": "cell-bed"}
+OP = {"account": None, "key": None}
+ok = True
+
+
+def check(name, cond, detail=""):
+    global ok
+    print(("ok    " if cond else "FAIL  ") + name + (f": {detail}" if detail else ""))
+    ok = ok and bool(cond)
+
+
+RETRIES = []
+
+
+def call(url, body=None, headers=None, method=None):
+    """One request; a 503, which carries `retry-after`, is asked again up to 5 times a second apart, as octokit's
+    retry plugin does, and each retry is counted in `RETRIES`."""
+    for _ in range(5):
+        r = call_once(url, body, headers, method)
+        if r[0] != 503:
+            return r
+        RETRIES.append((url, str(r[1])[:120]))
+        time.sleep(1)
+    return r
+
+
+def call_once(url, body=None, headers=None, method=None):
+    data = None if body is None else json.dumps(body).encode()
+    r = urllib.request.Request(url, data=data, headers={"user-agent": "cellbed/1", **(headers or {})},
+                               method=method or ("GET" if data is None else "POST"))
+    try:
+        with urllib.request.urlopen(r, timeout=120) as x:
+            text, status, h = x.read().decode(), x.status, dict(x.headers)
+    except urllib.error.HTTPError as e:
+        text, status, h = e.read().decode(), e.code, dict(e.headers)
+    try:
+        return status, json.loads(text), h
+    except ValueError:
+        return status, text, h
+
+
+def shard(tag, body):
+    return int.from_bytes(hashlib.sha256(tag + body).digest()[:4], "big") % 1024
+
+
+account_shard = lambda a: shard(b"graftyard/names/account/", struct.pack(">q", a))
+login_shard = lambda l: shard(b"graftyard/names/login/", l.lower().encode())
+repo_shard = lambda r: shard(b"graftyard/names/repo/", struct.pack(">q", r))
+
+
+def token():
+    alpha = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    secret = "".join(alpha[b % 62] for b in secrets.token_bytes(30))
+    v = zlib.crc32(secret.encode()) & 0xFFFFFFFF
+    tail = ""
+    for _ in range(6):
+        tail = alpha[v % 62] + tail
+        v //= 62
+    h = hashlib.sha256(b"graftyard/token/" + secret.encode()).digest()
+    return f"ghp_{secret}{tail}", list(h), int.from_bytes(h[:4], "big") % 3072
+
+
+def tri(sites):
+    return {"name": "Tri", "sites": sites, "home": sites[0], "generation": 1, "moving_from": None, "at": 1}
+
+
+def mk(base, chain, sites):
+    s, v, _ = call(f"{base}/mk?chain={chain}&record={urllib.request.quote(json.dumps(tri(sites)))}")
+    if not (s == 200 and isinstance(v, dict) and v.get("role") == "leader"):
+        raise SystemExit(f"mk {chain} at {base}: {s} {v}")
+
+
+def commit(base, chain, op, *allowed):
+    s, v, _ = call(f"{base}/_bed/identity", {"chain": chain, "cmd": {"cred": OP, "op": op}}, BED)
+    out = v.get("outcome", {}) if isinstance(v, dict) else {}
+    if not out.get("ok") and not any(a in json.dumps(out) for a in allowed):
+        raise SystemExit(f"{chain} {next(iter(op))} at {base}: {s} {str(v)[:400]}")
+    return out
+
+
+FRONT_SITES = [0, 1, 2]
+owners = {
+    1: {"id": 7000001, "login": "alice", "repo": "one", "sites": [8, 9, 10], "labels": [f"c1-{x}" for x in "abcde"]},
+    2: {"id": 7000002, "login": "bob", "repo": "two", "sites": [16, 17, 18], "labels": [f"c2-{x}" for x in "abcde"]},
+}
+
+# The front's system groups, made on its own sites through front site 0's `/mk`.
+chains = set()
+for o in owners.values():
+    o["token"], o["hash"], o["shard"] = token()
+    chains |= {f"names:{account_shard(o['id'])}", f"names:{login_shard(o['login'])}", f"tokens:{o['shard']}"}
+for c in sorted(chains):
+    mk(FRONT_SITE0, c, FRONT_SITES)
+for n, o in owners.items():
+    cell = f"http://{CELL[n]['host']}"
+    mk(cell, "ids", o["sites"])
+    a = o["id"]
+    commit(FRONT, f"names:{account_shard(a)}", {"PutAccount": {"id": a, "suspended": False, "sessions_not_before": 0}})
+    commit(FRONT, f"names:{account_shard(a)}", {"InitPlacement": {"owner": a, "record": tri(o["sites"])}}, "RecordExists")
+    commit(FRONT, f"names:{login_shard(o['login'])}", {"ClaimLogin": {"login": o["login"], "kind": "User", "account": a}})
+    commit(FRONT, f"names:{account_shard(a)}", {"SetAccountLogin": {"account": a, "login": o["login"]}})
+    commit(FRONT, f"tokens:{o['shard']}", {"Store": {"hash": o["hash"], "kind": "Pat", "account": a, "scopes": 1, "expires": None}})
+    # The owner's `Authz` chain and its repository, through the cell's own edge: the record names the cell's sites.
+    commit(cell, f"authz:{a}", {"Open": {"kind": "User", "enterprise": None}})
+    made = commit(cell, f"authz:{a}", {"CreateRepo": {"name": o["repo"]}})
+    repo = (((made.get("ok") or {}).get("out") or {}).get("Repo") or {}).get("repo")
+    if not repo:
+        raise SystemExit(f"CreateRepo in cell {n}: {made}")
+    o["repo_id"] = repo
+    mk(FRONT_SITE0, f"names:{repo_shard(repo)}", FRONT_SITES)
+    commit(FRONT, f"names:{repo_shard(repo)}", {"RepoOwner": {"repo": repo, "owner": a}})
+    print(f"seeded {o['login']}/{o['repo']} in cell {n}: repo {repo}, cell bits {repo >> 45}")
+    check(f"cell {n}'s repository id carries its cell bits", repo >> 45 == n, str(repo))
+
+
+def api(o, path, method="GET", body=None):
+    h = {"authorization": f"token {o['token']}", "accept": "application/vnd.github+json"}
+    return call(f"{FRONT}{path}", body, h, method)
+
+
+def log_lines(n):
+    return open(f"{B}/dev-cell{n}.log").read()
+
+
+for n, o in owners.items():
+    for name in o["labels"]:
+        s, v, _ = api(o, f"/api/v3/repos/{o['login']}/{o['repo']}/labels", "POST", {"name": name, "color": "ededed"})
+        if s != 201:
+            raise SystemExit(f"label {name} in cell {n}: {s} {str(v)[:300]}")
+    print(f"created {len(o['labels'])} labels on {o['login']}/{o['repo']} through the front")
+
+# octokit.paginate: follow rel="next" until none, at per_page=2.
+for n, o in owners.items():
+    other = 3 - n
+    before = {m: log_lines(m).count(f"/repositories/{o['repo_id']}/") for m in (1, 2)}
+    url, pages, names, heads = f"/api/v3/repos/{o['login']}/{o['repo']}/labels?per_page=2", [], [], []
+    while url:
+        s, v, h = api(o, url)
+        pages.append((url, s))
+        heads.append({k.lower(): v_ for k, v_ in h.items()})
+        if s != 200:
+            break
+        names += [x["name"] for x in v]
+        nxt = re.search(r'<([^>]+)>; rel="next"', h.get("link") or h.get("Link") or "")
+        url = None
+        if nxt:
+            m = re.match(r"https://[^/]+(/.*)", nxt.group(1))
+            url = m.group(1) if m else None
+    by_id = [u for u, _ in pages[1:]]
+    used = [int(h.get("x-ratelimit-used", -1)) for h in heads]
+    check(f"cell {n}: the front counts each routed page in one window", all(u > 0 for u in used)
+          and all(b == a + 1 for a, b in zip(used, used[1:])), str(used))
+    check(f"cell {n}: every page answered 200", all(s == 200 for _, s in pages), str(pages))
+    check(f"cell {n}: pages after the first are /repositories/{{id}}",
+          len(by_id) >= 2 and all(u.startswith(f"/api/v3/repositories/{o['repo_id']}/labels") for u in by_id), str(by_id))
+    # A repository may start with default labels; every label of this cell's owner is there once, and none of the
+    # other cell's.
+    mine = [x for x in names if x.startswith("c")]
+    check(f"cell {n}: the pages hold the owner's labels once each and none of the other's",
+          sorted(mine) == sorted(o["labels"]) and len(names) == len(set(names)), str(names))
+    after = {m: log_lines(m).count(f"/repositories/{o['repo_id']}/") for m in (1, 2)}
+    check(f"cell {n} served each /repositories page and cell {other} none",
+          after[n] - before[n] >= len(by_id) and after[other] == before[other], f"before {before}, after {after}")
+
+# The caller's routes and an account route by login.
+for n, o in owners.items():
+    s, v, _ = api(o, "/api/v3/user")
+    check(f"cell {n}: /user by the caller's token is the owner", s == 200 and isinstance(v, dict) and v.get("login") == o["login"],
+          f"{s} {str(v)[:120]}")
+    s, v, _ = api(o, f"/api/v3/users/{owners[3 - n]['login']}")
+    check(f"cell {n}'s owner reads the other cell's user by login", s == 200 and v.get("login") == owners[3 - n]["login"],
+          f"{s} {str(v)[:120]}")
+
+# The front serves its own routes: `/meta` reaches no cell.
+c1, c2 = log_lines(1).count("/api/v3/meta"), log_lines(2).count("/api/v3/meta")
+s, v, _ = call(f"{FRONT}/api/v3/meta")
+check("the front serves /meta itself", s == 200 and log_lines(1).count("/api/v3/meta") == c1
+      and log_lines(2).count("/api/v3/meta") == c2, str(s))
+# An unknown owner and a repository id of no known cell answer from the front, not a cell.
+s, _, _ = call(f"{FRONT}/api/v3/repos/nobody/x")
+check("an unknown owner is the front's 404", s == 404, str(s))
+
+
+# A cell's edge takes only the front's signed call: signed here, as an independent check of the message
+# (`crates/release/src/ring.rs`, `cell_message`).
+def signed(seed, n, path, client="192.0.2.1", authority=HOST, sign_host=None, sign_client=None, at=None):
+    host = CELL[n]["host"]
+    sk = Ed25519PrivateKey.from_private_bytes(seed)
+    key = sk.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw)
+    at = at if at is not None else int(time.time() * 1000)
+    parts = [key, (sign_host or host).encode(), at.to_bytes(8, "big"), b"GET", authority.encode(), path.encode(),
+             (sign_client if sign_client is not None else client).encode()]
+    msg = b"graftyard/cell/request/v1" + b"".join(len(p).to_bytes(4, "big") + p for p in parts)
+    h = {"x-graftyard-ring-key": key.hex(), "x-graftyard-ring-at": str(at),
+         "x-graftyard-ring-sig": base64.urlsafe_b64encode(sk.sign(msg)).rstrip(b"=").decode(),
+         "x-graftyard-cell-authority": authority, "x-graftyard-cell-client": client,
+         "authorization": f"token {owners[n]['token']}"}
+    return call(f"http://{host}{path}", None, h)
+
+
+o = owners[1]
+path = f"/api/v3/repositories/{o['repo_id']}/labels?per_page=100"
+s, v, _ = signed(seeds[0], 1, path)
+check("a call signed with the front's key is served as the client's", s == 200 and len(v) >= 5, f"{s} {str(v)[:80]}")
+s, _, _ = signed(os.urandom(32), 1, path)
+check("a key the cell does not list is refused", s == 401, str(s))
+s, _, _ = signed(seeds[0], 1, path, sign_host=CELL[2]["host"])
+check("a call signed for the other cell is refused", s == 401, str(s))
+s, _, _ = signed(seeds[0], 1, path, client="198.51.100.9", sign_client="192.0.2.1")
+check("a client address the front did not sign is refused", s == 401, str(s))
+s, _, _ = signed(seeds[0], 1, path, at=int(time.time() * 1000) - 31_000)
+check("a time outside the skew is refused", s == 401, str(s))
+s, _, _ = signed(seeds[0], 1, path, authority="elsewhere.example")
+check("a signed call for another host is refused", s == 401, str(s))
+s, _, _ = call(f"http://{CELL[1]['host']}{path}", None, {"x-graftyard-cell-authority": HOST,
+                                                          "authorization": f"token {o['token']}"})
+check("cell headers with no signature are refused", s == 401, str(s))
+print(f"503s retried: {len(RETRIES)}" + "".join(f"\n  {u}: {w}" for u, w in RETRIES))
+sys.exit(0 if ok else 1)

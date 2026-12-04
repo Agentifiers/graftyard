@@ -175,6 +175,33 @@ pub(crate) fn unavailable(why: &str) -> Reply {
     Reply::error(503, why, "rest").with("retry-after", "5")
 }
 
+/// A managed front's count of a request it sends to a cell (`crate::cell`), as `serve` counts one it serves: with
+/// rate limits on, a REST or GraphQL request counts against its caller's `RateCounter` in the front account, and a
+/// spent window answers 403 here, before the cell sees it. `Ok` carries the `x-ratelimit-*` headers the cell's answer
+/// is sent back with (none with limits off, as a cell's own edge counts nothing).
+pub(crate) async fn front_count(
+    c: &Ctx<'_>,
+    req: &Request,
+    e: Option<Endpoint<'_>>,
+) -> Result<std::result::Result<Vec<(&'static str, String)>, Response>> {
+    let resource = match e {
+        Some(Endpoint::Rest(p)) => graftyard_wire::Resource::of_rest(p),
+        Some(Endpoint::Graphql) => Some(graftyard_wire::Resource::Graphql),
+        _ => None,
+    };
+    let Some(r) = resource.filter(|_| crate::rate::on(c.env)) else { return Ok(Ok(Vec::new())) };
+    c.rate.borrow_mut().resource = Some(r);
+    let who = crate::authenticate_only(c, req).await.ok().flatten();
+    let _ = crate::rate::count(c, who.as_ref(), req).await;
+    let (refused, limits) = (c.rate.borrow().refusal(), c.rate.borrow().limits());
+    let Some(no) = refused else { return Ok(Ok(limits.headers(r.name()))) };
+    let (ua, ver) = (req.headers().get("user-agent")?, req.headers().get("x-github-api-version")?);
+    let i = Incoming { user_agent: ua.as_deref(), api_version: ver.as_deref(), accept: None, if_none_match: None };
+    let s = e.map_or(Surface::Rest, |e| surface(&e));
+    let version = graftyard_wire::serve(&i, s).unwrap_or(graftyard_wire::ApiVersion::V2022_11_28);
+    Ok(Err(frame(&i, no, s, &Meta { rid: c.rid, version, rate: limits })?))
+}
+
 /// One request to a surface this module serves.
 pub async fn serve(c: &Ctx<'_>, req: &mut Request, host: &Host, e: Endpoint<'_>) -> Result<Response> {
     let s = surface(&e);

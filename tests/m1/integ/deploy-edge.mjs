@@ -6,6 +6,9 @@
 //                                       [--upload-only] [--ssh <hostkeys public JSON>] [--ssh-off]
 //                                       [--export-bucket <bucket>] [--email <secrets.json>]
 //                                       [--ring-key <store id>/<secret name>]
+// Managed cells (`decisions/DECISIONS.md`, "`front-cells`"): a front edge takes `--var GRAFTYARD_CELLS=<[{cell, account,
+// host}] JSON>` and `--ring-key` (one of its sites' seeds); a cell's edge takes `--var GRAFTYARD_CELL=<cell bits>` and
+// `--ring-key`, and the site deploy the same `GRAFTYARD_CELL`, which its `Ids` group leases with.
 // M7-WP12: `--pages <dataset>` binds the Analytics Engine dataset every `PAGE` writes a point to as `PAGES`
 // (graft-ops' pager reads it), `--traffic <dataset>` the per-request counters and SLO points as `TRAFFIC`
 // (`place_learners` reads it), and `--slo-stream <Basin Pipelines stream id>` the per-minute SLO rows as `SLO_STREAM`.

@@ -9,7 +9,8 @@
 use std::cell::RefCell;
 
 use graftyard_release::ring::{self, Target};
-use graftyard_types::Timestamp;
+use graftyard_release::{Anchor, KeyId};
+use graftyard_types::{SiteLink, SiteTable, Timestamp};
 use worker::*;
 
 /// The Secrets Store binding of this script's ring seed: an Ed25519 seed, 64 hex digits.
@@ -42,7 +43,8 @@ impl Link {
     }
 }
 
-async fn seed(env: &Env) -> Result<[u8; 32]> {
+/// This script's ring seed (`RING_KEY`), read once per isolate.
+pub async fn seed(env: &Env) -> Result<[u8; 32]> {
     if let Some(s) = SEED.with(|s| *s.borrow()) {
         return Ok(s);
     }
@@ -61,12 +63,35 @@ async fn seed(env: &Env) -> Result<[u8; 32]> {
 
 /// The URL a ring call goes to. A test install's local bed names a ring host `127.0.0.1:<port>`, served over plain
 /// HTTP by local workerd; every other host is HTTPS.
-fn origin(host: &str) -> String {
+pub fn origin(host: &str) -> String {
     #[cfg(feature = "test-faults")]
     if host.starts_with("127.0.0.1:") {
         return format!("http://{host}");
     }
     format!("https://{host}")
+}
+
+/// Every ring key a script that takes signed calls accepts now (`decisions/DECISIONS.md`, "`ring-key-switch`"): the
+/// `Release` view's latest `Keys.ring`, or, while the view holds no `Keys` (a cold isolate, a script with no anchor, or
+/// an install whose `Release` group has not elected, whose first election runs over these calls), the `Https` sites'
+/// keys in its own `GRAFTYARD_SITES`, which the key-before-switch rule keeps inside `Keys.ring`. It never waits on the
+/// view: it starts a refresh beside the call and reads what the isolate holds.
+pub fn listed(env: &Env, sites: &SiteTable, anchor: Option<&Anchor>, ctx: Option<&Context>) -> Vec<KeyId> {
+    if let Some(anchor) = anchor {
+        crate::view::refresh_beside(env, sites, anchor, ctx, true);
+        let held = crate::view::with(|r| r.fold.keys.as_ref().map(|k| k.ring.iter().map(|(_, k)| *k).collect()));
+        if let Some(keys) = held {
+            return keys;
+        }
+    }
+    sites
+        .0
+        .iter()
+        .filter_map(|s| match &s.link {
+            SiteLink::Https { key, .. } => Some(KeyId(*key)),
+            SiteLink::Binding { .. } => None,
+        })
+        .collect()
 }
 
 async fn ring_call(env: &Env, host: &str, target: &Target, mut req: Request) -> Result<Response> {
