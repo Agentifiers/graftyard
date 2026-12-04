@@ -421,3 +421,18 @@ repository. On the seeded tier it answered 503 while the leader was being termin
 
 The row's figure is $1.48: $1.42 for the row, $0.06 for the trace. M7-WP6 counts its own $1 stop from $1.48.
 Teardown: below, once M7-WP6 hands the install back.
+
+## Teardown (third run)
+
+M7-WP6 handed the install back at 09:51:36Z. Its rows moved the meter from $1.49 to $1.57: two edge days, its `m7x`
+accounts and repositories, and migration objects in the buckets.
+
+| Step | Result |
+| --- | --- |
+| 09:51:53Z, before teardown | `prefix_usd` **$1.58**: $1.48 for this row and its trace, about $0.10 for M7-WP6 |
+| `teardown.py --sweep` | 7 torn down, no shard container left, exit 0 |
+| Deleted | 3 queue consumers; 7 scripts with `force=true` (edge, tools-edge, hooksink, ops, site-a, site-b, site-c); 3 container applications; 3 buckets after emptying them (37, 48 and 58 objects, no multipart upload open); 3 queues; 5 secrets; image `graft-m7w4-gitshard:7a35071d` |
+| 09:54:20Z, read-back | No script, container application, bucket, queue, secret or Durable Object namespace with the prefix; the image list holds none for `m7w4` |
+| 09:54:20Z to 10:09:20Z, idle meter | No `graft-m7w4-` Worker or Durable Object invocation and no container usage row for an application not listed (GraphQL `workersInvocationsAdaptive`, `durableObjectsInvocationsAdaptiveGroups`, `containersUsageAdaptiveGroups`; `tests/m7/raw/bf62r3/idle.json`); no `graft-m7w4` container application listed; the prefix read $0 over the window |
+
+The third run's figure stays $1.48. The three runs together: $4.73 of three $10 stops.
