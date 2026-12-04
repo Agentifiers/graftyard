@@ -3,9 +3,10 @@
 // and the install's trust anchor. With `--mcp`, also the `MCP` `fetch()` binding to `graft-mcp` and `MCP_HOST`, the
 // host it routes there (`mcp.<host>`), and each `--domain` as a Workers Custom Domain of this script (`routes` with
 // `custom_domain`; operator setup, outside any request path). `FRONT_TOKEN` (the `/_front/status` secret) is written
-// separately with `wrangler secret put`, its value on stdin. Usage:
+// separately with `wrangler secret put`, its value on stdin. `--pages <dataset>` binds the install's `pages` Analytics
+// Engine dataset as `PAGES`, so a version mismatch also pages through graft-ops' pager (F318). Usage:
 //   node workers/front/deploy.mjs <sites.json> <name> --edge <edge script> --anchor <install.toml>
-//     [--mcp <graft-mcp script> --mcp-host <mcp.host>] [--domain <host>]... [--upload-only]
+//     [--mcp <graft-mcp script> --mcp-host <mcp.host>] [--domain <host>]... [--pages <dataset>] [--upload-only]
 // `--upload-only` uploads a version without deploying it (`wrangler versions upload`), for a `FrontRoll`, which the ops
 // path deploys by percentage. Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. This is the ops path: no request
 // path runs it.
@@ -24,6 +25,8 @@ if (!sitesPath || !name || !flag("--edge") || !flag("--anchor")) {
 }
 const [mcp, mcpHost] = [flag("--mcp"), flag("--mcp-host")];
 if (!mcp !== !mcpHost) throw new Error("--mcp and --mcp-host go together");
+const pages = flag("--pages");
+if (pages && !/^[A-Za-z0-9_]{1,64}$/.test(pages)) throw new Error(`--pages ${pages}: not a dataset name`);
 const domains = flags.flatMap((f, i) => (f === "--domain" ? [flags[i + 1]] : []));
 const sites = JSON.parse(readFileSync(sitesPath, "utf8"));
 refuseSealed(readFileSync(flag("--anchor"), "utf8"), "workers/front/deploy.mjs");
@@ -42,6 +45,7 @@ const cfg = {
   services: [{ binding: "EDGE", service: flag("--edge") }, ...(mcp ? [{ binding: "MCP", service: mcp }] : [])],
   ...(domains.length ? { routes: domains.map((pattern) => ({ pattern, custom_domain: true })) } : {}),
   version_metadata: { binding: "VERSION" },
+  ...(pages ? { analytics_engine_datasets: [{ binding: "PAGES", dataset: pages }] } : {}),
   durable_objects: {
     bindings: sites.flatMap((s) => [["MEMBER", "Member"], ["REGISTRY", "Registry"]]
       .map(([b, cls]) => ({ name: `${b}_${s.id}`, class_name: cls, script_name: s.script }))),

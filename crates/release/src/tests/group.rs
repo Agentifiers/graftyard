@@ -911,8 +911,8 @@ fn a_secret_names_tag_never_moves() {
 // ---- The cached view (M5-WP2) ----
 
 use crate::view::{
-    ABANDON_MS, COPY_MS, Forward, Freshness, Need, POINTER_TTL_MS, RETRY_MS, Replica, covers, forward, front_route,
-    mismatch, overrides, verify_stale, version_override,
+    ABANDON_MS, COPY_MS, Forward, Freshness, Need, POINTER_TTL_MS, RETRY_MS, Replica, covers, forward, front_alarm,
+    front_route, mismatch, overrides, verify_stale, version_override,
 };
 
 /// The group's committed entries as a member's `/view` pages them: each entry's bytes with its time.
@@ -1081,6 +1081,17 @@ fn graft_front_alarms_only_when_a_pinned_call_ran_another_version() {
     assert!(mismatch(Some(v), None));
     assert!(mismatch(Some(v), Some("not-a-version")));
     assert_eq!(version_override("graft-edge", v), format!("graft-edge=\"{v}\""));
+    // F318: what pages, keyed so one isolate pages each distinct case once.
+    let other = vid(2, 3).to_string();
+    assert_eq!(front_alarm("edge", None, Some(&other)), None, "an unpinned answer with a version");
+    assert_eq!(front_alarm("edge", Some(v), Some(&v.to_string())), None, "a pinned call that ran its pin");
+    let (k1, line) = front_alarm("edge", Some(v), Some(&other)).expect("ran another version");
+    assert_eq!(line, format!("PAGE graft-front: edge pinned to {v} answered from {other}"));
+    let (k2, _) = front_alarm("edge", Some(v), None).expect("ran no version");
+    let (k3, _) = front_alarm("graft-mcp", Some(v), Some(&other)).expect("the other script");
+    let (k4, line) = front_alarm("edge", None, None).expect("an unpinned answer with no version");
+    assert_eq!(line, "PAGE graft-front: edge answered with no version");
+    assert_eq!(std::collections::BTreeSet::from([&k1, &k2, &k3, &k4]).len(), 4, "each case its own key");
 }
 
 #[test]

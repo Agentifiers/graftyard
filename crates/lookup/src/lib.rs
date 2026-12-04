@@ -26,7 +26,7 @@ mod page;
 pub mod ring;
 pub mod view;
 
-pub use page::page;
+pub use page::{page, page_once};
 pub use ring::Link;
 
 /// How long one lookup-and-call keeps trying.

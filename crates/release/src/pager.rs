@@ -156,6 +156,35 @@ impl Dest {
     }
 }
 
+/// Distinct alarm keys one isolate remembers as paged (`Once`) [guess: far more than the alarms a healthy install
+/// raises in an isolate's life]. At the cap it forgets them all, so a key may page again rather than memory grow.
+pub const ONCE_MAX: usize = 1_024;
+
+/// The alarm keys an isolate has paged (`decisions/DECISIONS.md`, "`alarm-pages`"): a design alarm that fires on
+/// every run or every refused append, such as a fold audit mismatch or a follower in `cannot_follow`, pages once per
+/// isolate per key, and its line still goes to Workers Logs each time.
+#[derive(Debug, Default)]
+pub struct Once(std::collections::BTreeSet<String>);
+
+impl Once {
+    /// Pages each `(key, line)` whose key this isolate has not paged yet, through `page`, and returns how many it paged.
+    pub fn send(&mut self, alarms: impl IntoIterator<Item = (String, String)>, mut page: impl FnMut(&str)) -> usize {
+        let mut sent = 0;
+        for (key, line) in alarms {
+            if self.0.contains(&key) {
+                continue;
+            }
+            if self.0.len() >= ONCE_MAX {
+                self.0.clear();
+            }
+            self.0.insert(key);
+            page(&line);
+            sent += 1;
+        }
+        sent
+    }
+}
+
 /// The test page `graftyard alerts init` sends, which says where it came from.
 pub fn test_page(id: &str, at: u64) -> Page {
     Page {
@@ -207,6 +236,20 @@ mod tests {
             rows[1].0,
             Page { id: "b2".into(), source: "graft-ops".into(), line: "PAGE graft-ops: y".into(), at: 7 }
         );
+    }
+
+    #[test]
+    fn an_isolate_pages_each_alarm_key_once_and_forgets_all_at_the_cap() {
+        let mut once = Once::default();
+        let mut paged = Vec::new();
+        let a = |k: &str| (k.to_string(), format!("PAGE x: {k}"));
+        assert_eq!(once.send([a("k1"), a("k2"), a("k1")], |l| paged.push(l.to_string())), 2);
+        assert_eq!(once.send([a("k2")], |l| paged.push(l.to_string())), 0, "a key paged before stays quiet");
+        assert_eq!(paged, ["PAGE x: k1", "PAGE x: k2"]);
+        for i in 0..ONCE_MAX {
+            once.send([a(&format!("f{i}"))], |_| {});
+        }
+        assert_eq!(once.send([a("k1")], |_| {}), 1, "past the cap every key was forgotten");
     }
 
     #[test]

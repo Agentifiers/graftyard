@@ -144,6 +144,27 @@ pub enum Alarm {
     },
 }
 
+impl Alarm {
+    /// The page a site raises for this alarm on `network`'s sweep, as `(key, line)` for
+    /// `graftyard_lookup::page_once`, or `None` for an alarm that stays in the sweep's report (`decisions/DECISIONS.md`,
+    /// "`alarm-pages`"). Only a committed pack's loss, a bad copy, or markers that disagree page: each is a copy the
+    /// sweep will neither repair nor delete. A failed lookup, a stray or unreadable key, a gone group and a marker GC
+    /// waits for are routine or heal on a later run, and GC-on's site a planned 21,283 failed lookups in one run.
+    pub fn page(&self, site: SiteId, network: NetworkId) -> Option<(String, String)> {
+        let (key, what) = match self {
+            Alarm::LostPack { id } => {
+                (format!("sweep lost {id}"), format!("pack {id} is in no bucket its marker names"))
+            }
+            Alarm::BadCopy { site: at, id } => {
+                (format!("sweep bad {} {id}", at.0), format!("site {}'s copy of pack {id} fails its marker", at.0))
+            }
+            Alarm::MarkerConflict { id } => (format!("sweep conflict {id}"), format!("markers for pack {id} disagree")),
+            _ => return None,
+        };
+        Some((key, format!("PAGE site {} sweep: network {}: {what}", site.0, network.0.0)))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     pub actions: Vec<Action>,
@@ -1716,6 +1737,13 @@ mod tests {
         assert_eq!(r.plan.alarms, vec![Alarm::BadCopy { site: SiteId(1), id }]);
         assert!(bed.has(0, &pack_key(id)) && bed.has(2, &mark_key(id)));
         assert_eq!(block_on(bed.b[1].get(&pack_key(id).to_string())).unwrap().as_deref(), Some(&b"short"[..]));
+        // F318: both page, each under its own key, and a failed lookup does not.
+        let net = NetworkId(graftyard_types::DbId(7));
+        let (lost, bad) = (Alarm::LostPack { id }.page(SiteId(2), net), r.plan.alarms[0].page(SiteId(2), net));
+        let (lost, bad) = (lost.expect("a lost pack pages"), bad.expect("a bad copy pages"));
+        assert_ne!(lost.0, bad.0);
+        assert_eq!(bad.1, format!("PAGE site 2 sweep: network 7: site 1's copy of pack {id} fails its marker"));
+        assert_eq!(Alarm::LookupFailed { chain: CHAIN, request: rid(9) }.page(SiteId(2), net), None);
     }
 
     #[test]

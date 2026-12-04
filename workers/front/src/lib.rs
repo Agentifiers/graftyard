@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 
 use graftyard_lookup::{Bindings, view};
 use graftyard_release::gate::{self, ScriptErrors};
-use graftyard_release::view::{forward, mismatch};
+use graftyard_release::view::{forward, front_alarm, mismatch};
 use graftyard_release::{Anchor, Script};
 use graftyard_types::SiteTable;
 use serde_json::json;
@@ -170,6 +170,9 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let ran = res.headers().get(version_header)?;
     count(&env, &ctx, &sites, to, ran.as_deref(), Some(res.status_code()));
     let bad = mismatch(pin, ran.as_deref());
+    // F318: each alarm below also pages, once per isolate per script, pin and version (`view::front_alarm`).
+    let script = if to == Script::Mcp { "graft-mcp" } else { "edge" };
+    graftyard_lookup::page_once(&env, "graft-front", front_alarm(script, pin, ran.as_deref()));
     if ran.is_none() && !bad {
         console_error!(
             "ALARM graft-front: {} answered {} with no version",
