@@ -138,6 +138,8 @@ if (executor) {
     ...(faults && executor.rotate_published_ms != null ? { OPS_ROTATE_PUBLISHED_MS: String(executor.rotate_published_ms) } : {}),
     ...(faults && executor.recover_ms != null ? { OPS_RECOVER_MS: String(executor.recover_ms) } : {}),
     ...(faults && executor.ssh_announce_ms != null ? { OPS_SSH_ANNOUNCE_MS: String(executor.ssh_announce_ms) } : {}),
+    // BF-84: the daily jobs (bucket location, `place_learners`) every n minutes on a test install.
+    ...(faults && executor.daily_every_min != null ? { OPS_DAILY_EVERY_MIN: String(executor.daily_every_min) } : {}),
     ...(faults && executor.oidc_published_ms != null ? { OPS_OIDC_PUBLISHED_MS: String(executor.oidc_published_ms) } : {}),
   };
   if (executor.traffic) cfg.vars.TRAFFIC_DATASET = executor.traffic;

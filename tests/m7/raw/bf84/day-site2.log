@@ -1,0 +1,17 @@
+2026-12-04T02:58:08Z
+733bf271
+{"usd":0.13,"containers_usd":0.08,"do_requests":101951}
+before {"script":"graft-m2b-site-a","created_on":"2026-12-04T02:39:51.78917Z","versions":["46e51a68 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"0"}
+before {"script":"graft-m2b-site-b","created_on":"2026-12-04T02:40:00.52797Z","versions":["49645f74 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"1"}
+before {"script":"graft-m2b-site-c","created_on":"2026-12-04T02:40:14.159428Z","versions":["55a15861 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"2"}
+vars: --var GRAFTYARD_AUDIT=1 --var GRAFTYARD_GC=1 --var GRAFTYARD_GC_CHAINS=65541 --var GRAFTYARD_ROLLUP=1 --var SHARD_INSTANCE=standard-4 --var GRAFTYARD_GC_EXPIRE=1
+deploy exit 0
+Current Version ID: fbb8222a-139b-4e72-aace-e1879fe48784
+Current Version ID: 8f906758-7511-487c-982f-a33ce2215e91
+Current Version ID: 7d4a8b3b-1f30-4560-87c0-a13322f1d31b
+Current Version ID: 23c3a78a-5c0f-47af-85ed-4fa32ff17d20
+Current Version ID: 8f06686b-192a-43dd-b6f1-09c51f226663
+Current Version ID: 9b3e3542-f4f1-41c5-95d9-c7e6d5679d22
+after {"script":"graft-m2b-site-a","created_on":"2026-12-04T02:58:51.604858Z","versions":["23c3a78a 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_GC_EXPIRE":"1","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"0"}
+after {"script":"graft-m2b-site-b","created_on":"2026-12-04T02:59:00.721218Z","versions":["8f06686b 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_GC_EXPIRE":"1","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"1"}
+after {"script":"graft-m2b-site-c","created_on":"2026-12-04T02:59:10.605465Z","versions":["9b3e3542 100"]} {"GRAFTYARD_AUDIT":"1","GRAFTYARD_GC":"1","GRAFTYARD_GC_CHAINS":"65541","GRAFTYARD_GC_EXPIRE":"1","GRAFTYARD_ROLLUP":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"2"}

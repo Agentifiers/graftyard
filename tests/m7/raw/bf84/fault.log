@@ -1,0 +1,2 @@
+{"at":"2026-12-04T03:01:14.463Z","phase":"fault","site":1,"for_ms":1800000,"now":1796353277172,"plan":{"chains":["bucket"],"from":1796353277172,"group_only":false,"hang_ms":null,"rate":null,"site":1,"until":1796355077172},"set":[0,1,2]}
+{"at":"2026-12-04T03:52:10.094Z","phase":"faultoff","now":1796356333384,"plan":{"from":0,"site":null,"until":0}}

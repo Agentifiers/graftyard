@@ -27,7 +27,7 @@ Measured member round trips at `sites add`: 2 to 0 230 ms, 2 to 1 157 ms, 0 to 1
 
 **Deviation.** The buckets are named `graft-m2b-site-{a,b,c}-packs`, not `graft-m2b-packs-{a,b,c}`. `graftyard sites add` names each site's bucket `<script>-packs`, and the install was built with the CLI unchanged.
 
-Fetch the state: `download_thread_file` of `.amp/xfer/graft-m2b.tgz` from M7-WP13's thread ([thread](https://ampcode.com/threads/T-01a23a72-4a4a-7079-99ca-f4d471915cfa), workspace `~/workspace/repo`), the current holder since 2026-12-03 (it came from [thread](https://ampcode.com/threads/T-01a20679-a80d-7288-a3a4-c13a1d909c97), which shredded its copy), then `tar -C $HOME -xzpf graft-m2b.tgz` (it unpacks `~/.graft-m2b` with its modes) and shred the tarball. Never print its files. The holder keeps `~/.graft-m2b` in its orb and packs it to `.amp/xfer/graft-m2b.tgz` (mode 0600) when another thread asks.
+Fetch the state: `download_thread_file` of `.amp/xfer/graft-m2b.tgz` from M7-WP12's thread ([thread](https://ampcode.com/threads/T-01a23a72-3f00-708a-bf7e-5360578ce079), workspace `~/workspace/repo`), the current holder since 2026-12-04 for BF-84 (it came from M7-WP13's [thread](https://ampcode.com/threads/T-01a23a72-4a4a-7079-99ca-f4d471915cfa), which shredded its copy, and before that from [thread](https://ampcode.com/threads/T-01a20679-a80d-7288-a3a4-c13a1d909c97)), then `tar -C $HOME -xzpf graft-m2b.tgz` (it unpacks `~/.graft-m2b` with its modes) and shred the tarball. Never print its files. The holder keeps `~/.graft-m2b` in its orb and packs it to `.amp/xfer/graft-m2b.tgz` (mode 0600) when another thread asks.
 
 Files in `~/.graft-m2b`: `install.toml`, `customer.key` and `release.key` with their `.pub` files, `genesis.unsigned`, `genesis.signed`, `genesis-records.json` (the placements the tools edge reads), `sites.json`, `tokens.txt`, `repos.json`, and `bed.token`.
 
@@ -40,6 +40,13 @@ Each new site or edge version, newest last. A site day resets the members (AGENT
 | 2026-12-03 13:44 | Image | main `4df767fd` | `graft-m1-site-gitshard-git:bf85` | Rebuilt because `containers/` changed (`tests/m7/raw/bf85/image.txt`) |
 | 2026-12-03 14:06 | Site (M7-WP13, BF-85) | main `4df767fd` | a `67f9236c` (was `2961e9d9`), b `b70ae0c6` (was `d256bb1d`), c `182a9065` (was `2093439c`) | Kept `SHARD_INSTANCE=standard-4` and the `*/15` crons, and added `GRAFTYARD_AUDIT=1` (`tests/m7/raw/bf85/day-site.log`) |
 | 2026-12-03 14:12 | Edge (M7-WP13, BF-85) | main `4df767fd` | `graft-m2b-edge` `d0e4363f` (was `31854782`) | `FORMATS_ENABLED` gained `18.11,32.17,32.45,32.46,18.18` through the edge variable, not a `FormatsEnable` (F124); every other variable was carried over (`tests/m7/raw/bf85/day-edge.log`) |
+| 2026-12-04 02:22 | Image (M7-WP12, BF-84) | `ef3ee03a` | `graft-m1-site-gitshard-git:bf84` | Rebuilt because `containers/` changed (`tests/m7/raw/bf84/image.txt`) |
+| 2026-12-04 02:40 | Site (M7-WP12, BF-84) | `ef3ee03a` | a `46e51a68`, b `49645f74`, c `55a15861` | Added `GRAFTYARD_GC=1`, `GRAFTYARD_ROLLUP=1` and `GRAFTYARD_GC_CHAINS=65541` (`tests/m7/raw/bf84/day-site1.log`) |
+| 2026-12-04 02:50 | Edge (M7-WP12, BF-84) | `733bf271` | `graft-m2b-edge` `ce30b589` (was `d0e4363f`) | `FORMATS_ENABLED` gained `32.53`; bound `PAGES`, `TRAFFIC` and `SLO_STREAM` (`tests/m7/raw/bf84/day-edge.log`) |
+| 2026-12-04 02:58 | Site (M7-WP12, BF-84) | `733bf271`, same build | a `23c3a78a`, b `8f06686b`, c `9b3e3542` | Added `GRAFTYARD_GC_EXPIRE=1` (`tests/m7/raw/bf84/day-site2.log`) |
+| 2026-12-04 03:53 | Site (M7-WP12, BF-84 teardown) | `733bf271`, same build | a `71515c18`, b `86b40d89`, c `edca94ea` | Dropped every GC variable; `GRAFTYARD_AUDIT` and `SHARD_INSTANCE` kept (`tests/m7/raw/bf84/day-siteoff.log`) |
+
+`graft-m2b-ops` ran `46cd412d` with the pager and daily jobs from 02:58 to 03:52 on 2026-12-04 and is back on `c53e4459` with no trigger. The edge stays on `ce30b589`; its `SLO_STREAM` binding names a deleted stream, whose sends are logged and never fail a request (`tests/m7/results/bf84.md`, Teardown).
 
 BF-85's accounts (7850001 to 7850009, logins `bf85-*`) are suspended and the site admin is out of `authz:1`. Its repositories are listed in `tests/m7/results/bf85.md` for a later purge.
 

@@ -1,0 +1,23 @@
+2026-12-04T03:00:30Z
+{"torn_down":true}{"running":false,"cursor":null,"rehydrating":false}
+{"cursor":{"chains":[["repo:65541",30]],"head":"refs/heads/main","network":65541},"rehydrated":{"bytes":0,"calls":1,"dropped_rolls":[],"entries":8,"fault":null,"inline":0,"markers":1,"pages":1,"refs":2,"resumed":false,"skipped":0,"stored":1},"behind":false}
+2026-12-04T03:04:15Z
+kill 2 again (a catch-up at 03:03 had rehydrated it to 30 by mistake)
+{"torn_down":true}
+{"s":"0","running":true,"cursor":45,"rehydrating":false}
+{"s":"1","running":true,"cursor":null,"rehydrating":false}
+{"s":"2","running":false,"cursor":null,"rehydrating":false}
+{"at":"2026-12-04T03:25:29.935Z","phase":"guardpush","shard":2,"tries":[{"ok":true,"ms":10255,"out":" \trefs/heads/main:refs/heads/main\t426e728..96a9447 | Done"}]}
+{"running":true,"cursor":46,"rehydrating":false}
+{"cursor":[["repo:65541",55]],"rehydrated":false}
+{"running":true,"cursor":55}
+2026-12-04T03:32:29Z
+kill shard 1 (cursor 55) before doomed2's expiring Collect
+{"torn_down":true}
+2026-12-04T03:33:36Z
+shard 1 started and caught up, to sit running behind doomed2's expiring Collect
+{"cursor":[["repo:65541",60]],"rehydrated":true}
+2026-12-04T03:51:00Z
+expired moved to 67
+{"running":true,"cursor":67}
+{"at":"2026-12-04T03:51:05.662Z","phase":"guardpush","shard":1,"tries":[{"ok":true,"ms":4910,"out":" \trefs/heads/main:refs/heads/main\t96a9447..5b210db | Done"}]}
