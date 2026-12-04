@@ -222,3 +222,10 @@ accounts and `m7yo/tool` (one queued run, no runner) left for it.
 with a control that fired on the same install; numbers, `created_at` and authors preserved; the `rest:migrations`
 export and import round trip. Open: F255 (REST `"user": null` for a ghost author), F254 (LFS objects, release assets
 and attachments), F253 (no real `ghe-migrator` export checked).
+
+## F254 piece 1 and F255 (2026-12-04, $0, branch `m7-f254-import`)
+
+Native: `cargo test -p graftyard-git --test import` passes with the synthetic archive extended by one release asset, one LFS object and two attachments (one on mallory's comment, so `GHOST`), carried in 32.59 steps; the comment's body links `https://<host>/octo/tool/files/<sha256>/shot.png`, blob GC keeps all four, and `attachments` and `release_assets` round trip through export and re-import. `cargo test -p graftyard-api --test surfaces ghost`: a `GHOST` author renders GHES's `ghost` over REST and GraphQL, and a `None` author stays REST `null`. Plants 438 to 442: 5 of 5 caught.
+
+Bed: `tests/importbed/run.sh` in local workerd, with 32.59 added to `formats.txt` and the driver now requiring REST's `ghost` for m7yz (it accepted `null` before F255): 22 of 22 checks pass, and m7yz's issue renders `ghost`. The bed's archive carries no files yet; placing and serving them are pieces 2 and 3.
+
