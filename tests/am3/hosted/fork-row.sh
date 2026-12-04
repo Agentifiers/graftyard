@@ -44,6 +44,7 @@ RB="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_RUNNER_ACCOUNT_ID"
 STOP=${STOP:-3.50}
 AP=graft-agents-m4a
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 rapi() { curl -s -H "Authorization: Bearer $CLOUDFLARE_RUNNER_API_TOKEN" "$1" "${@:2}"; }
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CLOUDFLARE_RUNNER_ACCOUNT_ID/<runner-account>/g" \
   -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" -e "s/$CF_RUNNER_WORKERS_SUBDOMAIN/<runner-sub>/g" -e "s/$CF_SECRETS_STORE_ID/<install-store>/g" \
@@ -76,7 +77,7 @@ site_day() {
   # lead: main then lacked F206) and the store secret stays for the next AM4 day.
   local sets='^GRAFTYARD_(HOST|ACTIVITY|AUDIT|APP_HOOKS|PR_TRIGGER|ACTIONS_CACHE|JOB_TOKENS|OIDC_HEAD_REF|OIDC_CLAIMS|PUSH_TRIGGER|SITES|INSTALL|CUSTOMER_KEY|INSIGHTS|EDGE_ORIGIN|GENESIS.*)$'
   local extra
-  extra=$(api "$B/workers/scripts/graft-m4a-site-a/settings" |
+  extra=$(live_settings graft-m4a-site-a |
     jq -r --arg s "$sets" '[.result.bindings[] | select(.type == "plain_text" and (.name | test("^GRAFTYARD_")) and (.name | test($s) | not)) | "--var \(.name)=\(.text)"] | join(" ")')
   # INSIGHTS=1 (fb1, the lead: F206 is on main) keeps the consumer: `--insights` sets both vars, the binding and
   # `global_fetch_strictly_public` again, through EXTRA, which row.sh splices into the deploy line.
@@ -94,7 +95,7 @@ site_day() {
 case $STEP in
 state)
   { for n in graft-m4a-site-a graft-m4a-site-b graft-m4a-site-c graft-m4a-edge graft-m4a-ops; do
-      echo "$(deployment $n) $(api "$B/workers/scripts/$n/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text" and (.name | test("FORMATS_ENABLED"))) | (.text | split(",")) as $f | "\(.name)=\($f | length), fork formats missing: \(["18.16", "16.4", "33.1", "32.34", "32.39", "18.17", "20.4", "17.4"] - $f)"]')"
+      echo "$(deployment $n) $(live_settings "$n" | jq -c '[.result.bindings[] | select(.type == "plain_text" and (.name | test("FORMATS_ENABLED"))) | (.text | split(",")) as $f | "\(.name)=\($f | length), fork formats missing: \(["18.16", "16.4", "33.1", "32.34", "32.39", "18.17", "20.4", "17.4"] - $f)"]')"
     done
     [ -s "$O/cost.from" ] && spend
   } 2>&1 | log ;;
@@ -106,7 +107,7 @@ edge)
     [ -d /tmp/bf71web ] && { rm -rf /tmp/bf71web.prev; mv /tmp/bf71web /tmp/bf71web.prev; }
     cp -r "$WEB" /tmp/bf71web
     ROW=fork ADDFMT=${ADDFMT-18.16,16.4,33.1,32.34,32.39,18.17,20.4,17.4} HOSTV=$WD bash "$REPO/tests/m4/wp3/bf74/row.sh" "$TAG" edge
-    live=$(api "$B/workers/scripts/graft-m4a-edge/settings" | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text')
+    live=$(live_settings graft-m4a-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text')
     echo "FORMATS_ENABLED now $(echo "$live" | tr ',' '\n' | wc -l) formats; missing of ADDFMT: $(for f in ${ADDFMT-18.16 16.4 33.1 32.34 32.39 18.17 20.4 17.4}; do f=${f//,/ }; for g in $f; do echo ",$live," | grep -q ",$g," || printf '%s ' "$g"; done; done)"
   } 2>&1 | log ;;
 agents)

@@ -27,6 +27,7 @@ set -uo pipefail
 unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
 TAG=${1:?tag}; STEP=${2:?step}
 REPO=$(cd "$(dirname "$0")/../../../.." && pwd)
+source "$REPO/tests/fanout/live.sh"
 O=$REPO/tests/m4/raw/wp3/bf76/$TAG; mkdir -p "$O"
 export BF76_REPO=${BF76_REPO:-bf76-$TAG}
 WD=graft-m4a-edge.$CF_WORKERS_SUBDOMAIN.workers.dev
@@ -41,8 +42,8 @@ log() { { date -u +%FT%TZ; git -C "$REPO" rev-parse --short HEAD; cat; } | scrub
 site_day() {
   local sets='^GRAFTYARD_(HOST|ACTIVITY|AUDIT|APP_HOOKS|PR_TRIGGER|ACTIONS_CACHE|JOB_TOKENS|OIDC_HEAD_REF|OIDC_CLAIMS|PUSH_TRIGGER|ARTIFACTS_V4|SITES|INSTALL|CUSTOMER_KEY|GENESIS.*)$'
   local extra
-  extra=$(curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-    "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/graft-m4a-site-a/settings" |
+  live_guard graft-m4a-site-a   # F297
+  extra=$(live_settings graft-m4a-site-a |
     jq -r --arg s "$sets" '[.result.bindings[] | select(.type == "plain_text" and (.name | test("^GRAFTYARD_")) and (.name | test($s) | not)) | "--var \(.name)=\(.text)"] | join(" ")')
   echo "kept as live: ${extra:-none}"
   ROW=bf76 CLAIMS=1 EXTRA="$extra --var GRAFTYARD_ARTIFACTS_V4=1" HOSTV=$WD bash "$REPO/tests/m4/wp3/bf74/row.sh" "$TAG/$STEP" site

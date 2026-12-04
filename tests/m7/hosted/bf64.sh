@@ -54,6 +54,7 @@ export G=$ROOT/target/release/graftyard
 export OPS=$INSTALL-ops
 # shellcheck source=/dev/null
 source "$ROOT/tests/m6/hosted/bf50.sh" 2>/dev/null
+source "$ROOT/tests/fanout/live.sh"
 # The anchor relview checks the view against, once `init` wrote install.toml.
 anchor() { F=$(grep -E '^(install|customer_key) ' "$W/install.toml" | sed -E 's/.*= *"([^"]*)"/\1/'); }
 [ -s "$W/install.toml" ] && anchor
@@ -73,7 +74,7 @@ stops() {
 }
 names() { api "/workers/scripts?per_page=1000" | jq -c --arg p "$INSTALL" '[.result[].id | select(startswith($p))]'; }
 summary() { view 0 | jq -c '{count, current, evaluation, sites, placements}'; }
-live() { api "/workers/scripts/$1/settings" | jq -r --arg n "$2" '.result.bindings[] | select(.name == $n) | .text'; }
+live() { live_settings "$1" | jq -r --arg n "$2" '.result.bindings[] | select(.name == $n) | .text'; }
 dep() { api "/workers/scripts/$1/deployments" | jq -c --arg s "$1" '.result.deployments[0] | {script: $s, created_on, versions: [.versions[] | "\(.version_id[0:8]) \(.percentage)"]}'; }
 pub_hex() { python3 - "$1" <<'PY'
 import sys

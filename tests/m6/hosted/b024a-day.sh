@@ -21,11 +21,12 @@ L=$O/day-$T$([ "$STEP" = all ] || echo "-$STEP").log
 A=${CLOUDFLARE_ACCOUNT_ID:?}
 : "${GRAFT_EDGE:?source tests/am1/lf13/env-m3f.sh}" "${GRAFT_TOOLS_EDGE:?source tests/am1/lf13/env-m3f.sh}"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$A$1" "${@:2}"; }
+source "$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)/tests/fanout/live.sh"
 STORE=${CF_SECRETS_STORE_ID:-$(api /secrets_store/stores | jq -r '.result[0].id')}
 S="graft-m3f-site-a graft-m3f-site-b graft-m3f-site-c"
 WR() { npx --prefix tests/m0 wrangler "$@"; }
 scrub() { sed -e "s/$A/<cf-account-id>/g" -e "s/$STORE/<store>/g" -e "s/${CF_WORKERS_SUBDOMAIN:?}/<sub>/g" -e "s#$HOME/#~/#g"; }
-live_formats() { api /workers/scripts/graft-m3f-edge/settings | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
+live_formats() { live_settings graft-m3f-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
 # The digest wrangler printed for the pushed tag.
 pushed() { WR containers push "$1" 2>&1 | grep -oE 'sha256:[0-9a-f]{64}' | tail -1; }
 { date -u +%FT%TZ; echo "head $(git rev-parse --short HEAD)"; git status --short -- workers crates containers tests/m1/wp7 | head -5
@@ -74,7 +75,7 @@ pushed() { WR containers push "$1" 2>&1 | grep -oE 'sha256:[0-9a-f]{64}' | tail 
     for s in $S graft-m3f-edge graft-m3f-tools-edge; do
       echo "$s $(api /workers/scripts/$s/deployments | jq -c '.result.deployments[0] | [.created_on, [.versions[] | "\(.version_id[0:8]) \(.percentage)"]]') crons $(api /workers/scripts/$s/schedules | jq -c '[.result.schedules[]?.cron]')"
     done
-    for s in $S; do echo "$s SSH_KILL=$(api /workers/scripts/$s/settings | jq -r '[.result.bindings[] | select(.name == "SSH_KILL") | .text][0]')"; done
+    for s in $S; do echo "$s SSH_KILL=$(live_settings "$s" | jq -r '[.result.bindings[] | select(.name == "SSH_KILL") | .text][0]')"; done
     echo "meta/ssh $(curl -s -m 30 "$GRAFT_EDGE/api/graftyard/v1/meta/ssh" | jq -c '{active, A: [.slots.A[]?.fingerprint]}')"
     TOK=$(cat ~/.graft-m3f/tools.token)
     for site in 0 1 2; do

@@ -17,8 +17,9 @@ SIMG=registry.cloudflare.com/$A/graft-m3f-sshfront@sha256:fc6eda91789c41db39323a
 STORE=${CF_SECRETS_STORE_ID:?}
 S="graft-m3f-site-a graft-m3f-site-b graft-m3f-site-c"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$A$1" "${@:2}"; }
+source "$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)/tests/fanout/live.sh"
 scrub() { sed -e "s/$A/<cf-account-id>/g" -e "s/$CF_SECRETS_STORE_ID/<store>/g" -e "s/${CF_WORKERS_SUBDOMAIN:?}/<sub>/g" -e "s#$HOME/#~/#g"; }
-live_formats() { api /workers/scripts/graft-m3f-edge/settings | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
+live_formats() { live_settings graft-m3f-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
 { date -u +%FT%TZ; git rev-parse --short HEAD; git status --short -- workers crates containers | head -5
   echo "image ${IMG##*@}"
   F=$(live_formats); echo "live FORMATS_ENABLED: $F"

@@ -40,6 +40,7 @@ S="graft-m3f-site-a graft-m3f-site-b graft-m3f-site-c"
 IMG=registry.cloudflare.com/$A/graft-m3f-gitshard@sha256:7d5c7540889f6256b7f62669e0f29a6dea629f877ad131dae52c8350ba5ab749
 B="https://api.cloudflare.com/client/v4/accounts/$A"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
+source "$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)/tests/fanout/live.sh"
 scrub() { sed -e "s/$A/<cf-account-id>/g" -e "s/$CF_SECRETS_STORE_ID/<store>/g" -e "s/${CF_WORKERS_SUBDOMAIN:?}/<sub>/g" -e "s#$HOME/#~/#g" -e "s#$PWD/#<checkout>/#g"; }
 N=$(ls "$O" | grep -c "^$STEP\(-[0-9]*\)\?\.log$" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
@@ -82,7 +83,7 @@ image)
 day)
   SIMG=${SIMG:?the pushed sshfront image, digest-pinned}
   { echo "shard image ${IMG##*@}; sshfront ${SIMG##*@}"
-    F=$(api /workers/scripts/graft-m3f-edge/settings | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text')
+    F=$(live_settings graft-m3f-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text')
     echo "live FORMATS_ENABLED: $F"
     node workers/site/deploy.mjs "$W/sites.json" --test-faults --anchor "$W/install.toml" --image "$IMG" \
       --vars "$W/site-vars.json" --ssh $STORE --ssh-image "$SIMG" --edge graft-m3f-edge \

@@ -52,6 +52,7 @@ WD=graft-m4a-edge.$CF_WORKERS_SUBDOMAIN.workers.dev
 G=${G:-$REPO/target/release/graftyard}
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" -e "s#$HOME/#~/#g"; }
 log() { { date -u +%FT%TZ; git -C "$REPO" rev-parse --short HEAD; cat; } | scrub >"$O/$STEP.log"; cat "$O/$STEP.log"; }
 zone_id() { api "https://api.cloudflare.com/client/v4/zones?name=$ZONE" | jq -r '.result[0].id'; }
@@ -64,7 +65,7 @@ cost() { PREFIX=graft-m4a python3 "$REPO/tests/fanout/acctcost.py" "${1:-$(date 
 case $STEP in
 state)
   { for n in $SITES graft-m4a-edge graft-m4a-ops; do
-      echo "$(deployment $n) $(api "$B/workers/scripts/$n/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text" and (.name | test("HOST|FORMATS_ENABLED"))) | "\(.name)=\(.text)"]')"
+      echo "$(deployment $n) $(live_settings "$n" | jq -c '[.result.bindings[] | select(.type == "plain_text" and (.name | test("HOST|FORMATS_ENABLED"))) | "\(.name)=\(.text)"]')"
     done
     api "$B/workers/scripts/graft-m4a-ops/schedules" | jq -c '{ops: [.result.schedules[]?.cron]}'
     Z=$(zone_id)
@@ -101,7 +102,7 @@ site)
     bash "$K/days.sh" "${TREE:?TREE, the worktree at the main of the row}" site
   } 2>&1 | log ;;
 edge)
-  { before=$(api "$B/workers/scripts/graft-m4a-edge/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add')
+  { before=$(live_settings graft-m4a-edge | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add')
     echo "$before" | jq -S . >"$O/edge-before.json"
     fmt=$(echo "$before" | jq -r .FORMATS_ENABLED); rsp=$(echo "$before" | jq -r .RUN_SERVICE_PUBLIC)
     lim=$(echo "$before" | jq -r .GRAFTYARD_CACHE_LIMIT); art=$(echo "$before" | jq -r '.GRAFTYARD_ARTIFACTS // empty')
@@ -116,7 +117,7 @@ edge)
         --web /tmp/bf71web --var "FORMATS_ENABLED=$fmt" --var "RUN_SERVICE_PUBLIC=$rsp" --var "GRAFTYARD_CACHE_LIMIT=$lim" \
         ${art:+--var GRAFTYARD_ARTIFACTS=$art} --var "HOST=${HOSTV:-$CUSTOM}" >"$O/edge-deploy.raw" 2>&1); echo "deploy exit $?"
     grep -E "Current Version|rror" "$O/edge-deploy.raw" | tail -4
-    api "$B/workers/scripts/graft-m4a-edge/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add' | jq -S . >"$O/edge-after.json"
+    live_settings graft-m4a-edge | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add' | jq -S . >"$O/edge-after.json"
     echo "binding diff (plain text; only HOST and FORMATS_ENABLED by ADDFMT may change):"; diff "$O/edge-before.json" "$O/edge-after.json" | grep '^[<>]' | grep -v GRAFTYARD_SITES | cut -c1-80
     echo "after $(deployment graft-m4a-edge)"
     (cd "$TREE" && python3 tests/fanout/edgever.py "$O/edge-deploy.raw" graft-m4a-edge); echo "edgever exit $?"

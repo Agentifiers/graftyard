@@ -26,6 +26,7 @@ W=$HOME/.graft-m4a; K=$W/lf18-$TAG; mkdir -p "$K"; chmod 700 "$K"
 EDGE_NAME=graft-m4a-edge MCP_NAME=graft-m4a-mcp AUX_NAME=graft-m4a-mcp-aux
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
+source "$(cd "$(dirname "$0")" && git rev-parse --show-toplevel)/tests/fanout/live.sh"
 STORE=${CF_SECRETS_STORE_ID:-$(api "$B/secrets_store/stores" | jq -r '.result[0].id')}
 export GRAFT_MCP=https://$MCP_NAME.$CF_WORKERS_SUBDOMAIN.workers.dev GRAFT_AUX=https://$AUX_NAME.$CF_WORKERS_SUBDOMAIN.workers.dev
 export LF18_REGISTER=$K/apps LF18_ORG_REPO=m3org/lf18-$TAG LF18_USER_REPO=m3-member/lf18u-$TAG
@@ -48,7 +49,7 @@ agents() { node -e '
 case $STEP in
 state)
   { deployment $EDGE_NAME
-    api "$B/workers/scripts/$EDGE_NAME/settings" | jq -c '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text | split(",") |
+    live_settings "$EDGE_NAME" | jq -c '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text | split(",") |
       {formats: length, "18.17": (index("18.17") != null), "20.4": (index("20.4") != null), "17.4": (index("17.4") != null)}'
     for n in $MCP_NAME $AUX_NAME; do deployment $n; done
     agents

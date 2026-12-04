@@ -40,14 +40,15 @@ STOP=1.50
 WANT="32.35 32.36 32.37"
 SITES="graft-m4a-site-a graft-m4a-site-b graft-m4a-site-c"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CLOUDFLARE_RUNNER_ACCOUNT_ID/<runner-account>/g" \
   -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" -e "s/$CF_SECRETS_STORE_ID/<install-store>/g" -e "s#$HOME/#~/#g" -e "s#$REPO/#<checkout>/#g"; }
 N=$(ls "$O" | grep -c "^$STEP\(-[0-9]*\)\?\.log$" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
 deployment() { api "$B/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
-plain() { api "$B/workers/scripts/$1/settings" | jq -S '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add' | scrub; }
-formats() { api "$B/workers/scripts/graft-m4a-edge/settings" | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
+plain() { live_settings "$1" | jq -S '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add' | scrub; }
+formats() { live_settings graft-m4a-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
 has() { case ",$1," in *",$2,"*) echo 1 ;; *) echo 0 ;; esac; }
 spend() {  # graft-m4a, and the runner account's graft-agents-m4a- and graft-runners, since `repo`
   [ -s "$O/cost.from" ] || { echo "row not started (no cost.from)"; return 0; }
@@ -65,7 +66,7 @@ past_stop() { spend | tee /dev/stderr | grep -q "^STOP"; }
 site_day() {
   local sets='^GRAFTYARD_(HOST|ACTIVITY|AUDIT|APP_HOOKS|PR_TRIGGER|ACTIONS_CACHE|JOB_TOKENS|OIDC_HEAD_REF|OIDC_CLAIMS|PUSH_TRIGGER|SITES|INSTALL|CUSTOMER_KEY|GENESIS.*)$'
   local extra
-  extra=$(api "$B/workers/scripts/graft-m4a-site-a/settings" |
+  extra=$(live_settings graft-m4a-site-a |
     jq -r --arg s "$sets" '[.result.bindings[] | select(.type == "plain_text" and (.name | test("^GRAFTYARD_")) and (.name | test($s) | not)) | "--var \(.name)=\(.text)"] | join(" ")')
   echo "kept as live: ${extra:-none}; added: none"
   # F150's 0x15.15 reader ships on this day; its op is sent only under GRAFTYARD_SECRETS_BRANCH, which this row never sets.
@@ -90,7 +91,8 @@ state)
 repo) { [ -s "$O/cost.from" ] || date -u +%s >"$O/cost.from"; line repo; } 2>&1 | log ;;
 base | octokit | gh) { line "$STEP"; } 2>&1 | log ;;
 site)
-  { past_stop && { echo "not run: past the stop"; exit 3; }
+  { live_guard $SITES   # F297: the live vars below come from the deployed version
+    past_stop && { echo "not run: past the stop"; exit 3; }
     grep -q "^VERDICT base PASS" "$O"/base*.log 2>/dev/null || { echo "not run: no passing base"; exit 3; }
     for n in $SITES; do plain $n >"$O/$n-before.json"; done
     site_day
@@ -102,7 +104,8 @@ site)
     done
   } 2>&1 | log ;;
 edge)
-  { past_stop && { echo "not run: past the stop"; exit 3; }
+  { live_guard graft-m4a-edge   # F297: the live vars below come from the deployed version
+    past_stop && { echo "not run: past the stop"; exit 3; }
     s=$(ls -t "$O"/site*.log 2>/dev/null | head -1)
     { [ -n "$s" ] && grep -q "deploy exit 0" "$s" && [ "$(grep -c "plain-text vars unchanged" "$s")" = 3 ] && ! grep -q "SITE DIFF" "$s"; } \
       || { echo "not run: the last site day did not deploy all three sites with their vars unchanged"; exit 3; }

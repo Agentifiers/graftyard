@@ -38,6 +38,7 @@ G=${G:-$HOME/.cache/cli-target/release/graftyard}
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/bf50.sh"
 cd "$ROOT"
+source "$ROOT/tests/fanout/live.sh"
 O=$ROOT/tests/m6/raw/m6a/bm6; mkdir -p "$O"
 B=$W/bm6; mkdir -p "$B"; chmod 700 "$B"
 EXPORT=graft-m6a-export; RELEASES=graft-m6a-releases; DEPLOY_NAME=graft-m6a-bm6-deploy
@@ -55,7 +56,7 @@ stops() {
   python3 -c "import sys; r, d, t = map(float, sys.argv[1:]); sys.exit(1 if r >= 10 or d >= 20 or t >= 70 else 0)" \
     "${row:-0}" "${day:-0}" "${tot:-0}"
 }
-live_formats() { api /workers/scripts/graft-m6a-edge/settings | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
+live_formats() { live_settings graft-m6a-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text'; }
 rid() { sha256sum "$1/release.json" | cut -c1-64; }
 deployment() { api "/workers/scripts/$1/deployments" | jq -c --arg s "$1" '.result.deployments[0] | {script: $s, created_on, versions: [.versions[] | "\(.version_id[0:8]) \(.percentage)"]}'; }
 tag_of() {
@@ -65,7 +66,7 @@ tag_of() {
       '(.result.annotations // {}) as $a | {script: $s, version: .result.id[0:8], percentage: ($p|tonumber), tag: (($a["workers/tag"] // "") | .[0:14])}'
   done
 }
-bindings() { api "/workers/scripts/$1/settings" | jq -c --arg s "$1" '{script: $s, bindings: [.result.bindings[] | "\(.name):\(.type)"] | sort}'; }
+bindings() { live_settings "$1" | jq -c --arg s "$1" '{script: $s, bindings: [.result.bindings[] | "\(.name):\(.type)"] | sort}'; }
 shards() { api /containers/applications | jq -c '[.result[] | select(.name | startswith("graft-m6a")) | {(.name): .health.instances.active}] | add'; }
 summary() { view 0 | jq -c '{count, current, drained, site_release, uploads, enabled}'; }
 gitc() { git -c credential.helper= -c "credential.helper=!f() { echo username=x; echo password=\$(cat $1); }; f" \

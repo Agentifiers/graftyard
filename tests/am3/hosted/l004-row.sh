@@ -55,6 +55,7 @@ B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 RB="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_RUNNER_ACCOUNT_ID"
 STOP_USD=${STOP_USD:-2.00}
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 rapi() { curl -s -H "Authorization: Bearer $CLOUDFLARE_RUNNER_API_TOKEN" "$1" "${@:2}"; }
 runner() { CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN "$@"; }
 scrub() {
@@ -95,7 +96,7 @@ containers() {
 site_day() {
   local sets='^GRAFTYARD_(HOST|ACTIVITY|AUDIT|APP_HOOKS|PR_TRIGGER|ACTIONS_CACHE|JOB_TOKENS|OIDC_HEAD_REF|OIDC_CLAIMS|PUSH_TRIGGER|SITES|INSTALL|CUSTOMER_KEY|GENESIS.*)$'
   local extra
-  extra=$(api "$B/workers/scripts/graft-m4a-site-a/settings" |
+  extra=$(live_settings graft-m4a-site-a |
     jq -r --arg s "$sets" '[.result.bindings[] | select(.type == "plain_text" and (.name | test("^GRAFTYARD_")) and (.name | test($s) | not)) | "--var \(.name)=\(.text)"] | join(" ")')
   echo "kept as live: ${extra:-none}; added: ${1:-none}"
   grep -q "build exit 0" "${BUILD_LOG:?}" || { echo "the site build did not finish"; exit 1; }
@@ -105,7 +106,7 @@ site_day() {
 }
 sw_state() {
   for n in graft-m4a-site-a graft-m4a-site-b graft-m4a-site-c graft-m4a-edge; do
-    echo "$(deployment $n) $(api "$B/workers/scripts/$n/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text" and (.name | test("AGENT_CI|SECRETS_WAIT|SECRETS_BRANCH|FORMATS_ENABLED"))) | if .name == "FORMATS_ENABLED" then "FORMATS_ENABLED \(.text | split(",") | length) has 21.14: \(.text | split(",") | index("21.14") != null)" else "\(.name)=\(.text)" end]')"
+    echo "$(deployment $n) $(live_settings "$n" | jq -c '[.result.bindings[] | select(.type == "plain_text" and (.name | test("AGENT_CI|SECRETS_WAIT|SECRETS_BRANCH|FORMATS_ENABLED"))) | if .name == "FORMATS_ENABLED" then "FORMATS_ENABLED \(.text | split(",") | length) has 21.14: \(.text | split(",") | index("21.14") != null)" else "\(.name)=\(.text)" end]')"
   done
 }
 
@@ -138,7 +139,7 @@ edge)
     [ -d /tmp/bf71web ] && { rm -rf /tmp/bf71web.prev; mv /tmp/bf71web /tmp/bf71web.prev; }
     cp -r "$WEB" /tmp/bf71web
     ROW=lm3l004 ADDFMT=21.14 HOSTV=$EDGE_HOST bash tests/m4/wp3/bf74/row.sh "$TAG" edge
-    live=$(api "$B/workers/scripts/graft-m4a-edge/settings" | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text')
+    live=$(live_settings graft-m4a-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text')
     echo "FORMATS_ENABLED now $(echo "$live" | tr ',' '\n' | wc -l) formats; has 21.14: $(echo ",$live," | grep -c ',21.14,')"
   } 2>&1 | log ;;
 init | register | keys | infra | front | probe-deploy | view | status | logs)

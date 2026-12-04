@@ -32,6 +32,7 @@ FRONT_URL=https://graft-agents-m4a-front.$CF_RUNNER_WORKERS_SUBDOMAIN.workers.de
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 STOP=2.50
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 scrub() { sed -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CLOUDFLARE_RUNNER_ACCOUNT_ID/<runner-account>/g" \
   -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" -e "s/$CF_RUNNER_WORKERS_SUBDOMAIN/<runner-sub>/g" -e "s#$HOME/#~/#g" -e "s#$REPO/#<checkout>/#g"; }
 N=$(ls "$O" | grep -c "^$STEP" || true)
@@ -50,7 +51,7 @@ spend() {  # graft-m4a and the runner account's graft-agents-m4a- since site1
 site_day() {
   local sets='^GRAFTYARD_(HOST|ACTIVITY|AUDIT|APP_HOOKS|PR_TRIGGER|ACTIONS_CACHE|JOB_TOKENS|OIDC_HEAD_REF|OIDC_CLAIMS|PUSH_TRIGGER|SITES|INSTALL|CUSTOMER_KEY|GENESIS.*)$'
   local extra
-  extra=$(api "$B/workers/scripts/graft-m4a-site-a/settings" |
+  extra=$(live_settings graft-m4a-site-a |
     jq -r --arg s "$sets" '[.result.bindings[] | select(.type == "plain_text" and (.name | test("^GRAFTYARD_")) and (.name | test($s) | not)) | "--var \(.name)=\(.text)"] | join(" ")')
   echo "kept as live: ${extra:-none}; added: ${1:-none}"
   # bf71's days.sh reads its build check from ~/bf71/site-build.log: this row's build log, copied there.
@@ -62,14 +63,14 @@ site_day() {
 case $STEP in
 state)
   { for n in graft-m4a-site-a graft-m4a-site-b graft-m4a-site-c graft-m4a-edge graft-m4a-ops; do
-      echo "$(deployment $n) $(api "$B/workers/scripts/$n/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text" and (.name | test("AGENT_CI|FORMATS_ENABLED"))) | "\(.name)=\(.text | split(",") | length) \(.text | .[0:40])"]')"
+      echo "$(deployment $n) $(live_settings "$n" | jq -c '[.result.bindings[] | select(.type == "plain_text" and (.name | test("AGENT_CI|FORMATS_ENABLED"))) | "\(.name)=\(.text | split(",") | length) \(.text | .[0:40])"]')"
     done
     [ -s "$O/cost.from" ] && spend
   } 2>&1 | log ;;
 site1) { [ -s "$O/cost.from" ] || date -u +%s >"$O/cost.from"; site_day; } 2>&1 | log ;;
 site2) { site_day "--var GRAFTYARD_AGENT_CI=1"; } 2>&1 | log ;;
 edge) { ROW=lm3batch ADDFMT=32.30,21.13 HOSTV=$WD bash "$REPO/tests/m4/wp3/bf74/row.sh" "$TAG" edge
-        live=$(api "$B/workers/scripts/graft-m4a-edge/settings" | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text')
+        live=$(live_settings graft-m4a-edge | jq -r '.result.bindings[] | select(.name == "FORMATS_ENABLED") | .text')
         echo "FORMATS_ENABLED now $(echo "$live" | tr ',' '\n' | wc -l) formats; has 32.30: $(echo ",$live," | grep -c ',32.30,'), 21.13: $(echo ",$live," | grep -c ',21.13,')"
       } 2>&1 | log ;;
 agents)

@@ -42,6 +42,7 @@ STOP=${STOP:-4}
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 RB="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_RUNNER_ACCOUNT_ID"
 api() { curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
+source "${REPO}/tests/fanout/live.sh"
 rapi() { curl -s -H "Authorization: Bearer $CLOUDFLARE_RUNNER_API_TOKEN" "$RB$1" "${@:2}"; }
 STORE=${CF_SECRETS_STORE_ID:-$(api /secrets_store/stores | jq -r '.result[0].id')}
 export CF_SECRETS_STORE_ID=$STORE
@@ -54,7 +55,7 @@ N=$(ls "$O" | grep -c "^$STEP" || true)
 L="$O/$STEP$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
 deployment() { api "/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
-plain() { api "/workers/scripts/$1/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
+plain() { live_settings "$1" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
 secret_id() { api "/secrets_store/stores/$STORE/secrets?per_page=100" | jq -r --arg n "$1" '.result[] | select(.name == $n) | .id'; }
 cost() { PREFIX=graft-m4a python3 tests/fanout/acctcost.py "${1:-$(date -u +%Y-%m-%dT00:00:00Z)}" | head -1 | jq -r '.prefix_usd // 0'; }
 rcost() { CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN PREFIX=$1 \
@@ -85,7 +86,7 @@ site_day() {  # <with insights: 1|0>
   img=${IMG:-$(api "/containers/applications/$app/instances?per_page=1000" | jq -r '[.result.instances[]? | select(.image != null)] | sort_by(.started_at // "") | last | .image')}
   [ -n "$img" ] && [ "$img" != null ] || img=$(api "/containers/applications/$app" | jq -r '.result.configuration.image')
   echo "image kept: ${img##*@}"
-  stream=$(api /workers/scripts/graft-m4a-site-a/settings | jq -r '.result.bindings[] | select(.name == "AUDIT_STREAM") | .pipeline')
+  stream=$(live_settings graft-m4a-site-a | jq -r '.result.bindings[] | select(.name == "AUDIT_STREAM") | .pipeline')
   [ -n "$stream" ] && [ "$stream" != null ] || { echo "no AUDIT_STREAM on site a"; exit 1; }
   local ins=()
   [ "$1" = 1 ] && ins=(--insights "$STORE/graft-m4a-INSIGHTS_APP_KEY_A" --edge-origin "https://$WD")
@@ -102,7 +103,7 @@ site_day() {  # <with insights: 1|0>
     api "/workers/scripts/$n/schedules" -X PUT -H 'content-type: application/json' --data '[]' | jq -c --arg n $n '{($n): .result.schedules}'
     echo "after $(deployment $n)"
     echo "  vars changed: $(diff <(echo "$live" | jq -S 'del(.SITE_ID)') <(plain $n | jq -S 'del(.SITE_ID)') | grep '^[<>]' | grep -v GRAFTYARD_SITES | cut -c1-70 | tr '\n' ' ')"
-    echo "  INSIGHTS_APP_KEY_A: $(api /workers/scripts/$n/settings | jq -c '[.result.bindings[] | select(.name == "INSIGHTS_APP_KEY_A") | .secret_name]')"
+    echo "  INSIGHTS_APP_KEY_A: $(live_settings "$n" | jq -c '[.result.bindings[] | select(.name == "INSIGHTS_APP_KEY_A") | .secret_name]')"
   done
 }
 
