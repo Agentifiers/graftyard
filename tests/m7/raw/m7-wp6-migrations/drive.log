@@ -1,0 +1,37 @@
+2026-12-04T09:47:41Z
+PASS lock_repositories: true is 422 {"status": 422}
+PASS m7xm (not an org admin) gets 404 on the org's list and start {"list": 404, "start": 404}
+PASS m7xo (not an org admin) gets 404 on the org's list and start {"list": 404, "start": 404}
+PASS org export: 201 pending {"status": 201}
+PASS m7xm gets 404 on the org's export {"status": 404}
+PASS m7xo gets 404 on the org's export {"status": 404}
+PASS org: exported {"seconds": 3.8, "state": "exported"}
+PASS org: archive 302 {"status": 302}
+PASS org: download with no token {"status": 200, "bytes": 3971, "seconds": 0.8}
+PASS org: tar -xzf {"err": ""}
+PASS org: m7x/one fsck --strict {"err": ""}
+PASS org: m7x/one refs {"refs": 3}
+PASS org: m7x/one re-imports to the same records {"said": "m7x/one: 3 issues, 4 records the same"}
+PASS org: m7x/two fsck --strict {"err": ""}
+PASS org: m7x/two refs {"refs": 3}
+PASS org: m7x/two re-imports to the same records {"said": "m7x/two: 3 issues, 4 records the same"}
+PASS org list names it {"status": 200}
+PASS org repositories {"status": 200}
+PASS unlock is 204 {"status": 204}
+PASS archive delete: 204, then 404, no archive_url {"delete": 204, "archive": 404}
+PASS user export: 201 pending {"status": 201}
+PASS m7xo gets 404 on m7xa's export {"status": 404}
+PASS user: exported {"seconds": 1.2, "state": "exported"}
+PASS user: archive 302 {"status": 302}
+PASS user: download with no token {"status": 200, "bytes": 2547, "seconds": 0.6}
+PASS user: tar -xzf {"err": ""}
+PASS user: m7xa/own fsck --strict {"err": ""}
+PASS user: m7xa/own refs {"refs": 3}
+PASS user: m7xa/own re-imports to the same records {"said": "m7xa/own: 3 issues, 4 records the same"}
+PASS big export: 201 {"status": 201}
+PASS big export fails (EXPORT_PACK_MAX) {"state": "failed", "run_seconds": 6.0, "seconds_to_failed_seen": 7.3}
+PASS mid export: 201 {"status": 201}
+PASS mid export: exported within RUN_MS {"state": "exported", "run_seconds": 7.0, "seconds_seen": 9.2}
+PASS mid export: archive downloads {"bytes": 25179241}
+start retries: []
+all passed

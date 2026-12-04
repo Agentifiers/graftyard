@@ -1,0 +1,35 @@
+{"check": "lock_repositories: true is 422", "ok": true, "status": 422}
+{"check": "m7xm (not an org admin) gets 404 on the org's list and start", "ok": true, "list": 404, "start": 404}
+{"check": "m7xo (not an org admin) gets 404 on the org's list and start", "ok": true, "list": 404, "start": 404}
+{"check": "org export: 201 pending", "ok": true, "status": 201}
+{"check": "m7xm gets 404 on the org's export", "ok": true, "status": 404}
+{"check": "m7xo gets 404 on the org's export", "ok": true, "status": 404}
+{"check": "org: exported", "ok": true, "seconds": 3.8, "state": "exported"}
+{"check": "org: archive 302", "ok": true, "status": 302}
+{"check": "org: download with no token", "ok": true, "status": 200, "bytes": 3971, "seconds": 0.8}
+{"check": "org: tar -xzf", "ok": true, "err": ""}
+{"check": "org: m7x/one fsck --strict", "ok": true, "err": ""}
+{"check": "org: m7x/one refs", "ok": true, "refs": 3}
+{"check": "org: m7x/one re-imports to the same records", "ok": true, "said": "m7x/one: 3 issues, 4 records the same"}
+{"check": "org: m7x/two fsck --strict", "ok": true, "err": ""}
+{"check": "org: m7x/two refs", "ok": true, "refs": 3}
+{"check": "org: m7x/two re-imports to the same records", "ok": true, "said": "m7x/two: 3 issues, 4 records the same"}
+{"check": "org list names it", "ok": true, "status": 200}
+{"check": "org repositories", "ok": true, "status": 200}
+{"check": "unlock is 204", "ok": true, "status": 204}
+{"check": "archive delete: 204, then 404, no archive_url", "ok": true, "delete": 204, "archive": 404}
+{"check": "user export: 201 pending", "ok": true, "status": 201}
+{"check": "m7xo gets 404 on m7xa's export", "ok": true, "status": 404}
+{"check": "user: exported", "ok": true, "seconds": 1.2, "state": "exported"}
+{"check": "user: archive 302", "ok": true, "status": 302}
+{"check": "user: download with no token", "ok": true, "status": 200, "bytes": 2547, "seconds": 0.6}
+{"check": "user: tar -xzf", "ok": true, "err": ""}
+{"check": "user: m7xa/own fsck --strict", "ok": true, "err": ""}
+{"check": "user: m7xa/own refs", "ok": true, "refs": 3}
+{"check": "user: m7xa/own re-imports to the same records", "ok": true, "said": "m7xa/own: 3 issues, 4 records the same"}
+{"check": "big export: 201", "ok": true, "status": 201}
+{"check": "big export fails (EXPORT_PACK_MAX)", "ok": true, "state": "failed", "run_seconds": 6.0, "seconds_to_failed_seen": 7.3}
+{"check": "mid export: 201", "ok": true, "status": 201}
+{"check": "mid export: exported within RUN_MS", "ok": true, "state": "exported", "run_seconds": 7.0, "seconds_seen": 9.2}
+{"check": "mid export: archive downloads", "ok": true, "bytes": 25179241}
+{"retries": []}

@@ -1,0 +1,15 @@
+2026-12-04T09:49:29Z
+Current Version ID: c887b7bf-cdef-4eb5-af43-0826ebf39ac3
+GET /api/v3/orgs/o/migrations: 404
+POST /api/v3/orgs/o/migrations: 404
+GET /api/v3/orgs/o/migrations/1: 404
+GET /api/v3/orgs/o/migrations/1/archive: 404
+DELETE /api/v3/orgs/o/migrations/1/archive: 404
+DELETE /api/v3/orgs/o/migrations/1/repos/r/lock: 404
+GET /api/v3/orgs/o/migrations/1/repositories: 404
+GET /api/v3/user/migrations: 404
+POST /api/v3/user/migrations: 404
+GET /api/v3/user/migrations/1/archive: 404
+GET /api/v3/user/migrations/1/repositories: 404
+GET /_services/migration/100/1/00000000000000000000000000000000: 404
+PASS: all 12 answer 404
