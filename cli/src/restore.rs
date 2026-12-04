@@ -43,7 +43,7 @@ use graftyard_identity::{
 use graftyard_raft::{EntryBody, LogEntry};
 use graftyard_release::InstallId;
 use graftyard_release::accept_genesis;
-use graftyard_release::restore::{RestoreManifest, reapply_digest};
+use graftyard_release::restore::{Pages, RestoreManifest, reapply_digest};
 use graftyard_types::{AccountId, ChainId, Digest, Index, RepoId};
 use graftyard_types::{CredentialShard, TokenShard};
 use sha2::{Digest as _, Sha256};
@@ -59,6 +59,10 @@ const RESTORE_AT_ONCE: usize = 32;
 /// How long one restore call may take before it counts as failed: the edge's feed (60 s) and election (about 20 s)
 /// with room to spare.
 const RESTORE_CALL_FOR: std::time::Duration = std::time::Duration::from_secs(180);
+/// The most row bytes `restore apply` posts in one call (`decisions/DECISIONS.md`, "`restore-pages`"): a chain with more
+/// goes in pages. Hex doubles them on the wire, and the edge holds the body, its text and the rows at once, so a page
+/// stays well inside an isolate's 128 MB and the zone's 100 MB request body [inference from `research/cloudflare.md`].
+pub const PAGE_BYTES: usize = 4 << 20;
 
 /// The prefixes the planner reads: the feed objects and entry pages hold the rows; only the snapshot keys are needed.
 const READ: [&str; 2] = ["feed/", "entries/"];
@@ -294,18 +298,49 @@ pub fn owners(p: &Plan) -> BTreeMap<RepoId, AccountId> {
     out
 }
 
+/// Where `restore apply` ends each page of a chain's `rows` (from entry 1), as indexes ascending, the last the chain's
+/// index: one page when the rows fit in `page_bytes`. Otherwise entry 1 and the last config row end pages of their own,
+/// so every page can carry both as its head (`RestoreManifest::join_rows`), and the rest is cut greedily by bytes.
+pub fn page_ends(rows: &[Vec<u8>], page_bytes: usize) -> Vec<u64> {
+    let n = rows.len() as u64;
+    if rows.iter().map(Vec::len).sum::<usize>() <= page_bytes {
+        return vec![n];
+    }
+    let config = graftyard_raft::import::last_config(rows).map_or(1, |i| i as u64 + 1);
+    let mut ends = vec![1];
+    let mut size = 0;
+    for (i, r) in rows.iter().enumerate().skip(1) {
+        let at = i as u64 + 1;
+        if size > 0 && size + r.len() > page_bytes {
+            ends.push(at - 1);
+            size = 0;
+        }
+        size += r.len();
+        if at == config && at != n {
+            ends.push(at);
+            size = 0;
+        }
+    }
+    if ends.last() != Some(&n) {
+        ends.push(n);
+    }
+    ends
+}
+
 /// The manifest the customer signs for `p` (`graftyard_release::restore`): every chain the plan restores, with its
 /// index at the cutoff and the SHA-256 of that row, and the chains `held` read-only for a pack step 3 did not copy.
 /// Refuses a plan with a stuck chain, and (step 2's rule) a chain whose rows do not start at entry 1: restoring one
-/// from a snapshot is not built yet. `reapply` is each chain's step 4 commands, whose digest it signs.
+/// from a snapshot is not built yet. `reapply` is each chain's step 4 commands, whose digest it signs. A chain whose
+/// rows exceed `page_bytes` gets its page ends signed (`page_ends`).
 pub fn manifest(
     p: &Plan,
     install: InstallId,
     cutoff: Timestamp,
     held: Vec<ChainId>,
     reapply: &BTreeMap<ChainId, Vec<String>>,
+    page_bytes: usize,
 ) -> Res<RestoreManifest> {
-    let mut chains = Vec::new();
+    let (mut chains, mut pages) = (Vec::new(), Vec::new());
     for (c, cp) in &p.chains {
         if let Some(why) = &cp.stuck {
             return Err(format!("{c} cannot be restored to the cutoff: {why}"));
@@ -318,13 +353,22 @@ pub fn manifest(
         }
         let last = cp.rows.last().ok_or_else(|| format!("{c} has no rows"))?;
         chains.push((*c, cp.index(), Digest(Sha256::digest(last).into())));
+        let ends = page_ends(&cp.rows, page_bytes);
+        if ends.len() > 1 {
+            let config = graftyard_raft::import::last_config(&cp.rows).map_or(1, |i| i as u64 + 1);
+            let signed = ends[..ends.len() - 1]
+                .iter()
+                .map(|e| (Index(*e), Digest(Sha256::digest(&cp.rows[*e as usize - 1]).into())))
+                .collect();
+            pages.push((*c, Pages { config: Index(config), ends: signed }));
+        }
     }
     let reapply = reapply
         .iter()
         .filter(|(_, cmds)| !cmds.is_empty())
         .map(|(c, cmds)| (*c, reapply_digest(&bytes_of(cmds))))
         .collect();
-    Ok(RestoreManifest { install, cutoff, chains, held, reapply })
+    Ok(RestoreManifest { install, cutoff, chains, held, reapply, pages })
 }
 
 fn bytes_of(cmds: &[String]) -> Vec<Vec<u8>> {
@@ -601,6 +645,8 @@ pub struct ApplyOpts<'a> {
     pub mint_key: Option<&'a Path>,
     /// Sign and send the open statement once every chain answered at its index (step 5).
     pub open: bool,
+    /// The most row bytes in one call; a larger chain goes in pages (`PAGE_BYTES`).
+    pub page_bytes: usize,
 }
 
 /// `graftyard restore apply`: plans the restore from the vault to the cutoff the held restore genesis names, signs the
@@ -608,7 +654,7 @@ pub struct ApplyOpts<'a> {
 /// each chain's answer to `out` as it goes. A chain already restored answers again from what its members hold, so a
 /// failed run is run again.
 pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
-    let ApplyOpts { genesis, key, edge, out, tokens, mint_key: mint_key_path, open } = *o;
+    let ApplyOpts { genesis, key, edge, out, tokens, mint_key: mint_key_path, open, page_bytes } = *o;
     let t = InstallToml::load(config)?;
     let anchor = t.anchor()?;
     let g = accept_genesis(&anchor, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
@@ -637,7 +683,7 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
             Some((kid, seed.public(), path))
         }
     };
-    let m = manifest(&p, anchor.install, cutoff, held.keys().copied().collect(), &again)?;
+    let m = manifest(&p, anchor.install, cutoff, held.keys().copied().collect(), &again, page_bytes)?;
     let signed_bytes = m.sign(&seed);
     let signed = hex(&signed_bytes);
     let owners = owners(&p);
@@ -651,6 +697,19 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
         ("manifest".to_string(), json!(signed)),
         ("packs".to_string(), json!({ "copied": copied, "held": held_json })),
         ("reapply".to_string(), json!(again)),
+        (
+            "pages".to_string(),
+            m.pages
+                .iter()
+                .map(|(c, p)| {
+                    (
+                        c.to_string(),
+                        json!({ "config": p.config.0, "ends": p.ends.iter().map(|(i, _)| i.0).collect::<Vec<_>>() }),
+                    )
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+        ),
         (
             "mintKey".to_string(),
             json!(rotated.map(
@@ -687,17 +746,11 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
                                 ChainId::Network(n) => owners.get(&n.root()).copied(),
                                 _ => None,
                             };
-                            let body = json!({
-                                "chain": c,
-                                "manifest": signed,
-                                "rows": cp.rows.iter().map(|r| hex(r)).collect::<Vec<_>>(),
-                                "owner": owner,
-                                "reapply": again.get(c).cloned().unwrap_or_default(),
-                                "open": open,
-                            });
                             // A call that fails in transport counts as a chain not restored yet, as a 503 does: over
                             // thousands of calls one TLS connect fails now and then, and the rerun repeats it.
-                            let (status, v) = post(&agent, &url, &body).unwrap_or_else(|e| (0, json!({ "error": e })));
+                            let call =
+                                |body: &Value| post(&agent, &url, body).unwrap_or_else(|e| (0, json!({ "error": e })));
+                            let (status, v) = post_chain(c, cp, &m, &signed, owner, &again, open, call);
                             if status != 200 {
                                 failed.fetch_add(1, Ordering::Relaxed);
                             }
@@ -773,6 +826,66 @@ pub fn apply(config: &Path, src: &Source, o: &ApplyOpts<'_>) -> Res<()> {
 
 /// One restore call. The edge feeds the voters for up to a minute and then elects (`workers/edge/src/restore.rs`,
 /// `FEED_FOR` and `ELECT_FOR_MS`), so an answer later than RESTORE_CALL_FOR is lost: M7-WP7's hosted pass hung on one.
+/// Posts chain `c`'s rows to the edge's restore route through `call`, and answers the last call's status and answer.
+/// A chain the manifest does not page goes whole. A paged chain goes page by page, each with its head (entry 1 and the
+/// last config row), and with the re-apply commands, which the edge checks on every page: the first page always, then
+/// from the first page past what every voter holds, as the first page's answer reports it, so a rerun sends no page
+/// twice, then each page to the last, which elects, re-applies and opens as a whole chain's call does. A page the edge
+/// does not answer 202 ends the chain's call with that answer, to which `"pages"` adds how many calls were made.
+#[allow(clippy::too_many_arguments)]
+fn post_chain(
+    c: &ChainId,
+    cp: &graftyard_vault::restore::ChainPlan,
+    m: &RestoreManifest,
+    signed: &str,
+    owner: Option<AccountId>,
+    again: &BTreeMap<ChainId, Vec<String>>,
+    open: Option<&str>,
+    mut call: impl FnMut(&Value) -> (u16, Value),
+) -> (u16, Value) {
+    let body = |from: u64, rows: &[Vec<u8>], head: &[&Vec<u8>], open: Option<&str>| {
+        json!({
+            "chain": c,
+            "manifest": signed,
+            "rows": rows.iter().map(|r| hex(r)).collect::<Vec<_>>(),
+            "owner": owner,
+            "reapply": again.get(c).cloned().unwrap_or_default(),
+            "open": open,
+            "from": from,
+            "head": head.iter().map(|r| hex(r)).collect::<Vec<_>>(),
+        })
+    };
+    let Some((_, pages)) = m.pages.iter().find(|(x, _)| x == c) else {
+        return call(&body(1, &cp.rows, &[], open));
+    };
+    let mut head = vec![&cp.rows[0]];
+    if pages.config != Index(1) {
+        head.push(&cp.rows[pages.config.0 as usize - 1]);
+    }
+    let mut ends: Vec<u64> = pages.ends.iter().map(|(i, _)| i.0).collect();
+    ends.push(cp.index().0);
+    let (mut k, mut from, mut calls) = (0, 1, 0);
+    loop {
+        let end = ends[k];
+        let last = k + 1 == ends.len();
+        let rows = &cp.rows[from as usize - 1..end as usize];
+        let (status, mut v) = call(&body(from, rows, &head, if last { open } else { None }));
+        calls += 1;
+        if last || status != 202 {
+            if let Some(o) = v.as_object_mut() {
+                o.insert("pages".into(), json!(calls));
+            }
+            return (status, v);
+        }
+        // What every voter holds: the next page starts past the least of it, and the last page is always sent.
+        let least =
+            v["fed"].as_array().into_iter().flatten().map(|f| f["held"].as_u64().unwrap_or(0)).min().unwrap_or(0);
+        let next = if k == 0 { ends.iter().position(|e| *e > least.max(end)).unwrap_or(ends.len() - 1) } else { k + 1 };
+        from = ends[next - 1] + 1;
+        k = next;
+    }
+}
+
 fn post(agent: &ureq::Agent, url: &str, body: &Value) -> Res<(u16, Value)> {
     let r = agent.post(url).set("user-agent", "graftyard-cli").send_json(body.clone());
     let (status, r) = match r {
@@ -961,7 +1074,7 @@ mod tests {
 
         let seed = [7u8; 32];
         let install = InstallId(graftyard_types::Ulid(42));
-        let m = manifest(&p, install, Timestamp(120_000), vec![], &BTreeMap::new()).unwrap();
+        let m = manifest(&p, install, Timestamp(120_000), vec![], &BTreeMap::new(), PAGE_BYTES).unwrap();
         let signed = m.sign(&seed);
         let back = RestoreManifest::verify(&signed, &graftyard_release::public_key(&seed)).unwrap();
         assert_eq!(back.chain(tokens), Some((Index(3), Digest(Sha256::digest(row(3, 3)).into()))));
@@ -971,13 +1084,13 @@ mod tests {
         let mut snap = p.clone();
         snap.chains.insert(tokens, cp(3, vec![row(3, 3)]));
         assert!(
-            manifest(&snap, install, Timestamp(1), vec![], &BTreeMap::new())
+            manifest(&snap, install, Timestamp(1), vec![], &BTreeMap::new(), PAGE_BYTES)
                 .is_err_and(|e| e.contains("starts from a snapshot at 2"))
         );
         let mut stuck = p.clone();
         stuck.chains.get_mut(&tokens).unwrap().stuck = Some("entry 2 is not in the vault".into());
         assert!(
-            manifest(&stuck, install, Timestamp(1), vec![], &BTreeMap::new())
+            manifest(&stuck, install, Timestamp(1), vec![], &BTreeMap::new(), PAGE_BYTES)
                 .is_err_and(|e| e.contains("entry 2 is not in the vault"))
         );
     }
@@ -1161,12 +1274,96 @@ mod tests {
 
         let mut all = again.clone();
         all.insert(t0, rotation(&p, Timestamp(300), &new, Kid(4)).unwrap());
-        let m = manifest(&p, InstallId(Ulid(42)), Timestamp(300), vec![], &all).unwrap();
+        let m = manifest(&p, InstallId(Ulid(42)), Timestamp(300), vec![], &all, PAGE_BYTES).unwrap();
         for c in [t0, t5, org, id31] {
             assert!(m.reapplies(c, &bytes_of(&all[&c])), "{c}");
         }
         assert!(!m.reapplies(t5, &bytes_of(&again[&org])));
         assert_eq!(m.reapply.len(), 4);
+    }
+
+    /// `restore-pages`: a chain over the page size goes in pages, each ending at a row the manifest signed, with entry 1
+    /// and the last config row ending pages of their own so every page can carry them; a rerun skips the pages every
+    /// voter holds and always sends the last, which alone carries the open statement.
+    #[test]
+    fn a_large_chain_goes_in_signed_pages_and_a_rerun_skips_what_every_voter_holds() {
+        use graftyard_types::{PlacementName, PlacementRecord, SiteId};
+        use graftyard_vault::restore::{ChainPlan, Plan};
+        let chain = ChainId::Tokens(TokenShard(3));
+        let rec = PlacementRecord {
+            name: PlacementName::Tri,
+            sites: [SiteId(0), SiteId(1), SiteId(2)].into_iter().collect(),
+            home: SiteId(0),
+            generation: 1,
+            moving_from: None,
+            at: Timestamp(5),
+        };
+        let mut rows = vec![codec::to_bytes(&graftyard_raft::bootstrap::<()>(chain, &rec).unwrap())];
+        rows.extend((2..=10).map(|i| row(i, 100 + i)));
+        // Row 4 is the last config: a copy of entry 1's body at index 4.
+        let mut cfg = graftyard_raft::bootstrap::<()>(chain, &rec).unwrap();
+        cfg.index = Index(4);
+        rows[3] = codec::to_bytes(&cfg);
+        let size = rows[1].len();
+        // Whole when the rows fit; otherwise cut at 1 and at the config row 4, then about two rows a page.
+        assert_eq!(page_ends(&rows, usize::MAX), vec![10]);
+        assert_eq!(page_ends(&rows, 2 * size), vec![1, 3, 4, 6, 8, 10]);
+        // A page big enough to hold rows 2 to 5 still ends at the config row, so later pages can carry it alone.
+        assert!(page_ends(&rows, rows[3].len() + 3 * size).contains(&4));
+        let ends = page_ends(&rows, 2 * size);
+        let mut p = Plan::default();
+        let cp = ChainPlan {
+            snapshot: vec![],
+            first: Index(1),
+            rows: rows.clone(),
+            packs: vec![],
+            after: vec![],
+            stuck: None,
+        };
+        p.chains.insert(chain, cp.clone());
+        let m = manifest(&p, InstallId(graftyard_types::Ulid(42)), Timestamp(500), vec![], &BTreeMap::new(), 2 * size)
+            .unwrap();
+        let pages = &m.pages[0].1;
+        assert_eq!(pages.config, Index(4));
+        assert_eq!(pages.ends.iter().map(|(i, _)| i.0).collect::<Vec<_>>(), ends[..ends.len() - 1]);
+        for (i, d) in &pages.ends {
+            assert_eq!(*d, Digest(Sha256::digest(&rows[i.0 as usize - 1]).into()), "page end {}", i.0);
+        }
+        let whole =
+            manifest(&p, InstallId(graftyard_types::Ulid(42)), Timestamp(500), vec![], &BTreeMap::new(), PAGE_BYTES);
+        assert!(whole.unwrap().pages.is_empty(), "a chain that fits is posted whole, with no page ends");
+        // A fresh install: every page in order, each with the head, the open statement on the last alone.
+        let run = |held: u64| {
+            let mut sent = Vec::new();
+            let r = post_chain(&chain, &cp, &m, "aa", None, &BTreeMap::new(), Some("open"), |b| {
+                let from = b["from"].as_u64().unwrap();
+                let n = b["rows"].as_array().unwrap().len() as u64;
+                assert_eq!(b["head"], json!([hex(&rows[0]), hex(&rows[3])]), "every page carries the head");
+                assert_eq!(b["rows"][0], json!(hex(&rows[from as usize - 1])), "page from {from}");
+                sent.push((from, from + n - 1, b["open"].as_str().map(String::from)));
+                let end = from + n - 1;
+                let h = held.max(end);
+                if end == 10 {
+                    (200, json!({ "index": 10 }))
+                } else {
+                    (202, json!({ "fed": [{ "held": h }, { "held": h + 1 }] }))
+                }
+            });
+            (r.0, sent)
+        };
+        let (status, sent) = run(0);
+        assert_eq!(status, 200);
+        let open = Some("open".to_string());
+        assert_eq!(
+            sent,
+            vec![(1, 1, None), (2, 3, None), (4, 4, None), (5, 6, None), (7, 8, None), (9, 10, open.clone())]
+        );
+        // A rerun on voters that all hold 7: the first page, then on from the page past 7.
+        let (_, sent) = run(7);
+        assert_eq!(sent, vec![(1, 1, None), (7, 8, None), (9, 10, open.clone())]);
+        // Voters that hold the whole chain: the first page and the last.
+        let (_, sent) = run(10);
+        assert_eq!(sent, vec![(1, 1, None), (9, 10, open)]);
     }
 
     #[test]

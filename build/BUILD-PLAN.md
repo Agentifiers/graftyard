@@ -2136,6 +2136,8 @@ Its oracle is also the `rest:migrations` export and import round trip in `design
 
 **Finding 3 fixed at $0 (2026-12-04, branch `f-restore-identity`; `decisions/DECISIONS.md`, "`restore-reapply-identity`").** Step 4 now re-applies a restored `Identity` chain's credential removals, MCP grant revocations and sign-outs past the cutoff, and `Identity` chains restore after every `Tokens` chain, so a key removed after the cutoff is off `GET /user/keys` as well as `Tokens`. restorebed checks it under a PAT. GPG key, address and second-factor removals and SSO unlinks have no operator command and stay unmapped. The hosted check rides the next restore pair.
 
+**Row paging at $0 (2026-12-04, branch `m7-restore-paging`; `decisions/DECISIONS.md`, "`restore-pages`").** `restore apply` posts a chain over `--page-bytes` (4 MiB of rows by default) in pages, each ending at a row the customer signed in the manifest (format `graftyard/restore-manifest/4`), with entry 1 and the last config row as every page's head. Each voter's importer resumes from its last row, a restored voter does not campaign until it holds the manifest's index, and a rerun sends a chain's first page and its last. restorebed runs with 300-byte pages. Plant 369.
+
 ### M7-WP9. Email: notifications, reply-by-email, and account email
 
 Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, transactional email in Milestone 7"). `design/DESIGN.md`, "Stack", has listed Email Sending and Email Routing from the start, but no milestone built them, and M4 closed with notifications in the `Inbox` only.

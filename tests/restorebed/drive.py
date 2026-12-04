@@ -334,9 +334,37 @@ def check(bed, out, report):
     body = {"chain": chain, "manifest": rep["manifest"], "rows": hexrows, "reapply": again}
     judge(post({**body, "manifest": "00" * 100}) == 422, "a manifest the key did not sign: 422")
     judge(post({**body, "rows": hexrows[:-1]}) == 422, "rows short of the manifest's index: 422")
+    # `restore-pages`: under a manifest that pages the chain, a page that does not end at a row it signed, one with no
+    # head, and one past the chain's index are refused before any voter sees them.
+    if rep["pages"].get(chain):
+        ends = rep["pages"][chain]
+        head = [hexrows[i - 1] for i in ([1] if ends["config"] == 1 else [1, ends["config"]])]
+        paged = {**body, "head": head}
+        loose = next(i for i in range(2, len(hexrows)) if i not in ends["ends"])
+        judge(post({**paged, "from": loose, "rows": hexrows[loose - 1:loose]}) == 422,
+              f"a page ending at row {loose}, which the manifest did not sign as a page end: 422")
+        judge(post({**body, "from": 2, "rows": hexrows[1:]}) == 422, "a page with no head: 422")
+        judge(post({**paged, "from": len(hexrows) + 2, "rows": hexrows[-1:]}) == 422,
+              "a page claimed past the chain's index: 422")
+    pages(plan, rep, judge)
     judge(post({**body, "reapply": again[:-1]}) == 422, "re-apply commands short of the manifest's: 422")
     judge(post({**body, "reapply": again + again}) == 422, "a re-apply command the manifest did not sign: 422")
     sys.exit(0 if ok else 1)
+
+
+def pages(plan, rep, judge):
+    """`restore-pages`: the chains over the page size went in pages whose ends the manifest signed, and the rerun after
+    `--no-open` sent each only its first page and its last, the voters holding the rest."""
+    size = int(os.environ.get("PAGE_BYTES", "300"))
+    for chain, a in rep.items():
+        if not isinstance(a, dict) or "status" not in a:
+            continue
+        want, n = rep["pages"].get(chain), a["answer"].get("pages")
+        if want is None:
+            judge(n is None, f"{chain}: posted whole")
+        else:
+            judge(n == 2, f"{chain}: {len(want['ends']) + 1} pages; the rerun sent the first and the last ({n} calls)")
+    judge(len(rep["pages"]) >= 5, f"{len(rep['pages'])} chains went in pages of at most {size} row bytes")
 
 
 def repos(bed, out, plan, rep, judge):

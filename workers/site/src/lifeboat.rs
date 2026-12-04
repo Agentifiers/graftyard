@@ -120,9 +120,10 @@ pub async fn import<F: Family>(h: &Rc<Host<F>>, rows: Vec<Vec<u8>>) -> Result<Va
     Ok(json!({ "halt": null, "held": held(h) }))
 }
 
-/// `POST /restore`'s body (`design/DESIGN.md`, "Install operations", Whole-install restore, step 2): a restored chain's
-/// committed rows from entry 1, hex, the restore manifest the customer signed (`graftyard_release::restore`), hex, and
-/// what a repository's join needs beyond entry 1.
+/// `POST /restore`'s body (`design/DESIGN.md`, "Install operations", Whole-install restore, step 2): one page of a
+/// restored chain's committed rows, hex, from index `from` (1 for a chain posted whole), the restore manifest the
+/// customer signed (`graftyard_release::restore`), hex, and what the voter's join needs beyond the page: entry 1 and
+/// the chain's last config row (`head`), when the page holds neither, and a repository's owner.
 #[derive(Deserialize)]
 pub struct RestoreReq {
     pub chain: ChainId,
@@ -130,16 +131,24 @@ pub struct RestoreReq {
     pub manifest: String,
     #[serde(default)]
     pub owner: Option<AccountId>,
+    #[serde(default = "first")]
+    pub from: u64,
+    #[serde(default)]
+    pub head: Vec<String>,
+}
+
+fn first() -> u64 {
+    1
 }
 
 /// The join a restored voter on `site` takes: entry 1's record, as every member's config needs it to rebuild entry 1,
 /// and this site's voter of the last committed config among `rows`, at its own object name. `None` when the config
 /// names no voter here.
-pub fn restore_join(
+pub fn restore_join<R: AsRef<[u8]>>(
     chain: ChainId,
     owner: Option<AccountId>,
     site: SiteId,
-    rows: &[Vec<u8>],
+    rows: &[R],
 ) -> std::result::Result<Join, String> {
     let (record, voters) = graftyard_raft::import::restore_voters(chain, rows)?;
     let me = voters
@@ -158,28 +167,77 @@ pub fn restore_join(
     })
 }
 
+/// A checked `/restore` page: its rows, the rows a new voter joins from (`RestoreManifest::join_rows`), the index of
+/// the page's last row and the chain's index at the cutoff, and whether the manifest holds the chain read-only
+/// (`restore-packs`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct RestorePage {
+    pub rows: Vec<Vec<u8>>,
+    pub join: Vec<Vec<u8>>,
+    pub end: u64,
+    pub index: u64,
+    pub hold: bool,
+}
+
+/// Whether a voter holding `held` rows takes a page from `from`: only one that starts at or below its next row, so
+/// the importer never meets a gap, which it would store as a halt.
+pub fn page_follows(held: u64, from: u64) -> std::result::Result<(), String> {
+    if from > held + 1 { Err(format!("this voter holds {held} rows: post the page from {}", held + 1)) } else { Ok(()) }
+}
+
+/// Whether a restored voter is still taking its rows: its gate is closed and it holds fewer than the manifest's index
+/// for its chain. Such a voter starts no campaign, so no group elects between two pages and writes a row the next
+/// page would contradict.
+pub fn restoring<F: Family>(h: &Host<F>) -> bool {
+    restore_gated(h) && me_int(h, RESTORE_INDEX_KEY).is_some_and(|i| held(h) < i)
+}
+
+/// Records the manifest's index for this voter's chain, which `restoring` compares against.
+pub fn set_restore_index<F: Family>(h: &Host<F>, index: u64) -> Result<()> {
+    h.state.storage().sql().exec(
+        "INSERT OR REPLACE INTO me (k, v) VALUES (?, ?)",
+        vec![RESTORE_INDEX_KEY.into(), index.to_string().into()],
+    )?;
+    Ok(())
+}
+
+fn me_int<F: Family>(h: &Host<F>, key: &str) -> Option<u64> {
+    let rows = crate::host::rows(&h.state.storage().sql(), "SELECT v FROM me WHERE k = ?", vec![key.into()]).ok()?;
+    crate::host::text(rows.first()?.first()?).ok()?.parse().ok()
+}
+
 /// Checks `req` against this script's anchor before any row is stored: the manifest is the customer's, for this
-/// install and the cutoff its restore genesis names, and the last row is the one it names for the chain, by index and
-/// SHA-256. The importer's `prev` check then ties every row below it to that one. Answers the rows, and whether the
-/// manifest holds the chain read-only (`restore-packs`).
+/// install and the cutoff its restore genesis names, and the page's last row, at `from` plus its length less one, is
+/// one it names for the chain by index and SHA-256: the chain's own index, or a page end it signed
+/// (`decisions/DECISIONS.md`, "`restore-pages`"). The importer's `prev` check then ties every row of the page to that
+/// one, and the first row to the last the voter holds, so a page is taken only on top of the one before it.
 pub fn restore_rows(
     req: &RestoreReq,
     anchor: &graftyard_release::Anchor,
     cutoff: graftyard_types::Timestamp,
-) -> std::result::Result<(Vec<Vec<u8>>, bool), String> {
+) -> std::result::Result<RestorePage, String> {
     let (_, m) = manifest_for(&req.manifest, anchor, cutoff)?;
-    let (index, sum) = m.chain(req.chain).ok_or_else(|| format!("the manifest names no {}", req.chain))?;
-    let rows: Vec<Vec<u8>> =
-        req.rows.iter().map(|r| unhex(r).ok_or("a row is not hex")).collect::<std::result::Result<_, _>>()?;
+    let (index, _) = m.chain(req.chain).ok_or_else(|| format!("the manifest names no {}", req.chain))?;
+    let hexes = |v: &[String]| -> std::result::Result<Vec<Vec<u8>>, String> {
+        v.iter().map(|r| unhex(r).ok_or_else(|| "a row is not hex".to_string())).collect()
+    };
+    let (rows, head) = (hexes(&req.rows)?, hexes(&req.head)?);
     let last = rows.last().ok_or("no rows")?;
-    if rows.len() as u64 != index.0 || graftyard_types::Digest(sha2::Sha256::digest(last).into()) != sum {
-        return Err(format!("the rows are not the manifest's {} rows ending in its row", index.0));
+    if req.from == 0 {
+        return Err("rows start at entry 1".into());
     }
-    Ok((rows, m.held(req.chain)))
+    let end = req.from + rows.len() as u64 - 1;
+    let sum = graftyard_types::Digest(sha2::Sha256::digest(last).into());
+    if m.page_end(req.chain, graftyard_types::Index(end)) != Some(sum) {
+        return Err(format!("the rows from {} are not a page the manifest signed for {}", req.from, req.chain));
+    }
+    let join = m.join_rows(req.chain, req.from, &rows, &head)?.into_iter().map(<[u8]>::to_vec).collect();
+    Ok(RestorePage { rows, join, end, index: index.0, hold: m.held(req.chain) })
 }
 
 const RESTORE_HELD_KEY: &str = "restore_held";
 const RESTORE_GATE_KEY: &str = "restore_gate";
+const RESTORE_INDEX_KEY: &str = "restore_index";
 
 /// A flag row in `me`, read from storage once per object and kept in `cell`.
 fn me_flag<F: Family>(h: &Host<F>, key: &str, cell: &std::cell::Cell<Option<bool>>) -> bool {
@@ -319,12 +377,14 @@ pub fn rows_of(req: &ImportReq) -> Result<Vec<Vec<u8>>> {
 
 #[cfg(test)]
 mod tests {
-    use graftyard_release::restore::RestoreManifest;
+    use graftyard_release::restore::{Pages, RestoreManifest};
     use graftyard_release::{Anchor, InstallId, public_key};
     use graftyard_types::{ChainId, Digest, Index, Timestamp, TokenShard, Ulid};
     use sha2::{Digest as _, Sha256};
 
-    use super::{OpenReq, ReapplyReq, RestoreReq, opens, reapply_cmd, restore_hold, restore_rows};
+    use super::{
+        OpenReq, ReapplyReq, RestorePage, RestoreReq, opens, page_follows, reapply_cmd, restore_hold, restore_rows,
+    };
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -345,17 +405,59 @@ mod tests {
             chains: vec![(chain, Index(n as u64), Digest(Sha256::digest(&rows[n - 1]).into()))],
             held: Vec::new(),
             reapply: Vec::new(),
+            pages: Vec::new(),
         };
         let req = |m: &RestoreManifest, key: &[u8; 32], rows: &[Vec<u8>]| RestoreReq {
             chain,
             rows: rows.iter().map(|r| hex(r)).collect(),
             manifest: hex(&m.sign(key)),
             owner: None,
+            from: 1,
+            head: Vec::new(),
+        };
+        let page = |rows: &[Vec<u8>], hold| {
+            let end = rows.len() as u64;
+            Ok(RestorePage { rows: rows.to_vec(), join: rows.to_vec(), end, index: 3, hold })
         };
         let good = m(anchor.install, cutoff, 3);
-        assert_eq!(restore_rows(&req(&good, &seed, &rows[..3]), &anchor, cutoff), Ok((rows[..3].to_vec(), false)));
+        assert_eq!(restore_rows(&req(&good, &seed, &rows[..3]), &anchor, cutoff), page(&rows[..3], false));
         let held = RestoreManifest { held: vec![chain], ..good.clone() };
-        assert_eq!(restore_rows(&req(&held, &seed, &rows[..3]), &anchor, cutoff), Ok((rows[..3].to_vec(), true)));
+        assert_eq!(restore_rows(&req(&held, &seed, &rows[..3]), &anchor, cutoff), page(&rows[..3], true));
+        // In pages (`restore-pages`): each ends at a row the manifest signed, counted from `from`, and joins from the
+        // signed head of entry 1 (here also the config row).
+        let sum = |r: &Vec<u8>| Digest(Sha256::digest(r).into());
+        let paged = RestoreManifest {
+            pages: vec![(chain, Pages { config: Index(1), ends: vec![(Index(1), sum(&rows[0]))] })],
+            ..good.clone()
+        };
+        let at = |from, part: &[Vec<u8>], head: &[Vec<u8>]| RestoreReq {
+            from,
+            head: head.iter().map(|r| hex(r)).collect(),
+            ..req(&paged, &seed, part)
+        };
+        let head = [rows[0].clone()];
+        let ok = |from, part: &[Vec<u8>]| restore_rows(&at(from, part, &head), &anchor, cutoff);
+        assert_eq!(
+            ok(2, &rows[1..3]),
+            Ok(RestorePage { rows: rows[1..3].to_vec(), join: head.to_vec(), end: 3, index: 3, hold: false }),
+            "the last page"
+        );
+        assert_eq!(ok(1, &rows[..1]).map(|p| p.end), Ok(1), "the first page");
+        assert!(ok(1, &rows[..2]).is_err(), "a page ending at a row not signed as one");
+        assert!(ok(3, &rows[1..3]).is_err(), "the last page claimed from the wrong index");
+        assert!(ok(1, &[rows[1].clone()]).is_err(), "another row at a signed page end");
+        assert!(restore_rows(&at(2, &rows[1..3], &[]), &anchor, cutoff).is_err(), "a page with no head");
+        assert!(restore_rows(&at(2, &rows[1..3], &[rows[1].clone()]), &anchor, cutoff).is_err(), "a head not signed");
+        assert!(
+            restore_rows(&RestoreReq { from: 2, ..req(&good, &seed, &rows[1..3]) }, &anchor, cutoff).is_err(),
+            "a chain the manifest does not page goes whole from entry 1"
+        );
+        assert!(restore_rows(&RestoreReq { from: 0, ..req(&good, &seed, &rows[..3]) }, &anchor, cutoff).is_err());
+        // A voter takes a page only on top of what it holds.
+        assert_eq!(page_follows(0, 1), Ok(()));
+        assert_eq!(page_follows(5, 6), Ok(()));
+        assert_eq!(page_follows(5, 2), Ok(()), "an overlap the importer skips");
+        assert!(page_follows(5, 7).is_err(), "a gap");
         let refused = |r: RestoreReq| restore_rows(&r, &anchor, cutoff).is_err();
         assert!(refused(req(&good, &seed, &rows[..2])), "one row short");
         assert!(refused(req(&good, &seed, &rows)), "one row past the index");
@@ -396,6 +498,7 @@ mod tests {
             chains: vec![(chain, Index(6), Digest([1; 32])), (other, Index(2), Digest([2; 32]))],
             held: vec![other],
             reapply: vec![(chain, reapply_digest(&texts))],
+            pages: Vec::new(),
         };
         let signed = m.sign(&seed);
         let open = |key: &[u8; 32], bytes: &[u8]| OpenReq {

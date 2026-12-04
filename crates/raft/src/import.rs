@@ -205,20 +205,18 @@ impl crate::fold::Record for Opaque {
 /// voters of the last committed config among `rows`, which the restored group must have, at their own object names. The
 /// importer then feeds `rows` to each of them as it feeds a lifeboat learner, and once its promise lapses they elect
 /// among themselves. `rows` are committed rows from entry 1. A chain under a joint config is not restored this way.
-pub fn restore_voters(
+pub fn restore_voters<R: AsRef<[u8]>>(
     chain: ChainId,
-    rows: &[Vec<u8>],
+    rows: &[R],
 ) -> Result<(PlacementRecord, Vec<graftyard_types::Member>), String> {
     let first = rows.first().ok_or("no rows")?;
-    let record = record_of::<Opaque>(chain, first).ok_or("entry 1 rebuilds no placement record")?;
-    let last = rows
-        .iter()
-        .rev()
-        .find_map(|r| match codec::from_bytes::<LogEntry<Opaque>>(r).ok()?.body {
-            EntryBody::Config(c) => Some(c),
-            _ => None,
-        })
-        .ok_or("no config among the rows")?;
+    let record = record_of::<Opaque>(chain, first.as_ref()).ok_or("entry 1 rebuilds no placement record")?;
+    let at = last_config(rows).ok_or("no config among the rows")?;
+    let EntryBody::Config(last) =
+        codec::from_bytes::<LogEntry<Opaque>>(rows[at].as_ref()).map_err(|e| e.to_string())?.body
+    else {
+        unreachable!("last_config found a config row")
+    };
     let voters = match last {
         GroupConfig::Normal(p) => p.voters().to_vec(),
         // The lost site's voter is not restored: its group already committed without it (`quorum::voters`).
@@ -226,6 +224,14 @@ pub fn restore_voters(
         GroupConfig::Joint { .. } => return Err(format!("{chain} is under a joint config")),
     };
     Ok((record, voters))
+}
+
+/// The position in `rows` of the last config row, which `restore_voters` reads the voters from: a restore that posts a
+/// chain in pages ends a page there, so every page's join can carry it.
+pub fn last_config<R: AsRef<[u8]>>(rows: &[R]) -> Option<usize> {
+    rows.iter().rposition(|r| {
+        codec::from_bytes::<LogEntry<Opaque>>(r.as_ref()).is_ok_and(|e| matches!(e.body, EntryBody::Config(_)))
+    })
 }
 
 impl Default for Importer {
