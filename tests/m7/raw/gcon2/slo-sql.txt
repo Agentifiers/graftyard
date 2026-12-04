@@ -1,0 +1,1 @@
+SELECT journey, count(*) AS bad_minutes FROM (SELECT journey, minute, sum(bad) AS bad, sum(total) AS total FROM graftyard.slo_gcon2 WHERE minute >= 1796342400000 GROUP BY journey, minute) WHERE bad * 20 > total GROUP BY journey ORDER BY journey

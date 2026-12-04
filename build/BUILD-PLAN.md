@@ -2285,6 +2285,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **F295's remainder built (2026-12-04, branch `m7-f295b`, $0), the lead's assignment.** A site sweep charges every R2 call and leader read to `CronBudget::calls` (6,000 of the invocation's 10,000 subrequests), stops there with its cursor at the network it was in, and the next `*/15` run resumes (`decisions/DECISIONS.md`, "`sweep-calls`"). `tests/m0carried/plant362.py` mutants 37 to 41. Hosted proof rides the next GC-on row.
 
+**GC-on rerun (2026-12-04, graft-m2b, main `b42de4a1`, $0.17 of a $2 stop, the lead's GO)** (`tests/m7/results/gcon2.md`). F313, F295 and F314 pass hosted. After the cut the builder replaced the pre-cut chain, the sweep purged every derived answer from before it and wrote the answers-cut record, and the force-pushed tip and the doomed blobs answered `not our ref`. No sweep hit the subrequest limit; the one run that reached 6,000 calls stopped and the next resumed. `slo query --since` answered.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

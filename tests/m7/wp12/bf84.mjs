@@ -15,7 +15,8 @@
 //   watch            one sample: the leader's gc read (runs, keep, expired), every bucket's HEAD of the doomed
 //                    packs and the asset's blob, and whether the doomed objects still fetch; with each window's age
 //   caches           F290: each bucket's clone-cache and archive-cache entries against the cut, and every compose/
-//                    chain file read for the doomed objects (the lead's condition on the rerun)
+//                    chain file read for the doomed objects (the lead's condition on the rerun); F313: the
+//                    answers-cut record in each bucket
 //   probe            one sample of every site's bucket probe (/_bed/probe)
 //   fault <site> <ms> | faultoff   site N's bucket fails for ms (/_bed/fault?chains=bucket); off clears it
 //   f237 <phase>     F237: the BF-85 user `bf85-bfuser` (suspended at BF-85's teardown) unsuspended, its token's
@@ -349,7 +350,10 @@ const phases = {
         if (state.ctip && name.includes(state.ctip.commit)) row.names_ctip_commit = true;
         compose.push(row);
       }
-      per[b] = { cached, compose };
+      // F313: the sweeper's record of the purged cut (`R2Key::AnswersCut`), written after all of a cut's deletes.
+      const rec = await fetch(`${base}/graft-m2b-site-${b}-packs/objects/${encodeURIComponent(`answers-cut/${REPO}/record`)}`, { headers: H });
+      const record = rec.ok ? (await rec.text()).slice(0, 200) : null;
+      per[b] = { cached, compose, record };
     }
     const anyDoomed = Object.values(per).some((p) => p.compose.some((c) => c.doomed || c.names_doomed_commit));
     const anyCtip = Object.values(per).some((p) => p.compose.some((c) => c.ctip || c.names_ctip_commit));

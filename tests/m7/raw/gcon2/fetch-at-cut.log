@@ -1,0 +1,3 @@
+{"at":"2026-12-04T17:28:40.346Z","phase":"clone","ref":"oid 702065e2e1d0","ms":3412,"objects":0,"doomed_received":0,"err":"fatal: remote error: upload-pack: not our ref 702065e2e1d018fa56fbba054a0f323e9199c6f5"}
+{"at":"2026-12-04T17:28:41.792Z","phase":"clone","ref":"oid 086978c38ffe","ms":1382,"objects":1,"doomed_received":1,"err":null}
+{"at":"2026-12-04T17:28:44.634Z","phase":"clone","ref":"main","ms":2780,"objects":5,"doomed_received":0,"err":null}

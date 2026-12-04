@@ -10,7 +10,8 @@
 #   so every executor run pages); the SLO bucket graft-m2b-slo with Basin Catalog, the stream graft_m2b_slo from
 #   tests/m7/wp12/slo-schema.json, the sink graft_m2b_slo_sink (table graftyard.slo_gcon: graftyard.slo was left in the catalog by BF-84, and a sink cannot write an existing table) and the pipeline graft_m2b_slo_pipe.
 #   Each step keeps what an earlier run of it made. The stream id goes to $W/stream.id for days.sh's edge day.
-# - teardown: all of the above deleted, the bucket emptied first.
+# - teardown: all of the above deleted, the bucket emptied first. SLO_TABLE names the sink's table (default slo_gcon;
+#   a sink cannot write a table an earlier row left in the catalog).
 # Token and secret values stay in 0600 files under ~/.graft-m2b/bf84 and are never printed.
 set -uo pipefail
 PH=${1:?phase}
@@ -62,7 +63,7 @@ setup)
   [ -n "$(stream_id)" ] || WR basin pipelines streams create "$STREAM" --schema-file "$REPO/tests/m7/wp12/slo-schema.json" \
     --http-enabled false | tail -3
   WR basin pipelines sinks list | grep -q "$SINK" || WR basin pipelines sinks create "$SINK" --type r2-data-catalog \
-    --bucket "$BUCKET" --namespace graftyard --table slo_gcon --roll-interval 60 \
+    --bucket "$BUCKET" --namespace graftyard --table "${SLO_TABLE:-slo_gcon}" --roll-interval 60 \
     --catalog-token "$(jq -r .result.value "$W/graft-m2b-bf84-catalog.json")" | tail -3
   WR basin pipelines list | grep -q "$PIPE" || WR basin pipelines create "$PIPE" --sql "INSERT INTO $SINK SELECT * FROM $STREAM" | tail -3
   stream_id >"$W/stream.id"; echo "stream id: $( [ -s "$W/stream.id" ] && echo written || echo MISSING)"

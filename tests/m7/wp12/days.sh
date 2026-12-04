@@ -18,7 +18,9 @@ PH=${1:?phase}
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 # BF84_RAW: another run's log folder (the F289/F290 rerun writes tests/m7/raw/bf84r); the image stays BF-84's.
 O=$REPO/tests/m7/raw/${BF84_RAW:-bf84}; mkdir -p "$O"
-IMAGE_TXT=$REPO/tests/m7/raw/bf84/image.txt
+# IMAGE_TAG and IMAGE_TXT: a row that rebuilds the image (the GC-on rerun needs `/compose?base=1`, F313) names its own.
+IMAGE_TAG=${IMAGE_TAG:-bf84}
+IMAGE_TXT=${IMAGE_TXT:-$REPO/tests/m7/raw/bf84/image.txt}
 W=$HOME/.graft-m2b
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -m 120 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
@@ -59,9 +61,9 @@ case $PH in
 spend) { spend; } 2>&1 | log ;;
 image)
   { bin=$(mktemp -d); printf '#!/bin/sh\nexec sudo -n docker "$@"\n' >"$bin/docker"; chmod +x "$bin/docker"
-    cd "$REPO" && sudo -n docker build -q -t graft-m1-site-gitshard-git:bf84 containers/git && \
-      (cd tests/m0 && WRANGLER_DOCKER_BIN="$bin/docker" npx wrangler containers push graft-m1-site-gitshard-git:bf84); echo "push exit $?"
-    sudo -n docker inspect --format '{{join .RepoDigests "\n"}}' graft-m1-site-gitshard-git:bf84 | grep -E '^registry.cloudflare.com/' | head -1 >"$O/image.txt"
+    cd "$REPO" && sudo -n docker build -q -t "graft-m1-site-gitshard-git:$IMAGE_TAG" containers/git && \
+      (cd tests/m0 && WRANGLER_DOCKER_BIN="$bin/docker" npx wrangler containers push "graft-m1-site-gitshard-git:$IMAGE_TAG"); echo "push exit $?"
+    sudo -n docker inspect --format '{{join .RepoDigests "\n"}}' "graft-m1-site-gitshard-git:$IMAGE_TAG" | grep -E '^registry.cloudflare.com/' | head -1 >"$O/image.txt"
     sed "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/" "$O/image.txt"; rm -rf "$bin"
   } 2>&1 | log ;;
 site1) { spend; siteday --var GRAFTYARD_GC=1 --var GRAFTYARD_ROLLUP=1 --var GRAFTYARD_GC_CHAINS=${GC_CHAINS:?the row repo ids}; } 2>&1 | log ;;
