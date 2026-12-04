@@ -724,6 +724,13 @@ fn single_object_routes_read_only_their_object() {
     same_rest(&c, &["tarball", "main"], "");
     same_rest(&c, &["releases", "tags", "v1"], "");
     same_rest(&c, &["releases", "1"], "");
+    // F275: a ref read takes its own `ref` row, not the 27 branches' or both tiers; a missing ref is the same 404.
+    let (core, meta) = same_rest(&c, &["git", "ref", "heads", "b4"], "");
+    assert_eq!(core.prefix("ref", &[]).len(), 1, "only refs/heads/b4");
+    assert!(meta.prefix("issue", &[]).is_empty(), "no item rows");
+    same_rest(&c, &["git", "ref", "heads", "nope"], "");
+    same_rest(&c, &["git", "matching-refs", "heads", "b1"], "");
+    same_rest(&c, &["git", "matching-refs", "tags"], "");
 }
 
 /// F137's issue reads, from the fold: an item's labels, its events and timeline, the repository's events, and its

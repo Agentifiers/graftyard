@@ -205,6 +205,7 @@ pub fn rest_serves(tail: &[&str]) -> bool {
             | ["commits", _]
             | ["releases", "tags", _]
             | ["tarball" | "zipball", _]
+            | ["git", "ref" | "matching-refs", _, ..]
     ) || matches!(tail, ["releases", n] if num(n))
 }
 
@@ -239,6 +240,11 @@ pub fn rest_get(r: &Repo<'_>, tail: &[&str], query: &str, index: Index) -> Optio
         [kind @ ("tarball" | "zipball"), reference] => {
             let f = if *kind == "tarball" { ArchiveFormat::TarGz } else { ArchiveFormat::Zip };
             release::archive_redirect(r, f, reference)
+        }
+        // F275: a ref read takes the `ref` rows it names, not both tiers.
+        ["git", "ref", reference @ ..] if !reference.is_empty() => crate::git_objects::get_ref(r, &reference.join("/")),
+        ["git", "matching-refs", prefix @ ..] if !prefix.is_empty() => {
+            crate::git_objects::matching_refs(r, &prefix.join("/"))
         }
         _ => return None,
     })
