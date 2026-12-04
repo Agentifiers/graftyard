@@ -1952,10 +1952,38 @@ async fn system_read_basis(
     loop {
         let record = c.system_record(chain).await?;
         match graftyard_lookup::call_opt(&c.bindings(), chain, &record, "/read", body.as_bytes()).await {
-            Ok(Some((v, _, _))) => return Ok((v["value"].clone(), read_basis(&v))),
+            Ok(Some((v, _, _))) => return system_answer(chain, Some(v), false),
             _ if c.rebind().await => continue,
-            r => return r.map(|_| (serde_json::Value::Null, ReadBasis::NoGroup)),
+            Ok(None) => {
+                let ring = record
+                    .sites
+                    .iter()
+                    .any(|s| matches!(c.sites.get(*s).map(|s| &s.link), Some(graftyard_types::SiteLink::Https { .. })));
+                return system_answer(chain, None, ring);
+            }
+            Err(e) => return Err(e),
         }
+    }
+}
+
+/// F243: what a system read's `call_opt` answer says. A member's `/read` answer always carries `value`, so one
+/// without it (a 200 whose body did not parse, which a ring hop across the internet can deliver) is a read that
+/// failed, never an empty row. No group found reads as empty only on this account's own sites (`ring` false), where a
+/// shard with no group holds no rows; a group on another account's sites (`SiteLink::Https`), such as the front's
+/// `Names` and `Tokens` a cell reads, is never proven absent from here, so it is a read that failed too. Either error
+/// names `retry`, and a request answers it 503, not as "no such owner" (404) or "no such token" (401).
+fn system_answer(
+    chain: ChainId,
+    found: Option<serde_json::Value>,
+    ring: bool,
+) -> std::result::Result<(serde_json::Value, ReadBasis), String> {
+    match found {
+        Some(v) => match v.get("value") {
+            Some(value) => Ok((value.clone(), read_basis(&v))),
+            None => Err(format!("{chain}: the member's answer held no value; retry")),
+        },
+        None if ring => Err(format!("{chain}: no member on another account's site answered the read; retry")),
+        None => Ok((serde_json::Value::Null, ReadBasis::NoGroup)),
     }
 }
 
@@ -5945,6 +5973,28 @@ mod tests {
         let leader = serde_json::json!({ "value": { "repoOwner": null }, "index": 40 });
         let stale = serde_json::json!({ "value": { "repoOwner": null }, "index": 31, "stale": { "until": 9 } });
         assert_eq!((read_basis(&leader), read_basis(&stale)), (ReadBasis::Fresh, ReadBasis::Stale));
+    }
+
+    /// F243: a cell's read of the front's `Names` that no member answered, or whose answer did not parse, is a retry
+    /// the request answers 503, never an empty row the edge renders as "no such owner" (404). On the install's own
+    /// sites no group found still reads as an empty shard, and an answer with a value is that value.
+    #[test]
+    fn an_unanswered_ring_read_of_the_front_names_is_a_503_not_no_such_owner() {
+        let chain = graftyard_types::ChainId::Names(graftyard_types::NameShard(533));
+        let failed = |found, ring| super::system_answer(chain, found, ring).unwrap_err();
+        for e in [
+            failed(None, true),
+            failed(Some(serde_json::Value::Null), true),
+            failed(Some(serde_json::json!({})), false),
+        ] {
+            assert!(e.ends_with("retry"), "{e}");
+            let r = crate::api::read_failed("the repository lookup failed; retry", &e);
+            assert_eq!(r.status, 503, "{e}");
+        }
+        assert_eq!(super::system_answer(chain, None, false), Ok((serde_json::Value::Null, ReadBasis::NoGroup)));
+        let row = serde_json::json!({ "login": { "Claimed": { "account": 7, "kind": "User" } } });
+        let v = serde_json::json!({ "value": row.clone(), "index": 12 });
+        assert_eq!(super::system_answer(chain, Some(v), true), Ok((row, ReadBasis::Fresh)));
     }
 
     /// A commit that gave no outcome in time is a `CommitFail::NoOutcome` the push answers 503 with `Retry-After`,
