@@ -82,6 +82,10 @@ pub const OPEN_TRIES: u8 = 3;
 /// How many tries the host makes at what a new box's first start needs before the task fails [guess]: the intake's
 /// alarm and two heartbeats, about a minute.
 pub const START_TRIES: u8 = 3;
+/// How long after the task's store a fork-mode box's first start keeps waiting on a workspace token the base answers
+/// 503 with `retry-after` (F319, the lead's ruling): a workspace fork still forming answers so (F305), for 16.7 s in
+/// fh6 and 16.3 s in fh7.
+pub const TOKEN_WAIT: Duration = Duration::from_secs(120);
 /// The branch the task's draft pull request opens from, under the task's prefix; the harness pushes its work there.
 pub fn work_branch(id: &graftyard_identity::SessionId) -> String {
     format!("{}{}/work", crate::task::RUN_PREFIX, id.text())
@@ -176,6 +180,44 @@ pub struct TaskBox {
     /// as a step, so the log records what reached the harness whatever the harness reports.
     #[serde(default)]
     pub delivered: Vec<(u64, Verdict)>,
+    /// When the host stored the box (ms), from which `TOKEN_WAIT` counts (F319). A box stored before F319 reads `None`
+    /// and counts from its first unready token.
+    #[serde(default)]
+    pub stored: Option<u64>,
+}
+
+/// The base's answer to the workspace token a fork-mode box asks before its first Sandbox (F319).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenAnswer {
+    /// 201: the token was minted.
+    Granted,
+    /// 503 with `retry-after`: the workspace fork is still forming (F305). `why` is the base's message.
+    Unready { retry_after: Duration, why: String },
+    /// Any other answer, with why: a failed try of the first start, as a failed read of its other inputs is.
+    Failed(String),
+}
+
+impl TokenAnswer {
+    /// The base's answer to `POST .../access_tokens`: its status, its `retry-after` header, and its `message`. Only a
+    /// 503 that names a whole number of seconds to wait is `Unready`; a 503 with none is a failed try like any other.
+    pub fn of(status: u16, retry_after: Option<&str>, message: &str) -> TokenAnswer {
+        match (status, retry_after.and_then(|s| s.trim().parse::<u64>().ok())) {
+            (201, _) => TokenAnswer::Granted,
+            (503, Some(s)) => TokenAnswer::Unready { retry_after: Duration::from_secs(s), why: message.into() },
+            (code, _) => TokenAnswer::Failed(format!("graftyard-workspace token: {code} {message}")),
+        }
+    }
+}
+
+/// What a fork-mode box's first start did with its workspace token's answer (`TaskBox::first_start`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstStart {
+    /// The token was minted, and the first Sandbox starts.
+    Started(Act),
+    /// No Sandbox: the host arms the next alarm this long from now, and no try is counted.
+    Wait(Duration),
+    /// No Sandbox: one failed try was counted (`unstarted`), or the task failed.
+    NotStarted,
 }
 
 /// The most read verdicts a box keeps for the session log [guess: two checks for each of 128 pushes].
@@ -332,14 +374,16 @@ impl TaskBox {
             slot: false,
             verdicts: Vec::new(),
             delivered: Vec::new(),
+            stored: None,
         }
     }
 
-    /// A `created` delivery's box as the host first stores it, before any Sandbox (F156). A `cancelled` delivery that
-    /// reached the object first left `cancelled_first`, and that cancel is final: the box is stored `Cancelled` and never
-    /// starts. Otherwise it is queued until its alarm's first start (`start_due`).
-    pub fn queued(task: Task, cancelled_first: bool) -> TaskBox {
+    /// A `created` delivery's box as the host first stores it at `now` (ms), before any Sandbox (F156). A `cancelled`
+    /// delivery that reached the object first left `cancelled_first`, and that cancel is final: the box is stored
+    /// `Cancelled` and never starts. Otherwise it is queued until its alarm's first start (`start_due`).
+    pub fn queued(task: Task, cancelled_first: bool, now: u64) -> TaskBox {
         let mut b = TaskBox::new(task);
+        b.stored = Some(now);
         if cancelled_first {
             b.cancel();
         }
@@ -485,6 +529,38 @@ impl TaskBox {
         next.heard = now;
         *self = next;
         Ok(Act::Start { sandbox, from: Resume::Base })
+    }
+
+    /// A fork-mode box's first start, given the base's answer to its workspace token (F319): the Sandbox starts only on
+    /// a minted token, so no Sandbox runs while the workspace fork still forms and pushes to the base (fh7). An
+    /// `Unready` answer within `TOKEN_WAIT` of the store waits its `retry_after` and counts no try; past it the task
+    /// fails with the base's reason. Any other answer is one failed try (`unstarted`).
+    pub fn first_start(&mut self, version: &str, token: TokenAnswer, now: u64) -> Result<FirstStart, StepErr> {
+        if self.task.state.is_final() {
+            return Err(StepErr::Final);
+        }
+        if !self.start_due() {
+            return Err(StepErr::NotNow);
+        }
+        match token {
+            TokenAnswer::Granted => self.start(version, now).map(FirstStart::Started),
+            TokenAnswer::Unready { retry_after, why } => {
+                let since = *self.stored.get_or_insert(now);
+                if now.saturating_sub(since) < TOKEN_WAIT.as_millis() as u64 {
+                    return Ok(FirstStart::Wait(retry_after));
+                }
+                let reason = format!(
+                    "the controller could not start the task: the workspace token answered 503 for {} s: {why}",
+                    TOKEN_WAIT.as_secs()
+                );
+                self.task.step(TaskEvent::Failed { reason: reason.into() })?;
+                Ok(FirstStart::NotStarted)
+            }
+            TokenAnswer::Failed(why) => {
+                self.unstarted(&why);
+                Ok(FirstStart::NotStarted)
+            }
+        }
     }
 
     /// Restarts a running task's Sandbox on `version`, from its last acked push.

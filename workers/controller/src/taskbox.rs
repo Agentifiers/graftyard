@@ -663,6 +663,20 @@ impl TaskBox {
         };
         // The test command is read once, at the first start, and kept for every later Sandbox of the task.
         let test = if read.is_ok() && s.b.generation == 0 { Some(self.test_file(&s, &host).await) } else { None };
+        // F319: a fork-mode task's first Sandbox starts only once its workspace token is minted (`first_start`). A
+        // fork still forming answers 503 with `retry-after` (F305), and a Sandbox started then cannot reach the fork
+        // and pushes to the base (fh7). The fork is the one `read` just named, or the one an earlier try stored.
+        let fork = match &read {
+            Ok((_, Some(_))) => true,
+            Ok((_, None)) => matches!(s.b.task.workspace, Workspace::Fork(_)),
+            Err(_) => false,
+        };
+        let token = match &read {
+            Ok((i, _)) if fork && s.b.generation == 0 && !matches!(test, Some(Err(_))) => {
+                Some(self.workspace_token(&s, *i).await)
+            }
+            _ => None,
+        };
         let Some(mut s) = self.load().await? else { return Ok(false) };
         if !s.b.start_due() {
             return Ok(false);
@@ -699,7 +713,25 @@ impl TaskBox {
             }
         }
         s.start.workspace = Some(Inst { installation, repo: s.start.agent.repo.clone() });
-        let act = s.b.start(&version(&self.env), now_ms()).map_err(err)?;
+        let id = s.b.task.id.text();
+        let act = match token {
+            None => s.b.start(&version(&self.env), now_ms()).map_err(err)?,
+            Some(answer) => match s.b.first_start(&version(&self.env), answer, now_ms()).map_err(err)? {
+                tb::FirstStart::Started(act) => act,
+                // No Sandbox and no try counted: the next alarm comes at the base's `retry-after`, not a `HEARTBEAT`.
+                tb::FirstStart::Wait(after) => {
+                    console_log!("graft-controller: task {id} workspace token unready: retry in {} s", after.as_secs());
+                    self.save(&s).await?;
+                    self.arm(after).await?;
+                    return Ok(false);
+                }
+                tb::FirstStart::NotStarted => {
+                    console_log!("graft-controller: task {id} first start: no workspace token: {:?}", s.b.task.state);
+                    self.save(&s).await?;
+                    return Ok(false);
+                }
+            },
+        };
         self.save(&s).await?;
         self.act(&act, &s).await?;
         let Some(s) = self.load().await? else { return Ok(true) };
@@ -1294,6 +1326,51 @@ impl TaskBox {
         route: &Route,
         org: &str,
     ) -> Result<std::result::Result<(String, u64), u16>> {
+        let (status, _, v) = self.mint_answer(app, inst, task, route, org).await?;
+        match (status, v["token"].as_str()) {
+            (201, Some(t)) => Ok(Ok((t.to_string(), now_ms() + 3_600_000))),
+            (code @ 400..500, _) => {
+                console_log!("graft-controller: task {} {app} access_tokens: {code} {}", task.text(), v["message"]);
+                Ok(Err(code))
+            }
+            (code, _) => Err(err(format!("{app} access_tokens: {code} {}", v["message"]))),
+        }
+    }
+
+    /// The workspace token a fork-mode box's first start waits for (F319), as `TokenAnswer` reads the base's answer;
+    /// a minted one is cached for the credentials the Sandbox and the host use next. A request that did not reach the
+    /// base is a failed try.
+    async fn workspace_token(&self, s: &Stored, installation: i64) -> tb::TokenAnswer {
+        let inst = Inst { installation, repo: s.start.agent.repo.clone() };
+        let org = s.b.task.base.owner.as_str();
+        let (status, retry, v) = match self.mint_answer("WORKSPACE", &inst, &s.b.task.id, &s.start.route, org).await {
+            Ok(a) => a,
+            Err(e) => return tb::TokenAnswer::Failed(format!("graftyard-workspace token: {e}")),
+        };
+        let message = v["message"].as_str().unwrap_or("");
+        console_log!("graft-controller: task {} WORKSPACE access_tokens: {status} {message:?}", s.b.task.id.text());
+        let answer = tb::TokenAnswer::of(status, retry.as_deref(), message);
+        if let (tb::TokenAnswer::Granted, Some(t)) = (&answer, v["token"].as_str()) {
+            let exp = now_ms() + 3_600_000;
+            let mut tokens = self.tokens.borrow_mut();
+            tokens.retain(|c| !matches!(c.0, Cred::Workspace(_)));
+            for sc in [Scheme::Bearer, Scheme::Basic] {
+                tokens.push((Cred::Workspace(sc), t.to_string(), exp));
+            }
+        }
+        answer
+    }
+
+    /// The base's answer to one installation token of `app` for `inst.repo`, claimed for the task: its status, its
+    /// `retry-after` header, and its body (`Null` when not JSON).
+    async fn mint_answer(
+        &self,
+        app: &str,
+        inst: &Inst,
+        task: &SessionId,
+        route: &Route,
+        org: &str,
+    ) -> Result<(u16, Option<String>, Value)> {
         let jwt = app_jwt(&self.env, app, self.slots().await?, org).await?;
         let host = host(route).ok_or_else(|| err("the route names no host"))?;
         let h = Headers::new();
@@ -1306,15 +1383,9 @@ impl TaskBox {
         init.with_method(Method::Post).with_headers(h).with_body(Some(body.to_string().into()));
         let url = format!("https://{host}/api/v3/app/installations/{}/access_tokens", inst.installation);
         let mut r = Fetch::Request(Request::new_with_init(&url, &init)?).send().await?;
+        let retry = r.headers().get("retry-after")?;
         let v: Value = r.json().await.unwrap_or(Value::Null);
-        match (r.status_code(), v["token"].as_str()) {
-            (201, Some(t)) => Ok(Ok((t.to_string(), now_ms() + 3_600_000))),
-            (code @ 400..500, _) => {
-                console_log!("graft-controller: task {} {app} access_tokens: {code} {}", task.text(), v["message"]);
-                Ok(Err(code))
-            }
-            (code, _) => Err(err(format!("{app} access_tokens: {code} {}", v["message"]))),
-        }
+        Ok((r.status_code(), retry, v))
     }
 }
 
@@ -1339,7 +1410,7 @@ impl DurableObject for TaskBox {
                 }
                 self.save_slots(slots).await?;
                 let first = self.state.storage().get::<bool>(CANCELLED_FIRST).await?.unwrap_or(false);
-                let b = tb::TaskBox::queued(start.task.clone(), first);
+                let b = tb::TaskBox::queued(start.task.clone(), first, now_ms());
                 let s = Stored { b, start };
                 self.save(&s).await?;
                 if s.b.start_due() {

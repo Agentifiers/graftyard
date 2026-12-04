@@ -354,16 +354,14 @@ print(json.dumps({"token_requests": len(reqs), "refused_422": len(refused), "una
 PY
   } 2>&1 | log ;;
 alarms)
-  # fh5, F299 hosted: every TaskBox alarm of the controller and every `/_agents_front/pointer` call since `a3.t0`, from
-  # Workers Logs on the runner account. A pointer call over POINTER_READ_MS (2 s) or not answered 200 is a read the box
-  # took as `Pointer::Unread`; F299 then wants the box's next alarm within POINTER_TTL (5 s), and HEARTBEAT (30 s)
-  # after every answered read. Since F299's fix (main `dc812845`) the POINTER_TTL counts from the read, so an Unread
-  # passes when the next alarm starts by the read's end plus 5 s, or as its alarm ends if the alarm ran past that.
-  # Prints each Unread with both gaps and its verdict, and the distribution of gaps between one alarm's end and the
-  # next one's start. No Unread in the window means F299 was not exercised. An Unread inside the alarm that ends the
-  # task (its `PATCH completed|failed|cancelled|timed_out` line) is excluded: a finished box arms no alarm (fh6).
+  # F299 hosted: every TaskBox alarm of the controller and every `/_agents_front/pointer` call since `a3.t0`, from
+  # Workers Logs on the runner account, saved as `f299-events.json` and judged by `tests/am3/hosted/f299.py`. A pointer
+  # call over POINTER_READ_MS (2 s) or not answered 200 is a read the box took as `Pointer::Unread`; F299 wants the
+  # box's next alarm to start within POINTER_TTL (5 s) of that read's end. The reader pairs each such read with the next
+  # alarm that starts after it (the lead's ruling after fh7, whose reads ended up to 2.2 s after their alarms by the two
+  # scripts' stamps), and excludes a read in the task's last alarm or in an alarm that ended on an error.
   { FROM=$(cat "$O/a3.t0") TO=${ALARMS_TO:-$(date +%s%3N)} CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID \
-      CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN AP=$AP python3 - <<'PY'
+      CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN AP=$AP O=$O python3 - <<'PY'
 import json, os, urllib.request
 acct, tok, ap = os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["CLOUDFLARE_API_TOKEN"], os.environ["AP"]
 url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/workers/observability/telemetry/query"
@@ -386,43 +384,24 @@ def events(script, a, b):
     return sorted(out.values(), key=lambda e: e["timestamp"]), full
 frm, to = int(os.environ["FROM"]), int(os.environ["TO"])
 ctl, f1 = events(f"{ap}-controller", frm, to)
-# An invocation's event is stamped at its end and carries its wall time; console lines carry none and are skipped.
-# The box arms its next alarm at the end of the alarm (`heartbeat`), so a gap runs from one alarm's end to the next's start.
-alarms = sorted({(e["timestamp"] - e["$workers"]["wallTimeMs"], e["timestamp"]) for e in ctl
-                 if e.get("$workers", {}).get("eventType") == "alarm" and e["$workers"].get("wallTimeMs") is not None})
 fr, f2 = events(f"{ap}-front", frm, to)
-reads = [(e["timestamp"], e["$workers"].get("wallTimeMs"), ((e["$workers"].get("event") or {}).get("response") or {}).get("status"))
-         for e in fr if (e.get("$workers", {}).get("event") or {}).get("path") == "/_agents_front/pointer"]
-unread = [r for r in reads if r[2] != 200 or (r[1] or 0) > 2000]
-# The box's PATCHes that end its task (`graft-controller: task <id> PATCH <state>: <status>`): an alarm that sends one
-# is the box's last, and a finished box arms no next alarm (fh6's second Unread read).
+msg = lambda e: (e.get("$metadata") or {}).get("message") or ""
+w = lambda e: e.get("$workers", {})
 FINAL = (" PATCH completed: ", " PATCH failed: ", " PATCH cancelled: ", " PATCH timed_out: ")
-finals = [e["timestamp"] for e in ctl if any(f in ((e.get("$metadata") or {}).get("message") or "") for f in FINAL)]
-excluded = 0
-for t, wall, st in unread:
-    # The read ran inside its alarm, so the alarm holds the read's end. Its start (end less wall) is not used: the
-    # front's wall and the alarm's wall are clocked apart, and fh6's read started 23 ms before its alarm by them.
-    alarm = next(((a, b) for a, b in alarms if a <= t <= b), None)
-    end = alarm and alarm[1]
-    if alarm and any(alarm[0] <= f <= alarm[1] for f in finals):
-        excluded += 1
-        print(json.dumps({"unread_end": t, "wall_ms": wall, "status": st, "alarm_end": end,
-                          "f299": "excluded: the task's last alarm, which arms none"}))
-        continue
-    nxt = next((a for a, _ in alarms if end is not None and a > end), None)
-    # F299 as built (`next_alarm`, from the read): the next alarm by the read's end plus POINTER_TTL, or as the alarm
-    # ends when it ran past that; 1 s of slack for the runtime's alarm dispatch.
-    due = end is not None and max(t + 5000, end)
-    ok = nxt is not None and due is not False and nxt <= due + 1000
-    print(json.dumps({"unread_end": t, "wall_ms": wall, "status": st, "alarm_end": end,
-                      "next_alarm_after_alarm_end_ms": nxt and nxt - end, "next_alarm_after_read_ms": nxt and nxt - t,
-                      "f299": "PASS" if ok else "FAIL"}))
-gaps = [c - b for (_, b), (c, _) in zip(alarms, alarms[1:])]
-print(json.dumps({"alarms": len(alarms), "pointer_reads": len(reads), "unread": len(unread), "excluded": excluded,
-                  "gaps_le_6s": sum(g <= 6000 for g in gaps), "gaps_29_32s": sum(29000 <= g <= 32000 for g in gaps),
-                  "gaps_other": sorted(g for g in gaps if not (g <= 6000 or 29000 <= g <= 32000))[:20],
-                  "max_wall_ms": max((r[1] or 0 for r in reads), default=None), "full_windows": f1 + f2}))
+# An invocation's event is stamped at its end and carries its wall time; console lines carry none.
+d = {"from": frm, "to": to, "full_windows": f1 + f2,
+     "alarms": sorted({(e["timestamp"] - w(e)["wallTimeMs"], e["timestamp"]) for e in ctl
+                       if w(e).get("eventType") == "alarm" and w(e).get("wallTimeMs") is not None}),
+     "reads": [(e["timestamp"], w(e).get("wallTimeMs"), ((w(e).get("event") or {}).get("response") or {}).get("status"))
+               for e in fr if (w(e).get("event") or {}).get("path") == "/_agents_front/pointer"],
+     "finals": sorted({e["timestamp"] for e in ctl if any(f in msg(e) for f in FINAL)}),
+     # `alarm()`'s error line (`console_error!("graft-controller: alarm: {e}")`), logged quoted; the heartbeat's own
+     # `alarm: <act>, hold` lines are not errors.
+     "errors": sorted({e["timestamp"] for e in ctl if msg(e).lstrip('"').startswith("graft-controller: alarm: ")
+                       and ", hold " not in msg(e)})}
+json.dump(d, open(os.path.join(os.environ["O"], "f299-events.json"), "w"), indent=0)
 PY
+    python3 tests/am3/hosted/f299.py "$O/f299-events.json"
   } 2>&1 | log ;;
 cost) spend 2>&1 | log ;;
 *) echo "step: state site edge agents agents2 roll pin repo reader big forks stopped cross j2forks j2 forksgone shardstop siteclones bslog leader lf9 b036 a3 alarms a3inrepo l012 teardown cost"; exit 2 ;;
