@@ -7,6 +7,10 @@
 //! - **`POST /flush`.** A `graftyard_wire::Flush`: each count rises to the larger of the stored and the sent value,
 //!   and the answer is each window's total. A resent flush changes nothing. Windows older than the previous one are
 //!   deleted on the way.
+//! - **`POST /hold` and `POST /release`** (M7-WP14, `decisions/DECISIONS.md`, "`push-caps`"): an account's or a
+//!   network's push leases. `/hold {id, max}` takes or renews lease `id` for `PUSH_LEASE_MS` while fewer than `max`
+//!   are live, else answers 429 with the live count; `/release {id}` drops it. A retried hold renews, never counts
+//!   twice, and a lease nobody releases lapses.
 //! - **`POST /abort`.** BF-66's kill: the object resets (`ctx.abort()`), as a lost isolate does, keeping its storage.
 //!   With `?wipe=1` it first deletes its rows, as a lost object would. Only an operator's binding or the test edge's
 //!   bed route sends it; the edge forwards no path a client names here.
@@ -15,18 +19,32 @@
 
 use std::cell::RefCell;
 
-use graftyard_wire::rate::{Counter, Flush};
+use graftyard_wire::rate::{Counter, Flush, Leases, PUSH_LEASE_MS};
 use serde::Deserialize;
 use serde_json::json;
 use worker::*;
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS counts (resource TEXT NOT NULL, win INTEGER NOT NULL, \
                       isolate TEXT NOT NULL, own INTEGER NOT NULL, PRIMARY KEY (resource, win, isolate))";
+const LEASES: &str = "CREATE TABLE IF NOT EXISTS leases (id TEXT PRIMARY KEY, until INTEGER NOT NULL)";
 
 #[durable_object(fetch)]
 pub struct RateCounter {
     state: State,
     counter: RefCell<Option<Counter>>,
+}
+
+#[derive(Deserialize)]
+struct Hold {
+    id: String,
+    #[serde(default)]
+    max: u32,
+}
+
+#[derive(Deserialize)]
+struct LeaseRow {
+    id: String,
+    until: i64,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +58,7 @@ struct Row {
 impl DurableObject for RateCounter {
     fn new(state: State, _env: Env) -> Self {
         state.storage().sql().exec(SCHEMA, None).expect("rate schema");
+        state.storage().sql().exec(LEASES, None).expect("rate leases");
         RateCounter { state, counter: RefCell::default() }
     }
 
@@ -72,6 +91,31 @@ impl DurableObject for RateCounter {
                     )?;
                 }
                 Response::from_json(&json!({ "totals": totals }))
+            }
+            "/hold" => {
+                let h: Hold = req.json().await?;
+                let now = crate::now_ms();
+                let sql = self.state.storage().sql();
+                let rows: Vec<LeaseRow> = sql.exec("SELECT id, until FROM leases", None)?.to_array()?;
+                let mut l = Leases { live: rows.into_iter().map(|r| (r.id, r.until as u64)).collect() };
+                let got = l.hold(&h.id, h.max, now, PUSH_LEASE_MS);
+                sql.exec("DELETE FROM leases WHERE until <= ?", vec![(now as i64).into()])?;
+                match got {
+                    Ok(n) => {
+                        let until = l.live[&h.id] as i64;
+                        sql.exec(
+                            "INSERT INTO leases (id, until) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET until = excluded.until",
+                            vec![h.id.into(), until.into()],
+                        )?;
+                        Response::from_json(&json!({ "held": n }))
+                    }
+                    Err(n) => Ok(Response::from_json(&json!({ "held": n, "full": true }))?.with_status(429)),
+                }
+            }
+            "/release" => {
+                let h: Hold = req.json().await?;
+                self.state.storage().sql().exec("DELETE FROM leases WHERE id = ?", vec![h.id.into()])?;
+                Response::from_json(&json!({ "released": true }))
             }
             "/abort" => {
                 if req.url()?.query_pairs().any(|(k, v)| k == "wipe" && v == "1") {

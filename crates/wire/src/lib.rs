@@ -16,7 +16,10 @@ pub mod time;
 pub use host::{Endpoint, Host, HostError};
 pub use ids::{FirstPartyClient, NodeId, NodeType, database_id, full_database_id};
 pub use page::{Page, RepoPath, cursor, link, parse_cursor, repo_path};
-pub use rate::{Admit, Counter, Flush, IpPrefix, Isolate, RATE_FLUSH, RateKey, RateLimits, Resource, Total, Window};
+pub use rate::{
+    Admit, Cap, CapHit, Counter, Flush, IpPrefix, Isolate, Leases, PushCaps, RATE_FLUSH, RateKey, RateLimits, Resource,
+    Total, Window,
+};
 pub use reply::{
     ApiVersion, Body, ENTERPRISE_VERSION, FieldError, Incoming, MediaType, Meta, Reply, Surface, basic_error,
     counts_against_limit, etag, finish, not_modified, request_id_header, serve, validation_error,

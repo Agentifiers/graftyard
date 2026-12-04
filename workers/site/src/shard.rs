@@ -271,7 +271,8 @@ fn image(env: &Env, state: &State, site: SiteId) -> &'static str {
         graftyard_lookup::view::refresh_beside(env, &se.sites, &anchor, None, true);
     }
     // An install with no `Release` group (a test install's genesis shortcut) has no ContainerDay: every shard on `git`.
-    if graftyard_lookup::view::with(|r| r.fold.genesis.is_none()) {
+    // The test-faults seam's one local server (`running`) has no image map: every shard on `git`.
+    if graftyard_lookup::view::with(|r| r.fold.genesis.is_none()) || graftyard_git::host::shard_url().is_some() {
         return "git";
     }
     let step = graftyard_lookup::view::with(|r| graftyard_release::gate::shard_day(&r.fold, site));
@@ -288,12 +289,19 @@ fn image(env: &Env, state: &State, site: SiteId) -> &'static str {
     if want == "git_prev" && !has("git_prev") { "git" } else { want }
 }
 
+/// Whether this object's container runs. Under the test-faults seam (`graftyard_git::host::shard_url`, from the
+/// `SHARD_URL` variable) the local `shard-server` stands in for it and always counts as running.
+fn running(state: &State) -> bool {
+    graftyard_git::host::shard_url().is_some() || state.container().is_some_and(|c| c.running())
+}
+
 /// The image a running container was started on, in the object's storage, and a stop when the view names another.
+/// The test-faults seam's server is never stopped.
 async fn restart_on_image(state: &State, image: &str) -> Result<()> {
     let s = state.storage();
     let ran: Option<String> = s.get("image").await.ok().flatten();
-    let running = state.container().is_some_and(|c| c.running());
-    if running && ran.as_deref().is_some_and(|r| r != image) {
+    let running = running(state);
+    if running && graftyard_git::host::shard_url().is_none() && ran.as_deref().is_some_and(|r| r != image) {
         console_log!("shard image {} -> {image}: restarting", ran.as_deref().unwrap_or("?"));
         if let Some(c) = state.container() {
             c.destroy(Some("ContainerDay: another image")).await?;
@@ -951,6 +959,11 @@ fn buckets(env: &Env, site: &SiteEnv) -> Vec<(SiteId, R2)> {
 
 impl DurableObject for GitShard {
     fn new(state: State, env: Env) -> Self {
+        // Test installs only: a local bed (`tests/capbed`, wrangler dev) serves this script's shard objects from a
+        // local `shard-server` at `SHARD_URL` (empty is unset), because Cloudflare Containers do not run in this orb's
+        // local workerd: the egress sidecar needs iptables NAT (`tests/capbed/README.md`). A product build has no seam.
+        #[cfg(feature = "test-faults")]
+        graftyard_git::host::set_shard_url(env.var("SHARD_URL").map(|v| v.to_string()).ok().filter(|u| !u.is_empty()));
         // An unknown `SHARD_INSTANCE` budgets nothing here; every route refuses it below.
         let vcpu = instance(&env).map_or(0.0, |(_, v)| v);
         // The inactivity timeout belongs to the object instance that set it, so one that restarts while its
@@ -1002,7 +1015,7 @@ impl DurableObject for GitShard {
         // With `?repo=`, also the network's test-merge budget here (`testMerges`, B0-35's instruments) and the
         // container's running git processes and the network's pack counts, all and kept (`procs`).
         if path == "/status" {
-            let running = self.state.container().is_some_and(|c| c.running());
+            let running = running(&self.state);
             let net =
                 q(&url, "net").or_else(|| q(&url, "repo")).and_then(|v| v.parse().ok()).map(|r| NetworkId(DbId(r)));
             if let Some(net) = net {
@@ -1156,7 +1169,7 @@ impl DurableObject for GitShard {
         if caller != graftyard_git::Caller::Warm {
             RUNS.with(|m| m.borrow_mut().entry((self.run_key.clone(), net.0.0)).or_default().runs.resume());
         }
-        let running = self.state.container().is_some_and(|c| c.running());
+        let running = running(&self.state);
         match graftyard_git::serve(caller, running) {
             // The header tells a skip from a route's own 200, such as `/promote`'s pack or `/idx`'s bytes.
             Serve::Skip => {

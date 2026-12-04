@@ -1227,6 +1227,17 @@ async fn commit_issue_rid(
             REPO_FORMAT_ISSUES.family, REPO_FORMAT_ISSUES.version
         )));
     }
+    // M7-WP14: an issue-family write is a content-creating request under GitHub's secondary limits, except
+    // `graftyard-insights`' verdicts and an approval that writes `AgentGate` (`design/AGENT-LAYER.md`, A1.12), which
+    // still count against `core`.
+    let meta = match &op {
+        IssueOp::Review { n, .. } => graftyard_git::tiers::agent_meta(&rd.core, *n).is_some(),
+        _ => false,
+    };
+    let exempt = crate::rate::content_exempt(&op, meta);
+    if let Some(r) = crate::rate::content(c, exempt).await {
+        return Ok(r);
+    }
     let rest_issue = what == What::IssueCreated;
     let rest_pull = what == What::PullCreated;
     let rest_comment = matches!(what, What::IssueCommentCreated { .. });

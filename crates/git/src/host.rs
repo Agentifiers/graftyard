@@ -829,6 +829,35 @@ fn worker_err(e: worker::Error) -> StoreError {
     err(e)
 }
 
+#[cfg(feature = "test-faults")]
+thread_local! {
+    static SHARD_URL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Test-faults only: serves this isolate's shard objects from a local `shard-server` (`containers/git/server`) at
+/// `url` instead of each object's container, as the lifeboat reads `graft-git` at `GIT_URL`
+/// (`workers/edge/src/lifeboat.rs`). A local bed (`tests/capbed`, wrangler dev) needs it because Cloudflare
+/// Containers do not run in this orb's local workerd: the egress sidecar needs iptables NAT (`tests/capbed/README.md`).
+/// The site script's shard class sets it from its `SHARD_URL` variable; `None` restores the containers. A product
+/// build never compiles it.
+#[cfg(feature = "test-faults")]
+pub fn set_shard_url(url: Option<String>) {
+    SHARD_URL.with(|u| *u.borrow_mut() = url);
+}
+
+/// The test-faults seam's base URL (`set_shard_url`), always `None` in a build without the feature, so callers need no
+/// cfg. While it is set, `ShardHost` counts its container as running, starts, stops, and times out none, and sends
+/// every container request to `{base}{path}`.
+#[cfg(feature = "test-faults")]
+pub fn shard_url() -> Option<String> {
+    SHARD_URL.with(|u| u.borrow().clone())
+}
+
+#[cfg(not(feature = "test-faults"))]
+pub fn shard_url() -> Option<String> {
+    None
+}
+
 impl ShardHost<'_> {
     fn container(&self) -> Result<Container, StoreError> {
         self.state.container().ok_or_else(|| StoreError("this object has no container".into()))
@@ -836,6 +865,26 @@ impl ShardHost<'_> {
 
     fn port(&self) -> Result<Fetcher, StoreError> {
         self.container()?.get_tcp_port(8080).map_err(worker_err)
+    }
+
+    /// Whether the container runs; always, under the test-faults seam (`shard_url`).
+    fn running(&self) -> Result<bool, StoreError> {
+        if shard_url().is_some() {
+            return Ok(true);
+        }
+        Ok(self.container()?.running())
+    }
+
+    /// One request to the container's `path`: through its port, or to the test-faults seam's server (`shard_url`)
+    /// with the global fetch, with the same method, headers, and body.
+    async fn send(&self, path: &str, init: &RequestInit) -> Result<Response, StoreError> {
+        if let Some(base) = shard_url() {
+            let url = format!("{}{path}", base.trim_end_matches('/'));
+            let req = Request::new_with_init(&url, init).map_err(worker_err)?;
+            return worker::Fetch::Request(req).send().await.map_err(worker_err);
+        }
+        let req = Request::new_with_init(&format!("http://container{path}"), init).map_err(worker_err)?;
+        self.port()?.fetch_request(req).await.map_err(worker_err)
     }
 
     async fn call(
@@ -855,8 +904,7 @@ impl ShardHost<'_> {
         if let Some(b) = body {
             init.with_body(Some(js_sys::Uint8Array::from(b.as_slice()).into()));
         }
-        let req = Request::new_with_init(&format!("http://container{path}"), &init).map_err(worker_err)?;
-        self.port()?.fetch_request(req).await.map_err(worker_err)
+        self.send(path, &init).await
     }
 
     /// Bucket object `key`'s body streamed to the container's `path`, never in the isolate's memory: the container's
@@ -867,8 +915,7 @@ impl ShardHost<'_> {
         let worker::ResponseBody::Stream(st) = body.response_body().map_err(worker_err)? else { return Ok(None) };
         let mut init = RequestInit::new();
         init.with_method(method).with_body(Some(st.into()));
-        let req = Request::new_with_init(&format!("http://container{path}"), &init).map_err(worker_err)?;
-        Ok(Some(self.port()?.fetch_request(req).await.map_err(worker_err)?))
+        Ok(Some(self.send(path, &init).await?))
     }
 
     async fn ok(&self, method: Method, path: &str, body: Option<Vec<u8>>) -> Result<Response, StoreError> {
@@ -883,7 +930,7 @@ impl ShardHost<'_> {
     /// The container's `NetworkLoad`: the last minute's p99 busy fraction of its vCPUs and the validates waiting or
     /// running. A container that is not running reports no load and is not started for it.
     pub async fn load(&self) -> Result<crate::shard::NetworkLoad, StoreError> {
-        if !self.container()?.running() {
+        if !self.running()? {
             return Ok(crate::shard::NetworkLoad::default());
         }
         let mut r = self.ok(Method::Get, "/load", None).await?;
@@ -894,7 +941,7 @@ impl ShardHost<'_> {
     /// repack, commit-graph and roll `YIELD_HOLD` and stops a running one. A container that is not running holds no
     /// maintenance and is not started for it.
     pub async fn maint_hold(&self, network: NetworkId) -> Result<(), StoreError> {
-        if !self.container()?.running() {
+        if !self.running()? {
             return Ok(());
         }
         self.ok(Method::Post, &format!("/maint/hold?net={}", network.0.0), None).await.map(|_| ())
@@ -904,7 +951,7 @@ impl ShardHost<'_> {
     /// network's pack counts (all and kept), as JSON for `/status`. A container that is not running lists none and is
     /// not started for it.
     pub async fn procs(&self, network: NetworkId) -> Result<serde_json::Value, StoreError> {
-        if !self.container()?.running() {
+        if !self.running()? {
             return Ok(serde_json::Value::Null);
         }
         let mut r = self.ok(Method::Get, &format!("/procs?net={}", network.0.0), None).await?;
@@ -929,6 +976,9 @@ impl ShardHost<'_> {
     }
 
     fn start_once(&self) -> Result<(), StoreError> {
+        if shard_url().is_some() {
+            return Ok(());
+        }
         let c = self.container()?;
         if c.running() {
             return Ok(());
@@ -958,6 +1008,9 @@ impl ShardHost<'_> {
 
     /// Sets the container's inactivity timeout (the API's maximum, 6 h).
     pub async fn set_inactivity(&self, ms: u64) -> Result<(), StoreError> {
+        if shard_url().is_some() {
+            return Ok(());
+        }
         set_inactivity(&self.container()?, ms).await
     }
 
@@ -969,9 +1022,10 @@ impl ShardHost<'_> {
 
     /// Starts the container if it is not running, waits for its server, and applies the start-time region check:
     /// a container outside the site's container regions is replaced at most `REGION_RETRIES` times, then kept with
-    /// an alarm (`check` is `Alarm`).
+    /// an alarm (`check` is `Alarm`). Under the test-faults seam (`shard_url`) the server already runs and its check is
+    /// `Keep`: a local server with no `CLOUDFLARE_REGION` reports region "", which the check would replace.
     pub async fn up(&self) -> Result<Started, StoreError> {
-        let was_running = self.container()?.running();
+        let was_running = self.running()?;
         let mut replaced = 0;
         loop {
             self.start_once()?;
@@ -998,6 +1052,9 @@ impl ShardHost<'_> {
     }
 
     pub async fn destroy(&self) -> Result<(), StoreError> {
+        if shard_url().is_some() {
+            return Ok(());
+        }
         let c = self.container()?;
         if c.running() {
             c.destroy(None).await.map_err(worker_err)?;
@@ -1021,7 +1078,7 @@ impl ShardHost<'_> {
         // A client's request on a shard a move or promotion marked lapsed (F168): its running container goes back to
         // 6 h now, not at its next start or alarm, so a client that reads it is never stopped 10 minutes in.
         let lapsed: Option<u64> = s.get(crate::shard::LAPSED_KEY).await.map_err(worker_err)?;
-        if lapsed.is_some() && self.container()?.running() {
+        if lapsed.is_some() && self.running()? {
             self.set_inactivity(self.inactivity().await?.as_millis() as u64).await?;
         }
         Ok(true)
@@ -1031,7 +1088,7 @@ impl ShardHost<'_> {
     /// repository on its disk (`crate::shard::stats_line`), logged under the object's name. A container that is not
     /// running is not started for it, and a failed listing logs nothing and is tried at the next alarm.
     pub async fn log_stats(&self, now: Timestamp) -> Result<(), StoreError> {
-        if !self.container()?.running() {
+        if !self.running()? {
             return Ok(());
         }
         let s = self.state.storage();
@@ -1051,7 +1108,7 @@ impl ShardHost<'_> {
         let last: u64 = s.get("last_request").await.map_err(worker_err)?.unwrap_or(0);
         let r = renewal(now, Timestamp(last));
         if let Renewal::Renew { next } = r {
-            if self.container()?.running() {
+            if self.running()? {
                 self.set_inactivity(self.inactivity().await?.as_millis() as u64).await?;
             }
             s.set_alarm(alarm_at(now, next)).await.map_err(worker_err)?;
@@ -1106,9 +1163,7 @@ impl ShardHost<'_> {
         }
         let mut init = RequestInit::new();
         init.with_method(Method::Post).with_body(body);
-        let req =
-            Request::new_with_init(&format!("http://container{path}"), &init).map_err(worker_err).map_err(none)?;
-        let mut r = self.port().map_err(none)?.fetch_request(req).await.map_err(worker_err).map_err(none)?;
+        let mut r = self.send(&path, &init).await.map_err(none)?;
         if r.status_code() == 429 {
             let retry = r.headers().get("retry-after").ok().flatten().and_then(|v| v.trim().parse().ok());
             return Ok(Validated::Busy { retry_after_s: retry.unwrap_or(1).max(1) });
@@ -1708,7 +1763,7 @@ impl ShardHost<'_> {
 
     /// Whether the disk holds a cursor for `network`, so a catch-up reads from the log rather than rehydrating.
     pub async fn warm(&self, network: NetworkId) -> Result<bool, StoreError> {
-        if !self.container()?.running() {
+        if !self.running()? {
             return Ok(false);
         }
         let disk = self.health().await?.disk;
@@ -1732,8 +1787,7 @@ impl ShardHost<'_> {
         let path = format!("/ingest?net={}&sha256={}", network.0.0, sum.hex());
         let mut init = RequestInit::new();
         init.with_method(Method::Post).with_body(Some(body.0));
-        let req = Request::new_with_init(&format!("http://container{path}"), &init).map_err(worker_err)?;
-        let mut r = self.port()?.fetch_request(req).await.map_err(worker_err)?;
+        let mut r = self.send(&path, &init).await?;
         match r.status_code() {
             200 => Ok(Some(Ingested::Done)),
             409 => Ok(Some(Ingested::Later)),
@@ -1800,8 +1854,7 @@ impl ShardIo for Io<'_, '_> {
         let path = format!("/ingest-batch?net={}", self.network.0.0);
         let mut init = RequestInit::new();
         init.with_method(Method::Post).with_body(Some(body.into()));
-        let req = Request::new_with_init(&format!("http://container{path}"), &init).map_err(worker_err)?;
-        let mut r = self.host.port()?.fetch_request(req).await.map_err(worker_err)?;
+        let mut r = self.host.send(&path, &init).await?;
         // A container on the previous release's image (`git_prev`) has no `/ingest-batch`: one `/ingest` a pack.
         if r.status_code() == 404 {
             let mut out = Vec::with_capacity(packs.len());
@@ -2136,8 +2189,11 @@ pub async fn inactivity_of(s: &worker::Storage) -> Result<std::time::Duration, S
 /// `setInactivityTimeout` on a container. The timeout belongs to the Durable Object instance that set it: an instance
 /// that restarts while its container runs starts without one, and the runtime then stops the container shortly after
 /// the object goes idle, so the shard object's constructor sets it again (`workers/site/src/shard.rs`), to the value
-/// its storage names (`inactivity_of`).
+/// its storage names (`inactivity_of`). A no-op under the test-faults seam (`shard_url`), whose server has none.
 pub async fn set_inactivity(c: &Container, ms: u64) -> Result<(), StoreError> {
+    if shard_url().is_some() {
+        return Ok(());
+    }
     let f =
         js_sys::Reflect::get(c.as_ref(), &"setInactivityTimeout".into()).map_err(|_| StoreError("timeout".into()))?;
     let p =

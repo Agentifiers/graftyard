@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use graftyard_types::{AccountId, DbId, RepoId};
+use graftyard_types::{AccountId, DbId, NetworkId, RepoId};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -85,6 +85,9 @@ pub const RATE_FLUSH: u64 = 20;
 pub const FLUSH_EVERY_MS: u64 = 1_000;
 /// After a flush fails, the isolate counts locally against the full limit for this long before it asks again [guess].
 pub const DOWN_FOR_MS: u64 = 5_000;
+/// Pushed bytes per isolate and key between counter answers [guess]: a push's bytes are counted once its body is
+/// read, so past a cap each isolate admits at most this many bytes more, plus the pushes it already admitted.
+pub const PUSH_FLUSH_BYTES: u64 = 1 << 20;
 /// Keys one isolate tracks before it drops the ones whose windows ended [guess].
 pub const MAX_KEYS: usize = 4_096;
 
@@ -100,6 +103,11 @@ pub enum RateKey {
     /// A minted agent token, by its hash (`design/AGENT-LAYER.md`, A1.12; M7-WP14 keys `AgentApp` installations so).
     Token([u8; 32]),
     Ip(IpPrefix),
+    /// A repository owner's push caps (`design/DESIGN.md`, Failure modes, pack buckets, noisy-tenant; M7-WP14): the
+    /// `push_bytes` window and the push leases of every repository the account owns.
+    Account(AccountId),
+    /// A network's push caps, likewise.
+    Network(NetworkId),
 }
 
 /// An IPv4 address, or an IPv6 address's /64, in canonical text.
@@ -130,29 +138,58 @@ pub enum Resource {
     Core,
     Search,
     Graphql,
+    /// GitHub's secondary limit on content-creating requests: 80 a minute and 500 an hour (`design/SHARED.md`,
+    /// "Public service concerns"). Counted only for issue-family writes, and listed in no `/rate_limit` body, as
+    /// GitHub lists none.
+    ContentMinute,
+    ContentHour,
+    /// Pack bytes pushed to an account's or a network's repositories in a minute, against its `PUSH_CAPS` cap.
+    PushBytes,
 }
 
 impl Resource {
+    /// The resources `/rate_limit` lists.
     pub const ALL: [Resource; 3] = [Resource::Core, Resource::Search, Resource::Graphql];
+    /// Every resource a counter holds.
+    pub const COUNTED: [Resource; 6] = [
+        Resource::Core,
+        Resource::Search,
+        Resource::Graphql,
+        Resource::ContentMinute,
+        Resource::ContentHour,
+        Resource::PushBytes,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Resource::Core => "core",
             Resource::Search => "search",
             Resource::Graphql => "graphql",
+            Resource::ContentMinute => "content_minute",
+            Resource::ContentHour => "content_hour",
+            Resource::PushBytes => "push_bytes",
         }
     }
 
     pub fn parse(s: &str) -> Option<Resource> {
-        Resource::ALL.into_iter().find(|r| r.name() == s)
+        Resource::COUNTED.into_iter().find(|r| r.name() == s)
+    }
+
+    /// The units an isolate may hold unanswered before it awaits the counter: `RATE_FLUSH` requests, or
+    /// `PUSH_FLUSH_BYTES` pushed bytes.
+    pub fn flush_units(self) -> u64 {
+        match self {
+            Resource::PushBytes => PUSH_FLUSH_BYTES,
+            _ => RATE_FLUSH,
+        }
     }
 
     /// The window's length in seconds: an hour, and a minute for search (`research/wire-census.md` #18; GHES 3.22's
     /// search page: "up to 30 requests per minute").
     pub fn window_s(self) -> u64 {
         match self {
-            Resource::Search => 60,
-            Resource::Core | Resource::Graphql => 3_600,
+            Resource::Search | Resource::ContentMinute | Resource::PushBytes => 60,
+            Resource::Core | Resource::Graphql | Resource::ContentHour => 3_600,
         }
     }
 
@@ -175,6 +212,8 @@ impl RateKey {
             RateKey::JobToken(r) => format!("rate:job:{}", r.0.0),
             RateKey::Token(h) => format!("rate:token:{}", h.iter().map(|b| format!("{b:02x}")).collect::<String>()),
             RateKey::Ip(p) => format!("rate:ip:{}", p.0),
+            RateKey::Account(a) => format!("rate:account:{}", a.0.0),
+            RateKey::Network(n) => format!("rate:network:{}", n.0.0),
         }
     }
 
@@ -183,14 +222,22 @@ impl RateKey {
     /// 5,000 an hour, 30 searches a minute, and 5,000 GraphQL points an hour, one a request [inference: point costs
     /// are not computed]; a job's `GITHUB_TOKEN`: 1,000 an hour per repository (`design/SHARED.md`, "Public service
     /// concerns"; GHES 3.22's search page).
+    /// Content-creating requests: 80 a minute and 500 an hour for every authenticated key. An `Account` or `Network`
+    /// key has no GitHub limit; its `push_bytes` cap comes from `PUSH_CAPS` (`PushCaps`).
     pub fn limit(&self, r: Resource) -> Option<u64> {
         let anon = matches!(self, RateKey::Ip(_));
+        if matches!(self, RateKey::Account(_) | RateKey::Network(_)) {
+            return None;
+        }
         match r {
             Resource::Core if anon => Some(60),
             Resource::Core if matches!(self, RateKey::JobToken(_)) => Some(1_000),
             Resource::Core => Some(5_000),
             Resource::Search => Some(if anon { 10 } else { 30 }),
             Resource::Graphql => (!anon).then_some(5_000),
+            Resource::ContentMinute => (!anon).then_some(80),
+            Resource::ContentHour => (!anon).then_some(500),
+            Resource::PushBytes => None,
         }
     }
 
@@ -302,18 +349,29 @@ impl Isolate {
     /// Admits one request of `key` in `r` at `now_ms`, counting it on `Yes`.
     pub fn admit(&mut self, key: &RateKey, r: Resource, now_ms: u64) -> Admit {
         let Some(limit) = key.limit(r) else { return Admit::Uncounted };
+        self.admit_n(key, r, limit, 1, now_ms)
+    }
+
+    /// `admit` against `limit` with weight `n`: a window with room counts `n`; `n == 0` only checks it. Asks the counter
+    /// first on the key's first request in the window and once `Resource::flush_units` are unanswered.
+    pub fn admit_n(&mut self, key: &RateKey, r: Resource, limit: u64, n: u64, now_ms: u64) -> Admit {
         let s = self.state(key, r, now_ms);
         let reset = s.window + r.window_s();
         let down = now_ms < s.down_until;
-        if !down && (!s.answered || s.own - s.acked >= RATE_FLUSH) {
+        if !down && (!s.answered || s.own - s.acked >= r.flush_units()) {
             return Admit::Ask;
         }
         let used = s.view();
         if used >= limit {
             return Admit::No(Window { limit, used, reset });
         }
-        s.own += 1;
-        Admit::Yes(Window { limit, used: used + 1, reset })
+        s.own += n;
+        Admit::Yes(Window { limit, used: used + n, reset })
+    }
+
+    /// Counts `n` units already spent, whatever the window holds: a push's bytes once its body was read.
+    pub fn add(&mut self, key: &RateKey, r: Resource, n: u64, now_ms: u64) {
+        self.state(key, r, now_ms).own += n;
     }
 
     /// Takes back one admitted request that does not count (a `304`), if no flush has carried it yet.
@@ -345,10 +403,10 @@ impl Isolate {
     /// A flush to send beside a request: once `FLUSH_EVERY_MS` has passed since the last one, or half of
     /// `RATE_FLUSH` is unsent, while some count moved and the counter answers.
     pub fn flush_due(&mut self, key: &RateKey, now_ms: u64) -> Option<Flush> {
-        let due = self.keys.get(key)?.values().any(|s| {
+        let due = self.keys.get(key)?.iter().any(|(r, s)| {
             s.own > s.sent
                 && now_ms >= s.down_until
-                && (now_ms >= s.last_flush + FLUSH_EVERY_MS || s.own - s.sent >= RATE_FLUSH / 2)
+                && (now_ms >= s.last_flush + FLUSH_EVERY_MS || s.own - s.sent >= r.flush_units() / 2)
         });
         due.then(|| self.flush(key, &[], now_ms))
     }
@@ -393,6 +451,131 @@ impl Isolate {
             out.push((r.name(), Window { limit, used: s.view().min(limit), reset: s.window + r.window_s() }));
         }
         out
+    }
+}
+
+/// How long a push lease lasts unreleased [guess: the push's 180 s deadline and a margin], so an isolate that dies
+/// mid-push frees its slot within this.
+pub const PUSH_LEASE_MS: u64 = 200_000;
+
+/// One account's or network's push caps (`design/DESIGN.md`, Failure modes, pack buckets, noisy-tenant): pack bytes a
+/// minute and pushes in flight. `None` is no cap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Cap {
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    #[serde(default)]
+    pub pushes: Option<u32>,
+}
+
+/// The edge's `PUSH_CAPS` variable (`decisions/DECISIONS.md`, "`push-caps`"): `{"default": Cap, "<owner login>": Cap,
+/// "network": Cap, "net:<id>": Cap}`. An owner's entry replaces `default` for the repositories that account owns, and
+/// `net:<id>` replaces `network` for that network. Unset, every cap is `None` and the edge counts nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PushCaps {
+    default: Cap,
+    network: Cap,
+    by_login: BTreeMap<String, Cap>,
+    by_network: BTreeMap<u64, Cap>,
+}
+
+impl PushCaps {
+    pub fn parse(s: &str) -> Result<PushCaps, String> {
+        let m: BTreeMap<String, Cap> = serde_json::from_str(s).map_err(|e| format!("PUSH_CAPS: {e}"))?;
+        let mut c = PushCaps::default();
+        for (k, v) in m {
+            match k.as_str() {
+                "default" => c.default = v,
+                "network" => c.network = v,
+                _ => match k.strip_prefix("net:") {
+                    Some(n) => {
+                        c.by_network.insert(n.parse().map_err(|_| format!("PUSH_CAPS: bad key {k:?}"))?, v);
+                    }
+                    None => {
+                        c.by_login.insert(k.to_ascii_lowercase(), v);
+                    }
+                },
+            }
+        }
+        Ok(c)
+    }
+
+    pub fn account(&self, login: &str) -> Cap {
+        self.by_login.get(&login.to_ascii_lowercase()).copied().unwrap_or(self.default)
+    }
+
+    pub fn network(&self, net: NetworkId) -> Cap {
+        u64::try_from(net.0.0).ok().and_then(|n| self.by_network.get(&n)).copied().unwrap_or(self.network)
+    }
+}
+
+/// Which cap a push met, for its refusal: the account or network, the cap, and what the window or the leases held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapHit {
+    Bytes { scope: String, cap: u64, used: u64, retry_s: u64 },
+    Pushes { scope: String, cap: u32 },
+}
+
+impl CapHit {
+    /// The refusal's lines: which cap, whose, and who pushed, so the pusher sees whose cap it was.
+    pub fn lines(&self, pusher: &str) -> Vec<String> {
+        match self {
+            CapHit::Bytes { scope, cap, used, retry_s } => vec![
+                format!(
+                    "Push refused: {scope} is over its push cap of {} a minute ({} pushed in this minute).",
+                    mib(*cap),
+                    mib(*used)
+                ),
+                format!("Pushed by {pusher}. Retry after {retry_s} s, or ask an admin to raise the cap."),
+            ],
+            CapHit::Pushes { scope, cap } => vec![
+                format!("Push refused: {scope} already has {cap} pushes in flight, its cap."),
+                format!("Pushed by {pusher}. Retry once one of them finishes."),
+            ],
+        }
+    }
+
+    /// The `ng` reason, one short line.
+    pub fn reason(&self) -> String {
+        match self {
+            CapHit::Bytes { scope, cap, .. } => format!("push cap: {scope} over {} a minute", mib(*cap)),
+            CapHit::Pushes { scope, cap } => format!("push cap: {scope} at {cap} pushes in flight"),
+        }
+    }
+
+    pub fn retry_s(&self) -> u64 {
+        match self {
+            CapHit::Bytes { retry_s, .. } => (*retry_s).max(1),
+            CapHit::Pushes { .. } => 5,
+        }
+    }
+}
+
+fn mib(b: u64) -> String {
+    let m = b as f64 / f64::from(1u32 << 20);
+    if m >= 10.0 { format!("{m:.0} MiB") } else { format!("{m:.1} MiB") }
+}
+
+/// A `RateCounter`'s push leases: each a lease id and when it lapses. `hold` takes one while fewer than `max` are live,
+/// and a lease already held is renewed whatever the count, so a retried hold never counts twice.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Leases {
+    pub live: BTreeMap<String, u64>,
+}
+
+impl Leases {
+    /// Takes or renews `id` until `now_ms + ttl_ms`; `Err` with the live count when `max` are held by others.
+    pub fn hold(&mut self, id: &str, max: u32, now_ms: u64, ttl_ms: u64) -> Result<usize, usize> {
+        self.live.retain(|_, until| *until > now_ms);
+        if !self.live.contains_key(id) && self.live.len() >= max as usize {
+            return Err(self.live.len());
+        }
+        self.live.insert(id.to_owned(), now_ms + ttl_ms);
+        Ok(self.live.len())
+    }
+
+    pub fn release(&mut self, id: &str) {
+        self.live.remove(id);
     }
 }
 
@@ -623,6 +806,117 @@ mod tests {
         let yes = (0..100).filter(|_| matches!(i.admit(&k, Resource::Core, now + 1), Admit::Yes(_))).count();
         assert_eq!(yes, 60);
         assert_eq!(i.admit(&k, Resource::Core, now + DOWN_FOR_MS), Admit::Ask);
+    }
+
+    #[test]
+    fn push_caps_take_an_owners_entry_over_the_default_and_unset_caps_nothing() {
+        let c = PushCaps::parse(
+            r#"{"default": {"bytes": 1000}, "Acme": {"bytes": 50, "pushes": 2}, "network": {"pushes": 9},
+                "net:7": {"bytes": 70}}"#,
+        )
+        .unwrap();
+        assert_eq!(c.account("acme"), Cap { bytes: Some(50), pushes: Some(2) });
+        assert_eq!(c.account("other"), Cap { bytes: Some(1000), pushes: None });
+        assert_eq!(c.network(NetworkId(DbId(7))), Cap { bytes: Some(70), pushes: None });
+        assert_eq!(c.network(NetworkId(DbId(8))), Cap { bytes: None, pushes: Some(9) });
+        assert_eq!(PushCaps::default().account("acme"), Cap::default());
+        assert!(PushCaps::parse(r#"{"net:x": {}}"#).is_err());
+        // Account and network keys have no GitHub limit: their only window is the cap the edge passes.
+        assert_eq!(RateKey::Account(AccountId(DbId(1))).limit(Resource::Core), None);
+        assert_ne!(RateKey::Account(AccountId(DbId(1))).name(), RateKey::Network(NetworkId(DbId(1))).name());
+    }
+
+    /// The content limits: 80 a minute and 500 an hour per authenticated key, none for an anonymous one, and neither
+    /// listed in `/rate_limit`.
+    #[test]
+    fn content_limits_are_githubs_and_stay_out_of_rate_limit() {
+        let u = RateKey::User(AccountId(DbId(7)));
+        assert_eq!((u.limit(Resource::ContentMinute), u.limit(Resource::ContentHour)), (Some(80), Some(500)));
+        assert_eq!(IP().limit(Resource::ContentMinute), None);
+        let mut i = Isolate::new("a".into());
+        let now = 1_800_000_000_000;
+        let f = i.flush(&u, &[Resource::ContentMinute], now);
+        i.answered(&u, &f, &[Total { resource: "content_minute".into(), window: f.counts[0].window, total: 79 }]);
+        assert!(matches!(i.admit(&u, Resource::ContentMinute, now), Admit::Yes(_)));
+        assert!(matches!(i.admit(&u, Resource::ContentMinute, now), Admit::No(_)));
+        assert!(i.windows(&u, now).iter().all(|(n, _)| !n.starts_with("content")));
+        assert_eq!(Resource::parse("push_bytes"), Some(Resource::PushBytes));
+    }
+
+    /// BF-86's capped account in memory: 8 isolates push at ten times an account's byte cap, each push's bytes counted
+    /// once its body was read and each admission a check. The window admits at most the cap plus, per isolate,
+    /// `PUSH_FLUSH_BYTES` unanswered and the one push it admitted before its count landed. (An isolate whose counter
+    /// does not answer counts alone against the whole cap for `DOWN_FOR_MS`, as `rate-counter` decided for requests.)
+    #[test]
+    fn a_push_byte_cap_admits_at_most_the_cap_plus_each_isolates_flush_and_push() {
+        let key = RateKey::Account(AccountId(DbId(70)));
+        let (cap, push) = (4u64 << 20, 256u64 << 10);
+        for seed in 1..=20u64 {
+            let mut rng = seed;
+            let mut next = move |n: u64| {
+                rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (rng >> 33) % n
+            };
+            let t0 = key.window_start(Resource::PushBytes, 1_800_000_000) * 1_000 + 5;
+            let mut counter = Counter::default();
+            let mut isos: Vec<Isolate> = (0..8).map(|i| Isolate::new(format!("i{i}"))).collect();
+            let (mut admitted, mut refused) = (0u64, 0u64);
+            // Ten times the cap is offered within the window, 160 pushes of 256 KiB.
+            for step in 0..160u64 {
+                let now = t0 + step * 300;
+                let i = next(8) as usize;
+                let got = loop {
+                    match isos[i].admit_n(&key, Resource::PushBytes, cap, 0, now) {
+                        Admit::Ask => {
+                            let f = isos[i].flush(&key, &[Resource::PushBytes], now);
+                            let t = counter.apply(&key.name(), &f, now / 1_000).0;
+                            isos[i].answered(&key, &f, &t);
+                        }
+                        other => break other,
+                    }
+                };
+                match got {
+                    Admit::Yes(_) => {
+                        isos[i].add(&key, Resource::PushBytes, push, now);
+                        admitted += push;
+                    }
+                    Admit::No(w) => {
+                        assert!(w.used >= cap, "seed {seed}: refused below the cap at {}", w.used);
+                        refused += 1;
+                    }
+                    Admit::Ask | Admit::Uncounted => unreachable!(),
+                }
+            }
+            let bound = cap + 8 * (PUSH_FLUSH_BYTES + push);
+            assert!(admitted <= bound, "seed {seed}: admitted {admitted} past {bound}");
+            assert!(admitted >= cap, "seed {seed}: stopped at {admitted}, under the cap");
+            assert!(refused > 0, "seed {seed}: nothing refused at ten times the cap");
+        }
+    }
+
+    #[test]
+    fn a_push_lease_counts_once_per_push_and_lapses_after_its_ttl() {
+        let mut l = Leases::default();
+        assert_eq!(l.hold("a", 2, 0, 100), Ok(1));
+        assert_eq!(l.hold("a", 2, 10, 100), Ok(1), "a retried hold renews");
+        assert_eq!(l.hold("b", 2, 10, 100), Ok(2));
+        assert_eq!(l.hold("c", 2, 20, 100), Err(2));
+        l.release("a");
+        assert_eq!(l.hold("c", 2, 30, 100), Ok(2));
+        // b lapsed at 110 without a release; c holds until 130.
+        assert_eq!(l.hold("d", 2, 115, 100), Ok(2));
+        assert_eq!(l.hold("e", 2, 116, 100), Err(2));
+        assert_eq!(l.hold("d", 2, 117, 100), Ok(2), "a retried hold renews at the cap too");
+    }
+
+    #[test]
+    fn a_cap_refusal_names_the_cap_whose_it_is_and_the_pusher() {
+        let h = CapHit::Bytes { scope: "account acme".into(), cap: 4 << 20, used: 5 << 20, retry_s: 0 };
+        let l = h.lines("dev1").join(" ");
+        assert!(l.contains("account acme") && l.contains("4.0 MiB a minute") && l.contains("Pushed by dev1"), "{l}");
+        assert_eq!(h.retry_s(), 1);
+        let p = CapHit::Pushes { scope: "network 7".into(), cap: 3 };
+        assert!(p.reason().contains("network 7") && p.reason().contains('3'));
     }
 
     #[test]

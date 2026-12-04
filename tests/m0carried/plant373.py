@@ -17,7 +17,7 @@ RATE = 'crates/wire/src/rate.rs'
 WIRE = ['cargo', 'test', '-q', '-p', 'graftyard-wire', '--lib', 'rate']
 MUTANTS = [
     ("an isolate asks its counter only on a key's first request", RATE,
-     '        if !down && (!s.answered || s.own - s.acked >= RATE_FLUSH) {\n',
+     '        if !down && (!s.answered || s.own - s.acked >= r.flush_units()) {\n',
      '        if !down && !s.answered {\n', WIRE),
     ("a counter adds each flush, so a resent flush counts twice", RATE,
      '            if c.own > *own {\n                *own = c.own;\n',

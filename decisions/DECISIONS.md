@@ -13833,3 +13833,63 @@ state across tasks, so it is the only new failure domain.
 **Flip.**
 - **A plan reads the directory in a way the placeholder login misses.** If a planner starts choosing rows by an account (a filter by assignee), that plan must answer `whole`, as a read's `by_login` does.
 - **Members spend more on write reads than they saved.** If BF-62's rerun or B0-33 shows write reads shed where whole-tier dumps were served from the dump cache, cache the write answers by plan shape instead of by body.
+
+### `push-caps`: per-tenant push caps, content limits and per-token keys count in `RateCounter`; unset, a push answers as today, 2026-12-04
+
+**Status.** M7-WP14's caps half, built at $0 on branch `m7-wp14` for the lead (T-01a17bda), ruled 2026-12-04: caps
+count against the repository's owner and its network, not the pusher; `PUSH_CAPS` is off unless set; content limits
+only under `RATE_LIMITS=on`. Proved in local workerd by `tests/capbed/run.sh` (BF-86's tenant clause), except BF-86's
+20%-of-base line, which is the hosted row's. Plants 404 to 407 (17 of 17 caught).
+
+**Decision.**
+- **Push bytes and leases.** The edge's `PUSH_CAPS` (`{"default": Cap, "<owner login>": Cap, "network": Cap,
+  "net:<id>": Cap}`, `Cap = {bytes, pushes}`, `graftyard_wire::PushCaps`) caps a repository owner's account and its
+  network. A push to a capped repository checks each `push_bytes` window (one minute, on the key's `RateCounter`,
+  `rate:account:<id>` and `rate:network:<id>`) and takes a push lease (`/hold`, `PUSH_LEASE_MS` 200 s [guess]) on each
+  before any body byte is read; once an admitted push's body was read, its bytes count against both windows (a push
+  refused before its pack counts nothing), and its leases go back beside the reply. A spent window or a full lease
+  answers `ng` on every ref with `remote:` lines that name the cap, whose it is (account or network), and who pushed;
+  a spent window refuses at the receive-pack advertisement too, as a text 429 with `Retry-After`, before git sends a
+  pack. Counting keeps `rate-counter`'s bound: each isolate admits at
+  most `PUSH_FLUSH_BYTES` (1 MiB [guess]) plus the one push in flight past what the counter last told it.
+- **Unset.** With `PUSH_CAPS` unset or empty, or naming no cap for the owner or the network, `receive_pack` calls the
+  same body path with no counter call, no lease and no new header: the advertisement and every push answer the bytes
+  they answered before this change.
+- **Per-token keys.** Under `RATE_LIMITS=on`, an installation token whose App the install flags `AgentApp` counts
+  against `rate:token:<sha256 of its jti>`, not its installation (`design/AGENT-LAYER.md`, A1.12; OPEN-QUESTIONS F278).
+- **Content limits.** Under `RATE_LIMITS=on`, every issue-family write (`commit_issue`) also counts against
+  `content_minute` (80) and `content_hour` (500) of the caller's key, and a spent window answers GitHub's secondary
+  rate limit (429, `retry-after`). `graftyard-insights`' `PutInsight` and an approval that writes `AgentGate` are exempt
+  from these two only; `core` still counts. `/rate_limit` lists neither, as GitHub lists none.
+- **Per-network CPU.** In the shard container a network may run at most half the validate slots, and hold half the
+  stock-fetch slots, while another network is waiting for them (`netShare`, 0.5 [guess]); alone it takes every slot.
+- **The 70% alarm.** `graft-ops` reads `GET /containers/usage` every minute and pages at 70% of `maximum.vcpus`
+  (OPEN-QUESTIONS F279).
+
+**Why.** `design/DESIGN.md`, Failure modes, noisy-tenant rows for pack buckets and git caches, and BF-86's clause "one
+account pushing at 10 times its byte cap while another pushes normally". The counter already bounds per-key counts
+across isolates (`rate-counter`), so bytes are one more resource with its own flush unit, and leases one more table.
+The owner pays, so the cap is the owner's; the refusal names the pusher so a user sees whose cap stopped them.
+
+**What it beat.**
+- **Caps keyed by the pusher.** A noisy tenant is the paying account; one user pushing to many orgs' repositories is
+  each org's load, and a bot's pushes would escape its owner's cap.
+- **A cap checked only at the advertisement.** A push whose body passes the window after its advertisement would go
+  through; the POST checks again, and the leases bound what runs at once.
+- **Counting bytes before validate in the leader.** A refusal in `decide` runs on committed history and needs an
+  activation point; the edge's counter refuses before any byte reaches a shard or a bucket.
+
+**Evidence.** `cargo test -p graftyard-wire rate`: `a_push_byte_cap_admits_at_most_the_cap_plus_each_isolates_flush_and_push`
+(8 isolates at ten times a cap, 20 seeds), the lease, refusal-text and content-limit tests. `go test` in
+`containers/git/server`: `TestGateNetShare*`, `TestStockShare*`. `workers/ops`: the `vcpu_alarm` tests. Local [measured,
+`tests/capbed/README.md`, 2026-12-04]: with a 2 MiB-a-minute, 3-in-flight cap on `capa` through 4 edges, ten times the
+cap offered admitted at most 4.5 MiB in a counter window against the bound of 8 MiB, every one of 101 refusals named
+the cap and `capa`, and no `capb` push failed. `capb`'s push p99 was 6,785 ms capped, 1.18 times its 5,767 ms with
+`capa` pushing only its cap uncapped, and 3.68 times its 1,845 ms alone: the bed runs every script on one workerd
+thread, so the cap's admitted bytes alone slow `capb` there; BF-86's 20% of base is judged hosted.
+
+**Flip.**
+- If a hosted BF-86 shows the other account's push p99 past 20% of base with the capped one throttled, the cap moves
+  into the shard's admission as well (the network share is then too coarse).
+- If one counter round trip on a capped push's first request in a minute costs past 50 ms at p50 hosted, the first
+  request admits against the full cap and asks in the background, as `rate-counter`'s Flip says for requests.

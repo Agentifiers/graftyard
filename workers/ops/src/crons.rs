@@ -9,6 +9,15 @@
 //!   succeeded calls the destination's heartbeat, so a pager that cannot read or send goes silent and the operator's
 //!   own tool alerts on the missing heartbeat. A failed send is retried next run and logs a `PAGE graft-ops pager` line
 //!   without a point, so a dead destination does not feed the pager pages about itself.
+//! - **Account vCPU alarm**, every minute, on the install's `graft-ops` only (`design/DESIGN.md`, Failure modes, git
+//!   caches, bad-config: "alarm at 70% of account vCPU"): `GET /accounts/{id}/containers/usage` with the read token
+//!   [doc: https://developers.cloudflare.com/api/resources/containers/methods/usage/, "Get current live resource usage
+//!   and maximum limits for your account. Usage includes active and assigned instances"], paged when `usage.vcpus` is
+//!   at or past `VCPU_ALARM_PCT` percent of `maximum.vcpus` (`crate::vcpu_alarm`). The ratio is computed from those two,
+//!   not read from `utilization.vcpus`, which a live call answered as 0 with 0.25 of 15,000 vCPUs in use [measured:
+//!   2026-12-03]; usage lagged a start by under a minute in one observation. The page repeats at most once per
+//!   `VCPU_PAGE_EVERY_MS` per isolate. A failed read pages every run, which is how a read token without the permission
+//!   shows itself [unverified: the docs name no permission for the call].
 //! - **Bucket location check**, daily: each non-spare site's bucket's `location`, read with the read token, against its
 //!   site's region (`crate::location_mismatch`). A mismatch or a failed read pages and changes nothing.
 //! - **`place_learners`**, daily: each group's peak read rate per region from the edge's `TRAFFIC_DATASET` points
@@ -35,9 +44,13 @@ const RECENT_MS: u64 = 5 * 60_000;
 const CALL_MS: u64 = 10_000;
 /// Groups the daily run asks to place learners, busiest first [guess: each is one leader lookup and a config change].
 const LEARNER_CALLS: usize = 50;
+/// How often one isolate repeats the account vCPU page while usage stays past the alarm [guess].
+const VCPU_PAGE_EVERY_MS: u64 = 60 * 60_000;
 
 thread_local! {
     static RECENT: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
+    /// When this isolate last sent the account vCPU page.
+    static VCPU_PAGED: RefCell<Option<u64>> = const { RefCell::new(None) };
 }
 
 fn opt_var(env: &Env, name: &str) -> Option<String> {
@@ -136,6 +149,41 @@ fn mark_sent(env: &Env, p: &Page) {
         .build();
     if let Err(e) = ds.write_data_point(&point) {
         console_error!("graft-ops pager: sent marker for {}: {e}", p.id);
+    }
+}
+
+/// One account vCPU alarm run (`crate::vcpu_alarm`), on the install's `graft-ops` only.
+pub async fn vcpu(env: &Env) {
+    let read = async {
+        let api = read_api(env).await?;
+        let call = api.call(&api.token, Method::Get, "/containers/usage", None, false);
+        let v =
+            within(std::time::Duration::from_millis(CALL_MS), call).await.unwrap_or_else(|| Err("no answer".into()))?;
+        let r = &v["result"];
+        let seen = format!("{} of {}", r["usage"]["vcpus"], r["maximum"]["vcpus"]);
+        crate::vcpu_alarm(r).map(|alarm| (alarm, seen))
+    };
+    match read.await {
+        Err(e) => {
+            graftyard_lookup::page(env, "graft-ops", &format!("PAGE graft-ops vcpu: reading /containers/usage: {e}"))
+        }
+        Ok((Some(text), _)) => {
+            let now = now_ms();
+            let due = VCPU_PAGED.with(|p| {
+                let mut p = p.borrow_mut();
+                let due = p.is_none_or(|at| now.saturating_sub(at) >= VCPU_PAGE_EVERY_MS);
+                if due {
+                    *p = Some(now);
+                }
+                due
+            });
+            if due {
+                graftyard_lookup::page(env, "graft-ops", &format!("PAGE graft-ops vcpu: {text}"));
+            } else {
+                console_log!("graft-ops vcpu: {text}; paged within the hour");
+            }
+        }
+        Ok((None, seen)) => console_log!("graft-ops vcpu: {seen}"),
     }
 }
 
