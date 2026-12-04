@@ -1423,3 +1423,40 @@ fn an_exclusive_acquire_finds_every_lease_under_its_prefix() {
         other => panic!("{other:?}"),
     }
 }
+
+/// `feed-ring-miss` (BF-62's fifth run, `tests/m7/results/m7-wp4-bf62.md`, F316): `before` opened a cursor at 973 on
+/// site a, a follower then. Site a became the leader; sites b and c started their rings at their first poll, the one
+/// that carried that cursor, so each answered `gone` with a floor of 8,836, and the edge returned 410 although site a's
+/// ring still held 973. A cursor below a member's floor is a ring miss: the edge asks every member, then the leader,
+/// and only a cursor below every ring, or one no member can hold (another group's, or past every commit index), is the
+/// poll's 410.
+#[test]
+fn a_cursor_below_a_rings_floor_is_a_miss_the_leader_may_still_hold() {
+    let (cursor, later_floor, newest) = (Index(973), Index(8_836), Index(8_836));
+    let c = feed::FeedCursor { group: REPO, index: cursor }.encode();
+    // Sites b and c: rings started at 8,836, so 973 is below the floor and `start` answers `gone`, as a miss.
+    assert!(matches!(feed::start(REPO, Some(&c), later_floor, newest, newest), feed::Start::Gone { .. }));
+    assert!(feed::ring_miss(REPO, Some(&c), later_floor), "below the floor: a miss");
+    // Site a, the leader now: its ring's floor is 973, so it holds the cursor.
+    assert_eq!(feed::start(REPO, Some(&c), cursor, newest, newest), feed::Start::After(cursor));
+    let (miss, gone) = (feed::Answer::Miss, feed::Answer::Gone);
+    assert!(feed::ask_leader(&[miss, miss]), "both followers missed: the leader is asked");
+    // Not a miss: another group's cursor, or one past every commit index (a restore), is gone everywhere.
+    let other = feed::FeedCursor { group: graftyard_types::RepoId(graftyard_types::DbId(REPO.0.0 + 1)), index: cursor };
+    assert!(!feed::ring_miss(REPO, Some(&other.encode()), later_floor));
+    let past = feed::FeedCursor { group: REPO, index: Index(9_000) }.encode();
+    assert!(!feed::ring_miss(REPO, Some(&past), later_floor), "past the commit index is not below the floor");
+    assert!(!feed::ring_miss(REPO, Some("not a cursor"), later_floor));
+    assert!(!feed::ask_leader(&[miss, gone]), "a member that proved it gone ends the poll without the leader");
+    assert!(!feed::ask_leader(&[]), "no answer: no leader poll");
+    // A miss is not one of the three tried: four learners missed, and the fifth member holds the poll.
+    let ok = std::time::Duration::from_millis(200);
+    let held = feed::Answer::Admit(feed::Admit::Hold, feed::FeedRole::Follower, ok);
+    assert_eq!(feed::route(&[miss, miss, miss, miss, held]), feed::Route::Held(4));
+    // With no holder, a miss is the 410 it is, after the others: their `gone` comes first.
+    assert_eq!(feed::route(&[miss, gone]), feed::Route::Gone(1));
+    assert_eq!(feed::route(&[miss, miss]), feed::Route::Gone(0));
+    // Three answers that are not misses still end the tries: a full member is a 429 even beside misses.
+    let full = feed::Answer::Admit(feed::Admit::Full, feed::FeedRole::Learner, std::time::Duration::ZERO);
+    assert_eq!(feed::route(&[miss, full]), feed::Route::TooMany { retry_after: feed::FEED_BATCH_ALL });
+}

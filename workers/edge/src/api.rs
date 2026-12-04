@@ -2087,8 +2087,7 @@ async fn merge_plan(
     let stub = crate::shard_at(c, repo, leader).map_err(|e| e.to_string())?;
     let mut init = RequestInit::new();
     init.with_method(Method::Post);
-    let mut r = stub
-        .fetch_with_request(Request::new_with_init(&url, &init).map_err(|e| e.to_string())?)
+    let mut r = crate::shard_call(&stub, Request::new_with_init(&url, &init).map_err(|e| e.to_string())?)
         .await
         .map_err(|e| e.to_string())?;
     let text = r.text().await.map_err(|e| e.to_string())?;

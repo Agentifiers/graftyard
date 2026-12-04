@@ -235,6 +235,74 @@ pub const MERGE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 /// `merge_then_catch_up`'s error past its deadline.
 pub const WARMING: &str = "warming";
 
+/// The merge calls one shard object has in flight to its container at once; the next waits for one to end (F315's
+/// backstop). On BF-62's fifth run a leader site's object had at most 13 [measured, Workers Logs, `/merge` wall times],
+/// so twice that never queues a run like it [guess].
+pub const MERGE_IN_FLIGHT: usize = 26;
+
+/// One shard object's merge calls in flight (`MERGE_IN_FLIGHT`) and the ones waiting, oldest first. Single-threaded,
+/// as a Durable Object is.
+#[derive(Debug, Default)]
+pub struct MergeGate {
+    running: usize,
+    waiting: std::collections::VecDeque<futures_channel::oneshot::Sender<()>>,
+}
+
+impl MergeGate {
+    /// The merge calls in flight.
+    pub fn running(&self) -> usize {
+        self.running
+    }
+}
+
+/// A merge call's place in its `MergeGate`: dropped, it goes to the oldest waiter still waiting, or frees.
+pub struct MergeSlot<'a>(&'a std::cell::RefCell<MergeGate>);
+
+impl Drop for MergeSlot<'_> {
+    fn drop(&mut self) {
+        let mut g = self.0.borrow_mut();
+        while let Some(w) = g.waiting.pop_front() {
+            if w.send(()).is_ok() {
+                return;
+            }
+        }
+        g.running -= 1;
+    }
+}
+
+/// A place in `gate` for one merge call: at once under `MERGE_IN_FLIGHT`, else after the calls before it. It is a
+/// wait, not a refusal: the caller's deadline (`merge_then_catch_up`'s) ends it, and a waiter dropped there holds
+/// no place, even one handed to it in the same turn.
+pub async fn merge_slot(gate: &std::cell::RefCell<MergeGate>) -> MergeSlot<'_> {
+    struct Waiting<'a>(&'a std::cell::RefCell<MergeGate>, Option<futures_channel::oneshot::Receiver<()>>);
+    impl Drop for Waiting<'_> {
+        fn drop(&mut self) {
+            if let Some(mut rx) = self.1.take()
+                && let Ok(Some(())) = rx.try_recv()
+            {
+                drop(MergeSlot(self.0));
+            }
+        }
+    }
+    let rx = {
+        let mut g = gate.borrow_mut();
+        if g.running < MERGE_IN_FLIGHT {
+            g.running += 1;
+            None
+        } else {
+            let (tx, rx) = futures_channel::oneshot::channel();
+            g.waiting.push_back(tx);
+            Some(rx)
+        }
+    };
+    let mut w = Waiting(gate, rx);
+    if let Some(rx) = w.1.as_mut() {
+        let _ = rx.await;
+        w.1 = None;
+    }
+    MergeSlot(gate)
+}
+
 /// The catch-ups running on one shard object for one network, so a merge can wait for them (`merge_then_catch_up`'s
 /// `in_flight`). Single-threaded, as a Durable Object is: `start` marks one running until its `Running` drops, and
 /// `idle` ends once none runs.
@@ -503,6 +571,39 @@ mod tests {
             || async { Err(StoreError(WARMING.into())) },
         ));
         assert_eq!(failed, Err(StoreError(WARMING.into())));
+    }
+
+    /// F315's backstop: past MERGE_IN_FLIGHT a merge waits, never fails, and gets a place in arrival order; a waiter
+    /// whose deadline ended it, before or after a place was handed to it, leaks none: the gate drains back to zero.
+    #[test]
+    fn merges_past_the_cap_wait_in_order_and_a_left_waiter_holds_no_place() {
+        use futures_util::FutureExt;
+        let gate = std::cell::RefCell::new(MergeGate::default());
+        let held: Vec<_> =
+            (0..MERGE_IN_FLIGHT).map(|_| merge_slot(&gate).now_or_never().expect("under the cap")).collect();
+        assert_eq!(gate.borrow().running(), MERGE_IN_FLIGHT);
+        let mut a = Box::pin(merge_slot(&gate));
+        let mut b = Box::pin(merge_slot(&gate));
+        let mut c = Box::pin(merge_slot(&gate));
+        let mut d = Box::pin(merge_slot(&gate));
+        for w in [&mut a, &mut b, &mut c, &mut d] {
+            assert!(w.as_mut().now_or_never().is_none(), "past the cap a merge waits");
+        }
+        // b leaves while waiting (its deadline); then one place frees: a, the oldest, gets it, not c.
+        drop(b);
+        let mut held = held.into_iter();
+        drop(held.next());
+        assert!(c.as_mut().now_or_never().is_none(), "c went ahead of a");
+        let sa = a.as_mut().now_or_never().expect("a got the freed place");
+        // A place handed to c, which leaves in the same turn before it runs, goes to d instead of leaking.
+        drop(sa);
+        drop(c);
+        let sd = d.as_mut().now_or_never().expect("c's place went on to d");
+        assert_eq!(gate.borrow().running(), MERGE_IN_FLIGHT);
+        drop(sd);
+        drop(held);
+        assert_eq!(gate.borrow().running(), 0, "every place came back");
+        assert!(merge_slot(&gate).now_or_never().is_some());
     }
 
     /// A merge whose commit is missing while the shard's catch-up never ends (a rehydrate, or a hot group's log

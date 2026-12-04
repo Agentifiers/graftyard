@@ -663,11 +663,27 @@ impl Serving {
     }
 }
 
-/// One member's answer to a poll, in the order the edge asked: an admission, or `gone` (410 with its `oldest`).
+/// One member's answer to a poll, in the order the edge asked: an admission, or `gone` (410 with its `oldest`), which
+/// is `Miss` when the cursor is this group's and below the member's ring floor: that member missed it, which proves
+/// nothing about the others, as a cursor of another group or past every commit index does (`ring_miss`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Admit(Admit, FeedRole, Duration),
     Gone,
+    Miss,
+}
+
+/// Whether a `gone` from a member with ring floor `oldest` is a ring miss (`Answer::Miss`): a cursor of `group` below
+/// the floor. A ring starts at a member's first poll, so a cursor lives only on the members that served it
+/// (`decisions/DECISIONS.md`, `feed-ring-miss`).
+pub fn ring_miss(group: RepoId, cursor: Option<&str>, oldest: Index) -> bool {
+    cursor.and_then(FeedCursor::decode).is_some_and(|c| c.group == group && c.index < oldest)
+}
+
+/// After `route` answered `Gone`: whether the edge asks the group's leader, which serves a poll only on this fallback
+/// (`feed-ring-miss`). Only when every member asked missed the cursor; a member that proved it gone ends the poll.
+pub fn ask_leader(answers: &[Answer]) -> bool {
+    !answers.is_empty() && answers.iter().all(|a| *a == Answer::Miss)
 }
 
 /// The edge's choice for one poll after asking members in order (at most three, a `gone` among them): the first that
@@ -675,7 +691,9 @@ pub enum Answer {
 /// refused as lagging and the least lagged is a learner, that learner; else, if every one tried answered `gone`, the
 /// first one's 410; else 429. One member's 410 is not the poll's: a learner that has not yet heard its leader commit a
 /// cursor another learner served answers it 410 (`start`), and returned at once it sent pollers back to `oldest` (L0-12
-/// m3fr9: 858 of 869 `gone` came from the two apac learners, `tests/am1/results/lm1-rows-m3f.md`).
+/// m3fr9: 858 of 869 `gone` came from the two apac learners, `tests/am1/results/lm1-rows-m3f.md`). A ring miss is not
+/// one of the three: the edge asks every member, and once none held the poll a miss weighs as the `gone` it is, after
+/// the others. Indices are into `answers`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Held(usize),
@@ -685,24 +703,26 @@ pub enum Route {
 
 pub fn route(answers: &[Answer]) -> Route {
     let retry = Route::TooMany { retry_after: FEED_BATCH_ALL };
-    let answers = &answers[..answers.len().min(3)];
-    for (i, a) in answers.iter().enumerate() {
+    let tried: Vec<(usize, Answer)> = (answers.iter().enumerate().filter(|(_, a)| **a != Answer::Miss).take(3))
+        .chain(answers.iter().enumerate().filter(|(_, a)| **a == Answer::Miss))
+        .map(|(i, a)| (i, *a))
+        .collect();
+    for (i, a) in &tried {
         match a {
-            Answer::Admit(Admit::Hold, _, _) => return Route::Held(i),
+            Answer::Admit(Admit::Hold, _, _) => return Route::Held(*i),
             Answer::Admit(Admit::Full, _, _) => return retry,
             _ => {}
         }
     }
-    let admitted: Vec<(usize, Admit, FeedRole, Duration)> = answers
+    let admitted: Vec<(usize, Admit, FeedRole, Duration)> = tried
         .iter()
-        .enumerate()
         .filter_map(|(i, a)| match a {
-            Answer::Admit(a, r, l) => Some((i, *a, *r, *l)),
-            Answer::Gone => None,
+            Answer::Admit(a, r, l) => Some((*i, *a, *r, *l)),
+            Answer::Gone | Answer::Miss => None,
         })
         .collect();
     if admitted.is_empty() {
-        return if answers.is_empty() { retry } else { Route::Gone(0) };
+        return tried.first().map_or(retry, |(i, _)| Route::Gone(*i));
     }
     let all_lagging = admitted.iter().all(|(_, a, _, _)| *a == Admit::Lagging);
     match admitted.iter().filter(|(_, a, _, _)| *a == Admit::Lagging).min_by_key(|(_, _, _, l)| *l) {

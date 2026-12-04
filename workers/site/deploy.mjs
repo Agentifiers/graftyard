@@ -185,9 +185,12 @@ function config(site, targets, own = true, phase1 = false) {
     // With SSH on, `entry.mjs` re-exports the Rust build and adds the SSH front's JS classes.
     main: sshStore ? "../entry.mjs" : "../build/index.js",
     compatibility_date: COMPAT_DATE,
-    // The consumer fetches the edge, which on a test install is a Worker on the same account's workers.dev: without
-    // this flag that fetch answers Cloudflare's error 1042, as graft-mcp's CIMD fetch did (DECISIONS, m3fa2's finding).
-    ...(insightsStore ? { compatibility_flags: ["global_fetch_strictly_public"] } : {}),
+    // `enable_request_signal`: a shard object's container calls end when their caller goes away (F315,
+    // `ShardHost::send`); without it a given-up validate held its container connection. A flag change is a new
+    // version, so it ships only through a site day. `global_fetch_strictly_public`: the consumer fetches the edge,
+    // which on a test install is a Worker on the same account's workers.dev: without it that fetch answers
+    // Cloudflare's error 1042, as graft-mcp's CIMD fetch did (DECISIONS, m3fa2's finding).
+    compatibility_flags: ["enable_request_signal", ...(insightsStore ? ["global_fetch_strictly_public"] : [])],
     // An `Https` site's Worker is public at its `ring_host`, where it serves only signed ring calls (src/ring.rs).
     // `--ring-public` turns on a `Binding` site's `workers.dev` route too, for another account's ring calls to its
     // members: a managed front's sites, which a cell's members reach for `Names` and `Tokens` (F284). The handler
