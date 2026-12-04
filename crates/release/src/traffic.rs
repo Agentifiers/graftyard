@@ -207,10 +207,11 @@ mod tests {
         assert_eq!(c.to_string(), "repo:7");
         assert_eq!(l.reads.as_slice(), &[(Region::Enam, 1_400), (Region::Weur, 300)]);
         // 1,700 req/s: two learners for enam's 1,400 and one for weur's 300.
-        let placed = graftyard_types::place_learners(l);
+        let tri = [Region::Enam, Region::Weur, Region::Apac];
+        let placed = graftyard_types::place_learners(l, &tri).unwrap();
         assert_eq!(placed.as_slice(), &[Region::Enam, Region::Weur, Region::Enam]);
         let (_, small) = got.iter().find(|(c, _)| c.to_string() == "authz:9").unwrap();
-        assert!(graftyard_types::place_learners(small).is_empty(), "under LEARNER_AT adds none");
+        assert!(graftyard_types::place_learners(small, &tri).unwrap().is_empty(), "under LEARNER_AT adds none");
     }
 
     #[test]

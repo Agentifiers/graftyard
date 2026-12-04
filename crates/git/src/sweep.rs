@@ -21,6 +21,8 @@
 //! - An upload journal older than `ORPHAN_AFTER` has its multipart upload aborted and is deleted.
 //! - A committed pack a GC run replaced is deleted, with its `.idx` and its markers, once that run is
 //!   `consumed_keep_ms` old and every pack the chain's set keeps has a marker (`crate::gc::GcRead::deletable`).
+//! - From the same point after an expiring run, the network's clone-cache and archive-cache entries uploaded before it
+//!   are deleted (`crate::gc::GcRead::answers_cut`, F290).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -596,6 +598,16 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
         }
     }
     let mut plan = decide(network, &views, &lookups, &gc, now);
+    // F290: once an expiring `Collect`'s replaced packs are due, every cached answer built before then goes with them,
+    // so no clone or archive serves an object the run expired (`GcRead::answers_cut`).
+    if let Some(cut) = gc.values().filter_map(|g| g.answers_cut(now)).max() {
+        for (site, b) in buckets {
+            for prefix in R2Key::answer_prefixes(network) {
+                let stale = b.list(&prefix).await?.into_iter().filter(|o| o.uploaded < cut);
+                plan.actions.extend(stale.map(|o| Action::Delete { site: *site, key: o.key }));
+            }
+        }
+    }
     // A retired or purged group's chain gets no marker and no copy: a purge that missed one bucket (graft-m1's site d,
     // 2026-11-20) had its packs copied back into the others, 1048577's at 08:15:37Z and 3473415's at 13:47Z.
     let mut gone: BTreeSet<ChainId> = BTreeSet::new();
@@ -1108,6 +1120,88 @@ mod tests {
         assert!(kept(live) && kept(later), "the kept pack and a push above the run's cover stay");
         // Nothing is left to do, and no orphan rule brings anything back.
         assert!(bed.run(&rows, T0 + 100 * H).plan.actions.is_empty());
+    }
+
+    /// F290: on BF-84 every pack holding a force-pushed blob left the buckets after its windows and every shard
+    /// answered "not our ref", yet an unpinned clone of the repository was served the blob from a clone-cache entry
+    /// written while the blob was live. Once an expiring `Collect`'s replaced packs are due, the network's clone-cache
+    /// and archive-cache entries uploaded before then go in the same sweep, and an unpinned clone's lookup is a miss,
+    /// so the shard answers from its rehydrated disk. Not a millisecond inside the window; an entry uploaded after the
+    /// cut, another network's entry, and the composed-miss chain stay.
+    #[test]
+    fn an_expiring_run_takes_the_cached_answers_built_before_it_and_an_unpinned_clone_misses() {
+        use crate::compose::{Lookup, clone_lookup};
+        use crate::gc::{GcRun, Windows};
+        let bed = Bed::new();
+        let live = pid(4, T0);
+        for b in &bed.b {
+            put_pack(b, live, 4, rid(4), T0);
+            put_mark(b, live, &marker(4, 30));
+        }
+        let keep_ms = 2 * H;
+        // The expiring run at index 30, at T0; the clone entry and its manifest were written before it, with the blob.
+        let (entry, manifest) = ("clone/7/k/0", "clone/7/k/manifest");
+        let archive = "archive-cache/7/abc-def.tar.gz";
+        let (fresh, other, chain) = ("clone/7/n/0", "clone/8/k/0", "compose/7/head");
+        let doomed = b"PACK with the doomed blob";
+        for b in &bed.b {
+            for key in [entry, manifest, archive, other, chain] {
+                b.plant(key, doomed, Timestamp(T0 - H), &[]);
+            }
+        }
+        // Built at the cut by a rehydrated shard: no expired object in it.
+        bed.b[0].plant(fresh, b"PACK of what is live", Timestamp(T0 + keep_ms), &[]);
+        let run = |index: u64, at: u64| GcRun {
+            index: Index(index),
+            at: Timestamp(at),
+            read_at: Index(index - 1),
+            moves: 1,
+            pruned: Index(0),
+            covered: Index(index - 1),
+            keep: vec![live],
+            consumed: vec![],
+        };
+        let live_ref = crate::PackRef::Stored {
+            id: live,
+            checksum: marker(4, 30).checksum,
+            bytes: marker(4, 30).bytes,
+            sites: graftyard_types::SiteSet(7),
+        };
+        let g = GcRead {
+            runs: vec![run(12, T0 - 3 * H), run(30, T0)],
+            keep: vec![live_ref],
+            windows: Windows { consumed_keep_ms: keep_ms, ..Windows::DEFAULT },
+            expired: Some(Index(30)),
+        };
+        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(g.clone()));
+        // An unpinned clone's lookup on the home bucket: no manifest chain here, so it reads the entry.
+        let clone = || {
+            block_on(clone_lookup(
+                bed.b[0].get(manifest),
+                |_: Vec<u8>| async { Ok::<_, StoreError>(crate::compose::ChainCheck::<()>::Declined) },
+                || bed.b[0].get(entry),
+                |_, _: StoreError| {},
+            ))
+        };
+        bed.run(&rows, T0 + keep_ms - 1);
+        assert_eq!(clone(), Lookup::Ready(doomed.to_vec()), "inside the window the entry still serves");
+        assert!((0..3).all(|s| bed.b[s].keys().contains(&archive.to_owned())), "and the archive stays");
+        bed.run(&rows, T0 + keep_ms);
+        assert_eq!(clone(), Lookup::Miss, "at the cut the unpinned clone misses and the shard answers");
+        for (s, b) in bed.b.iter().enumerate() {
+            let keys = b.keys();
+            assert!(![entry, manifest, archive].iter().any(|k| keys.contains(&(*k).to_owned())), "site {s}: {keys:?}");
+            assert!(keys.contains(&other.to_owned()) && keys.contains(&chain.to_owned()), "site {s}: {keys:?}");
+        }
+        assert!(bed.b[0].keys().contains(&fresh.to_owned()), "an entry built after the cut stays");
+        // Past the window the sweep lists no cache prefix: an entry written now is a live one, and stays.
+        bed.b[0].plant(entry, b"PACK of what is live", Timestamp(T0 + keep_ms + 1), &[]);
+        let late = T0 + keep_ms * crate::gc::RUNS_KEPT;
+        assert_eq!(g.answers_cut(Timestamp(late)), None);
+        bed.run(&rows, late);
+        assert_eq!(clone(), Lookup::Ready(b"PACK of what is live".to_vec()));
+        // A chain whose runs expired nothing never cuts.
+        assert_eq!(GcRead { expired: None, ..g }.answers_cut(Timestamp(T0 + keep_ms)), None);
     }
 
     #[test]

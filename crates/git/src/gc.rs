@@ -395,6 +395,29 @@ impl GcRead {
         self.replacing(id, marked).any(|r| now.0 >= r.at.0.saturating_add(keep_ms))
     }
 
+    /// The time of the newest expiring `Collect`, while its `gc_runs` row is kept: a derived cache entry the network's
+    /// buckets hold from before it may carry an object it expired (`answers_cut`, F290).
+    pub fn expired_run_at(&self) -> Option<Timestamp> {
+        let e = self.expired?;
+        self.runs.iter().find(|r| r.index == e).map(|r| r.at)
+    }
+
+    /// The upload time before which the sweeper deletes the network's cached answers (`R2Key::answer_prefixes`: the
+    /// clone cache and the archive cache) at `now` (F290). An entry built while the newest expiring `Collect`'s objects
+    /// were still kept may hold one it expired, and BF-84's unpinned clone was served the expired blob from one after
+    /// every pack holding it was gone. The cut is that `Collect`'s time plus `consumed_keep_ms`, when its replaced
+    /// packs go, so an object leaves the cache in the sweep it leaves the packs, never inside its window. An entry a
+    /// shard built from a disk still behind the run before the cut goes too; one built after it is clean, since the
+    /// leader's keep-warm catches up every running shard once the `Collect` applies and a disk behind it rehydrates
+    /// (`rehydrates`). `None` before the cut and from `RUNS_KEPT - 1` keeps after it, about when the run's `gc_runs`
+    /// row goes: the sweep lists the prefixes only in that window, which several cron runs fall in, not on every run.
+    pub fn answers_cut(&self, now: Timestamp) -> Option<Timestamp> {
+        let keep = self.windows.consumed_keep_ms;
+        let cut = self.expired_run_at()?.0.saturating_add(keep);
+        let until = cut.saturating_add(keep.saturating_mul(RUNS_KEPT - 1));
+        (now.0 >= cut && now.0 < until).then_some(Timestamp(cut))
+    }
+
     /// Whether a disk whose cursor on the chain is `cursor` rehydrates rather than catch up to `applied` at `now`
     /// (`crate::catchup`): an expiring `Collect` lies past the cursor, so the disk would keep the objects it expired
     /// and validate a push against them, or a run past the cursor is half `consumed_keep_ms` old, so the entries after

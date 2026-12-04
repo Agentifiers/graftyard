@@ -3961,13 +3961,23 @@ impl<F: Family> Routes<F> {
     }
 
     /// The leader's half of learner placement (`design/DESIGN.md`, Shape, `place_learners`): `{"load": GroupLoad}`
-    /// names each region's peak read rate. `place_learners` picks the regions; each learner goes to the first
-    /// non-spare site in its region, in slot order, under the next generation, joins, and one config change replaces
-    /// the group's learners with them (none when the load is under `LEARNER_AT`). The design runs this from a daily
-    /// `graft-ops` cron over Analytics Engine counters; a test install has neither, so its driver posts the load here.
+    /// names each region's peak read rate. `place_learners` picks the regions among those the install has a
+    /// non-spare site in, so each learner goes to the first non-spare site in its region, in slot order, under the
+    /// next generation, joins, and one config change replaces the group's learners with them (none when the load is
+    /// under `LEARNER_AT`). Reads at `LEARNER_AT` or more with no site on their continents answer `{"error": ..}` and
+    /// change nothing, which `graft-ops`'s cron pages (F289: on graft-m2b, reads from `wnam`, where it has no site,
+    /// placed nothing and answered success). The design runs this from a daily `graft-ops` cron over Analytics Engine
+    /// counters; a test install's driver may post the load here.
     async fn learners(&self, body: Value) -> Result<Response> {
         let load: graftyard_types::GroupLoad = serde_json::from_value(body["load"].clone())?;
-        let mut regions = graftyard_types::place_learners(&load);
+        let site_regions: Vec<graftyard_types::Region> = {
+            let site = SiteEnv::read(&self.host.env)?;
+            site.sites.0.iter().filter(|s| !s.spare).map(|s| s.region).collect()
+        };
+        let mut regions = match graftyard_types::place_learners(&load, &site_regions) {
+            Ok(r) => r,
+            Err(e) => return self.reply(json!({ "error": e.to_string(), "regions": [] })),
+        };
         // The activity feed's half (`design/AGENT-LAYER.md`, "Activity feed"): with `{"feed": true}`, each voter's
         // reported peak held polls and refusals (`/status` `feed`) add learners until held plus refused fit in half
         // of FEED_HELD_MAX each (`graftyard_git::feed::learners_for_feed`), in the busiest read regions first, then
@@ -3997,8 +4007,8 @@ impl<F: Family> Routes<F> {
             let order: Vec<graftyard_types::Region> = load
                 .reads
                 .iter()
-                .map(|(g, _)| *g)
-                .chain(site.sites.0.iter().filter(|s| !s.spare).map(|s| s.region))
+                .filter_map(|(g, _)| graftyard_types::learner_region(*g, &site_regions))
+                .chain(site_regions.iter().copied())
                 .collect();
             let mut k = 0;
             while regions.len() < want && !regions.is_full() && !order.is_empty() {
@@ -4023,7 +4033,11 @@ impl<F: Family> Routes<F> {
         let mut learners = arrayvec::ArrayVec::<MemberRef, 16>::new();
         let mut joined = Vec::new();
         for (k, region) in regions.iter().enumerate() {
-            let Some(s) = site.sites.0.iter().find(|s| s.region == *region && !s.spare) else { continue };
+            // `place_learners` answers only regions with a non-spare site, and the feed's additions are mapped the same
+            // way (`learner_region`); a region with none would be an error, never a learner left out in silence.
+            let Some(s) = site.sites.0.iter().find(|s| s.region == *region && !s.spare) else {
+                return self.reply(json!({ "error": format!("no site in {}", region.hint()), "joined": joined }));
+            };
             let l = MemberRef::new(chain, s.id, graftyard_types::MemberKind::Learner, k as u8, generation);
             let join = Join {
                 chain,

@@ -123,18 +123,54 @@ pub struct GroupLoad {
     pub reads: SmallVec<[(Region, u32); 6]>,
 }
 
-/// The regions to place learners in for one group: none while the group's reads stay under `LEARNER_AT`; above it,
-/// `ceil(rate / LEARNER_READS)` per region with reads, handed out one at a time to the busiest region still owed one,
-/// up to `MAX_LEARNERS`. A region may appear more than once, so two learners can share a site. Pure: `graft-ops`'s
-/// daily cron reads the counters and applies the answer with a config change.
-pub fn place_learners(load: &GroupLoad) -> ArrayVec<Region, MAX_LEARNERS> {
+/// The region a learner for reads from `reads` goes to among `sites`, the regions the install has a non-spare site in:
+/// `reads` itself when it has one, else the first such region on its continent (`Region::continent`), else none.
+/// `wnam` reads on an install with sites in enam, weur and apac go to enam [inference: the same continent is the
+/// nearest site with no round trip measured].
+pub fn learner_region(reads: Region, sites: &[Region]) -> Option<Region> {
+    if sites.contains(&reads) {
+        return Some(reads);
+    }
+    let mut near: Vec<Region> = sites.iter().copied().filter(|s| s.continent() == reads.continent()).collect();
+    near.sort_by_key(|r| *r as u8);
+    near.first().copied()
+}
+
+/// A group at `LEARNER_AT` or more whose reads come only from regions with no site on their continent: no learner can
+/// go near them (F289). The caller reports it, never places nothing in silence.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{rate} req/s from {regions:?}, and the install has no site on their continents")]
+pub struct NoLearnerSite {
+    pub rate: u64,
+    pub regions: Vec<Region>,
+}
+
+/// The regions to place learners in for one group, each one of `sites` (the regions the install has a non-spare site
+/// in): none while the group's reads stay under `LEARNER_AT`; above it, each region's reads count toward the site
+/// region `learner_region` gives it, `ceil(rate / LEARNER_READS)` per site region, handed out one at a time to the
+/// busiest still owed one, up to `MAX_LEARNERS`. A region may appear more than once, so two learners can share a site.
+/// `NoLearnerSite` when the reads are at `LEARNER_AT` or more and no region has a site on its continent (F289: on
+/// graft-m2b 672 req/s from `wnam`, where it has no site, placed nothing and said nothing). Pure: `graft-ops`'s
+/// daily cron reads the counters and the leader applies the answer with a config change.
+pub fn place_learners(load: &GroupLoad, sites: &[Region]) -> Result<ArrayVec<Region, MAX_LEARNERS>, NoLearnerSite> {
     let mut out = ArrayVec::new();
     let total: u64 = load.reads.iter().map(|(_, r)| u64::from(*r)).sum();
     if total < u64::from(LEARNER_AT) {
-        return out;
+        return Ok(out);
     }
-    let mut owed: Vec<(Region, u32, u32)> =
-        load.reads.iter().filter(|(_, r)| *r > 0).map(|&(g, r)| (g, r, r.div_ceil(LEARNER_READS))).collect();
+    let mut rates: Vec<(Region, u32)> = Vec::new();
+    for &(g, r) in load.reads.iter().filter(|(_, r)| *r > 0) {
+        let Some(at) = learner_region(g, sites) else { continue };
+        match rates.iter_mut().find(|(x, _)| *x == at) {
+            Some((_, n)) => *n = n.saturating_add(r),
+            None => rates.push((at, r)),
+        }
+    }
+    if rates.is_empty() {
+        let regions = load.reads.iter().filter(|(_, r)| *r > 0).map(|(g, _)| *g).collect();
+        return Err(NoLearnerSite { rate: total, regions });
+    }
+    let mut owed: Vec<(Region, u32, u32)> = rates.into_iter().map(|(g, r)| (g, r, r.div_ceil(LEARNER_READS))).collect();
     // Busiest first; ties by region order, so every run answers the same.
     owed.sort_by_key(|&(g, r, _)| (std::cmp::Reverse(r), g as u8));
     while !out.is_full() {
@@ -150,7 +186,7 @@ pub fn place_learners(load: &GroupLoad) -> ArrayVec<Region, MAX_LEARNERS> {
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 /// One row per other voter in each member's own SQLite, outside `GroupConfig` and the log.
@@ -763,19 +799,49 @@ mod tests {
 
     #[test]
     fn place_learners_adds_none_below_learner_at_and_spreads_by_rate_up_to_max() {
-        assert!(place_learners(&load(&[(Region::Enam, 300), (Region::Weur, 199)])).is_empty());
-        assert_eq!(
-            place_learners(&load(&[(Region::Enam, 300), (Region::Weur, 200)])).as_slice(),
-            [Region::Enam, Region::Weur]
-        );
-        // 2,500/s in apac needs three, 1,200/s in weur two, 100/s in enam one: busiest first, one round at a time.
-        let got = place_learners(&load(&[(Region::Enam, 100), (Region::Weur, 1_200), (Region::Apac, 2_500)]));
         use Region::{Apac, Enam, Weur};
+        let tri = [Enam, Weur, Apac];
+        let place = |r: &[(Region, u32)]| place_learners(&load(r), &tri).unwrap();
+        assert!(place(&[(Enam, 300), (Weur, 199)]).is_empty());
+        assert_eq!(place(&[(Enam, 300), (Weur, 200)]).as_slice(), [Enam, Weur]);
+        // 2,500/s in apac needs three, 1,200/s in weur two, 100/s in enam one: busiest first, one round at a time.
+        let got = place(&[(Enam, 100), (Weur, 1_200), (Apac, 2_500)]);
         assert_eq!(got.as_slice(), [Apac, Weur, Enam, Apac, Weur, Apac]);
         // B0-18's 16,000 reads/s: capped at MAX_LEARNERS.
-        let got = place_learners(&load(&[(Enam, 6_000), (Weur, 5_000), (Apac, 9_000)]));
+        let got = place(&[(Enam, 6_000), (Weur, 5_000), (Apac, 9_000)]);
         assert_eq!(got.len(), MAX_LEARNERS);
         assert_eq!(got.iter().filter(|r| **r == Apac).count(), 6);
+    }
+
+    /// F289: on graft-m2b (sites in enam, weur and apac) BF-84's 672 req/s came from `wnam`, `place_learners` chose
+    /// `wnam`, and the leader, finding no site there, placed nothing and said nothing. Every region it answers now has
+    /// a site: reads from a region with none count toward a site on their continent, summed with that site's own, and
+    /// reads with no site on their continent at all are an error the caller reports.
+    #[test]
+    fn place_learners_chooses_only_regions_the_install_has_a_site_in() {
+        use Region::{Apac, Eeur, Enam, Oc, Weur, Wnam};
+        let tri = [Enam, Weur, Apac];
+        // BF-84's load: a learner in enam, not in wnam.
+        assert_eq!(place_learners(&load(&[(Wnam, 672)]), &tri).unwrap().as_slice(), [Enam]);
+        // wnam's 900 and enam's 300 are one site's 1,200: two learners there, ahead of weur's 1,000.
+        let got = place_learners(&load(&[(Wnam, 900), (Enam, 300), (Weur, 1_000)]), &tri).unwrap();
+        assert_eq!(got.as_slice(), [Enam, Weur, Enam]);
+        // eeur's reads go to weur and oc's to apac; a region with its own site keeps its reads.
+        let got = place_learners(&load(&[(Eeur, 600), (Oc, 1_500)]), &tri).unwrap();
+        assert_eq!(got.as_slice(), [Apac, Weur, Apac]);
+        assert_eq!(place_learners(&load(&[(Wnam, 700)]), &[Wnam, Enam]).unwrap().as_slice(), [Wnam]);
+        // An install with sites in one continent only: reads from another are no learner, and the error says why.
+        let eu = [Weur, Eeur];
+        let e = place_learners(&load(&[(Wnam, 400), (Apac, 300)]), &eu).unwrap_err();
+        assert_eq!(e, NoLearnerSite { rate: 700, regions: vec![Wnam, Apac] });
+        // Part of the reads has a site on its continent: placed from that part alone, with no error.
+        assert_eq!(place_learners(&load(&[(Wnam, 400), (Eeur, 300)]), &eu).unwrap().as_slice(), [Eeur]);
+        // Under LEARNER_AT nothing is placed and nothing is wrong, wherever the reads come from.
+        assert!(place_learners(&load(&[(Wnam, 499)]), &eu).unwrap().is_empty());
+        // The nearest site on the continent is the first by region order, so every run answers the same.
+        assert_eq!(learner_region(Wnam, &[Apac, Enam]), Some(Enam));
+        assert_eq!(learner_region(Oc, &tri), Some(Apac));
+        assert_eq!(learner_region(Wnam, &[Weur, Apac]), None);
     }
 
     #[test]

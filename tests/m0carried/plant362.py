@@ -5,8 +5,10 @@ shorter windows, a quiet chain is not repacked, a GC run promotes the tail befor
 recorded entry its fold refuses rather than append it for its followers to refuse. Plants one mutant at a time, runs
 the GC and archive tests, and restores the file byte for byte. Step 2b's mutants (the sweeper's deletion of replaced
 packs and blobs, and a shard's rehydrate at an expiring `Collect`) run the sweeper's and catch-up's tests. Step 3's (the
-push guard, `walked`, and a rehydrate that keeps no cursor past an expiring run) run `gc_guard` and catch-up's. Run
-from the repository root:
+push guard, `walked`, and a rehydrate that keeps no cursor past an expiring run) run `gc_guard` and catch-up's. BF-84's
+fixes: F290's (the clone and archive caches built before an expiring run go with its packs) run the sweeper's test,
+and F289's (`place_learners` picks only regions the install has a site in) run its placement test. Run from the
+repository root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -29,6 +31,10 @@ P = 'crates/git/src/repo.rs'
 C = 'crates/git/src/catchup.rs'
 GUARD = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'gc_guard']
 PAGES = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'a_rehydrate_whose_pages']
+ANSWERS = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'an_expiring_run_takes_the_cached_answers']
+K = 'crates/git/src/key.rs'
+T = 'crates/types/src/placement.rs'
+LEARN = ['cargo', 'test', '-q', '-p', 'graftyard-types', '--lib', 'place_learners_chooses_only']
 MUTANTS = [
     ("a window hook commits in an entry below its format", G,
      '            if format.is_none_or(|f| f < REPO_FORMAT_GC_GUARD) {', '            if format.is_none() {', GC),
@@ -84,6 +90,24 @@ MUTANTS = [
      '    if let Some(c) = expiring.iter().find(|c| false && !gc.contains_key(c)) {', CATCHUP),
     ("a rehydrate keeps a cursor its pages carried past an expiring Collect", C,
      '            && applied[i] < e\n', '            && false && applied[i] < e\n', PAGES),
+    # F290 (BF-84): the cached answers built before an expiring run go with its replaced packs.
+    ("cached answers go at the run, inside the window", G,
+     '        let cut = self.expired_run_at()?.0.saturating_add(keep);', '        let cut = self.expired_run_at()?.0;',
+     ANSWERS),
+    ("cached answers are kept past an expiring run", S,
+     '    if let Some(cut) = gc.values().filter_map(|g| g.answers_cut(now)).max() {',
+     '    if let Some(cut) = gc.values().filter_map(|g| g.answers_cut(now)).max().filter(|_| false) {', ANSWERS),
+    ("an answer built after the cut goes too", S,
+     '.filter(|o| o.uploaded < cut)', '.filter(|_| true)', ANSWERS),
+    ("the archive cache keeps its expired answers", K,
+     '        [format!("clone/{n}/"), format!("archive-cache/{n}/")]',
+     '        [format!("clone/{n}/"), format!("clone/{n}/")]', ANSWERS),
+    # F289 (BF-84): a learner goes only where the install has a site, and reads with none near say so.
+    ("a learner is placed in a region with no site", T,
+     '    if sites.contains(&reads) {\n        return Some(reads);\n    }',
+     '    if sites.contains(&reads) || !sites.is_empty() {\n        return Some(reads);\n    }', LEARN),
+    ("reads with no site near place nothing in silence", T,
+     '    if rates.is_empty() {', '    if rates.is_empty() && false {', LEARN),
 ]
 
 if __name__ == '__main__':
