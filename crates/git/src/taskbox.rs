@@ -27,7 +27,7 @@
 //!   no such pointer (the object now runs the pointer's version, after the agents `graft-ops` deploys it, or the
 //!   pointer is gone) releases it and starts the next Sandbox from the last acked push. An alarm that could not read a
 //!   caught-up view (`Pointer::Unread`) changes no hold, so a failed read neither holds a box nor releases one; its
-//!   next alarm comes within `POINTER_TTL` rather than a `HEARTBEAT` later (`next_alarm`, F299). A box
+//!   next alarm comes within `POINTER_TTL` of that read rather than a `HEARTBEAT` later (`next_alarm`, F299). A box
 //!   held for `HOLD_MAX` fails its task (DECISIONS "`controller-taskbox`", Versions).
 //! - **The base's task.** The base's `AgentTask` follows the box: after each change the host sends `PATCH
 //!   .../tasks/{id}` with the state `TaskState::api` gives, under `graftyard-agent`'s token, until the base answered it
@@ -102,14 +102,18 @@ pub fn arms(armed: Option<u64>, now: u64, after: Duration) -> bool {
     armed.is_none_or(|a| a > now + after.as_millis() as u64)
 }
 
-/// When a live box's next alarm runs after one that read `pointer` (F299). A read that answered waits one
-/// `HEARTBEAT`. A read that did not (`Pointer::Unread`: the front past the box's read deadline, or a view not caught
-/// up) tries again within `POINTER_TTL`, so a pin the box missed holds it within one `HEARTBEAT` plus `POINTER_TTL` of
-/// reaching the front (F191's bound), not two `HEARTBEAT`s. LF-19 r2's second box missed a pin by a 2.8 s front answer
-/// and held 42.2 s after it committed.
-pub fn next_alarm(pointer: &Pointer) -> Duration {
+/// How long from `now` (ms), when the alarm arms, a live box's next alarm runs after one that read `pointer` at
+/// `read_at` (ms) (F299). A read that answered waits one `HEARTBEAT`. A read that did not (`Pointer::Unread`: the front
+/// past the box's read deadline, or a view not caught up) tries again `POINTER_TTL` after the read itself, at once if
+/// the rest of the alarm already took that long, so a pin the box missed holds it within one `HEARTBEAT` plus
+/// `POINTER_TTL` of reaching the front (F191's bound), however long the alarm ran. LF-19 r2's second box missed a pin by
+/// a 2.8 s front answer and held 42.2 s after it committed; fh5's box read 2,840 ms inside a 27,955 ms alarm, and a
+/// `POINTER_TTL` counted from the alarm's end came 10.6 s after the read.
+pub fn next_alarm(pointer: &Pointer, read_at: u64, now: u64) -> Duration {
     match pointer {
-        Pointer::Unread => Duration::from_millis(graftyard_release::view::POINTER_TTL_MS),
+        Pointer::Unread => {
+            Duration::from_millis((read_at + graftyard_release::view::POINTER_TTL_MS).saturating_sub(now))
+        }
         Pointer::Clear | Pointer::To(_) => HEARTBEAT,
     }
 }

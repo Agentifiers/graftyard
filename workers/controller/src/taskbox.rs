@@ -569,14 +569,14 @@ impl TaskBox {
         // The pointer read awaits a fetch, which lets other events into the object, so the box is loaded after it:
         // loaded first, a push acked during the read would be lost when the alarm saved.
         let pointer = self.pointer().await?;
+        let read_at = now_ms();
         let version = version(&self.env);
         // A held box this alarm would release asks its org for a slot first, and stays held, in line, without one.
         let asked = self.load().await?.is_some_and(|s| s.b.releases_hold(&version, &pointer));
         let slot = asked && self.org_slot(SlotOp::Ask).await?;
         let Some(mut s) = self.load().await? else { return Ok(()) };
         let running = self.container()?.running();
-        let next = tb::next_alarm(&pointer);
-        let input = Input::Alarm { running, version, pointer, slot };
+        let input = Input::Alarm { running, version, pointer: pointer.clone(), slot };
         // The alarm that just started a Sandbox does not judge it: a container still coming up is no loss.
         let act =
             if started && !s.b.task.state.is_final() { Act::Keep } else { s.b.on(input, now_ms()).map_err(err)? };
@@ -599,7 +599,9 @@ impl TaskBox {
         // container still runs, so a Sandbox a start began as a cancel landed is stopped at the next alarm (F156).
         let unreported = self.load().await?.is_some_and(|s| s.b.unreported().is_some() || s.b.log_due());
         if !s.b.task.state.is_final() || unreported || self.container()?.running() {
-            self.arm(next).await?;
+            // Counted from the read, not from here: `push_log`, `open_task` and `report_base` may have run for
+            // seconds since (fh5: a 2,840 ms read inside a 27,955 ms alarm).
+            self.arm(tb::next_alarm(&pointer, read_at, now_ms())).await?;
         }
         Ok(())
     }

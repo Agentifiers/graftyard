@@ -776,3 +776,22 @@ Total $0.19 of the $1.50 stop.
 `ControllerPointer` is **null** after the roll (no pin to c1 or any version); its last entries are the roll (1543) and
 the `Abort` (1544). Both Apps on `authz:1` list keys A and B from fh5's `PutApp`s, whose B private keys are deleted;
 graftyard-agent's webhook points at the deleted front.
+
+## After fh5: F305's logging and F299's re-arm from the read (2026-12-04, $0)
+
+The lead's rulings after fh5. Code-only, branch `f305-log-f299-rearm` from main; ships with the next m4a edge day
+(F305) and the next agents half's controller (F299).
+
+**F305: log first, then fix.** fh5's edge answered `workspace_base`'s `Ok(None)` on a check that logged nothing.
+`workspace_base` now has one `Ok(None)`, and it logs `workspace_base: repository <id> is no workspace fork: <check>`,
+with one reason per check: format 32.39 not enabled, no `RepoOwner` row, its network root is itself, no `fork` row, a
+`fork` row with no `fork_of`, and the two names (`owner/name is not the workspace of owner/name`). Behaviour is
+unchanged: the guess (a forming fork whose network read does not yet name the base) is not built on. The 5
+`ReceivePackBase` pushes were refused, so nothing reached the base. The next fork row reads the line around its first
+workspace token.
+
+**F299: count from the read.** fh5's box read 2,840 ms inside a 27,955 ms alarm, and its next alarm came
+`POINTER_TTL` after the alarm's end, 10.6 s after the read. `next_alarm` now arms an `Unread` box's next alarm at the
+read's time plus `POINTER_TTL`, at once when the alarm already ran past it, so a long alarm (the Sandbox start, then
+`open_task`'s token mints) no longer pushes F191's bound past one `HEARTBEAT` plus `POINTER_TTL`. An answered read keeps
+its `HEARTBEAT` from the alarm's end.
