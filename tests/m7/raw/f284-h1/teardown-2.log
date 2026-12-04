@@ -1,0 +1,11 @@
+2026-12-04T10:44:36Z
+7a35071d
+delete graft-cell-edge: {"success":false,"errors":[{"code":10007,"message":"This Worker does not exist on your account."}]}
+delete graft-cell-site-3: {"success":false,"errors":[{"code":10007,"message":"This Worker does not exist on your account."}]}
+delete graft-cell-site-4: {"success":false,"errors":[{"code":10007,"message":"This Worker does not exist on your account."}]}
+delete graft-cell-site-5: {"success":false,"errors":[{"code":10007,"message":"This Worker does not exist on your account."}]}
+vault account now: scripts ["graft-m7r-vault"], buckets ["graft-m7r-vault"], stores [], containers [], queues []
+m4a store: {"n":22,"f284":[]}
+m4a containers running: 0
+graft-m4a today $3.67; the row $0.13 since $3.54 (stop $3)
+graft-cell today $0; the row $0 since $0 (stop $1)

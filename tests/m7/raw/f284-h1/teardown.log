@@ -1,0 +1,25 @@
+2026-12-04T10:42:45Z
+7a35071d
+delete graft-cell-edge: {"success":true,"errors":[]}
+delete graft-cell-site-3: {"success":false,"errors":[{"code":10064,"message":"Cannot delete this Worker as it is a consumer for a Queue. Remove it from the Queue's consumers first, then retry."}]}
+delete graft-cell-site-4: {"success":false,"errors":[{"code":10064,"message":"Cannot delete this Worker as it is a consumer for a Queue. Remove it from the Queue's consumers first, then retry."}]}
+delete graft-cell-site-5: {"success":false,"errors":[{"code":10064,"message":"Cannot delete this Worker as it is a consumer for a Queue. Remove it from the Queue's consumers first, then retry."}]}
+delete queue: {"success":false,"errors":[{"code":11005,"message":"Cannot delete queue 'graft-cell-prsync-3' that is still referenced by a binding in a Worker. Unbind queue 'graft-cell-prsync-3' from the Workers 'graft-cell-site-3'; then try again."}]}
+delete queue: {"success":false,"errors":[{"code":11005,"message":"Cannot delete queue 'graft-cell-prsync-4' that is still referenced by a binding in a Worker. Unbind queue 'graft-cell-prsync-4' from the Workers 'graft-cell-site-4'; then try again."}]}
+delete queue: {"success":false,"errors":[{"code":11005,"message":"Cannot delete queue 'graft-cell-prsync-5' that is still referenced by a binding in a Worker. Unbind queue 'graft-cell-prsync-5' from the Workers 'graft-cell-site-5'; then try again."}]}
+delete container app: {"success":true,"errors":[]}
+delete container app: {"success":true,"errors":[]}
+delete container app: {"success":true,"errors":[]}
+delete bucket graft-cell-packs-3 exit 1
+delete bucket graft-cell-packs-4 exit 1
+delete bucket graft-cell-packs-5 exit 1
+{"deleted":true}
+{"deleted":true}
+{"deleted":true}
+delete store graft-cell: {"success":true,"errors":[]}
+m4a secret: {"deleted":true}
+vault account now: scripts ["graft-cell-site-3","graft-cell-site-4","graft-cell-site-5","graft-m7r-vault"], buckets ["graft-cell-packs-3","graft-cell-packs-4","graft-cell-packs-5","graft-m7r-vault"], stores [], containers [], queues ["graft-cell-prsync-3","graft-cell-prsync-4","graft-cell-prsync-5"]
+m4a store: {"n":22,"f284":[]}
+m4a containers running: 0
+graft-m4a today $3.67; the row $0.13 since $3.54 (stop $3)
+graft-cell today $0.02; the row $0.02 since $0 (stop $1)

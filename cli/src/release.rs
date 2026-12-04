@@ -5,7 +5,8 @@
 //! drive. A `Keys` spec starts from `--keys`, the latest committed signed genesis or `Keys` entry.
 //!
 //! The JSON names one entry kind with its fields, in the design's names: `{"Keys": {"executor": "<hex>"}}` (any field
-//! left out keeps the current key, and `generation` is the current plus one), `{"SiteMode": {"site": 1, "mode":
+//! left out keeps the current key, `ring` given as `[[site, "<hex>"], ...]` replaces the whole list, and `generation`
+//! is the current plus one), `{"SiteMode": {"site": 1, "mode":
 //! "Drain"}}`, `{"ReleaseUploaded": {"record": "<path>", "record_sig": "<hex>", "versions": [["Edge", "<uuid>"]],
 //! "reads": ["32.1"]}}`, `{"IntentStep": {"intent": "<ulid>", "step": 0}}`, `{"IntentDone": {"intent": "<ulid>"}}`,
 //! `{"Halt": {"intent": "<ulid>"}}`, `{"Resume": {"intent": "<ulid>", "undo": []}}` (keeping the intent's undos),
@@ -156,9 +157,12 @@ fn body(v: &Value, t: &InstallToml, keys: &Value) -> Res<ReleaseEntry> {
             };
             let need = |n: &str| key(n)?.ok_or_else(|| format!("Keys.{n} cannot be null"));
             let generation = keys["generation"].as_u64().ok_or("a Keys spec needs --keys")? + 1;
+            // `ring`, when given, is the whole new list, `[[site, "<hex>"], ...]`: adding a key and taking one off are
+            // the same edit. Left out, the current list stays.
             let mut ring = smallvec::SmallVec::new();
-            for r in keys["ring"].as_array().into_iter().flatten() {
-                ring.push((SiteId(r[0].as_u64().unwrap_or(0) as u8), parse_public_key(r[1].as_str().unwrap_or(""))?));
+            for r in b.get("ring").unwrap_or(&keys["ring"]).as_array().into_iter().flatten() {
+                let site = r[0].as_u64().filter(|s| *s <= u8::MAX as u64).ok_or("ring: [site, \"<hex>\"] pairs")?;
+                ring.push((SiteId(site as u8), parse_public_key(r[1].as_str().ok_or("ring: a hex key")?)?));
             }
             ReleaseEntry::Keys(Box::new(graftyard_release::Keys {
                 generation,
@@ -894,6 +898,58 @@ mod tests {
         let c = fold.current.as_deref().unwrap();
         assert_eq!(c.intent.id, IntentId(id.parse().unwrap()));
         assert!(matches!(c.state, graftyard_release::IntentState::Running { .. }), "{:?}", c.state);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F284's teardown: a `Keys` spec's `ring` replaces the list, so one entry adds a cell's ring keys and the next
+    /// takes them off again, both committing, and the group ends with the ring it started with. Left out, the ring
+    /// stays; a malformed pair is refused.
+    #[test]
+    fn a_keys_spec_ring_adds_ring_keys_and_a_second_takes_them_off() {
+        let dir = scratch();
+        let config = install_toml(&dir, &CUSTOMER);
+        let t = InstallToml::load(&config).unwrap();
+        let anchor = t.anchor().unwrap();
+        let unsigned = make_genesis(&dir, &config, "genesis.unsigned");
+        let ckey = key_file(&dir, "customer.key", &CUSTOMER, false);
+        let signed = dir.join("genesis.signed");
+        sign(&unsigned, &signed, &ckey, None).unwrap();
+        let mut fold = ReleaseFold::default();
+        let mut at = Timestamp(1_790_000_000_000);
+        let mut commit = |fold: &mut ReleaseFold, b: &[u8]| {
+            at = Timestamp(at.0 + 60_000);
+            let ev = fold.decide(&anchor, at, b).unwrap_or_else(|e| panic!("{e:?}"));
+            fold.apply(&ev, at);
+        };
+        commit(&mut fold, &fs::read(&signed).unwrap());
+        let start = fold.keys.clone().unwrap().ring;
+        let cell = [(3u8, [21u8; 32]), (5, [22; 32])];
+        let mut keys_entry = signed.clone();
+        let mut step = |fold: &mut ReleaseFold, spec: Value, name: &str| {
+            let (s, u, o) = (dir.join(format!("{name}.json")), dir.join(format!("{name}.u")), dir.join(name));
+            fs::write(&s, spec.to_string()).unwrap();
+            entry(&config, &s, &u, Some(&fold.last.unwrap().hex()), Some(&keys_entry)).unwrap();
+            sign(&u, &o, &ckey, None).unwrap();
+            commit(fold, &fs::read(&o).unwrap());
+            keys_entry = o;
+        };
+        let pub_hex = |k: &[u8; 32]| graftyard_release::public_key(k).hex();
+        let added: Vec<Value> = cell.iter().map(|(s, k)| json!([s, pub_hex(k)])).collect();
+        // The test genesis's executor is the customer key, which a `Keys` refuses as two roles: the first entry also
+        // names an executor of its own, as the other tests' first `Keys` does.
+        step(&mut fold, json!({ "Keys": { "executor": pub_hex(&[5; 32]), "ring": added } }), "add");
+        let ring = fold.keys.clone().unwrap().ring;
+        assert_eq!(ring.iter().map(|(s, _)| s.0).collect::<Vec<_>>(), [3, 5]);
+        assert_eq!(ring[1].1, graftyard_release::public_key(&[22; 32]));
+        step(&mut fold, json!({ "Keys": { "executor": pub_hex(&[6; 32]) } }), "keep");
+        assert_eq!(fold.keys.clone().unwrap().ring, ring, "a spec without ring keeps it");
+        let back: Vec<Value> = start.iter().map(|(s, k)| json!([s.0, k.hex()])).collect();
+        step(&mut fold, json!({ "Keys": { "ring": back } }), "undo");
+        assert_eq!(fold.keys.clone().unwrap().ring, start, "the undo leaves the ring it started with");
+        assert_eq!(fold.keys.clone().unwrap().generation, 3);
+        assert!(
+            body(&json!({ "Keys": { "ring": [[300, pub_hex(&[21; 32])]] } }), &t, &json!({ "generation": 0 })).is_err()
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

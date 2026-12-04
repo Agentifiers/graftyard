@@ -1,0 +1,9 @@
+2026-12-04T10:12:58Z
+7a35071d
+install 01M908NX791MEB879PS08Q0GVD: wrote ~/.graft-cell/install.toml (customer key ff79f8ea0f49ea5a8fae814b0536e4240e0de33871d59509765d6f8a4bed4473); created nothing
+wrote unsigned genesis ~/.graft-cell/genesis.unsigned (1215 bytes): install 01M908NX791MEB879PS08Q0GVD, 6 sites, system chains Tri on [3, 4, 5]
+not created: graft-front, the edge, graft-ops, and the Workflows script (no M1 bundle exists for them); each must bind every site when it is built
+signed: wrote ~/.graft-cell/genesis.signed (1311 bytes), digest ef5baeede737590e81abcf3a92504fb3732cfcf12b9e731a59a3bb71f8215ee3
+ring keys: 3 Https sites, each key listed in Keys generation 0
+{"names":[0,1,2],"tokens":[0,1,2],"ids":[3,4,5],"release":[3,4,5]}
+cell keys: ring [0,1,2] sites; front's table: [{"id":0,"https":false},{"id":1,"https":false},{"id":2,"https":false},{"id":3,"https":true},{"id":4,"https":true},{"id":5,"https":true}]
