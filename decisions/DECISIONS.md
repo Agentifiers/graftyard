@@ -13788,6 +13788,32 @@ state across tasks, so it is the only new failure domain.
 
 **Flip.** If a pack is larger than one S3 `PutObject` takes (5 GiB on R2) or larger than the CLI's memory, the copy streams it in multipart parts, checking the SHA-256 as the parts go and putting the marker only after the whole object reads back at its length. If restores routinely hold chains for packs the vault lost, a held chain opens without the pack, with its refs at the newest commit whose objects are present, which is a repository repair and needs its own design.
 
+### `cell-pointers`: the front edge holds each cell's `Release` view and pins the cell's edge on the forwarded call, 2026-12-04
+
+**Status.** M7-WP3, piece 1 of the lead's order (T-01a17bda, 2026-12-04), built at $0 on branch `m7-managed`. `tests/cellbed/run.sh` passes it in local workerd; plant376.
+
+**Decision.**
+- **What the front reads.** A `GRAFTYARD_CELLS` entry may name the cell's anchor (`install`, `customer_key`, as the cell's own scripts carry `GRAFTYARD_INSTALL` and `GRAFTYARD_CUSTOMER_KEY`) and its edge script (`script`). For such a cell the front edge holds a `graftyard_release::view::Replica` per isolate, with the same `Freshness` rules as its own view: a refresh beside requests once POINTER_TTL - 1 s old, a wait of at most VIEW_CALL_MS only for a cold or idle view whose last refresh did not fail, and every entry replayed through the group's own `check` against the cell's anchor (`workers/edge/src/cell.rs`, `pin`, `refresh`). An entry with no anchor reads no view and pins nothing, as before.
+- **How it reads.** Pages from the cell edge's `GET /_graftyard/cell/view?from=<position>`, signed as every front call is (`sign_cell` over the cell edge's host, the route, and an empty client), with the cell edge's own host as the authority. The cell edge serves it only when the signature verifies under its `Keys.ring` and the authority is its own host, and answers one page of its own group's `/view` (`graftyard_lookup::view::page`): its view's members on its `Binding` sites, the first that leads, else the last that answered.
+- **The pin.** While the cell's `Pointers.edge` is `Some(v)`, the front's call to the cell carries `Cloudflare-Workers-Version-Overrides: <script>="<v>"`; a client's own override header is never passed on. Version overrides apply to a request sent to a Worker as well as to a binding call ("set the `Cloudflare-Workers-Version-Overrides` header on the request to your Worker", https://developers.cloudflare.com/workers/versions-and-deployments/version-overrides/).
+- **A cell's install is not account-separated.** A cell's table lists the front's three sites as `Https` sites of the front account beside its own three, so `graftyard genesis` writes their keys into `Keys.ring`. `InstallToml::separate_accounts` is now true only when the install's own account holds at most one active site; before, any outside site made it true, and a cell's genesis refused its own three sites as `SameAccount`.
+- **A view page from another group.** A cold refresh asks every site's `MemberRegistry` row's member, and on a cell's table that includes the front's own `Release` members, whose pages the cell's anchor refuses. Such an answer no longer counts as a leader that ends the refresh: the refresh asks the next member (`graftyard_lookup::view`, `read`).
+
+**Why.** DESIGN, Shape, "Managed cells", and FX-8 say the front reads each cell's pointers over signed HTTPS. Without it an undo on a cell's `Release` group pins nothing the front sends, so a cell's edge roll could not be swapped back for the traffic that reaches it through the front. The front's call to the cell is the call a pin must ride, and the cell's anchor is the only trust the front needs to replay its entries.
+
+**What it beat.**
+- **Pinning on the cell's own edge.** The edge that runs is chosen before its code runs, so the cell edge cannot pin itself; the override must ride the request into it.
+- **The cell's `GET release/entries`.** It answers only the install's `graftyard-agent` App JWT, and the front has no App in a cell's `Authz`. A ring-signed route needs no new identity.
+- **A cell table in the front's `Release` group.** The same reason as "`front-cells`": the anchor changes only with a deploy, as `GRAFTYARD_CELLS` does.
+
+**Evidence.**
+- `tests/cellbed/run.sh` (2026-12-04, 32 of 32): cell 1 runs a real `Release` group from a genesis its customer key signed, whose `Keys.ring` lists the front's keys; cell 2 names no anchor. A `Keys` names an executor this run holds, which uploads a release whose edge version is V; an `EdgeRoll` carries a pre-signed `EdgePointer` undo. Before the undo, the front read cell 1's view over the signed route (4 reads) and its calls carried no override; 4.2 s after the undo committed, a call to cell 1 carried `cell1-edge="V"`, and every later one did; no call to cell 2 ever carried one. No wasm trap.
+- `cli/src/config.rs`, `a_cell_with_the_fronts_sites_is_not_account_separated`; plant376 (2 of 2 caught).
+
+**Activation.** No `decide` changed and no format. A front pins nothing until a deploy adds a cell's anchor to its `GRAFTYARD_CELLS`; a cell edge answers `/_graftyard/cell/view` only to a call its `Keys.ring` verifies.
+
+**Flip.** If hosted runs show a cell's view read adding to the forwarded call's latency at p50 (a cold front isolate waits up to VIEW_CALL_MS for each cell it reaches), the front reads every cell's view beside requests only and never waits. If Cloudflare stops applying a version override on a request to a Worker's own route, the front reaches each cell edge through a dispatch namespace or a custom domain where it does.
+
 ### `front-cells`: the front edge sends an owner's request to its cell's edge, signed over the route and the client, and counts rate limits itself, 2026-12-04
 
 **Status.** M7-WP3, built at $0 on branch `m7-managed` for the lead (T-01a17bda). BF-9's managed-cell half passes in local workerd (`tests/cellbed/run.sh`); its hosted half waits on the lead's GO. plant375.

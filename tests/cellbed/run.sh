@@ -39,6 +39,17 @@ for old, new in [("getByName(`${chain}#${record.generation}#f${s}`)",
                  ("slot: s, generation: record.generation, do_name: `${chain}#${record.generation}#f${s}`",
                   "slot: record.sites.indexOf(s), generation: record.generation, "
                   "do_name: `${chain}#${record.generation}#f${record.sites.indexOf(s)}`"),
+                 ("    if (url.pathname === \"/mk\") {",
+                  "    if (url.pathname === \"/call\") {\n"
+                  "      const { site: at, name, path, body } = await req.json();\n"
+                  "      const r = await this.env[`MEMBER_${at}`].getByName(name).fetch(`https://member${path}`,\n"
+                  "        body === undefined || body === null ? {} : { method: \"POST\", body: JSON.stringify(body) });\n"
+                  "      const t = await r.text();\n"
+                  "      let v = t;\n"
+                  "      try { v = JSON.parse(t); } catch {}\n"
+                  "      return Response.json({ status: r.status, body: v });\n"
+                  "    }\n"
+                  "    if (url.pathname === \"/mk\") {"),
                  ]:
     assert s.count(old) == 1, old
     s = s.replace(old, new)
@@ -49,21 +60,56 @@ build() { (cd "$root/workers/$1" && worker-build --release --out-dir "$B/$1" --f
 [ -f "$B/site/index.js" ] || build site
 [ -f "$B/edge/index.js" ] || build edge
 ln -sfn "$B/site" "$B/out"
-python3 - "$B" "$root" "$P" <<'PY' || exit 1
+# The ring seeds, one per site. Then cell 1's install (`graftyard init`, its own customer key), its table (its three
+# sites, and the front's three as `Https` sites of the front account, so the genesis's `Keys.ring` lists the front's
+# keys, `graftyard genesis`), and a genesis its customer key signs, which places its system chains on its own sites.
+(cd "$root" && cargo build -q -p graftyard) || exit 1
+G() { "$root/target/debug/graftyard" --config "$B/cell1/install.toml" "$@"; }
+python3 - "$B" <<'PY' || exit 1
 import json, os, sys
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization as ser
+b = sys.argv[1]
+seeds = {i: os.urandom(32) for i in [0, 1, 2, 8, 9, 10, 16, 17, 18]}
+json.dump({i: s.hex() for i, s in seeds.items()}, open(f"{b}/seeds.json", "w"))
+json.dump({i: list(Ed25519PrivateKey.from_private_bytes(s).public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw))
+           for i, s in seeds.items()}, open(f"{b}/pubs.json", "w"))
+PY
+rm -rf "$B/cell1"; mkdir -p "$B/cell1"
+for k in customer release; do
+  openssl genpkey -algorithm ed25519 -out "$B/cell1/$k.pem" 2>/dev/null
+  openssl pkey -in "$B/cell1/$k.pem" -pubout -out "$B/cell1/$k.pub" 2>/dev/null
+done
+G init --account cell1 --zone cells.example --customer-key "$B/cell1/customer.pub" >/dev/null || exit 1
+python3 - "$B" "$P" <<'PY' || exit 1
+import json, re, sys
+b, port = sys.argv[1], int(sys.argv[2])
+pubs = json.load(open(f"{b}/pubs.json"))
+path = f"{b}/cell1/install.toml"
+toml = "".join(l + "\n" for l in open(path).read().splitlines() if l not in ("sites = []", "rtt = []"))
+for n, (i, acct) in enumerate([(8, "cell1"), (9, "cell1"), (10, "cell1"), (0, "front"), (1, "front"), (2, "front")]):
+    toml += (f'\n[[sites]]\nid = {i}\nscript = "{acct}-site-{i}"\naccount = "{acct}"\n'
+             f'region = "{["enam", "weur", "apac"][n % 3]}"\nbucket = "{acct}-packs-{i}"\nspare = false\n')
+    if acct == "cell1":
+        toml += '\n[sites.link.binding]\nmember_class = "Member"\n'
+    else:
+        toml += f'\n[sites.link.https]\nring_host = "127.0.0.1:{port + 1 + i}"\nkey = {pubs[str(i)]}\n'
+for a, peer, ms in [(8, 9, 90), (8, 10, 180), (9, 10, 170)]:
+    toml += f"\n[[rtt]]\nfrom = {a}\npeer = {peer}\nmedian_ms = {ms}\nat = 1\n"
+open(path, "w").write(toml)
+json.dump({k: re.search(rf'^{k}\s*=\s*"([^"]*)"', toml, re.M).group(1) for k in ("install", "customer_key")},
+          open(f"{b}/cell1-anchor.json", "w"))
+PY
+G genesis --out "$B/cell1/genesis.unsigned" --release-key "$B/cell1/release.pub" --offline-keys --sites 8,9,10 \
+  >/dev/null || exit 1
+G sign "$B/cell1/genesis.unsigned" --out "$B/cell1/genesis.signed" --key "$B/cell1/customer.pem" >/dev/null || exit 1
+python3 - "$B" "$root" "$P" <<'PY' || exit 1
+import json, sys
 b, root, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
 HOST = "cells.example"
 regions = ["enam", "weur", "apac"]
 accounts = {"front": [0, 1, 2], "cell1": [8, 9, 10], "cell2": [16, 17, 18]}
-seeds, pubs = {}, {}
-for ids in accounts.values():
-    for i in ids:
-        seed = os.urandom(32)
-        seeds[i] = seed.hex()
-        pubs[i] = list(Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw))
-json.dump(seeds, open(f"{b}/seeds.json", "w"))
+pubs = {int(k): v for k, v in json.load(open(f"{b}/pubs.json")).items()}
 def site(i, acct, link):
     return {"id": i, "script": f"{acct}-site-{i}", "account": acct, "region": regions[accounts[acct].index(i)],
             "jurisdiction": None, "bucket": f"{acct}-packs-{i}", "release": None, "link": link, "spare": False}
@@ -85,6 +131,11 @@ classes = [("MEMBER", "Member"), ("REGISTRY", "Registry"), ("SHARD", "GitShard")
 formats = "32.1,32.4,32.5,32.6,32.7,32.9,16.2,17.2,18.2,20.1,32.10,18.4,32.8,32.12,32.14,18.3"
 cells = [{"cell": 1, "account": "cell1", "host": f"127.0.0.1:{port + 10}"},
          {"cell": 2, "account": "cell2", "host": f"127.0.0.1:{port + 20}"}]
+# Cell 1 runs a real `Release` group (its anchor, from `graftyard init` below): the front reads its view over the
+# signed call and pins its edge while it holds an `EdgePointer`. Cell 2 names no anchor, so the front reads nothing.
+anchor = json.load(open(f"{b}/cell1-anchor.json"))
+cells[0].update({"script": "cell1-edge", "install": anchor["install"], "customer_key": anchor["customer_key"]})
+trust = {"GRAFTYARD_INSTALL": anchor["install"], "GRAFTYARD_CUSTOMER_KEY": anchor["customer_key"]}
 json.dump({"host": HOST, "port": port, "cells": cells, "front_sites": front_host}, open(f"{b}/bed.json", "w"))
 def ring(i):
     return [{"binding": "RING_KEY", "store_id": f"ring{i}", "secret_name": "ring"}]
@@ -93,7 +144,7 @@ def site_cfg(i, acct, table, genesis, cell_bits):
     return {
         "name": f"{acct}-site-{i}", "main": f"{b}/site.mjs", "compatibility_date": "2026-10-01",
         "vars": {"SITE_ID": str(i), "GRAFTYARD_SITES": json.dumps(table), "GRAFTYARD_GENESIS": json.dumps(genesis),
-                 "GRAFTYARD_CELL": str(cell_bits), "CALL_MS": "0"},
+                 "GRAFTYARD_CELL": str(cell_bits), "CALL_MS": "0", **(trust if acct == "cell1" else {})},
         "durable_objects": {"bindings": [
             {"name": f"{n}_{t}", "class_name": c, **({} if t == i else {"script_name": f"{acct}-site-{t}"})}
             for n, c in classes for t in mine]},
@@ -107,7 +158,8 @@ def edge_cfg(name, acct, table, genesis, extra, key_site):
         "name": name, "main": f"{b}/edge/index.js", "compatibility_date": "2026-10-01",
         "vars": {"PLAN": "pro", "SSH_OPTION": "off", "EDGE_CAP_BYTES": "80000000", "FORMATS_ENABLED": formats,
                  "PART_BYTES": "5242880", "HOST": HOST, "GRAFTYARD_SITES": json.dumps(table),
-                 "GRAFTYARD_GENESIS": json.dumps(genesis), "LOGINS": "{}", **extra},
+                 "GRAFTYARD_GENESIS": json.dumps(genesis), "LOGINS": "{}", **(trust if acct == "cell1" else {}),
+                 **extra},
         "durable_objects": {"bindings": [{"name": f"{c}_{t}", "class_name": k, "script_name": f"{acct}-site-{t}"}
                                          for c, k in classes for t in mine]},
         "r2_buckets": [{"binding": f"BUCKET_{t}", "bucket_name": f"{acct}-packs-{t}"} for t in mine],
@@ -134,7 +186,8 @@ for i in accounts["front"]:
     json.dump(site_cfg(i, "front", front_table, front_genesis, 0), open(f"{b}/w-front-site-{i}.json", "w"))
 # Each cell: its entry (`/mk` to its first site script, the rest to its edge, unchanged), its edge, its sites.
 open(f"{b}/cell.mjs", "w").write(
-    "export default { async fetch(req, env) { return new URL(req.url).pathname === '/mk' ? env.SITE.fetch(req)"
+    "export default { async fetch(req, env) { return ['/mk', '/call'].includes(new URL(req.url).pathname)"
+    " ? env.SITE.fetch(req)"
     " : env.EDGE.fetch(req); } };\n")
 for n, a in ((1, "cell1"), (2, "cell2")):
     first = accounts[a][0]
@@ -178,7 +231,7 @@ for l in "$B"/dev-*.log; do
 done
 # Let the dev registry see every process before the first cross-process binding call.
 sleep 3
-python3 "$here/drive.py" "$B"; ok=$?
+python3 "$here/drive.py" "$B" "$root"; ok=$?
 n=$(cat "$B"/dev-*.log | grep -c 'out of bounds\|RuntimeError'); echo "wasm traps: $n"; [ "$n" = 0 ] || ok=1
 [ -n "${KEEP:-}" ] && echo "KEEP: logs in $B"
 [ $ok = 0 ] && echo PASS || { echo FAIL; exit 1; }

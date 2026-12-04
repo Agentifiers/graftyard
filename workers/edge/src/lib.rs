@@ -5153,6 +5153,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     // A managed cell's edge serves the front's signed call as the client's own request (`cell`).
     let (req, url) = match cell::arrival(&env, &ctx, &sites, anchor.as_ref(), &cfg.host, &req, &url)? {
         cell::Arrival::Plain => (req, url),
+        cell::Arrival::View => return cell::view(&env, &ctx, &sites, anchor.as_ref(), &url).await,
         cell::Arrival::Front { authority, client } => cell::as_client(&req, &url, &authority, &client)?,
         cell::Arrival::Refused(why) => return text(rid, 401, &format!("{why}\n")),
     };
@@ -5465,7 +5466,7 @@ async fn serve(
                     Ok(h) => h,
                     Err(refused) => return Ok(refused),
                 };
-                return match cell::forward(env, &to, req, &limits).await {
+                return match cell::forward(env, ctx, &to, req, &limits).await {
                     Ok(r) => {
                         // A `304` does not count against the limit, as on an edge that serves the request itself.
                         if r.status_code() == 304 {
