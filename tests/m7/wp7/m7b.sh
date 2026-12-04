@@ -190,20 +190,27 @@ for name in s.get("keys", {}):
     fp = hashlib.sha256(base64.b64decode(open(pub).read().split()[1])).digest()
     h = hashlib.sha256(b"graftyard/fingerprint/" + fp).digest()
     chains.add(f"tokens:{int.from_bytes(h[:4], 'big') % 3072}")
+# Each chain's index less its trailing noops (a short entry ending with no requests, no extend and body tag 2,
+# `crates/raft/src/encode.rs`): the feed never exports those
+# (`graftyard_git::export::exportable`, "`report-guard`"), so a chain re-elected after its last write ends past what
+# any lifeboat holds.
 out = {}
 for c in sorted(chains):
-    n, frm = 0, 1
+    n, frm, last = 0, 1, 0
     while True:
         r = urllib.request.Request(f"{edge}/api/graftyard/v1/export/chains/{c}/entries?from={frm}",
                                    headers={"authorization": f"Bearer {tok}", "user-agent": "graftyard-m7b"})
         b = urllib.request.urlopen(r, timeout=60).read()
         k = 0
         while b:
-            m = int.from_bytes(b[:4], "big"); b = b[36 + m:]; k += 1
+            m = int.from_bytes(b[:4], "big"); k += 1
+            if not (m <= 64 and b[4 + m - 3:4 + m] == b"\x00\x00\x02"):  # no requests, no extend, tag 2
+                last = n + k
+            b = b[36 + m:]
         if k == 0:
             break
         n += k; frm += k
-    out[c] = n
+    out[c] = last
 print(json.dumps(out))
 PY
   mark "caught-b: $(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$L/setb-chains.json") chains read from the source"
