@@ -1,0 +1,22 @@
+{"check":"claims: one new account each for m7ya, m7yb and m7yo, none for mapped m7yc and m7yw","ok":true,"at":"2026-12-04T12:35:19.990Z","claimed":{"m7ya":327680,"m7yb":393216,"m7yo":458752}}
+{"check":"the stage's CreateRepoWith answers Taken for the repository created first","ok":true,"at":"2026-12-04T12:36:18.923Z","said":{"refused":"Taken"},"repo":524288}
+{"check":"m7yw (collaborator, read) watches the repository before the import","ok":true,"at":"2026-12-04T12:36:21.799Z","status":200}
+{"check":"every import step commits","ok":true,"at":"2026-12-04T12:36:25.412Z","steps":5,"seconds":4}
+{"check":"the imported hook is listed, with no secret","ok":true,"at":"2026-12-04T12:36:47.500Z","status":200,"id":622592,"events":["push","issues","issue_comment","pull_request"]}
+{"check":"no webhook delivery from the import","ok":true,"at":"2026-12-04T12:36:48.077Z","status":200,"deliveries":[]}
+{"check":"no Actions run from the import (`.github/workflows/ci.yml`, `on: [push, pull_request]`, is on main)","ok":true,"at":"2026-12-04T12:36:54.056Z","status":200,"body":"{\"runs\":[]}"}
+{"check":"no notification to the watcher, mentioned in imported #1, #4 and a comment","ok":true,"at":"2026-12-04T12:36:55.128Z","status":200,"threads":[]}
+{"check":"issues and pull requests keep their numbers, titles, created_at, authors (ghost for m7yz) and states","ok":true,"at":"2026-12-04T12:36:55.774Z","got":[{"number":1,"title":"first","created_at":"2019-03-01T00:00:00Z","user":"m7yb","closed":true,"pull":false},{"number":3,"title":"Fix #1","created_at":"2019-03-02T00:00:00Z","user":"m7ya","closed":true,"pull":true},{"number":4,"title":"see #3","created_at":"2019-03-04T05:06:07Z","user":"ghost","closed":false,"pull":false},{"number":7,"title":"Draft idea","created_at":"2019-04-01T00:00:00Z","user":"m7yb","closed":false,"pull":true}],"want":"same"}
+{"check":"#3 is merged with the archive's merge commit and time","ok":true,"at":"2019-03-05T00:00:00Z","status":200,"merged":true,"sha":"298bc9e52082838189b5d31cadf534be94134e88"}
+{"check":"comments keep created_at, bodies and authors","ok":true,"at":"2026-12-04T12:36:59.912Z","got":[{"created_at":"2019-03-01T12:00:00Z","body":"Will fix in #3, @m7yw","user":"m7ya"},{"created_at":"2019-03-03T00:00:00Z","body":"LGTM, cc @m7yb","user":"ghost"}]}
+{"check":"the release keeps its tag, created_at and author","ok":true,"at":"2026-12-04T12:37:00.197Z","status":200,"tag":"v1.0","created_at":"2019-03-06T00:00:00Z","author":"m7ya"}
+{"check":"the bundle's branches and tag are the archive's","ok":true,"at":"2026-12-04T12:37:01.683Z","refs":{"refs/heads/main":"same","refs/heads/fix":"same","refs/heads/idea":"same","refs/tags/v1.0":"same"}}
+{"check":"control: m7yc comments on #7 mentioning @m7yw","ok":true,"at":"2026-12-04T12:37:03.040Z","status":201}
+{"check":"control: exactly one delivery, the control's issue_comment","ok":true,"at":"2026-12-04T12:37:11.968Z","deliveries":[["issue_comment","created",404]]}
+{"check":"control: exactly one notification, on #7","ok":true,"at":"2026-12-04T12:37:11.968Z","threads":[["mention","https://graft-m7w4-edge.<sub>.workers.dev/api/v3/repos/m7yo/tool/pulls/7"]]}
+{"check":"the next issue a client opens is #8","ok":true,"at":"2026-12-04T12:37:13.179Z","number":8}
+{"check":"control: m7yc pushes a commit to main","ok":true,"at":"2026-12-04T12:37:19.280Z","pushed":"6cee6d8dd54a1221364f2cc9d04415795e8e8fae"}
+{"check":"control: exactly one run, a push run at the pushed commit","ok":true,"at":"2026-12-04T12:37:27.533Z","runs":[["push",".github/workflows/ci.yml","refs/heads/main","6cee6d8dd54a","Queued"]]}
+{"check":"control: the push adds exactly one push delivery (with the comment's and #8's, three in all)","ok":true,"at":"2026-12-04T12:37:27.533Z","deliveries":["issue_comment","issues","push"]}
+{"check":"round trip: the imported repository exports","ok":true,"at":"2026-12-04T12:37:34.266Z","start":201,"state":"exported"}
+{"check":"round trip: the export re-imports to the same records","ok":true,"at":"2026-12-04T12:37:36.494Z","archive":302,"download":200,"bytes":4680,"said":"m7yo/tool: 3 issues, 15 records the same"}

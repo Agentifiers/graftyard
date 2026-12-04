@@ -1,0 +1,8 @@
+$ graftyard import ghes --accounts ~/.graft-m7w4y/row/accounts.json
+~/.graft-m7w4y/row/import/claims.json: 3 login claims for the archive's users and orgs with no account here. Send them, record each answer as {"login": id} in a file, and run again with --claimed <file>
+$ graftyard import ghes --accounts ~/.graft-m7w4y/row/accounts.json --claimed ~/.graft-m7w4y/row/claimed.json
+~/.graft-m7w4y/row/import/accounts.json: 19 requests: 3 accounts created (2 mapped), 1 emails, 0 SSH keys, 0 GPG keys, 3 org memberships, then the repository's create. Send them in order and run again with --repo <its AuthzOut::Repo id>
+$ graftyard import ghes --accounts ~/.graft-m7w4y/row/accounts.json --claimed ~/.graft-m7w4y/row/claimed.json --repo 524288
+~/.graft-m7w4y/row/import/owner.json: 3 requests: 1 teams, 2 grants, 7 legacy_id rows
+~/.graft-m7w4y/row/import/requests.json: 5 steps for repo:524288 (2 issues, 2 pull requests of which 1 merged, 3 comments, 2 reviews, 1 releases, 1 hooks); pack 1181 bytes, within the Pro plan's 100000000
+imported as ghost (no account here): m7yz

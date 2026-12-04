@@ -13,5 +13,6 @@ here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 (cd "$root" && CARGO_INCREMENTAL=0 cargo build -q -p graftyard) || exit 1
 export FORMATS="$(cat "$here/formats.txt")"
 export SITE_VARS='{"GRAFTYARD_ACTIVITY": "1", "GRAFTYARD_PUSH_TRIGGER": "1"}'
+export RUN_KEY=1
 export DRIVER="d() { node $here/drive.mjs \"\$1\" \"\$2/bed.token\" \"\$2/row\" --mk; }; d"
 B=${B:-$(mktemp -d)} exec bash "$root/tests/migbed/run.sh"

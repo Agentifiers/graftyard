@@ -332,7 +332,8 @@ const ran = r1.body?.runs ?? [];
 check("control: exactly one run, a push run at the pushed commit", ran.length === 1 && ran[0].event === "push"
   && ran[0].head_sha === st.pushed, { runs: ran.map((r) => [r.event, r.workflow, r.head_ref, r.head_sha?.slice(0, 12), r.status]) });
 const evs = Array.isArray(d2.body) ? d2.body.map((d) => d.event).sort() : d2.body;
-check("control: the push adds exactly one push delivery (two in all)", JSON.stringify(evs) === JSON.stringify(["issue_comment", "push"]),
+check("control: the push adds exactly one push delivery (with the comment's and #8's, three in all)",
+  JSON.stringify(evs) === JSON.stringify(["issue_comment", "issues", "push"]),
   { deliveries: evs });
 
 // The `rest:migrations` round trip, where the edge serves it.

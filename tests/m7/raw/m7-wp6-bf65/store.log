@@ -1,0 +1,5 @@
+{"step": "before", "at": "2026-12-04T12:17Z", "count": 30, "has_m7w4_run_key": false}
+{"step": "create", "success": true, "name": "graft-m7w4-run-service-key", "id": "5d6d8b71"}
+{"step": "after", "count": 31, "added": ["graft-m7w4-run-service-key"]}
+{"step": "delete", "name": "graft-m7w4-run-service-key", "id": "5d6d8b71", "success": true, "errors": []}
+{"step": "read back", "at": "12:39:46Z", "count": 30, "has_m7w4_run_key": false, "has_m4a_run_key": true}

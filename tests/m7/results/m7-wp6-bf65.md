@@ -173,7 +173,52 @@ steps on `repo:262144`. **20 of 20** (`run3.log`):
 | Controls | a comment by `m7yc` on #7 mentioning `@m7yw`: one `issue_comment` delivery and one `mention` notification; the next issue is #8 |
 | Round trip | REST export of `m7yo/tool` (`exported`; the first start answered 503, a leader shedding its read just after the import, and the retry 201), downloaded, `a_downloaded_rest_export_imports_to_the_same_records`: 3 issues, 15 records the same |
 
+**With a run control (22 of 22, `run5.log`).** The lead asked for a positive control for "no run": the sites also
+get `GRAFTYARD_PUSH_TRIGGER=1`, the edge 21.12, and a local Secrets Store `RUN_SERVICE_KEY` (`RUN_KEY=1`; without it
+`create_run` answered 503 "Binding `RUN_SERVICE_KEY` is undefined" and no run was created). After the import and the
+comment control, `m7yc` pushes one commit to `main`: exactly one run, `push` on `.github/workflows/ci.yml` at the pushed
+sha, `Queued` (no runner), and the hook's deliveries go from the comment's and #8's to those plus one `push`. Before
+that push there is no run, so the import's refs, which move `main` too, started none.
+
 The round trip found a bug that the in-memory test did not cover: `migration::export` named a protected branch by the
 rule's new id, not its archive id, so a re-import's `protected_branches` differed. It now maps back through `legacy_id`
 like every other record, and `an_import_exports_the_archive_it_came_from` compares `protected_branches` too (it failed
 before the fix).
+
+## BF-65 hosted on graft-m7w4 (2026-12-04, 12:17 to 12:44Z)
+
+The lead's GO, stop $2 above WP4's handover read ($2.67 at 12:12:48Z, prefix `graft-m7w4-` from 10:46:16Z). WP4
+handed over at 12:12:49Z after BF-62 run 4. Days only on `graft-m7w4-edge` and `graft-m7w4-site-{a,b,c}`; m7y names
+only; `m7w/bf62` untouched. Steps (`tests/importbed/hosted.sh`; raw logs in `tests/m7/raw/m7-wp6-bf65/`):
+
+| Step | Time | What |
+| --- | --- | --- |
+| Run key | 12:17Z | `graft-m7w4-run-service-key` (32 random bytes) created in the install's Secrets Store, the lead's approval: the store went from 30 to 31 entries. `graft-m4a-run-service-key` untouched |
+| `on` (edge) | 12:27Z | main `033c8fe4` (with `m7-import-hosted` `1970aa7c`), test-faults, WP4's deploy-edge line, version `26340037`, `GRAFTYARD_MIGRATIONS=1`, FORMATS_ENABLED WP4's 71 plus **32.56, 18.20, 20.8, 20.5, 21.12** (76; `formats-on.txt`) |
+| `site-on` | 12:29 to 12:33Z | WP4's site line as run, from WP4's bundle (c329dfa6, test-faults), plus `GRAFTYARD_ACTIVITY=1`, `GRAFTYARD_PUSH_TRIGGER=1` and `--run-key <store>/graft-m7w4-run-service-key`: a `9d50fef4`, b `eaf4fd65`, c `e9a061aa`. Every WP4 var kept (`GRAFTYARD_SPLIT_KEEP`, `GRAFTYARD_LAST_PUSH`, the Insights key) |
+| `drive` | 12:34 to 12:37Z | `drive.mjs` against the edge from this orb |
+| `site-off` | 12:38Z | WP4's site line as it was: a `47bb30bb`, b `f558e78f`, c `ebaaa66b`; `GRAFTYARD_ACTIVITY`, `GRAFTYARD_PUSH_TRIGGER` and `RUN_SERVICE_KEY` gone, WP4's vars kept |
+| Run key gone | 12:39:46Z | deleted; the store read back with 30 entries, as at handover |
+| `off` (edge) | 12:44Z | WP4's deploy-edge line from c329dfa6, as WP4 ran it: version `5b84f5b8`, FORMATS_ENABLED byte-equal to WP4's `formats.txt`, no `GRAFTYARD_MIGRATIONS`; `GET /user/migrations` 404 |
+
+**22 of 22** (`bf65.jsonl`). Accounts `m7ya` 327680, `m7yb` 393216, org `m7yo` 458752 (claimed), `m7yc` 7600003 and
+`m7yw` 7600004 (mapped, with PATs); `m7yo/tool` is `repo:524288`. Five import steps committed in 4 s.
+
+| Check | Result |
+| --- | --- |
+| Deliveries | the imported hook (four events, no secret): **none** from the import |
+| Runs | **none** from the import, although `.github/workflows/ci.yml` (`on: [push, pull_request]`) is on `main` and the import's refs moved `main` |
+| Notifications | **none** to `m7yw`, who watched first and is mentioned in imported #1, #4 and a comment |
+| Numbers, `created_at`, authors, states | 1, 3, 4, 7 as the archive has them; `m7yz`'s #4 and comment ghost (F255) |
+| Merged #3, comments, release, refs | as the archive: merge commit `298bc9e5` at its `merged_at`; `v1.0` by `m7ya`; four refs |
+| Controls | `m7yc`'s comment on #7: one `issue_comment` delivery, one `mention` notification; the next issue is #8; one push to `main` (`6cee6d8d`): exactly one `push` run on `ci.yml` at that sha, `Queued` (no runner), and one `push` delivery |
+| Round trip | REST export of `m7yo/tool` `exported`, downloaded (4,680 bytes), and imported again to the same records (3 issues, 15 records) |
+
+Cost: the prefix meter read $2.69 at 12:17:01Z and $2.91 at 12:44:45Z, about $0.24 for the row including the two
+installs' idle members, against the $2 stop. m7w4 went back to WP4 at 12:44:31Z for its teardown, with the m7y
+accounts and `m7yo/tool` (one queued run, no runner) left for it.
+
+**BF-65 met**, on a synthetic archive (F253): zero webhook deliveries, runs and notifications from the import, each
+with a control that fired on the same install; numbers, `created_at` and authors preserved; the `rest:migrations`
+export and import round trip. Open: F255 (REST `"user": null` for a ghost author), F254 (LFS objects, release assets
+and attachments), F253 (no real `ghe-migrator` export checked).
