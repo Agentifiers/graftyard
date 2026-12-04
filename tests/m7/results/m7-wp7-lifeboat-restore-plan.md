@@ -108,6 +108,17 @@ which is the stated RPO and needs no money to know.
   plan` and `apply` read whatever `--dir` names and do not check the genesis's source against it. That is as built for
   the vault (`--dir` serves beds). No change; noted because the manifest binds the cutoff and install, not the source.
 
+**Done, 2026-12-04, branch `m7-lifeboat-row`, $0.** `compare.py --entries <dir>` reads the export's
+`entries/<chain>/<from>-<to>` pages and fails a page whose row count differs from its name. `m7b.sh` is the hosted
+driver. `tests/m7/wp7/lifeboat-dry.sh` is the local dry run, and it passes: lifeboatbed (`KEEP=1`, all 35 lines ok)
+exported 14 chains (78 rows) and 7 packs, and failed by name on its halted `names:174` as designed. The dry run then
+planned that export at the cursor (13 chains, 69 rows) and at a cutoff one row before the newest (68 rows, none stuck).
+It restored a new install in workerd with restorebed's destination path: 7 packs were copied, all 13 chains were 200 at
+their plan index and opened, none was held, and apply exited 0. `compare.py --entries` found 13 of 13 chains byte-equal
+to the export through the destination's export endpoint, and the logs showed no wasm trap. Against the same restored
+destination, `compare.py --entries` also failed on three corrupted copies of the export, each with exit 1: one row
+changed and re-framed with a valid digest (MISMATCH), a page missing its last row, and a flipped byte (frame digest).
+
 ## Expected size, time and cost
 
 | Part | Estimate | Basis |
