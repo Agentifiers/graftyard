@@ -18,6 +18,7 @@ GROUP = 'crates/release/src/group.rs'
 OPS = 'crates/release/src/ops.rs'
 LIB = 'workers/ops/src/lib.rs'
 REL = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', '--', 'bf46', 'a_killed_graft_ops_reruns_a_rotate']
+WRAP = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', '--', 'a_first_secrets_wrap_key_rotate']
 OPSLIB = ['cargo', 'test', '-q', '-p', 'graftyard-ops', '--lib', '--', 'a_mint_wrap_key_rotate']
 
 MUTANTS = [
@@ -49,7 +50,7 @@ MUTANTS = [
      '    if c.next == 0 && active_slot(fold, secret, w) == slot {',
      '    if false && c.next == 0 && active_slot(fold, secret, w) == slot {', REL),
     ("SecretsWrapKey's first Rotate reads the fold's default 0, not SECRETS_WRAP_KEY_CURRENT", OPS,
-     '        (SecretName::SecretsWrapKey, None) => w.wrap_var,', '        (SecretName::SecretsWrapKey, None) => 0,', REL),
+     '        (SecretName::SecretsWrapKey, None) => w.wrap_var,', '        (SecretName::SecretsWrapKey, None) => 0,', WRAP),
     ("a failed host step still commits its IntentStep", OPS,
      '                if let Err(x) = e.rotate(&fold, secret, slot, step).await {',
      '                if let Err(x) = e.rotate(&fold, secret, slot, step).await && false {', REL),
