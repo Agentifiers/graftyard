@@ -6,7 +6,8 @@
 # `Grow`s, each a one-site `Joint`, and their `Leave`s), then reads every voter's register. A member's `/ping` waits
 # 40 ms (`PING_MS`), so a new voter passes MIN_PAIR_RTT. Exits 1 unless the Solo member led on its own, the move ends
 # on three voters in `Normal`, no write failed, and every acknowledged write is in every voter's value and on its
-# disk, in order (BM-7's "A `Solo` group moves to `Tri` under load with no failed write").
+# disk, in order (BM-7's "A `Solo` group moves to `Tri` under load with no failed write"), and each site's registry row
+# names its voter and sites 0 to 2 (F252).
 #   bash tests/solobed/run.sh             # build, serve, drive, stop
 #   OUT=dir bash tests/solobed/run.sh     # reuse a site build in dir/out
 # Needs worker-build and tests/m0's wrangler. Run from the repository root.
@@ -120,6 +121,14 @@ for a in r["audits"]:
     if a["value"] != want or a["disk"] != want:
         fail(f"{a['do_name']} does not hold every acknowledged write in order: {a.get('raw')}")
 print("applied:", r["applied"])
+# F252: each site's registry row names that site's voter and all three sites, as each voter rewrote it on the config
+# that grew the group, the Solo member's row included.
+by_site = {int(v.split("#f")[-1]): v for v in r["voters"]}
+for x in r["rows"]:
+    row = x["row"] or {}
+    print(f"  registry row on site {x['site']}: {x['status']} {row.get('do_name')} sites {row.get('sites')}")
+    if x["status"] != 200 or row.get("do_name") != by_site.get(x["site"]) or sorted(row.get("sites", [])) != [0, 1, 2]:
+        fail(f"site {x['site']}'s registry row is not its voter's with sites 0 to 2: {x}")
 sys.exit(0 if ok else 1)
 PY
 ok=$?

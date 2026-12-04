@@ -5,7 +5,8 @@
 // with `{"to": Tri}` until `Done`: `Grow` (a new member on site 1 beside the voter, `Joint`), `Leave` (`Normal`),
 // then the same for site 2 (M7-WP5's `LeaveEvaluation` group move; BM-7's "A `Solo` group moves to `Tri` under load
 // with no failed write"). It reports every write's answer and every member's `/audit` of the key after the move, so
-// `run.sh` checks that no write failed and every acknowledged one is on all three members.
+// `run.sh` checks that no write failed and every acknowledged one is on all three members, and each site's registry
+// row for the chain (F252), so it checks that every voter's row names sites 0, 1 and 2.
 import site, * as classes from "./out/index.js";
 
 export const { Registry, GitShard, HookSequencer, Inbox, LogRelay, RunnerBroker, SearchShard } = classes;
@@ -99,8 +100,16 @@ async function drive(env, chain) {
       disk: a.body?.diskValues?.k ?? a.body?.fold?.diskValues?.k ?? null, raw: a.status === 200 ? null : JSON.stringify(a.body).slice(0, 200) });
   }
   const stats = await Promise.all(voters.map(async (v) => (await call(v.site, v.do_name, "/status")).body));
+  // F252: each site's `MemberRegistry` row for the chain, which each voter rewrites once it applies a config that
+  // changes its sites (`row_sync`). The shard is the chain's SHA-256's first byte mod 64 (`MemberRegistry::for_chain`).
+  const shard = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(chain)))[0] % 64;
+  const rows = [];
+  for (const s of [0, 1, 2]) {
+    const r = await env[`REGISTRY_${s}`].getByName(`registry#${shard}`).fetch(`https://registry/row?chain=${chain}`);
+    rows.push({ site: s, status: r.status, row: r.status === 200 ? await r.json() : null });
+  }
   return { role, steps, moveMs, writes, voters: voters.map((v) => v.do_name), home: status?.config?.config?.normal?.home ?? null,
-    configKind: Object.keys(status?.config?.config ?? {})[0] ?? null, audits,
+    configKind: Object.keys(status?.config?.config ?? {})[0] ?? null, audits, rows,
     applied: stats.map((s) => ({ doName: s?.doName, role: s?.role, commit: s?.commit, applied: s?.applied })) };
 }
 

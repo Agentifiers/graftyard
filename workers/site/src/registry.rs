@@ -1,5 +1,6 @@
 //! `MemberRegistry`: one object per (site, shard) on each site script. A member writes its row before it stores its
-//! first entry and rewrites it on each config change. The owner-placement move enumerates groups from the rows whose
+//! first entry and rewrites it on each committed config it applies, deleting the rows of the voters that config drops
+//! (`crate::host`, `sync_row`; F252). The owner-placement move enumerates groups from the rows whose
 //! `sites` include a site, and `ReplaceMember` from every row (`/all_rows`, `crate::replace`) (`design/DESIGN.md`,
 //! Shape, the registry paragraph).
 
