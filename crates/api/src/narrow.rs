@@ -11,11 +11,15 @@
 //! A route that reads the directory to choose rows (`by_login`, for a GraphQL `filterBy` or a search qualifier) or a
 //! mutation is answered `{"whole": true}`: the edge reads the whole tiers for it as before. `Overlaps` and `Provenance`
 //! read tables whole tiers leave out (`hosted::UNSERVED`), so the edge answers them 503 instead.
+//!
+//! A write's plan is recorded the same way (`write_answer`, F107): the member runs the planner the edge runs for a REST
+//! write or a GraphQL mutation, and the edge plans over the rows it read. The reply renders on the leader.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use graftyard_fold::{Key, Read, Val};
+use graftyard_git::issue_ops::IssueOp;
 use graftyard_git::issues::AppId;
 use graftyard_git::refs::{ObjectId, RefName};
 use graftyard_identity::RepoPermission;
@@ -47,6 +51,137 @@ pub enum Route {
     Overlaps(crate::overlaps::OverlapQuery),
     /// `GET /api/graftyard/v1/repos/{o}/{r}/provenance` for the commit blame named, as 40 hex digits.
     Provenance { commit: String },
+}
+
+/// What the edge asks a member to answer for a write (F107, `decisions/DECISIONS.md`, "`write-rows`"): the
+/// repository as the request names it, whether the edge's install enabled 32.37 (which steers a plan,
+/// `Directory::milestones`), and the write. Sent as `{"rows": {"access": true, "write": spec}}`, which a member built
+/// before answers with the access rows alone and no `"write": true`, so the edge reads the whole tiers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WriteSpec {
+    pub at: RepoRef,
+    pub milestones: bool,
+    pub write: Write,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Write {
+    /// A REST write `rest_write_serves` names: its method, the path's segments after `{o}/{r}`, and its body.
+    Rest { method: String, tail: Vec<String>, body: Value },
+    /// A GraphQL mutation: its document, variables, and operation name.
+    Mutation { query: String, variables: Option<Map<String, Value>>, op: Option<String> },
+}
+
+/// Whether a REST write plans over a write read (`Write::Rest`): each one whose plan reads a few rows of the fold.
+/// Every other write reads the whole tiers, its merge rows, or its command rows.
+pub fn rest_write_serves(method: &str, tail: &[&str]) -> bool {
+    match (method, tail) {
+        ("POST", ["issues", _, "comments"] | ["issues"] | ["pulls"] | ["releases"] | ["git", "refs"]) => true,
+        ("PATCH", ["git", "refs", _, ..]) => true,
+        ("POST" | "PUT" | "DELETE", ["issues", _, "labels", rest @ ..]) => rest.len() <= 1,
+        _ => false,
+    }
+}
+
+/// What a write's plan gives: the issue command, or the reply when nothing commits (a refusal, or a ref write's
+/// update, which commits as a `Push`).
+pub type Planned = Result<IssueOp, Reply>;
+
+/// The REST write `rest_write_serves` names, planned as the edge's route plans it (`workers/edge/src/api.rs`,
+/// `rest_repo`); `None` for any other route. A ref write answers its update's refusal, or 204 for an update it
+/// would commit.
+pub fn rest_write_plan(r: &Repo<'_>, method: &str, tail: &[&str], body: &Value) -> Option<Planned> {
+    use crate::{release, rest};
+    Some(match (method, tail) {
+        ("POST", ["issues", n, "comments"]) => rest::plan_create_issue_comment(r, n, body),
+        ("POST", ["issues"]) => rest::plan_issue_create(r, body),
+        ("POST", ["pulls"]) => rest::plan_create_pull(r, body),
+        ("POST", ["releases"]) => release::plan_create(r, body),
+        (m @ ("POST" | "PUT" | "DELETE"), ["issues", n, "labels", rest @ ..]) if rest.len() <= 1 => {
+            let b = if m == "DELETE" { &Value::Null } else { body };
+            rest::plan_issue_labels(r, m, n, rest.first().copied(), b)
+        }
+        ("POST", ["git", "refs"]) | ("PATCH", ["git", "refs", _, ..]) => {
+            let reference = match tail {
+                [_, _, rest @ ..] if !rest.is_empty() => Some(rest.join("/")),
+                _ => None,
+            };
+            Err(rest::plan_write_ref(r, reference.as_deref(), body).map_or_else(|x| x, |_| Reply::empty(204)))
+        }
+        _ => return None,
+    })
+}
+
+/// A member's answer to a write read (`{"rows": {"access": true, "write": spec}}`, `WriteSpec`) over its tiers at
+/// `index`: the rows the write's plan reads, the core rows the edge reads for its command (`commit_issue_rid`:
+/// `lease::marks` and a review's `AgentMeta`), the access rows, and as login picks every account the whole tiers name
+/// (`named`), since the reply renders on the leader with the logins a whole-tier read knew. `{"whole": true}` for a
+/// plan that reads what only the edge's directory holds (a fork's head, the owner's or the install's `Authz`), a merge
+/// (`mergePullRequest` by a legacy id), or anything not a write this release plans; `{"error": ..}` for a spec it
+/// cannot read. Nothing is cached: the spec carries the request's body.
+pub fn write_answer(
+    core: &dyn Read,
+    meta: Option<&dyn Read>,
+    index: u64,
+    spec: &Value,
+    named: &dyn Fn() -> std::collections::BTreeSet<AccountId>,
+) -> Value {
+    let Ok(spec) = WriteSpec::deserialize(spec) else { return json!({ "error": "not a write read spec" }) };
+    let mut access = TierRows::access_rows(core);
+    let Some(meta) = meta else {
+        return to_value(TierRows { index, core: access, meta: None, complete: true, picks: Some(Vec::new()) });
+    };
+    let Ok(host) = Host::new(RECORD_HOST, false) else { return json!({ "error": "host" }) };
+    let paused = Cell::new(false);
+    let (c, m) = (Recorder::new(core, &paused), Recorder::new(meta, &paused));
+    let dir = Recording {
+        home: spec.at.clone(),
+        paused: &paused,
+        picks: RefCell::new(Vec::new()),
+        whole: Cell::new(false),
+        asked: RefCell::new(Default::default()),
+        write: Some(spec.milestones),
+    };
+    let r = Repo { host: &host, at: spec.at.clone(), core: &c, meta: &m, dir: &dir };
+    let op = match &spec.write {
+        Write::Rest { method, tail, body } => {
+            let tail: Vec<&str> = tail.iter().map(String::as_str).collect();
+            match rest_write_plan(&r, method, &tail, body) {
+                Some(p) => p.ok(),
+                None => return json!({ "whole": true }),
+            }
+        }
+        Write::Mutation { query, variables, op } => {
+            let Ok(req) = crate::exec::Request::parse(query, variables.clone(), op.clone()) else {
+                return json!({ "whole": true });
+            };
+            match crate::graphql::plan(&req, &r).map(|p| p.plan) {
+                Ok(crate::graphql::Plan::Issue(op)) => Some(*op),
+                Ok(crate::graphql::Plan::Merge(_)) => return json!({ "whole": true }),
+                _ => None,
+            }
+        }
+    };
+    if let Some(op) = op {
+        graftyard_git::lease::marks(&op, &c);
+        if let IssueOp::Review { n, .. } = op {
+            graftyard_git::tiers::agent_meta(&c, n);
+        }
+    }
+    // A plan that read what only the edge's directory holds plans over the whole tiers.
+    match dir.whole.get() {
+        true => json!({ "whole": true }),
+        false => {
+            let all = named();
+            let mut picks = dir.picks.into_inner();
+            picks.extend(login_picks(all.clone(), spec.at.owner_id, &all));
+            let mut core = c.into_rows();
+            access.retain(|(t, k, _)| !core.iter().any(|(t2, k2, _)| t2 == t && k2 == k));
+            core.append(&mut access);
+            to_value(TierRows { index, core, meta: Some(m.into_rows()), complete: true, picks: Some(picks) })
+        }
+    }
 }
 
 /// Whether `rest_get` serves `GET` of this tail.
@@ -167,6 +302,20 @@ struct Recording<'a> {
     whole: Cell<bool>,
     /// Every account whose login the reply asked for.
     asked: RefCell<std::collections::BTreeSet<AccountId>>,
+    /// For a write's plan (`write_answer`), whether the edge's install enabled 32.37, which steers the planner. `None`
+    /// for a read, whose renderer records the milestone rows either way.
+    write: Option<bool>,
+}
+
+impl Recording<'_> {
+    /// An answer only the edge's directory holds: a write's planner would take another branch, and read rows the
+    /// member did not, so the write reads the whole tiers.
+    fn edge_only<T>(&self) -> Option<T> {
+        if self.write.is_some() {
+            self.whole.set(true);
+        }
+        None
+    }
 }
 
 impl Directory for Recording<'_> {
@@ -180,7 +329,13 @@ impl Directory for Recording<'_> {
     fn is_org(&self, _: AccountId) -> bool {
         false
     }
+    /// A read's selection by login makes it whole. A write's plan (`write_answer`) only resolves the logins its body
+    /// names, which the edge reads into its directory, and reads no row by the account: the placeholder takes the path
+    /// a resolved login takes, whose rows cover an unresolved one's, which stops sooner.
     fn by_login(&self, _: &str) -> Option<AccountId> {
+        if self.write.is_some() {
+            return Some(AccountId(DbId(0)));
+        }
         self.whole.set(true);
         None
     }
@@ -188,10 +343,22 @@ impl Directory for Recording<'_> {
         None
     }
     fn repo(&self, id: RepoId) -> Option<RepoRef> {
-        (self.home.id == id).then(|| self.home.clone())
+        if self.home.id == id { Some(self.home.clone()) } else { self.edge_only() }
     }
     fn ref_of(&self, _: RepoId, _: &RefName) -> Option<ObjectId> {
-        None
+        self.edge_only()
+    }
+    fn heads_by_owner(&self, _: &str) -> Option<RepoRef> {
+        self.edge_only()
+    }
+    fn owner_authz(&self) -> Option<&graftyard_identity::AuthzFold> {
+        self.edge_only()
+    }
+    fn install_authz(&self) -> Option<&graftyard_identity::AuthzFold> {
+        self.edge_only()
+    }
+    fn milestones(&self) -> bool {
+        self.write.unwrap_or(true)
     }
     fn team(&self, _: DbId) -> Option<(String, String, String)> {
         None
@@ -256,6 +423,7 @@ pub fn answer(
         picks: RefCell::new(Vec::new()),
         whole: Cell::new(false),
         asked: RefCell::new(Default::default()),
+        write: None,
     };
     let r = Repo { host: &host, at: spec.at.clone(), core: &c, meta: &m, dir: &dir };
     match &spec.route {

@@ -540,7 +540,7 @@ pub(crate) async fn read_repo(
         }
     }
     let merge = match &rows {
-        Rows::All | Rows::Core | Rows::Api(_) | Rows::Command(_) => None,
+        Rows::All | Rows::Core | Rows::Api(_) | Rows::Command(_) | Rows::Write(_) => None,
         Rows::Merge(of, _) => Some(*of),
     };
     let core_only = matches!(&rows, Rows::Core) || matches!(&rows, Rows::Command(s) if !s.loaded);
@@ -580,6 +580,11 @@ pub(crate) async fn read_repo(
             Rows::Command(mut spec) => {
                 spec.owner = repo.owner.0.0;
                 command_tier_rows(c, &repo, &spec).await
+            }
+            Rows::Write(write) => {
+                let milestones = c.cfg.enabled.contains(&graftyard_git::issue_ops::call::REPO_FORMAT_MILESTONES);
+                let spec = graftyard_api::narrow::WriteSpec { at: at.clone(), milestones, write };
+                write_tier_rows(c, &repo, &spec).await
             }
             _ => tier_rows(c, &repo, merge).await,
         }
@@ -682,6 +687,9 @@ pub(crate) enum Rows {
     /// A command's read (`CommandSpec`): the read gate's rows and the one task it names. `served_meta` serves it with
     /// an empty metadata view while that tier loads unless the spec needs it loaded.
     Command(CommandSpec),
+    /// A write's read (`graftyard_api::narrow::write_answer`, F107): the rows its plan reads, else both whole tiers
+    /// when the member answers that the plan needs them or predates the read.
+    Write(graftyard_api::narrow::Write),
 }
 
 /// The member's split of a read it answered (`stages`, `[grant, waited]` ms): `tier_grant`, the wait for the
@@ -710,6 +718,24 @@ async fn command_tier_rows(c: &Ctx<'_>, repo: &Repo, spec: &CommandSpec) -> Resu
     let q = json!({ "q": { "rows": { "access": true, "command": spec }, "ranges": true } });
     match rows_read(c, repo, &q).await? {
         Ok(v) if v["value"]["command"] == json!(true) => Ok(Ok(v)),
+        Ok(_) => tier_rows(c, repo, None).await,
+        Err(r) => Ok(Err(r)),
+    }
+}
+
+/// A write's read (`{"rows": {"access": true, "write": spec}}`, `graftyard_api::narrow::write_answer`), or both whole
+/// tiers from a member that answers without `"write": true`: one whose plan needs them answers `whole`, and one built
+/// before the read answers the access rows alone.
+async fn write_tier_rows(
+    c: &Ctx<'_>,
+    repo: &Repo,
+    spec: &graftyard_api::narrow::WriteSpec,
+) -> Result<std::result::Result<Value, Reply>> {
+    let q = json!({ "q": { "rows": { "access": true, "write": spec }, "ranges": true } });
+    match rows_read(c, repo, &q).await? {
+        // A split parent that missed a child row answers so (`missedChild`), which `parsed_rows` sheds, as a narrow
+        // read's: the whole tiers would be the read this one replaces.
+        Ok(v) if v["value"]["write"] == json!(true) || v["value"].get("missedChild").is_some() => Ok(Ok(v)),
         Ok(_) => tier_rows(c, repo, None).await,
         Err(r) => Ok(Err(r)),
     }
@@ -2105,14 +2131,18 @@ async fn graphql_post(c: &Ctx<'_>, req: &mut Request, host: &Host) -> Result<Rep
         Some(Ok((owner, name, repo, a, rows))) => {
             let rows = match merging {
                 Some(id) => Rows::Merge(MergeOf::Id(graftyard_types::DbId(id)), rows),
-                // A query reads only the rows its reply renders (`graftyard_api::narrow`); a mutation plans on both
-                // whole tiers.
+                // A query reads only the rows its reply renders (`graftyard_api::narrow`), and a mutation only the rows
+                // its plan reads (F107), else both whole tiers when the member says the plan needs them.
                 None if !gq.is_mutation().unwrap_or(true) => Rows::Api(graftyard_api::narrow::Route::Graphql {
                     query: q.clone(),
                     variables: vars.clone(),
                     op: body["operationName"].as_str().map(str::to_owned),
                 }),
-                None => Rows::All,
+                None => Rows::Write(graftyard_api::narrow::Write::Mutation {
+                    query: q.clone(),
+                    variables: vars.clone(),
+                    op: body["operationName"].as_str().map(str::to_owned),
+                }),
             };
             let rd = read_repo(c, repo.clone(), &owner, &name, Some(&who), a.clone(), rows, Gate::Readers).await?;
             (owner, name, rd, Some((repo, a)))
@@ -2571,10 +2601,29 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
     // each one parsed a 1 MB dump at journey 9, and REST merges ran 1.2 to 4.4 s at 500 agents (LM-1 round 7).
     // A write whose plan reads no row reads the read gate's rows alone (`command-rows`).
     let command = rest_command(&method, tail);
-    let rows = || match merge_of {
-        Some(of) => Rows::Merge(of, None),
-        None if command => Rows::Command(CommandSpec { loaded: true, ..CommandSpec::default() }),
-        None => Rows::All,
+    // F264's REST pull request create, served only once 32.52 is enabled (404 before, as it was).
+    let pulls_on = c.cfg.enabled.contains(&graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE);
+    // F107: a served write whose plan reads a few rows of the fold reads only those (`Rows::Write`): its body is read
+    // first, since the member plans it. Under the agent media type the reply's trust view reads rows the plan does not
+    // (`trust::layer`), so that write reads the whole tiers as before.
+    let write = graftyard_api::narrow::rest_write_serves(method.as_ref(), tail)
+        && (routes_on || tail != ["issues"])
+        && (comment_on || !comment_route)
+        && (pulls_on || tail != ["pulls"])
+        && !graftyard_api::trust::opted_in(agent_accept.as_deref());
+    let mut write_body = match write {
+        true => Some(serde_json::from_slice::<Value>(&req.bytes().await?).unwrap_or(Value::Null)),
+        false => None,
+    };
+    let rows = || match (merge_of, &write_body) {
+        (Some(of), _) => Rows::Merge(of, None),
+        (None, _) if command => Rows::Command(CommandSpec { loaded: true, ..CommandSpec::default() }),
+        (None, Some(b)) => Rows::Write(graftyard_api::narrow::Write::Rest {
+            method: method.to_string(),
+            tail: tail.iter().map(|s| (*s).to_owned()).collect(),
+            body: b.clone(),
+        }),
+        (None, None) => Rows::All,
     };
     let rd = match (at, found) {
         (graftyard_wire::RepoPath::Name { owner, name }, Some(Ok(Some(repo)))) if ahead.is_some() => {
@@ -2633,7 +2682,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
     // A REST issue create's body, read before the view borrows `rd`: an assignee login the tiers do not name is read
     // into the directory, so the plan resolves it and the leader renders it.
     let issue_body = if routes_on && method == Method::Post && tail == ["issues"] {
-        let b = serde_json::from_slice::<Value>(&req.bytes().await?).unwrap_or(Value::Null);
+        let b = held_body(req, &mut write_body).await?;
         for login in rest::issue_create_logins(&b) {
             if graftyard_api::view::Directory::by_login(&rd.dir, &login).is_none()
                 && let Ok(Some(a)) = crate::account_of(c, &login).await
@@ -2648,9 +2697,8 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
     // F264's REST pull request create, served only once 32.52 is enabled (404 before, as it was): its body, read before
     // the view borrows `rd`. A `head` of `owner:branch` naming another owner is a fork's head, read for the plan as
     // GraphQL's `createPullRequest` reads one (`fork_head_tip`), once forks are enabled.
-    let pulls_on = c.cfg.enabled.contains(&graftyard_git::issue_ops::call::REPO_FORMAT_PULL_CREATE);
     let pull_body = if pulls_on && method == Method::Post && tail == ["pulls"] {
-        let b = serde_json::from_slice::<Value>(&req.bytes().await?).unwrap_or(Value::Null);
+        let b = held_body(req, &mut write_body).await?;
         if let Some(w) = &who
             && crate::forks::on(c)
             && let Some(owner) = rest::pull_create_head_owner(&b).filter(|o| !o.eq_ignore_ascii_case(&rd.at.owner))
@@ -2864,7 +2912,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 Ok(w) => w,
                 Err(x) => return Ok(x),
             };
-            match rest::plan_create_issue_comment(&r, n, &body(req.bytes().await?)) {
+            match rest::plan_create_issue_comment(&r, n, &held_body(req, &mut write_body).await?) {
                 Ok(op) => {
                     let what = What::IssueCommentCreated { n: n.parse().unwrap_or(0) };
                     commit_issue(c, &rd, &who, to_wire(op), what).await?
@@ -3007,7 +3055,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 _ => "DELETE",
             };
             let name = rest.first().copied();
-            let b = if m == "DELETE" { Value::Null } else { body(req.bytes().await?) };
+            let b = if m == "DELETE" { Value::Null } else { held_body(req, &mut write_body).await? };
             match rest::plan_issue_labels(&r, m, n, name, &b) {
                 Ok(op) => {
                     let what = What::IssueLabels { n: n.parse().unwrap_or(0), empty: m == "DELETE" && name.is_none() };
@@ -3043,7 +3091,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 Ok(w) => w,
                 Err(x) => return Ok(x),
             };
-            match release::plan_create(&r, &body(req.bytes().await?)) {
+            match release::plan_create(&r, &held_body(req, &mut write_body).await?) {
                 Ok(op) => commit_issue(c, &rd, &who, to_wire(op), What::ReleaseCreated).await?,
                 Err(x) => x,
             }
@@ -3110,16 +3158,8 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 Ok(w) => w,
                 Err(x) => return Ok(x),
             };
-            // Once 32.37 is enabled, a `milestone` is set in the create's own command.
-            let b = issue_body.as_ref().unwrap_or(&Value::Null);
-            let plan = match rest::split_milestone(&r, b) {
-                Ok((rest, Some(m))) if milestones_on => {
-                    rest::plan_create_issue(&r, &rest).map(|op| rest::with_milestone(op, m))
-                }
-                Err(x) if milestones_on => Err(x),
-                _ => rest::plan_create_issue(&r, b),
-            };
-            match plan {
+            // Once 32.37 is enabled (`HostedDir::milestones`), a `milestone` is set in the create's own command.
+            match rest::plan_issue_create(&r, issue_body.as_ref().unwrap_or(&Value::Null)) {
                 Ok(op) => commit_issue(c, &rd, &who, to_wire(op), What::IssueCreated).await?,
                 Err(x) => x,
             }
@@ -3243,7 +3283,7 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
                 [_, _, rest @ ..] if !rest.is_empty() => Some(rest.join("/")),
                 _ => None,
             };
-            match rest::plan_write_ref(&r, reference.as_deref(), &body(req.bytes().await?)) {
+            match rest::plan_write_ref(&r, reference.as_deref(), &held_body(req, &mut write_body).await?) {
                 Ok((u, force)) => crate::agents::write_ref(c, &rd, &r, &who, u, force).await?,
                 Err(x) => x,
             }
@@ -3308,6 +3348,15 @@ async fn rest_repo(c: &Ctx<'_>, req: &mut Request, host: &Host, p: &str, query: 
         _ => Reply::not_found(),
     };
     Ok(graftyard_api::trust::layer(agent_accept.as_deref(), p, &r, reply))
+}
+
+/// A REST write's body as JSON (null when it is not): the one `rest_repo` read ahead for a write read (`Rows::Write`),
+/// else read now.
+async fn held_body(req: &mut Request, held: &mut Option<Value>) -> Result<Value> {
+    match held.take() {
+        Some(v) => Ok(v),
+        None => Ok(serde_json::from_slice::<Value>(&req.bytes().await?).unwrap_or(Value::Null)),
+    }
 }
 
 /// A repository `GET` that `graftyard_api::narrow::rest_get` serves, rendered from a narrow read: only the rows its
@@ -4215,6 +4264,41 @@ mod tests {
             (Post, "statuses"),
         ] {
             assert!(!rest(m.clone(), p), "{m:?} {p}");
+        }
+    }
+
+    /// F107: the REST writes BF-62's load sends plan over a write read (`Rows::Write`), as do an issue's labels and a
+    /// pull request create; a merge, a review comment, a release edit, and every read keep their reads.
+    #[test]
+    fn plan_reading_rest_writes_read_their_write_rows() {
+        use graftyard_api::narrow::rest_write_serves;
+        let serves = |m: &str, p: &str| rest_write_serves(m, &p.split('/').collect::<Vec<_>>());
+        for (m, p) in [
+            ("POST", "issues/5/comments"),
+            ("POST", "issues"),
+            ("POST", "pulls"),
+            ("POST", "releases"),
+            ("POST", "git/refs"),
+            ("PATCH", "git/refs/heads/main"),
+            ("POST", "issues/1/labels"),
+            ("PUT", "issues/1/labels"),
+            ("DELETE", "issues/1/labels"),
+            ("DELETE", "issues/1/labels/bug"),
+        ] {
+            assert!(serves(m, p), "{m} {p}");
+        }
+        for (m, p) in [
+            ("GET", "issues/5/comments"),
+            ("PUT", "pulls/2/merge"),
+            ("POST", "pulls/2/comments"),
+            ("PATCH", "releases/4"),
+            ("POST", "git/trees"),
+            ("DELETE", "git/refs/heads/main"),
+            ("PATCH", "git/refs"),
+            ("POST", "labels"),
+            ("DELETE", "issues/1/labels/a/b"),
+        ] {
+            assert!(!serves(m, p), "{m} {p}");
         }
     }
 

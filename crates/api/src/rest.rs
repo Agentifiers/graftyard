@@ -474,6 +474,16 @@ pub fn plan_create_issue(r: &Repo<'_>, body: &Value) -> Result<graftyard_git::is
     Ok(graftyard_git::issue_ops::IssueOp::OpenIssue { title: title.into(), body: text.into(), labels, assignees })
 }
 
+/// `POST /repos/{o}/{r}/issues`' command with its body's `milestone` once 32.37 is enabled (`Directory::milestones`),
+/// set in the create's own command; before then the body plans as `plan_create_issue` plans it.
+pub fn plan_issue_create(r: &Repo<'_>, body: &Value) -> Result<graftyard_git::issue_ops::IssueOp, Reply> {
+    match split_milestone(r, body) {
+        Ok((rest, Some(m))) if r.dir.milestones() => plan_create_issue(r, &rest).map(|op| with_milestone(op, m)),
+        Err(x) if r.dir.milestones() => Err(x),
+        _ => plan_create_issue(r, body),
+    }
+}
+
 /// The 201 of a committed `OpenIssue` from `POST .../issues`: the issue as the leader's tiers hold it after the entry
 /// applied, with `Location`, as GHES 3.22's description gives it.
 pub fn issue_created(acked: &graftyard_raft::Acked<graftyard_git::issue_ops::IssueOut>, after: &Repo<'_>) -> Reply {

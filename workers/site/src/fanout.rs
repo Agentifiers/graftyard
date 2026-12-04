@@ -919,6 +919,30 @@ mod tests {
         assert!(Repo::read_json(&a, &bad).get("error").is_some());
     }
 
+    /// F107: a write's read goes only to a loaded member and is answered with `"write": true` beside its rows; a plan
+    /// the member cannot make answers `whole` with no marker, so the edge reads both tiers, and a spec it cannot read
+    /// answers `error`.
+    #[test]
+    fn a_write_read_is_answered_with_its_rows_and_the_marker() {
+        use crate::family::follower_query;
+        use graftyard_api::hosted::TierRows;
+        let at = json!({ "id": 81, "owner": "o", "owner_id": 1, "name": "r" });
+        let write = |w: serde_json::Value| {
+            json!({ "rows": { "access": true, "write": { "at": at, "milestones": false, "write": w } },
+            "ranges": true })
+        };
+        let comment = write(json!({ "rest": { "method": "POST", "tail": ["issues", "1", "comments"], "body": {} } }));
+        assert!(follower_query(&comment, true) && !follower_query(&comment, false), "loaded members only");
+        let a = RepoFold::new(RepoId(DbId(81)), AccountId(DbId(1)));
+        let v = Repo::read_json(&a, &comment);
+        assert_eq!(v["write"], json!(true), "{v}");
+        assert!(TierRows::from_value(&v).unwrap().picks.is_some());
+        let hook = write(json!({ "rest": { "method": "POST", "tail": ["hooks"], "body": {} } }));
+        assert_eq!(Repo::read_json(&a, &hook), json!({ "whole": true }));
+        let bad = json!({ "rows": { "access": true, "write": { "at": 5 } } });
+        assert!(Repo::read_json(&a, &bad).get("error").is_some());
+    }
+
     /// A metadata tier that has not loaded (`TierStore::loaded`).
     #[derive(Clone, Debug, Default)]
     struct Unloaded;

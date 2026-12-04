@@ -619,6 +619,8 @@ pub fn follower_query(q: &Value, meta_loaded: bool) -> bool {
         Some(r) if r.get("child").is_some() => meta_loaded,
         // A command read that needs the metadata tier (`CommandSpec::loaded`): a loaded member, as its whole-tier read.
         Some(r) if r.get("command").and_then(|c| c.get("loaded")) == Some(&Value::Bool(true)) => meta_loaded,
+        // A write's read (F107) plans over the metadata tier: a loaded member, as its whole-tier read.
+        Some(r) if r.get("write").is_some() => meta_loaded,
         Some(r) => r.get("access").is_some() || r.get("agent").is_some() || r.get("actions").is_some(),
         None => false,
     }
@@ -711,6 +713,19 @@ fn repo_read(fold: &git::repo::RepoFold, q: &Value) -> Value {
         });
         let mut v = serde_json::to_value(rows).unwrap_or(Value::Null);
         v["command"] = json!(true);
+        return v;
+    }
+    // A write's read (`graftyard_api::narrow::write_answer`, F107): the rows its plan reads, with `"write": true` so
+    // the edge knows this member answered it; a `whole` or `error` answer carries none, and the edge reads both tiers.
+    if let Some(spec) = q.get("rows").filter(|r| r.get("access").is_some()).and_then(|r| r.get("write")) {
+        let index = graftyard_fold::meta(&*fold.core).applied.0;
+        let mut v = crate::split::with_filled(fold, |m| {
+            let meta: Option<&dyn graftyard_fold::Read> = fold.meta.loaded().then_some(m);
+            graftyard_api::narrow::write_answer(&fold.core, meta, index, spec, &|| named_accounts(fold))
+        });
+        if v.get("whole").is_none() && v.get("error").is_none() {
+            v["write"] = json!(true);
+        }
         return v;
     }
     if let Some(r) = q.get("rows").filter(|r| r.get("access").is_some()) {
