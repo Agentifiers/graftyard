@@ -1,0 +1,23 @@
+{"at": 1796371556223, "msg": "graft-controller: create from m3org/fork-fh4#1: 201"}
+{"at": 1796371557775, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 stored Queued"}
+{"at": 1796371567623, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 workspace of m3org/fork-fh4: 201 \"m3org-agents/fork-fh4\""}
+{"at": 1796371574394, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 test command: None"}
+{"at": 1796371575410, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 started 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3-1 from Base"}
+{"at": 1796371587408, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 WORKSPACE access_tokens: 422 \"graftyard_task names no task of this repository\""}
+{"at": 1796371588075, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 open: no workspace token"}
+{"at": 1796371588075, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 WORKSPACE access_tokens: 422 \"graftyard_task names no task of this repository\""}
+{"at": 1796371589482, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 PATCH in_progress: 200"}
+{"at": 1796371602473, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 refused ReceivePackBase: receive-pack is refused on m3org/fork-fh4"}
+{"at": 1796371605513, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 refused ReceivePackBase: receive-pack is refused on m3org/fork-fh4"}
+{"at": 1796371608542, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 refused ReceivePackBase: receive-pack is refused on m3org/fork-fh4"}
+{"at": 1796371611571, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 refused ReceivePackBase: receive-pack is refused on m3org/fork-fh4"}
+{"at": 1796371614599, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 refused ReceivePackBase: receive-pack is refused on m3org/fork-fh4"}
+{"at": 1796371619484, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 alarm: Start { sandbox: SandboxId(\"01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3-2\"), from: Base }, hold None"}
+{"at": 1796371620450, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 started 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3-2 from Base"}
+{"at": 1796371626099, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 lease: 201 null"}
+{"at": 1796371629888, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 draft push 23f2edabc72f245d1072d10d31dcd81c9b18a3bc: 200 ok true"}
+{"at": 1796371634183, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 draft: 200 Some(2) null"}
+{"at": 1796371635688, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 PATCH in_progress: 200"}
+{"at": 1796371665951, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 alarm: Stop, hold Some((\"31bb9bcb-fc35-4cd8-bc6d-e84c77cebb23\", 1796371665951))"}
+{"at": 1796371665951, "msg": "graft-controller: App key slots KeySlots { agent: 0, workspace: 0 } -> KeySlots { agent: 1, workspace: 1 }"}
+{"at": 1796371667171, "msg": "graft-controller: task 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3 refused late traffic from 01a24016-9ee6-8c0e-8f6f-2ade5bccfdb3-2 (1 late)"}

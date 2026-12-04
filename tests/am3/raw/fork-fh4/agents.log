@@ -1,0 +1,32 @@
+2026-12-04T07:58:03Z
+e3d568cb3
+kill-row init exit 0
+kill-row register exit 0
+kill-row keys exit 0
+kill-row infra exit 0
+app ids 3801088 3866624
+  graft-agents-m4a-AGENTS_APP_KEY_B: written to Secrets Store <runner-store-id>; no copy kept
+wrote ~/.graft-m4a/kill/agents/agents-rotate-graftyard-agent.request.json: the PutApp the agents account cannot commit; commit it as the operator
+bind both slots before the Rotate, with no version after it: "slots": {"AGENT_APP_KEY": ["graft-agents-m4a-AGENTS_APP_KEY_A", "graft-agents-m4a-AGENTS_APP_KEY_B
+the PutApp carries no webhook secret, so graftyard-agent's webhook is unsigned from its commit until the Rotate's last step sets it again through PATCH /app/hoo
+then sign Rotate {secret: AgentsAppKey, slot: 1}
+rotate graftyard-agent exit 0
+  graft-agents-m4a-WORKSPACE_APP_KEY_B: written to Secrets Store <runner-store-id>; no copy kept
+wrote ~/.graft-m4a/kill/agents/agents-rotate-graftyard-workspace.request.json: the PutApp the agents account cannot commit; commit it as the operator
+bind both slots before the Rotate, with no version after it: "slots": {"WORKSPACE_APP_KEY": ["graft-agents-m4a-WORKSPACE_APP_KEY_A", "graft-agents-m4a-WORKSPACE
+then sign Rotate {secret: WorkspaceAppKey, slot: 1}
+rotate graftyard-workspace exit 0
+PutApp (graftyard-agent) on authz:1: "ok"
+PutApp (graftyard-workspace) on authz:1: "ok"
+kill-row taskbox (slots A,B) exit 0
+controller exit 0
+front (slots A,B) exit 0
+kill-row taskbox (front, slots A,B) exit 0
+{"slots":{"AGENT_APP_KEY":["graft-agents-m4a-AGENTS_APP_KEY_A","graft-agents-m4a-AGENTS_APP_KEY_B"],"WORKSPACE_APP_KEY":["graft-agents-m4a-WORKSPACE_APP_KEY_A","graft-agents-m4a-WORKSPACE_APP_KEY_B"]},"agents_front":"graft-agents-m4a-front","harness":["python3","/harness.py","graft-m4a-edge.<sub>.workers.dev","m3org/fork-fh4","2","15"]}
+controller (front) exit 0
+kill-row probe-deploy exit 0
+kill-row install exit 0
+kill-row hook exit 0
+{"status":200,"url":"https://graft-agents-m4a-front.<runner-sub>.workers.dev/","secret":"********","events":null}
+signed ping 1: 202
+DONE
