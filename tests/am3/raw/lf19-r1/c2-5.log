@@ -1,0 +1,20 @@
+2026-12-04T01:32:54Z
+2b37ba3da
+graft-m4a today $0.33 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.01; the row $0.26 (stop $4)
+agents script versions before: 1b3c315d 841f3cd2 7fc78794 
+held task 01a23ea8-2c80-8562-8cba-a6bd28befa87: in_progress
+pushes on its branch before: 7
+PutApp (graftyard-workspace) on authz:1: "ok"
+PutApp committed 1796347985518..1796347986932
+{"digest":"f898f3e4466cb70b5e282c3252f6e5a44f0be1c61b7de31d5cf4ad513442a68b","index":1478,"status":201}
+Rotate WorkspaceAppKey to slot 1 posted at 1796347989994
+01:35:02 {"count":609,"current":true,"next":0,"slot":null}
+01:35:20 {"count":609,"current":true,"next":0,"slot":null}
+01:35:39 {"count":609,"current":true,"next":0,"slot":null}
+01:35:57 {"count":612,"current":false,"next":null,"slot":{"slot":1,"switched":1796348156662}}
+[{"at":1796347851570,"entry":"step 0","index":604,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796347852767,"entry":"step 1","index":605,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796347854114,"entry":"step 2","index":606,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796347854743,"entry":"IntentDone id 01M8ZAHA1749YZYPW4414H0AN2","index":607,"kind":"IntentDone","sigs":["bb9604"]},{"at":1796348000389,"entry":"Rotate { secret: WorkspaceAppKey, slot: 1 } id 01M8ZAY3D7C7YABAVGG1YGBP18","index":608,"kind":"Intent","sigs":["031923"]},{"at":1796348155401,"entry":"step 0","index":609,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796348156662,"entry":"step 1","index":610,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796348157746,"entry":"IntentDone id 01M8ZAY3D7C7YABAVGG1YGBP18","index":611,"kind":"IntentDone","sigs":["bb9604"]}]
+IntentDone seen at 1796348157980; slot now {"slot":1,"switched":1796348156662}
+agents script versions after: 1b3c315d 841f3cd2 7fc78794  (unchanged)
+pushes on its branch after the switch: 10 (before 7)
+box: {"state":{"Running":{"last_push":[3,196,10,33,43,21,74,230,126,247,206,31,10,27,205,195,66,177,204,152],"sandbox":"01a23ea8-2c80-8562-8cba-a6bd28befa87-1"}},"generation":1,"late":0,"hold":null}
+graft-m4a today $0.42 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.01; the row $0.35 (stop $4)

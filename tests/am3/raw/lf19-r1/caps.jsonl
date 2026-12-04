@@ -1,0 +1,40 @@
+{"t":1796348460390,"created":"A","id":"01a23eb6-3b27-8c6c-8f1f-84e751e13f77"}
+{"t":1796348465704,"created":"B","id":"01a23eb6-6761-85f1-a186-9bfcc793268f"}
+{"t":1796348472126,"created":"C","id":"01a23eb6-7c0e-8719-b186-88c9bb0cf953"}
+{"t":1796348474299,"read":0,"states":{"B":"queued","C":"queued"}}
+{"t":1796348487246,"read":1,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348500202,"read":2,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348513005,"read":3,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348528115,"read":4,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348541570,"read":5,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348556343,"read":6,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348569262,"read":7,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348581561,"read":8,"states":{"A":"in_progress","B":"in_progress"}}
+{"t":1796348596174,"read":9,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348608267,"read":10,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348620326,"read":11,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348632965,"read":12,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348645761,"read":13,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348658674,"read":14,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348673531,"read":15,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348686086,"read":16,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348698686,"read":17,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348711129,"read":18,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348723074,"read":19,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348736386,"read":20,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348748553,"read":21,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348760934,"read":22,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348773547,"read":23,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348783550,"check":"two of three run","ok":true,"maxRun":2}
+{"t":1796348783550,"check":"at no read do three run","ok":true,"maxRun":2}
+{"t":1796348783551,"check":"the third stays queued","ok":true,"queued":"C"}
+{"t":1796348789456,"released":"A"}
+{"t":1796348791812,"after":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348803953,"after":{"A":"in_progress","B":"in_progress","C":"queued"}}
+{"t":1796348816329,"after":{"A":"completed","B":"in_progress","C":"queued"}}
+{"t":1796348830707,"after":{"A":"completed","B":"in_progress","C":"queued"}}
+{"t":1796348843154,"after":{"A":"completed","B":"in_progress","C":"queued"}}
+{"t":1796348855830,"after":{"A":"completed","B":"in_progress","C":"queued"}}
+{"t":1796348868798,"after":{"A":"completed","B":"in_progress","C":"in_progress"}}
+{"t":1796348868799,"check":"the queued task starts once one is released","ok":true,"third":"01a23eb6-7c0e-8719-b186-88c9bb0cf953"}
+{"t":1796348868799,"check":"still never three running","ok":true,"maxAfter":2}

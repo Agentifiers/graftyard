@@ -1,0 +1,14 @@
+2026-12-04T01:23:23Z
+2b37ba3da
+graft-m4a today $0.14 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0; the row $0.06 (stop $4)
+2026-12-04T01:23:31.504Z {"check":"graphql: suggestedActors lists graftyard-agent","ok":true,"status":200,"nodes":["Bot:graftyard-agent","User:m3-admin","User:m3-member"]}
+2026-12-04T01:23:35.530Z {"check":"graphql: replaceActorsForAssignable assigns the agent","ok":true,"status":200,"assigned":[{"__typename":"Bot","login":"graftyard-agent"}]}
+2026-12-04T01:23:51.045Z {"check":"graphql: the assignment starts a task","ok":true,"issue":1,"task":"01a23ea6-8d9d-8014-bade-b2cde2028428","state":"queued","requester":"m3-admin"}
+2026-12-04T01:23:52.202Z {"check":"gh: suggestedActors lists graftyard-agent","ok":true,"nodes":["Bot:graftyard-agent","User:m3-admin","User:m3-member"]}
+2026-12-04T01:23:56.091Z {"check":"gh: replaceActorsForAssignable","ok":true,"out":{"replaceActorsForAssignable":{"assignable":{"number":2}}}}
+2026-12-04T01:24:03.869Z {"check":"gh: the assignment starts a task","ok":true,"issue":2,"task":"01a23ea6-d54c-827d-a048-eca331b01f76","state":"queued"}
+2026-12-04T01:24:07.501Z {"check":"rest: POST assignees assigns the agent","ok":true,"status":201,"assignees":["graftyard-agent[bot]"]}
+2026-12-04T01:24:17.626Z {"check":"rest: the assignment starts a task","ok":true,"issue":3,"task":"01a23ea7-0317-8739-92af-cddbb5a16049","state":"queued"}
+VERDICT assign PASS 
+c1 exit 0
+graft-m4a today $0.15 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0; the row $0.07 (stop $4)

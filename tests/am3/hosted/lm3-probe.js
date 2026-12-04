@@ -36,7 +36,7 @@ async function call(env, auth, method, url, body) {
 
 export default {
   async fetch(req, env) {
-    if (req.method !== "POST" || !["/probe", "/hook", "/mint"].includes(new URL(req.url).pathname) || req.headers.get("x-probe-token") !== env.PROBE_TOKEN) {
+    if (req.method !== "POST" || !["/probe", "/hook", "/hookget", "/mint"].includes(new URL(req.url).pathname) || req.headers.get("x-probe-token") !== env.PROBE_TOKEN) {
       return new Response("not found", { status: 404 });
     }
     if (new URL(req.url).pathname === "/mint") {
@@ -48,6 +48,11 @@ export default {
       return Response.json(await call(env, auth, "POST", `https://${env.GRAFTYARD_HOST}/api/v3/app/installations/${Number(installation)}/access_tokens`, body ?? {}));
     }
     const auth = await jwt(env);
+    if (new URL(req.url).pathname === "/hookget") {
+      // LF-19's rotation cell: GET /app/hook/config under an App JWT of slot A's key, which the record lists through
+      // the rotation, so the row reads when the hook step set the secret again. The secret is answered masked.
+      return Response.json(await call(env, auth, "GET", `https://${env.GRAFTYARD_HOST}/api/v3/app/hook/config`));
+    }
     if (new URL(req.url).pathname === "/hook") {
       // LM-3's kill row: graftyard-agent's webhook config through GHES's `PATCH /app/hook/config` under its App JWT,
       // the body (url and secret) passed through and never logged.

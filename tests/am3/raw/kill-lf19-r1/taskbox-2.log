@@ -1,0 +1,9 @@
+2026-12-04T01:03:13Z
+2b37ba3da
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            BuildKit is currently disabled; enable it by removing the DOCKER_BUILDKIT=0
+            environment-variable.
+
+kill-lf19-r1: digest: sha256:0b79e97fb96b0e019a8e781304ce7040851693386f5cbadfa11b859c94d7319a size: 1184
+Pushed image: registry.cloudflare.com/<runner-account>/graft-agents-m4a-sandbox:kill-lf19-r1
+{"agent_app_id":3801088,"workspace_app_id":3866624,"store":"<runner-store>","image":"registry.cloudflare.com/<runner-account>/graft-agents-m4a-sandbox@sha256:0b79e97fb96b0e019a8e781304ce7040851693386f5cbadfa11b859c94d7319a","host":"graft-m4a-edge.<sub>.workers.dev","harness":["python3","/harness.py","graft-m4a-edge.<sub>.workers.dev","m3org/lf19-r1,m3org/lf19f-r1,m3org/lf19p-r1","2","15","","60"],"secrets":{"AGENT_APP_KEY":"graft-agents-m4a-AGENTS_APP_KEY_A","WORKSPACE_APP_KEY":"graft-agents-m4a-WORKSPACE_APP_KEY_A","MODEL_KEY":null},"agents_front":"graft-agents-m4a-front","slots":{"AGENT_APP_KEY":["graft-agents-m4a-AGENTS_APP_KEY_A","graft-agents-m4a-AGENTS_APP_KEY_B"],"WORKSPACE_APP_KEY":["graft-agents-m4a-WORKSPACE_APP_KEY_A","graft-agents-m4a-WORKSPACE_APP_KEY_B"]},"org_concurrency":{"m3org":2}}

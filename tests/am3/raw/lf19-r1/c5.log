@@ -1,0 +1,46 @@
+2026-12-04T01:40:46Z
+2b37ba3da
+graft-m4a today $0.48 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.02; the row $0.42 (stop $4)
+2026-12-04T01:41:00.390Z {"created":"A","id":"01a23eb6-3b27-8c6c-8f1f-84e751e13f77"}
+2026-12-04T01:41:05.704Z {"created":"B","id":"01a23eb6-6761-85f1-a186-9bfcc793268f"}
+2026-12-04T01:41:12.126Z {"created":"C","id":"01a23eb6-7c0e-8719-b186-88c9bb0cf953"}
+2026-12-04T01:41:14.299Z {"read":0,"states":{"B":"queued","C":"queued"}}
+2026-12-04T01:41:27.247Z {"read":1,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:41:40.202Z {"read":2,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:41:53.005Z {"read":3,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:42:08.115Z {"read":4,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:42:21.570Z {"read":5,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:42:36.343Z {"read":6,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:42:49.262Z {"read":7,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:43:01.561Z {"read":8,"states":{"A":"in_progress","B":"in_progress"}}
+2026-12-04T01:43:16.174Z {"read":9,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:43:28.267Z {"read":10,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:43:40.326Z {"read":11,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:43:52.966Z {"read":12,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:44:05.761Z {"read":13,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:44:18.674Z {"read":14,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:44:33.531Z {"read":15,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:44:46.087Z {"read":16,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:44:58.686Z {"read":17,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:45:11.129Z {"read":18,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:45:23.074Z {"read":19,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:45:36.386Z {"read":20,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:45:48.554Z {"read":21,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:46:00.934Z {"read":22,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:46:13.547Z {"read":23,"states":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:46:23.550Z {"check":"two of three run","ok":true,"maxRun":2}
+2026-12-04T01:46:23.550Z {"check":"at no read do three run","ok":true,"maxRun":2}
+2026-12-04T01:46:23.551Z {"check":"the third stays queued","ok":true,"queued":"C"}
+2026-12-04T01:46:29.461Z {"released":"A"}
+2026-12-04T01:46:31.812Z {"after":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:46:43.953Z {"after":{"A":"in_progress","B":"in_progress","C":"queued"}}
+2026-12-04T01:46:56.329Z {"after":{"A":"completed","B":"in_progress","C":"queued"}}
+2026-12-04T01:47:10.707Z {"after":{"A":"completed","B":"in_progress","C":"queued"}}
+2026-12-04T01:47:23.154Z {"after":{"A":"completed","B":"in_progress","C":"queued"}}
+2026-12-04T01:47:35.830Z {"after":{"A":"completed","B":"in_progress","C":"queued"}}
+2026-12-04T01:47:48.798Z {"after":{"A":"completed","B":"in_progress","C":"in_progress"}}
+2026-12-04T01:47:48.799Z {"check":"the queued task starts once one is released","ok":true,"third":"01a23eb6-7c0e-8719-b186-88c9bb0cf953"}
+2026-12-04T01:47:48.799Z {"check":"still never three running","ok":true,"maxAfter":2}
+VERDICT caps PASS 
+c5 exit 0
+graft-m4a today $0.62 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.03; the row $0.57 (stop $4)

@@ -1,0 +1,36 @@
+2026-12-04T02:25:46Z
+2b37ba3da
+2026-12-04T02:25:50.635Z release hold/01a23ea8-2c80-8562-8cba-a6bd28befa87 on lf19-r1: ok
+cancel 01a23ea8-2c80-8562-8cba-a6bd28befa87 409
+2026-12-04T02:25:56.600Z release hold/01a23eb6-3b27-8c6c-8f1f-84e751e13f77 on lf19-r1: ok
+cancel 01a23eb6-3b27-8c6c-8f1f-84e751e13f77 409
+2026-12-04T02:26:01.850Z release hold/01a23eb6-6761-85f1-a186-9bfcc793268f on lf19-r1: ok
+cancel 01a23eb6-6761-85f1-a186-9bfcc793268f 409
+2026-12-04T02:26:07.054Z release hold/01a23eb6-7c0e-8719-b186-88c9bb0cf953 on lf19-r1: ok
+cancel 01a23eb6-7c0e-8719-b186-88c9bb0cf953 409
+2026-12-04T02:26:12.512Z release hold/01a23ed1-ea88-89d8-bdd2-1ee11aa2ab54 on lf19-r1: ok
+cancel 01a23ed1-ea88-89d8-bdd2-1ee11aa2ab54 200
+2026-12-04T02:26:15.950Z release hold/01a23ed2-22e3-8307-ab47-8d125240622a on lf19-r1: ok
+cancel 01a23ed2-22e3-8307-ab47-8d125240622a 200
+2026-12-04T02:26:20.988Z {"delete":"lf19-r1","status":204}
+2026-12-04T02:26:24.093Z {"delete":"lf19f-r1","status":204}
+2026-12-04T02:26:28.081Z {"delete":"lf19p-r1","status":204}
+vendor App 7143424: installation 7190007 removed, App closed
+Successfully deleted graft-agents-m4a-lf19sink
+runner scripts: ["graft-runners"]
+runner store secrets named graft-agents-m4a-: []
+runner buckets: []
+agents container applications: [{"app":"graft-agents-m4a-controller-taskbox","running":0}]
+{"delete_app":true,"errors":[]}
+{"torn_down": 2, "codes": {"200": 2}}
+sweep: no shard container running
+agents apps after: []
+kill-row teardown exit 0
+box namespaces after: []
+agents containers running: []
+shardkill deployed: https://graft-m4a-shardkill.<sub>.workers.dev
+{"torn_down": 0, "codes": {}}
+sweep: no shard container running
+shardkill deleted: True
+sweep exit 0
+graft-m4a today $1.16 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.0; the row $1.08 (stop $4)

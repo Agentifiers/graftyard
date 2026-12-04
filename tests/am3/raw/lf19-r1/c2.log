@@ -1,0 +1,24 @@
+2026-12-04T01:25:23Z
+2b37ba3da
+graft-m4a today $0.18 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.0; the row $0.1 (stop $4)
+agents script versions before: 1b3c315d 841f3cd2 7fc78794 
+2026-12-04T01:25:34.635Z hold hold/01a23ea8-2c80-8562-8cba-a6bd28befa87 on lf19-r1: ok
+held task 01a23ea8-2c80-8562-8cba-a6bd28befa87: in_progress
+pushes on its branch before: 1
+PutApp (graftyard-agent) on authz:1: "ok"
+PutApp committed 1796347566059..1796347567785
+{"digest":"40b8b3a0b626acbe5b89d28e0346a947553c236c0eaf9a6e19450d2c19aaba7d","index":1473,"status":201}
+Rotate AgentsAppKey to slot 1 posted at 1796347571834
+hook secret set at 1796347845410
+01:29:36 {"count":604,"current":true,"next":0,"slot":null}
+01:30:01 {"count":604,"current":true,"next":0,"slot":null}
+01:30:26 {"count":604,"current":true,"next":0,"slot":null}
+01:30:51 {"count":608,"current":false,"next":null,"slot":{"slot":1,"switched":1796347852767}}
+[{"at":1796347259928,"entry":"step 0","index":601,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796347261463,"entry":"IntentDone id 01M8ZA64Q2MN0MVQA9FW9S9M04","index":602,"kind":"IntentDone","sigs":["bb9604"]},{"at":1796347582180,"entry":"Rotate { secret: AgentsAppKey, slot: 1 } id 01M8ZAHA1749YZYPW4414H0AN2","index":603,"kind":"Intent","sigs":["031923"]},{"at":1796347851570,"entry":"step 0","index":604,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796347852767,"entry":"step 1","index":605,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796347854114,"entry":"step 2","index":606,"kind":"IntentStep","sigs":["bb9604"]},{"at":1796347854743,"entry":"IntentDone id 01M8ZAHA1749YZYPW4414H0AN2","index":607,"kind":"IntentDone","sigs":["bb9604"]}]
+IntentDone seen at 1796347851790; slot now {"slot":1,"switched":1796347852767}
+unsigned window (PutApp commit to hook secret set): 277 s from the commit's answer, 279 s from its send
+signed ping through the front after the rotation: 202
+agents script versions after: 1b3c315d 841f3cd2 7fc78794  (unchanged)
+pushes on its branch after the switch: 6 (before 1)
+box: {"state":{"Running":{"last_push":[123,172,20,38,124,207,85,245,115,198,89,160,155,101,14,218,140,58,223,190],"sandbox":"01a23ea8-2c80-8562-8cba-a6bd28befa87-1"}},"generation":1,"late":0,"hold":null}
+graft-m4a today $0.33 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.01; the row $0.26 (stop $4)

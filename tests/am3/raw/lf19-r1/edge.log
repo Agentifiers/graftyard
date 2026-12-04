@@ -1,0 +1,14 @@
+2026-12-04T00:48:46Z
+2b37ba3da
+graft-m4a today $0.08 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0; the row $0.0 (stop $4)
+32.55 graft-m4a-site-a build 2b37ba3da: reader none MISSING
+32.55 graft-m4a-site-b build 2b37ba3da: reader none MISSING
+32.55 graft-m4a-site-c build 2b37ba3da: reader none MISSING
+18.21 graft-m4a-site-a build 2b37ba3da: reader none MISSING
+18.21 graft-m4a-site-b build 2b37ba3da: reader none MISSING
+18.21 graft-m4a-site-c build 2b37ba3da: reader none MISSING
+32.52 graft-m4a-site-a build 2b37ba3da: reader 845576b83 ok
+32.52 graft-m4a-site-b build 2b37ba3da: reader 845576b83 ok
+32.52 graft-m4a-site-c build 2b37ba3da: reader 845576b83 ok
+READERS FAIL: 6 site and format pairs have no reader
+not run: a site does not read a format this day adds (F167)

@@ -1,0 +1,12 @@
+01:26:14 {"count":604,"current":true,"next":0,"slot":null}
+01:26:40 {"count":604,"current":true,"next":0,"slot":null}
+01:27:06 {"count":604,"current":true,"next":0,"slot":null}
+01:27:30 {"count":604,"current":true,"next":0,"slot":null}
+01:27:56 {"count":604,"current":true,"next":0,"slot":null}
+01:28:21 {"count":604,"current":true,"next":0,"slot":null}
+01:28:47 {"count":604,"current":true,"next":0,"slot":null}
+01:29:11 {"count":604,"current":true,"next":0,"slot":null}
+01:29:36 {"count":604,"current":true,"next":0,"slot":null}
+01:30:01 {"count":604,"current":true,"next":0,"slot":null}
+01:30:26 {"count":604,"current":true,"next":0,"slot":null}
+01:30:51 {"count":608,"current":false,"next":null,"slot":{"slot":1,"switched":1796347852767}}

@@ -1,0 +1,25 @@
+2026-12-04T00:51:57Z
+2b37ba3da
+graft-m4a today $0.08 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0; the row $0.0 (stop $4)
+32.55 graft-m4a-site-a build 2b37ba3da: reader a5eb5f685 ok
+32.55 graft-m4a-site-b build 2b37ba3da: reader a5eb5f685 ok
+32.55 graft-m4a-site-c build 2b37ba3da: reader a5eb5f685 ok
+18.21 graft-m4a-site-a build 2b37ba3da: reader 29cbe228b ok
+18.21 graft-m4a-site-b build 2b37ba3da: reader 29cbe228b ok
+18.21 graft-m4a-site-c build 2b37ba3da: reader 29cbe228b ok
+32.52 graft-m4a-site-a build 2b37ba3da: reader 845576b83 ok
+32.52 graft-m4a-site-b build 2b37ba3da: reader 845576b83 ok
+32.52 graft-m4a-site-c build 2b37ba3da: reader 845576b83 ok
+readers ok
+kept as live: GRAFTYARD_ARTIFACTS GRAFTYARD_CACHE_LIMIT HOST RUN_SERVICE_PUBLIC 
+edge from EDGE_TREE 2b37ba3da
+before {"script":"graft-m4a-edge","created_on":"2026-12-03T21:47:15.425763Z","versions":["054ea9e1 100"]}
+deploy exit 0
+Current Version ID: 3808f847-cc8b-4a04-9814-dfc09e9b6d23
+plain-text diff (only FORMATS_ENABLED may change):
+…11,32.17,18.16,16.4,33.1,32.34,32.39,18.17,20.4,17.4,32.48",
+…4,33.1,32.34,32.39,18.17,20.4,17.4,32.48,32.55,18.21,32.52",
+after {"script":"graft-m4a-edge","created_on":"2026-12-04T00:58:16.432069Z","versions":["3808f847 100"]}
+edge: graft-m4a-edge serves 3808f847 at 100% (rev [INFO]: 🌀  Compiling to Wasm...), as ~/.graft-m4a/lf19-r1/edge-deploy.raw deployed
+edgever exit 0
+graft-m4a today $0.09 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0; the row $0.01 (stop $4)

@@ -86,6 +86,8 @@ taskbox)
             route_others: [{ModelInference: {host: "token-proxy.workinprogress.dev", path: "/v1/messages"}}]}
        | .secrets.MODEL_KEY = "\($p)MODEL_KEY_A"' "$K/taskbox.json" >"$K/tb.tmp" && mv "$K/tb.tmp" "$K/taskbox.json"
     [ -n "${FRONTB:-}" ] && jq --arg f $FRONT '. + {agents_front: $f}' "$K/taskbox.json" >"$K/tb.tmp" && mv "$K/tb.tmp" "$K/taskbox.json"
+    # TB_EXTRA (LF-19): keys merged over the file, such as `slots`, `org_concurrency`, or a whole `harness`.
+    [ -n "${TB_EXTRA:-}" ] && jq --argjson x "$TB_EXTRA" '. + $x' "$K/taskbox.json" >"$K/tb.tmp" && mv "$K/tb.tmp" "$K/taskbox.json"
     jq -c . "$K/taskbox.json"
   } 2>&1 | log ;;
 controller)

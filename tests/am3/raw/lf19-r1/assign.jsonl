@@ -1,0 +1,8 @@
+{"t":1796347411504,"check":"graphql: suggestedActors lists graftyard-agent","ok":true,"status":200,"nodes":["Bot:graftyard-agent","User:m3-admin","User:m3-member"]}
+{"t":1796347415530,"check":"graphql: replaceActorsForAssignable assigns the agent","ok":true,"status":200,"assigned":[{"__typename":"Bot","login":"graftyard-agent"}]}
+{"t":1796347431045,"check":"graphql: the assignment starts a task","ok":true,"issue":1,"task":"01a23ea6-8d9d-8014-bade-b2cde2028428","state":"queued","requester":"m3-admin"}
+{"t":1796347432202,"check":"gh: suggestedActors lists graftyard-agent","ok":true,"nodes":["Bot:graftyard-agent","User:m3-admin","User:m3-member"]}
+{"t":1796347436091,"check":"gh: replaceActorsForAssignable","ok":true,"out":{"replaceActorsForAssignable":{"assignable":{"number":2}}}}
+{"t":1796347443869,"check":"gh: the assignment starts a task","ok":true,"issue":2,"task":"01a23ea6-d54c-827d-a048-eca331b01f76","state":"queued"}
+{"t":1796347447500,"check":"rest: POST assignees assigns the agent","ok":true,"status":201,"assignees":["graftyard-agent[bot]"]}
+{"t":1796347457626,"check":"rest: the assignment starts a task","ok":true,"issue":3,"task":"01a23ea7-0317-8739-92af-cddbb5a16049","state":"queued"}

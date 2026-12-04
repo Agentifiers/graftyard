@@ -1,0 +1,27 @@
+2026-12-04T01:48:38Z
+2b37ba3da
+graft-m4a today $0.63 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.03; the row $0.58 (stop $4)
+Current Version ID: 6766c45c-aa86-4e16-bfee-5cafb235021f
+✨ Success! Uploaded secret M0_TOKEN
+node:internal/modules/esm/resolve:989
+    throw error;
+    ^
+
+Error [ERR_MODULE_NOT_FOUND]: Cannot find module '~/lmk/tests/am3/am1/hosted/lib.mjs' imported from ~/lmk/tests/am3/hosted/lf19-vendor.mjs
+    at finalizeResolution (node:internal/modules/esm/resolve:241:11)
+    at moduleResolve (node:internal/modules/esm/resolve:846:10)
+    at defaultResolve (node:internal/modules/esm/resolve:973:11)
+    at #cachedDefaultResolve (node:internal/modules/esm/loader:752:20)
+    at #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:772:38)
+    at ModuleLoader.resolveSync (node:internal/modules/esm/loader:810:56)
+    at ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:651:27)
+    at ModuleJobSync.syncLink (node:internal/modules/esm/module_job:328:33)
+    at ModuleJobSync.link (node:internal/modules/esm/module_job:626:17)
+    at new ModuleJobSync (node:internal/modules/esm/module_job:616:26) {
+  code: 'ERR_MODULE_NOT_FOUND',
+  url: 'file://~/lmk/tests/am3/am1/hosted/lib.mjs'
+}
+
+Node.js v26.12.0
+c6 exit 1
+graft-m4a today $0.63 (row start $0.08); graft-agents-m4a- since 2026-12-04T00:47:02Z $0.03; the row $0.58 (stop $4)

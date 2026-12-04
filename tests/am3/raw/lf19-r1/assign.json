@@ -1,0 +1,15 @@
+{
+ "repo": "R_kgDOAAEAdg",
+ "graphql": {
+  "issue": 1,
+  "task": "01a23ea6-8d9d-8014-bade-b2cde2028428"
+ },
+ "gh": {
+  "issue": 2,
+  "task": "01a23ea6-d54c-827d-a048-eca331b01f76"
+ },
+ "rest": {
+  "issue": 3,
+  "task": "01a23ea7-0317-8739-92af-cddbb5a16049"
+ }
+}
