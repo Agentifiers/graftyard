@@ -10,14 +10,20 @@
 //! the record's home voter to campaign, as `create` asks a new group's. A rerun is idempotent: a member that holds the
 //! rows skips them, and a group that leads answers the probe.
 //!
-//! Answers 200 `{"chain", "index", "voters": [..], "leader", "held"}` once a voter leads, `held` when the manifest holds
+//! Step 4 rides on the same call (`decisions/DECISIONS.md`, "`restore-reapply`"): `"reapply"` lists, as JSON text, the
+//! revocation-class commands to commit on the chain after its rows, which the edge takes only when their digest is the
+//! one the manifest signed for the chain. Once a voter leads, it commits each as the operator under a request id drawn
+//! from that digest (`reapply_rid`), so a rerun joins each committed row instead of committing it again.
+//!
+//! Answers 200 `{"chain", "index", "voters": [..], "leader", "held", "reapplied": [..]}` once a voter leads and every
+//! re-apply command has an outcome (`ok` or `refused`, such as a token already revoked), `held` when the manifest holds
 //! the chain read-only for a missing pack (`decisions/DECISIONS.md`, "`restore-packs`"); 202 with the same and no
-//! leader when every voter holds the rows but no election finished inside the call (run it again); 422 for a manifest
-//! or rows the check refuses; 503 when a voter did not take the rows.
+//! leader when every voter holds the rows but no election finished inside the call (run it again); 422 for a manifest,
+//! rows or re-apply commands the check refuses; 503 when a voter did not take the rows or a command reached no outcome.
 
 use graftyard_lookup::{Bindings, post_within};
-use graftyard_release::restore::RestoreManifest;
-use graftyard_types::{AccountId, ChainId};
+use graftyard_release::restore::{RestoreManifest, reapply_digest, reapply_rid};
+use graftyard_types::{AccountId, ChainId, RequestId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use worker::*;
@@ -39,6 +45,9 @@ struct Body {
     rows: Vec<String>,
     #[serde(default)]
     owner: Option<AccountId>,
+    /// Step 4's commands for this chain, each its JSON text, in commit order.
+    #[serde(default)]
+    reapply: Vec<String>,
 }
 
 pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
@@ -74,6 +83,17 @@ pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
     let Some((index, _)) = manifest.chain(body.chain) else {
         return answer(422, json!({ "message": format!("the manifest names no {}", body.chain) }));
     };
+    let texts: Vec<Vec<u8>> = body.reapply.iter().map(|c| c.as_bytes().to_vec()).collect();
+    if !manifest.reapplies(body.chain, &texts) {
+        return answer(
+            422,
+            json!({ "message": format!("the re-apply commands are not the ones the manifest signed for {}", body.chain) }),
+        );
+    }
+    let cmds: Vec<Value> = match body.reapply.iter().map(|c| serde_json::from_str(c)).collect() {
+        Ok(v) => v,
+        Err(e) => return answer(422, json!({ "message": format!("a re-apply command: {e}") })),
+    };
     let rows: Option<Vec<Vec<u8>>> = body.rows.iter().map(|r| graftyard_lookup::unhex(r)).collect();
     let Some(rows) = rows else { return answer(422, json!({ "message": "a row is not hex" })) };
     let (record, voters) = match graftyard_raft::import::restore_voters(body.chain, &rows) {
@@ -89,9 +109,28 @@ pub async fn restore(c: &Ctx<'_>, req: &mut Request) -> Result<Response> {
         return answer(status, json!({ "chain": body.chain, "index": index.0, "voters": names, "fed": fed }));
     }
     let leader = elect(&b, &record, &voters).await;
-    let status = if leader.is_some() { 200 } else { 202 };
     let held = manifest.held(body.chain);
-    answer(status, json!({ "chain": body.chain, "index": index.0, "voters": names, "leader": leader, "held": held }))
+    let digest = reapply_digest(&texts);
+    let mut reapplied = Vec::new();
+    if leader.is_some() {
+        for (k, cmd) in cmds.into_iter().enumerate() {
+            let rid = RequestId(reapply_rid(cutoff, &digest, k));
+            reapplied.push(match graftyard_lookup::commit_as(&b, body.chain, &record, rid, cmd).await {
+                Ok(done) => done,
+                Err(e) => json!({ "error": e }),
+            });
+        }
+    }
+    let missed = reapplied.iter().any(|d| d.get("ok").is_none() && d.get("refused").is_none());
+    let status = match (leader, missed) {
+        (None, _) => 202,
+        (Some(_), true) => 503,
+        (Some(_), false) => 200,
+    };
+    answer(
+        status,
+        json!({ "chain": body.chain, "index": index.0, "voters": names, "leader": leader, "held": held, "reapplied": reapplied }),
+    )
 }
 
 /// Sends the body to every voter at once. Each answer is the member's `{"held", "halt"}`, or the status and text it

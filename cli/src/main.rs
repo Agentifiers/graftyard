@@ -258,6 +258,10 @@ enum RestoreCmd {
         /// it creates them.
         #[arg(long)]
         no_tokens: bool,
+        /// Where the new installation-token signing key's `MintWrapKey` text goes (mode 0600), or is read from on a
+        /// rerun: step 4 rotates the key whenever `tokens:0` is restored.
+        #[arg(long)]
+        mint_key: Option<PathBuf>,
     },
 }
 
@@ -1029,12 +1033,23 @@ fn run(cli: Cli) -> Res<()> {
             };
             restore::plan_cmd(&src, restore::parse_cutoff(&cutoff)?, &out)
         }
-        Cmd::Restore { cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens } } => {
+        Cmd::Restore { cmd: RestoreCmd::Apply { genesis, key, bucket, dir, edge, out, no_tokens, mint_key } } => {
             let src = match dir {
                 Some(d) => restore::Source::Dir(d),
                 None => restore::Source::s3_from_env(&bucket)?,
             };
-            restore::apply(config, &src, &genesis, &key, edge.as_deref(), &out, !no_tokens)
+            restore::apply(
+                config,
+                &src,
+                &restore::ApplyOpts {
+                    genesis: &genesis,
+                    key: &key,
+                    edge: edge.as_deref(),
+                    out: &out,
+                    tokens: !no_tokens,
+                    mint_key: mint_key.as_deref(),
+                },
+            )
         }
         Cmd::Import { cmd: ImportCmd::Ghes { archive, source, repo, plan, accounts, claimed, out } } => {
             import::ghes(&import::Opts {

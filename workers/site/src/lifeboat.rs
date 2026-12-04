@@ -257,6 +257,7 @@ mod tests {
             cutoff,
             chains: vec![(chain, Index(n as u64), Digest(Sha256::digest(&rows[n - 1]).into()))],
             held: Vec::new(),
+            reapply: Vec::new(),
         };
         let req = |m: &RestoreManifest, key: &[u8; 32], rows: &[Vec<u8>]| RestoreReq {
             chain,

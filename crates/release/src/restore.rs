@@ -9,9 +9,14 @@
 //! `decisions/DECISIONS.md`, "`restore-packs`"): their voters refuse every write until a later manifest no longer holds
 //! them, so the customer's signature decides which chains open.
 //!
-//! Stored form: `b"graftyard/restore-manifest/2"`, the install's ULID (16 bytes, big-endian), the cutoff (u64), a
+//! And it names, for each chain with any, the digest of the revocation-class commands step 4 re-applies on it after
+//! its rows (`reapply_digest`; `decisions/DECISIONS.md`, "`restore-reapply`"), so the edge commits only the commands the
+//! customer signed for.
+//!
+//! Stored form: `b"graftyard/restore-manifest/3"`, the install's ULID (16 bytes, big-endian), the cutoff (u64), a
 //! count (u32), each chain as its text form (u16 length, UTF-8), index (u64) and SHA-256 (32 bytes), a count (u32) of
-//! held chains and each as its text form, then the customer key's Ed25519 signature (64 bytes) over everything before
+//! held chains and each as its text form, a count (u32) of chains with commands to re-apply and each as its text form
+//! and the commands' digest (32 bytes), then the customer key's Ed25519 signature (64 bytes) over everything before
 //! it.
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -19,7 +24,9 @@ use graftyard_types::{ChainId, Digest, Index, Timestamp, Ulid};
 
 use crate::{InstallId, KeyId};
 
-pub const MANIFEST_DOMAIN: &[u8] = b"graftyard/restore-manifest/2";
+pub const MANIFEST_DOMAIN: &[u8] = b"graftyard/restore-manifest/3";
+/// The domain of a chain's re-apply digest.
+pub const REAPPLY_DOMAIN: &[u8] = b"graftyard/restore-reapply/1";
 /// The most chains one manifest names [guess: an install's chain count, with room].
 const CHAINS_MAX: usize = 4_000_000;
 
@@ -31,6 +38,30 @@ pub struct RestoreManifest {
     pub chains: Vec<(ChainId, Index, Digest)>,
     /// The chains whose voters refuse writes: a pack their rows name was not copied to two regions.
     pub held: Vec<ChainId>,
+    /// Each chain with revocation-class commands to re-apply after its rows, and their `reapply_digest`.
+    pub reapply: Vec<(ChainId, Digest)>,
+}
+
+/// The request id of a chain's `k`th re-apply command: the cutoff's time, then 80 bits of its commands' digest and `k`,
+/// so a rerun of the same commands joins each one's committed row instead of committing it again.
+pub fn reapply_rid(cutoff: Timestamp, digest: &Digest, k: usize) -> Ulid {
+    use sha2::Digest as _;
+    let h =
+        sha2::Sha256::new().chain_update(REAPPLY_DOMAIN).chain_update(digest.0).chain_update((k as u64).to_be_bytes());
+    Ulid::new(cutoff, h.finalize()[..10].try_into().expect("10 bytes"))
+}
+
+/// The digest the manifest signs over one chain's re-apply commands, each its stored bytes, in commit order.
+pub fn reapply_digest(cmds: &[Vec<u8>]) -> Digest {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(REAPPLY_DOMAIN);
+    h.update((cmds.len() as u32).to_be_bytes());
+    for c in cmds {
+        h.update((c.len() as u32).to_be_bytes());
+        h.update(c);
+    }
+    Digest(h.finalize().into())
 }
 
 impl RestoreManifest {
@@ -53,6 +84,13 @@ impl RestoreManifest {
             out.extend_from_slice(&(c.len() as u16).to_be_bytes());
             out.extend_from_slice(c.as_bytes());
         }
+        out.extend_from_slice(&(self.reapply.len() as u32).to_be_bytes());
+        for (c, d) in &self.reapply {
+            let c = c.to_string();
+            out.extend_from_slice(&(c.len() as u16).to_be_bytes());
+            out.extend_from_slice(c.as_bytes());
+            out.extend_from_slice(&d.0);
+        }
         out
     }
 
@@ -70,7 +108,7 @@ impl RestoreManifest {
         let sig = ed25519_dalek::Signature::from_bytes(bytes[body.len()..].try_into().expect("64 bytes"));
         let vk = VerifyingKey::from_bytes(&customer.0).map_err(|_| "not an Ed25519 key")?;
         vk.verify_strict(body, &sig).map_err(|_| "the customer key's signature does not verify")?;
-        let mut r = Cursor(body.strip_prefix(MANIFEST_DOMAIN).ok_or("not a graftyard/restore-manifest/2")?);
+        let mut r = Cursor(body.strip_prefix(MANIFEST_DOMAIN).ok_or("not a graftyard/restore-manifest/3")?);
         let install = InstallId(Ulid(u128::from_be_bytes(r.take(16)?.try_into().expect("16"))));
         let cutoff = Timestamp(r.u64()?);
         let n = r.u32()? as usize;
@@ -89,10 +127,19 @@ impl RestoreManifest {
             return Err(format!("{h} held chains of {n}"));
         }
         let held = (0..h).map(|_| r.chain()).collect::<Result<Vec<_>, String>>()?;
+        let k = r.u32()? as usize;
+        if k > n {
+            return Err(format!("{k} chains to re-apply on of {n}"));
+        }
+        let mut reapply = Vec::with_capacity(k.min(1024));
+        for _ in 0..k {
+            let c = r.chain()?;
+            reapply.push((c, Digest(r.take(32)?.try_into().expect("32"))));
+        }
         if !r.0.is_empty() {
             return Err("trailing bytes".into());
         }
-        Ok(RestoreManifest { install, cutoff, chains, held })
+        Ok(RestoreManifest { install, cutoff, chains, held, reapply })
     }
 
     /// The index and row hash the manifest names for `chain`.
@@ -103,6 +150,15 @@ impl RestoreManifest {
     /// Whether `chain`'s voters refuse writes under this manifest.
     pub fn held(&self, chain: ChainId) -> bool {
         self.held.contains(&chain)
+    }
+
+    /// Whether `cmds`, each its stored bytes, are the commands the manifest signed for re-applying on `chain`: none for
+    /// a chain it names none for.
+    pub fn reapplies(&self, chain: ChainId, cmds: &[Vec<u8>]) -> bool {
+        match self.reapply.iter().find(|(c, _)| *c == chain) {
+            Some((_, d)) => *d == reapply_digest(cmds),
+            None => cmds.is_empty(),
+        }
     }
 }
 
@@ -148,11 +204,30 @@ mod tests {
                 (ChainId::Identity(AccountId(DbId(5))), Index(1), Digest([3; 32])),
             ],
             held: vec![ChainId::Repo(RepoId(DbId(42)))],
+            reapply: vec![(ChainId::Tokens(TokenShard(3)), reapply_digest(&[b"a".to_vec(), b"bc".to_vec()]))],
         };
         let b = m.sign(&[9; 32]);
         assert_eq!(RestoreManifest::verify(&b, &public_key(&[9; 32])), Ok(m.clone()));
         assert_eq!(m.chain(ChainId::Repo(RepoId(DbId(42)))), Some((Index(120), Digest([2; 32]))));
         assert!(m.held(ChainId::Repo(RepoId(DbId(42)))) && !m.held(ChainId::Tokens(TokenShard(3))));
+        // The commands signed for, in order and split as signed; a chain the manifest names none for takes none.
+        let t3 = ChainId::Tokens(TokenShard(3));
+        assert!(m.reapplies(t3, &[b"a".to_vec(), b"bc".to_vec()]));
+        assert!(!m.reapplies(t3, &[b"ab".to_vec(), b"c".to_vec()]), "the same bytes split another way");
+        assert!(!m.reapplies(t3, &[b"bc".to_vec(), b"a".to_vec()]), "another order");
+        assert!(!m.reapplies(t3, &[b"a".to_vec()]), "one dropped");
+        assert!(m.reapplies(ChainId::Repo(RepoId(DbId(42))), &[]));
+        assert!(!m.reapplies(ChainId::Repo(RepoId(DbId(42))), &[b"a".to_vec()]), "a command signed for no chain");
+        let unsigned = RestoreManifest { reapply: Vec::new(), ..m.clone() };
+        let mut swapped = unsigned.signed_bytes();
+        swapped.extend_from_slice(&b[b.len() - 64..]);
+        assert!(RestoreManifest::verify(&swapped, &public_key(&[9; 32])).is_err(), "the re-apply list is signed");
+        // One command, one request id: the same in every run, another for another command or other commands.
+        let d = reapply_digest(&[b"a".to_vec(), b"bc".to_vec()]);
+        let rid = reapply_rid(m.cutoff, &d, 0);
+        assert_eq!((rid, rid.time()), (reapply_rid(m.cutoff, &d, 0), m.cutoff));
+        assert_ne!(rid, reapply_rid(m.cutoff, &d, 1));
+        assert_ne!(rid, reapply_rid(m.cutoff, &reapply_digest(&[b"a".to_vec()]), 0));
         // The held list is signed: one with the hold dropped is another manifest, refused under the same signature.
         let open = RestoreManifest { held: Vec::new(), ..m.clone() };
         let mut swapped = open.signed_bytes();
