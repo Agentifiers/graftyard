@@ -188,6 +188,68 @@ pub fn holds(cfg: &GroupConfig, site: SiteId) -> bool {
     }
 }
 
+/// F252: what a voter does to the `MemberRegistry` once the committed config it applied moved from `prev` to `cfg`
+/// (`design/DESIGN.md`, Shape, the registry paragraph: a voter writes its row "on each config change").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowSync {
+    /// This voter's own row, on its own site, naming every site `cfg` holds a voter on. `None` unless `me` is a live
+    /// voter of `cfg`'s newest half: not yet added, removed, only in a `Joint`'s old half, or a `Degraded` config's lost
+    /// member. A member a `Swap` drops may apply that `Joint` again after a reset, and its write would put back the row
+    /// the other voters deleted.
+    pub put: Option<graftyard_types::RegistryRow>,
+    /// The rows of the voters `prev` names and `cfg` does not, each on its own site, deleted only while they still
+    /// name that member. Every voter that applies the change sends these, so the row of a member a `Swap` or a
+    /// `Restore` dropped goes even though that member never applies the config that drops it.
+    pub delete: Vec<(SiteId, Box<str>)>,
+}
+
+/// The voters of `cfg`, newest half first: a `Joint`'s new half, then the old half's.
+fn all_voters(cfg: &GroupConfig) -> Vec<&graftyard_types::Member> {
+    fn by_slot(p: &graftyard_types::Placement) -> Vec<&graftyard_types::Member> {
+        let mut v: Vec<&graftyard_types::Member> = p.voters().iter().collect();
+        v.sort_by_key(|m| m.slot);
+        v
+    }
+    match cfg {
+        GroupConfig::Normal(p) | GroupConfig::Degraded { placement: p, .. } => by_slot(p),
+        GroupConfig::Joint { old, new } => by_slot(new).into_iter().chain(by_slot(old)).collect(),
+    }
+}
+
+/// F252: the registry writes for the voter named `me` of `chain` that applied `cfg` after `prev` (`None` when it never
+/// wrote for a config, as before this existed). The row's `sites` are the newest half's voters' sites in slot order,
+/// then any site only the old half holds, as a group's first row names its record's sites in slot order: an unmoved
+/// group's row is unchanged, `RegistryRow::record` reads a moved one's sites and its first voter's site as the home,
+/// and a `/rows?site=` enumeration finds a group on every site it still holds, mid-`Joint` too. Pure: the same `prev`
+/// and `cfg` give the same writes, and each write is idempotent at the registry.
+pub fn row_sync(prev: Option<&GroupConfig>, cfg: &GroupConfig, chain: graftyard_types::ChainId, me: &str) -> RowSync {
+    let now = all_voters(cfg);
+    let mut sites: smallvec::SmallVec<[SiteId; 3]> = smallvec::SmallVec::new();
+    for m in &now {
+        if !sites.contains(&m.site) {
+            sites.push(m.site);
+        }
+    }
+    let live = |m: &graftyard_types::Member| match cfg {
+        GroupConfig::Normal(_) => true,
+        GroupConfig::Degraded { lost, .. } => m.site != *lost,
+        GroupConfig::Joint { new, .. } => new.voters().iter().any(|n| n.do_name == m.do_name),
+    };
+    let put = now.iter().find(|m| &*m.do_name == me && live(m)).map(|m| graftyard_types::RegistryRow {
+        chain,
+        do_name: m.do_name.clone(),
+        generation: m.generation,
+        sites,
+    });
+    let mut delete: Vec<(SiteId, Box<str>)> = Vec::new();
+    for m in prev.map(all_voters).unwrap_or_default() {
+        if !now.iter().any(|n| n.do_name == m.do_name) && !delete.iter().any(|(_, d)| *d == m.do_name) {
+            delete.push((m.site, m.do_name.clone()));
+        }
+    }
+    RowSync { put, delete }
+}
+
 /// The member `Grow { add }` joins to `p` for `chain`: the kind the target record gives `add`'s position (Full when
 /// it does not name one), in the lowest slot no voter of `p` holds, at `p`'s next generation, so its object is new.
 pub fn grow_member(

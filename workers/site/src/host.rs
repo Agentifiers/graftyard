@@ -295,6 +295,9 @@ pub fn entries_page_bytes(local: bool, asked: Option<u64>, reads: u32) -> usize 
     }
 }
 
+/// F252: how long a voter waits after its registry row put failed before a step tries again [guess].
+const ROW_RETRY_MS: u64 = 5_000;
+
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS raft_state (id INTEGER PRIMARY KEY CHECK (id = 1), row BLOB NOT NULL)",
     "CREATE TABLE IF NOT EXISTS log (idx INTEGER PRIMARY KEY, term INTEGER NOT NULL, digest BLOB NOT NULL, row BLOB NOT NULL)",
@@ -1470,6 +1473,12 @@ pub struct Host<F: Family> {
     pub superseded: RefCell<Option<(raft::Index, raft::GroupConfig)>>,
     /// When this isolate last asked its site's registry row whether it was replaced, epoch ms.
     pub superseded_checked: Cell<u64>,
+    /// F252: the committed config this voter last wrote its registry row for (`sync_row`), kept in `me` as
+    /// `row_synced` so a reset still deletes the rows of the voters the next config drops; and whether a sync is in
+    /// flight, with when the last one failed.
+    row_synced: RefCell<Option<(raft::Index, raft::GroupConfig)>>,
+    row_syncing: Cell<bool>,
+    row_failed_at: Cell<u64>,
     /// The newest `ReadIndex` batch this member sent as a call (`hedge_due`).
     newest_read: Cell<u64>,
     /// `install-record`: the install account's placement record, kept beside the join after the first dependency read
@@ -2289,6 +2298,9 @@ impl<F: Family> Host<F> {
             dying: Cell::new(false),
             superseded: RefCell::new(None),
             superseded_checked: Cell::new(0),
+            row_synced: RefCell::new(None),
+            row_syncing: Cell::new(false),
+            row_failed_at: Cell::new(0),
             newest_read: Cell::new(0),
             install_record: RefCell::new(None),
             ticking: Cell::new(false),
@@ -2849,7 +2861,98 @@ impl<F: Family> Host<F> {
                 }
             });
         }
+        self.sync_row();
         Ok((r, out))
+    }
+
+    /// F252: once the committed config this voter applied is not the one it last wrote its registry row for, writes
+    /// `graftyard_identity::group_move::row_sync`'s rows: its own row with the config's sites, and the deletes of the
+    /// voters the config dropped, each still naming that voter. It runs from `step`, so a follower that applies the
+    /// config later rewrites too, and beside the input, never in it. One sync at a time, reading the config again when
+    /// it ends, so a `Joint`'s row never lands after its `Normal`'s. A failed put of the voter's own row is tried again
+    /// on a step at least ROW_RETRY_MS later; a delete on another site is best effort, since that site may be the lost
+    /// one. A lifeboat has no registry, and a learner writes no row.
+    fn sync_row(self: &Rc<Self>) {
+        if self.row_syncing.get() || now_ms() < self.row_failed_at.get().saturating_add(ROW_RETRY_MS) {
+            return;
+        }
+        let due = {
+            let Ok(core) = self.core.try_borrow() else { return };
+            let Some(c) = core.as_ref() else { return };
+            if c.join.me.kind == graftyard_types::MemberKind::Learner || crate::lifeboat::mode(&self.env) {
+                return;
+            }
+            let Some((i, _)) = c.m.committed_config() else { return };
+            self.row_synced.borrow().as_ref().is_none_or(|(j, _)| j != i)
+        };
+        if !due {
+            return;
+        }
+        self.row_syncing.set(true);
+        let h = self.clone();
+        spawn_local(async move {
+            if h.row_synced.borrow().is_none() {
+                let kept = rows(&h.state.storage().sql(), "SELECT v FROM me WHERE k = 'row_synced'", vec![])
+                    .ok()
+                    .and_then(|r| r.first().and_then(|r| text(&r[0]).ok().and_then(|t| serde_json::from_str(t).ok())));
+                *h.row_synced.borrow_mut() = kept;
+            }
+            loop {
+                let Some((chain, me, (i, cfg))) = h.core.try_borrow().ok().and_then(|c| {
+                    let c = c.as_ref()?;
+                    Some((c.join.chain, c.join.me.do_name.clone(), c.m.committed_config()?.clone()))
+                }) else {
+                    break;
+                };
+                let prev = h.row_synced.borrow().clone();
+                if prev.as_ref().is_some_and(|(j, _)| *j == i) {
+                    break;
+                }
+                let w = graftyard_identity::group_move::row_sync(prev.as_ref().map(|(_, c)| c), &cfg, chain, &me);
+                if !h.write_rows(chain, w).await {
+                    h.row_failed_at.set(now_ms());
+                    break;
+                }
+                let v = serde_json::to_string(&(i, &cfg)).unwrap_or_default();
+                let _ = h
+                    .state
+                    .storage()
+                    .sql()
+                    .exec("INSERT OR REPLACE INTO me (k, v) VALUES ('row_synced', ?)", vec![v.into()]);
+                *h.row_synced.borrow_mut() = Some((i, cfg));
+            }
+            h.row_syncing.set(false);
+        });
+    }
+
+    /// `sync_row`'s writes. Whether the voter's own row went in (or it had none to write).
+    async fn write_rows(&self, chain: graftyard_types::ChainId, w: graftyard_identity::group_move::RowSync) -> bool {
+        let Ok(site) = SiteEnv::read(&self.env) else { return false };
+        let call = |to: SiteId, url: String, method: Method, body: Option<String>| {
+            let reg = graftyard_types::MemberRegistry::for_chain(to, chain);
+            let site = &site;
+            async move {
+                let mut init = RequestInit::new();
+                init.with_method(method).with_body(body.map(Into::into));
+                let req = Request::new_with_init(&url, &init).ok()?;
+                let res = site.registry(&self.env, to, &reg.do_name()).ok()?.fetch_with_request(req).await.ok()?;
+                (res.status_code() < 300).then_some(())
+            }
+        };
+        if let Some(row) = &w.put {
+            let body = serde_json::to_string(row).ok();
+            let put = call(site.id, "https://registry/row".into(), Method::Put, body);
+            if within(graftyard_lookup::CALL, put).await.flatten().is_none() {
+                return false;
+            }
+        }
+        for (to, name) in w.delete {
+            let url = format!("https://registry/row?chain={chain}&do_name={}", js_sys::encode_uri_component(&name));
+            if within(graftyard_lookup::CALL, call(to, url, Method::Delete, None)).await.flatten().is_none() {
+                console_log!("registry row of {name} on site {} not deleted (F252); left for ReplaceMember", to.0);
+            }
+        }
+        true
     }
 
     /// After an `Archived` through `to` applied: once its key is in two buckets, the stored log keeps no entry below

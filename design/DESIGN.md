@@ -1009,7 +1009,8 @@ pub const STALE_MAX: Duration = Duration::from_secs(24 * 3_600);  // compiled [g
 /// `{"message": "...", "refusal": "<variant>"}` when `decide` refuses. Signed entries land hours apart, so offline
 /// signers rarely meet a 409 [inference]. Reads are `GET` on the same path (`design/AGENT-LAYER.md`, "API reference").
 /// One per (site, shard) on each site script, 64 shards by chain hash [guess]. A voter writes its row before its first
-/// entry and on each config change. A placement try that does not go in is put back to the kept member, by a put that
+/// entry and on each committed config it applies that changes its sites, and deletes the row of each voter that config
+/// drops, while the row still names that voter (F252). A placement try that does not go in is put back to the kept member, by a put that
 /// replaces only a row naming a try. `ReplaceMember { lost }` and the owner-placement move read the surviving or old
 /// sites' registries for rows whose `sites` include the site; all but `Solo` have a voter off a lost site. The edge
 /// reads a `do_name` here when the names it computes miss (Shape, "Sites and placement").

@@ -6,7 +6,7 @@
 
 use graftyard_identity::group_move::{
     MoveStep, TransferGate, WARM_BEFORE_TRANSFER, WarmWait, grow_member, holds, next_step, replace_plan, replace_step,
-    transfer_gate, warm_site,
+    row_sync, transfer_gate, warm_site,
 };
 use graftyard_identity::{NAMES_FORMAT, NamesCmd, NamesFold, NamesOp, NamesRead};
 use graftyard_raft::{
@@ -15,7 +15,7 @@ use graftyard_raft::{
 };
 use graftyard_types::{
     AccountId, ChainId, CredentialShard, DbId, Member as MemberRef, MemberKind, NameShard, Placement, PlacementChecks,
-    PlacementName, PlacementRecord, Region, ReleaseId, Rtt, Site, SiteId, SiteLink, SiteTable, Timestamp,
+    PlacementName, PlacementRecord, Region, RegistryRow, ReleaseId, Rtt, Site, SiteId, SiteLink, SiteTable, Timestamp,
 };
 
 const N: usize = 6;
@@ -77,6 +77,12 @@ struct G {
     sent: Vec<(u128, i64)>,
     /// The record the group was created under.
     rec: PlacementRecord,
+    /// The member each site joined, by its `/join` (`Routes::join`), which writes its registry row under `rec`.
+    joined: Vec<Option<MemberRef>>,
+    /// Each member's last config it wrote its registry row for, by `row_sync`, as the site host keeps it.
+    synced: Vec<Option<(graftyard_raft::Index, GroupConfig)>>,
+    /// The chain's `MemberRegistry` row on each site, as `workers/site/src/registry.rs` holds it.
+    rows: std::collections::BTreeMap<u8, RegistryRow>,
 }
 
 fn config(me: SiteId, record: &PlacementRecord) -> MemberConfig {
@@ -107,8 +113,15 @@ impl G {
             boots: 0,
             next: 1,
             sent: Vec::new(),
+            joined: (0..N).map(|_| None).collect(),
+            synced: (0..N).map(|_| None).collect(),
+            rows: Default::default(),
             rec,
         };
+        for m in g.rec.bootstrap_members(CHAIN) {
+            let at = m.site.0 as usize;
+            g.joined[at] = Some(m);
+        }
         let (first, sites) = (g.rec.sites[0], g.rec.sites.clone());
         for s in sites {
             g.start(s);
@@ -124,8 +137,18 @@ impl G {
         g
     }
 
-    /// A member on `s` that has stored nothing, as a joining member is.
+    /// A member on `s` that has stored nothing, as a joining member is. Its `/join` writes its row from the record the
+    /// group was created under, as `move_step` passes the leader's joined record.
     fn start(&mut self, s: SiteId) {
+        if let Some(m) = self.joined[s.0 as usize].clone() {
+            let row = RegistryRow {
+                chain: CHAIN,
+                do_name: m.do_name,
+                generation: m.generation,
+                sites: self.rec.sites.clone(),
+            };
+            self.put_row(s.0, row);
+        }
         self.boots += 1;
         let (m, ready) = Member::restore(config(s, &self.rec), self.disks[s.0 as usize].clone(), self.now, self.boots)
             .expect("restore");
@@ -154,7 +177,50 @@ impl G {
             let m = self.members[s.0 as usize].as_mut().expect("member is up");
             out = m.self_ack(now, ack).persist(&mut self.disks[s.0 as usize]).1;
         }
+        self.sync_row(s);
         r
+    }
+
+    /// F252: what the site host does after a step whose committed config moved: `row_sync`'s writes.
+    fn sync_row(&mut self, s: SiteId) {
+        let Some(me) = self.joined[s.0 as usize].clone() else { return };
+        let Some((i, cfg)) = self.members[s.0 as usize].as_ref().and_then(|m| m.committed_config().cloned()) else {
+            return;
+        };
+        let last = &self.synced[s.0 as usize];
+        if last.as_ref().is_some_and(|(j, _)| *j == i) {
+            return;
+        }
+        let w = row_sync(last.as_ref().map(|(_, c)| c), &cfg, CHAIN, &me.do_name);
+        if let Some(row) = w.put {
+            self.put_row(s.0, row);
+        }
+        for (site, name) in w.delete {
+            if self.rows.get(&site.0).is_some_and(|r| r.do_name == name) {
+                self.rows.remove(&site.0);
+            }
+        }
+        self.synced[s.0 as usize] = Some((i, cfg));
+    }
+
+    /// The registry's bare-row put: never to a lower generation.
+    fn put_row(&mut self, site: u8, row: RegistryRow) {
+        if self.rows.get(&site).is_none_or(|c| row.generation >= c.generation) {
+            self.rows.insert(site, row);
+        }
+    }
+
+    /// The registry holds rows on `on` only, each naming its own site's voter of the committed config, that voter's
+    /// generation, and `sites` in that order.
+    fn assert_rows(&self, on: &[u8], sites: &[u8]) {
+        let GroupConfig::Normal(p) = self.cfg() else { panic!("{:?}", self.cfg()) };
+        let held: Vec<u8> = self.rows.keys().copied().collect();
+        assert_eq!(held, on, "rows: {:?}", self.rows);
+        for (site, row) in &self.rows {
+            let v = p.voters().iter().find(|m| m.site.0 == *site).expect("a voter there");
+            assert_eq!((&row.do_name, row.generation), (&v.do_name, v.generation), "site {site}'s row");
+            assert_eq!(row.sites.iter().map(|s| s.0).collect::<Vec<_>>(), sites, "site {site}'s row: {row:?}");
+        }
     }
 
     fn deliver(&mut self) {
@@ -262,14 +328,16 @@ impl G {
                 let home = if p.home() == drop { to.home } else { p.home() };
                 let home = if voters_has(&voters, home) { home } else { add };
                 let np = Placement::new(voters, Default::default(), home, &checks).expect("placement");
+                self.joined[add.0 as usize] = Some(new);
                 self.start(add);
                 self.change(GroupConfig::Joint { old: p.clone(), new: Box::new(np) }).expect("one-site joint");
             }
             (MoveStep::Grow { add }, GroupConfig::Normal(p)) => {
                 let new = grow_member(&p, CHAIN, add, to);
                 let mut voters: arrayvec::ArrayVec<MemberRef, 3> = p.voters().iter().cloned().collect();
-                voters.push(new);
+                voters.push(new.clone());
                 let np = Placement::new(voters, Default::default(), p.home(), &checks).expect("placement");
+                self.joined[add.0 as usize] = Some(new);
                 self.start(add);
                 self.change(GroupConfig::Joint { old: p.clone(), new: Box::new(np) }).expect("one-site joint");
             }
@@ -282,6 +350,7 @@ impl G {
                 let voters = p.voters().iter().map(|m| if m.site == lost { new.clone() } else { m.clone() }).collect();
                 let home = if p.home() == lost { add } else { p.home() };
                 let np = Placement::new(voters, Default::default(), home, &checks).expect("placement");
+                self.joined[add.0 as usize] = Some(new);
                 self.start(add);
                 self.change(GroupConfig::Normal(Box::new(np))).expect("restore");
             }
@@ -758,4 +827,59 @@ fn a_restore_moves_a_2w_full_member_back_by_joint_without_degrading() {
     let kinds: Vec<(u8, MemberKind)> = p.voters().iter().map(|m| (m.site.0, m.kind)).collect();
     assert_eq!(kinds, vec![(0, MemberKind::Full), (1, MemberKind::Full), (2, MemberKind::Witness)]);
     g.assert_all_kept(&[0, 1]);
+}
+
+/// F252 (BF-64): every voter rewrites its own registry row when a config it applies changes its sites. `Solo` to
+/// `Tri` leaves each of the three voters' rows naming sites 0, 1 and 2, the `Solo` member's included, which `/join`
+/// wrote under the `Solo` record; the new members joined under that record too.
+#[test]
+fn a_solo_group_grown_to_tri_leaves_every_voters_row_naming_all_three_sites() {
+    let mut g = G::on_record(solo(0));
+    g.write(-1);
+    assert_eq!(g.rows[&0].sites.as_slice(), &[SiteId(0)]);
+    g.move_to(&record([0, 1, 2], 0), next_step);
+    g.assert_rows(&[0, 1, 2], &[0, 1, 2]);
+    // A follower applies it too: the row of the voter on site 2, which never led, was written by that voter.
+    assert_eq!(g.leader(), SiteId(0));
+    assert_eq!(g.rows[&2].do_name.as_ref(), "names:5#3#f2");
+}
+
+/// F252: a `Swap` that drops site 2 leaves no row naming site 2 for the chain: the dropped member's own row is deleted
+/// by the voters that applied the config without it, and the others' rows no longer list it.
+#[test]
+fn a_swap_that_drops_a_site_leaves_no_row_naming_it() {
+    let mut g = G::new();
+    g.write(1);
+    g.move_to(&record([0, 1, 3], 0), next_step);
+    assert_eq!(voters(&g.cfg()), vec![0, 1, 3]);
+    g.assert_rows(&[0, 1, 3], &[0, 1, 3]);
+    assert!(g.rows.values().all(|r| !r.sites.contains(&SiteId(2))), "{:?}", g.rows);
+}
+
+/// F252: the writes for one config change are the same each time a voter applies it, and a member the config keeps
+/// only in a `Joint`'s old half writes nothing, so a dropped member that applies the `Joint` again puts no row back.
+#[test]
+fn a_row_sync_is_the_same_for_the_same_config_and_silent_for_a_dropped_member() {
+    let (t, r) = (table(), rtt());
+    let checks = PlacementChecks { sites: &t, separate_accounts: false, rtt: &r, near: &[] };
+    let old = Placement::from_record(CHAIN, &record([0, 1, 2], 0)).unwrap();
+    let mut voters: arrayvec::ArrayVec<MemberRef, 3> = old.voters().iter().cloned().collect();
+    let dropped = voters.pop().unwrap();
+    voters.push(MemberRef::new(CHAIN, SiteId(3), MemberKind::Full, dropped.slot, old.next_generation()));
+    let new = Placement::new(voters, Default::default(), SiteId(0), &checks).unwrap();
+    let before = GroupConfig::Normal(Box::new(old.clone()));
+    let joint = GroupConfig::Joint { old: Box::new(old), new: Box::new(new.clone()) };
+    let after = GroupConfig::Normal(Box::new(new));
+    let me = "names:5#1#f0";
+    let once = row_sync(Some(&joint), &after, CHAIN, me);
+    assert_eq!(once, row_sync(Some(&joint), &after, CHAIN, me), "the same writes again");
+    let sites = |w: &graftyard_identity::group_move::RowSync| w.put.as_ref().map(|r| r.sites.to_vec());
+    assert_eq!(sites(&once), Some(vec![SiteId(0), SiteId(1), SiteId(3)]));
+    assert_eq!(once.delete, vec![(SiteId(2), dropped.do_name.clone())]);
+    let mid = row_sync(Some(&before), &joint, CHAIN, &dropped.do_name);
+    assert_eq!((mid.put, mid.delete.len()), (None, 0), "the dropped member writes nothing under the Joint");
+    assert_eq!(
+        sites(&row_sync(Some(&before), &joint, CHAIN, me)),
+        Some(vec![SiteId(0), SiteId(1), SiteId(3), SiteId(2)])
+    );
 }

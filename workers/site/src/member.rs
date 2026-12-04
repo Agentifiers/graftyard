@@ -2992,12 +2992,18 @@ impl<F: Family> Routes<F> {
         if join.me.site != site.id {
             return Response::error(format!("member for {:?} reached site {:?}", join.me.site, site.id), 409);
         }
-        let row = RegistryRow {
+        // A member that already holds a config it is a voter of writes that config's sites (F252, `row_sync`), so a
+        // repeated `/join` under the record it joined with never puts back sites a move has since changed.
+        let applied = self.host.core.borrow().as_ref().and_then(|c| {
+            let (_, cfg) = c.m.committed_config()?;
+            graftyard_identity::group_move::row_sync(None, cfg, join.chain, &join.me.do_name).put
+        });
+        let row = applied.filter(|r| r.do_name == join.me.do_name).unwrap_or_else(|| RegistryRow {
             chain: join.chain,
             do_name: join.me.do_name.clone(),
             generation: join.me.generation,
             sites: join.record.sites.clone(),
-        };
+        });
         // A joined member keeps the identity and record it joined with: its bootstrap bytes rest on them.
         if let Some(c) = self.host.core.borrow().as_ref()
             && (c.join.me != join.me || c.join.record != join.record || c.join.chain != join.chain)
