@@ -5,7 +5,8 @@
 # `GRAFTYARD_MIGRATIONS=1`, its `BUCKET_<n>` local R2 buckets. `seed.mjs` makes org `m7x`, its admin `m7xa`, member
 # `m7xm` and outside user `m7xo` with PATs, and repositories `m7x/one`, `m7x/two` and `m7xa/own` with git history.
 # `driver.py` is the hosted row's driver, run here against the bed (its docstring lists the checks).
-# importbed: FORMATS=<list>->edge FORMATS_ENABLED;SITE_VARS=<json>+vars;DRIVER=<cmd> <front> <bed dir>;no seed/driver
+# importbed: FORMATS=<list>->edge FORMATS_ENABLED;SITE_VARS=<json>+vars;DRIVER=<cmd> <front> <bed dir>;no seed/driver;
+# RUN_KEY=1 adds a local RUN_SERVICE_KEY secret to the sites
 #   bash tests/migbed/run.sh                 # build, serve, seed, drive, stop
 #   B=<dir> bash tests/migbed/run.sh         # reuse builds in <dir>/{site,edge}
 # Needs worker-build, go, git, python3, cargo (the driver's re-import test) and tests/m0's wrangler. Run from the repository root.
@@ -56,6 +57,8 @@ for s in sites:
             for n, c in classes for t in sites]},
         "r2_buckets": buckets,
         "migrations": [{"tag": "v1", "new_sqlite_classes": [c for _, c in classes]}],
+        **({"secrets_store_secrets": [{"binding": "RUN_SERVICE_KEY", "store_id": "mb", "secret_name": "run"}]}
+           if os.environ.get("RUN_KEY") else {}),
     }, open(f"{b}/w-site{me}.json", "w"))
 v = {"PLAN": "pro", "SSH_OPTION": "off", "EDGE_CAP_BYTES": "80000000", "FORMATS_ENABLED": formats,
      "PART_BYTES": "5242880", "HOST": "mb.example", "GRAFTYARD_SITES": json.dumps(sites),
@@ -69,6 +72,12 @@ json.dump({
 open(f"{b}/.dev.vars", "w").write("BED_TOKEN=mb-bed\n")
 open(f"{b}/bed.token", "w").write("mb-bed\n")
 PY
+# RUN_KEY=1: a local Secrets Store secret `RUN_SERVICE_KEY` for the sites, so `ActionsTrigger` can create runs.
+if [ -n "${RUN_KEY:-}" ]; then
+  python3 -c 'import os; print(os.urandom(32).hex(), end="")' |
+    "$W" secrets-store secret create mb --name run --scopes workers --persist-to "$B/state" -c "$B/w-site0.json" \
+      >"$B/secret.log" 2>&1 || { cat "$B/secret.log"; exit 1; }
+fi
 cfgs=(-c "$B/w-front.json" -c "$B/w-site0.json" -c "$B/w-site1.json" -c "$B/w-site2.json" -c "$B/w-edge.json")
 cd "$B" && { setsid "$W" dev --port $P "${cfgs[@]}" --persist-to "$B/state" >"$B/dev.log" 2>&1 & DEV=$!; cd - >/dev/null; }
 stop() { kill -- -$DEV 2>/dev/null; wait $DEV 2>/dev/null; kill "${pids[@]}" 2>/dev/null; }

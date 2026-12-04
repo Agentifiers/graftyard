@@ -173,6 +173,13 @@ steps on `repo:262144`. **20 of 20** (`run3.log`):
 | Controls | a comment by `m7yc` on #7 mentioning `@m7yw`: one `issue_comment` delivery and one `mention` notification; the next issue is #8 |
 | Round trip | REST export of `m7yo/tool` (`exported`; the first start answered 503, a leader shedding its read just after the import, and the retry 201), downloaded, `a_downloaded_rest_export_imports_to_the_same_records`: 3 issues, 15 records the same |
 
+**With a run control (22 of 22, `run5.log`).** The lead asked for a positive control for "no run": the sites also
+get `GRAFTYARD_PUSH_TRIGGER=1`, the edge 21.12, and a local Secrets Store `RUN_SERVICE_KEY` (`RUN_KEY=1`; without it
+`create_run` answered 503 "Binding `RUN_SERVICE_KEY` is undefined" and no run was created). After the import and the
+comment control, `m7yc` pushes one commit to `main`: exactly one run, `push` on `.github/workflows/ci.yml` at the pushed
+sha, `Queued` (no runner), and the hook's deliveries go from the comment's and #8's to those plus one `push`. Before
+that push there is no run, so the import's refs, which move `main` too, started none.
+
 The round trip found a bug that the in-memory test did not cover: `migration::export` named a protected branch by the
 rule's new id, not its archive id, so a re-import's `protected_branches` differed. It now maps back through `legacy_id`
 like every other record, and `an_import_exports_the_archive_it_came_from` compares `protected_branches` too (it failed
