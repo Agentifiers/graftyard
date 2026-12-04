@@ -3,6 +3,7 @@
 //! `install --genesis`; Milestone 3 `admin bootstrap` and `mint-key rotate | step`; AM2 `apps init`; AM3 `agents init`;
 //! AM3-WP6 `agents rotate` and `agents template`. The deploy token comes from `CLOUDFLARE_API_TOKEN`.
 
+mod access;
 mod admin;
 mod agents;
 mod alerts;
@@ -672,6 +673,21 @@ enum SitesCmd {
 
 #[derive(Subcommand)]
 enum AdminCmd {
+    /// Creates (or keeps, rewrites, or with --delete removes) the Cloudflare Access application in front of the
+    /// site-admin console and API on the install's host only: `/api/graftyard/v1/admin/*` and `/stafftools`, one allow
+    /// policy for the given emails. Reads it back. Needs a token with account Access: Apps and Policies edit.
+    Access {
+        #[arg(long)]
+        account: String,
+        /// The install's host, such as git.example.com.
+        #[arg(long)]
+        host: String,
+        /// An address the policy lets through; repeat for more.
+        #[arg(long = "email")]
+        emails: Vec<String>,
+        #[arg(long)]
+        delete: bool,
+    },
     /// Draws a one-time sign-in link for the first site admin and writes its `PutCode` request.
     Bootstrap {
         /// The admin's account id.
@@ -1181,6 +1197,11 @@ fn run(cli: Cli) -> Res<()> {
                 sig: &sig,
                 release_key: &release_key,
             })
+        }
+        Cmd::Admin { cmd: AdminCmd::Access { account, host, emails, delete } } => {
+            let done = access::access(&cf::Cf::from_env(&account)?, &host, &emails, delete)?;
+            println!("{done:?}");
+            Ok(())
         }
         Cmd::Admin { cmd: AdminCmd::Bootstrap { account, link_out, out } } => {
             admin::bootstrap(account, &link_out, &out)

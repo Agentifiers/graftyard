@@ -113,6 +113,28 @@ impl Cf {
         self.zone("DELETE", zone, &format!("/spectrum/apps/{id}"), None).map(|_| ())
     }
 
+    // ---- Access applications (`cli/src/access.rs`) ----
+
+    pub fn access_apps(&self) -> Res<Vec<Value>> {
+        Ok(self.call("GET", "/access/apps", &[], None)?["result"].as_array().cloned().unwrap_or_default())
+    }
+
+    pub fn access_app(&self, id: &str) -> Res<Value> {
+        Ok(self.call("GET", &format!("/access/apps/{id}"), &[], None)?["result"].clone())
+    }
+
+    pub fn create_access_app(&self, body: &Value) -> Res<Value> {
+        Ok(self.json("POST", "/access/apps", &[], body)?["result"].clone())
+    }
+
+    pub fn put_access_app(&self, id: &str, body: &Value) -> Res<Value> {
+        Ok(self.json("PUT", &format!("/access/apps/{id}"), &[], body)?["result"].clone())
+    }
+
+    pub fn delete_access_app(&self, id: &str) -> Res<()> {
+        self.call("DELETE", &format!("/access/apps/{id}"), &[], None).map(|_| ())
+    }
+
     // ---- Rulesets (zone-scoped; `cli/src/oidc.rs`) ----
 
     /// The zone's entrypoint ruleset for `phase`, or None when the zone has none yet (404).
