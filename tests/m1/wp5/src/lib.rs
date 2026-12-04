@@ -321,7 +321,13 @@ impl GitShard {
     }
 
     fn host<'a>(&'a self, site: u8) -> ShardHost<'a> {
-        ShardHost { state: &self.state, region: SITES[site as usize].2, image: "git", instance: "standard-2" }
+        ShardHost {
+            state: &self.state,
+            region: SITES[site as usize].2,
+            image: "git",
+            instance: "standard-2",
+            signal: None,
+        }
     }
 
     /// Its own site's bucket first, then the other copies.

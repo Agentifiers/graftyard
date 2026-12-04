@@ -638,8 +638,8 @@ already streams declines the next; local workerd held each dump about 0.4 s, so 
 
 **Result: FAIL on two BF-62 lines, each from a new cause; F310 and F312 pass hosted.** Under the split's load, 18,987
 of 19,132 answers were the write's own answer (2xx, or the 409 and 422 a moved base and a branch not created give), and
-0 were the follower sheds of the fourth run (28,910 there). 145 merges answered 503 from the git cache container (new
-cause A, below). The pre-split feed cursor got 410 because its serving follower became the leader (new cause B, below).
+0 were the follower sheds of the fourth run (28,910 there). 145 merges answered 503 from the git cache container
+(F315, below). The pre-split feed cursor got 410 because its serving follower became the leader (F316, below).
 LF-17's check run appeared on the `after-slim` head. $3.72 on the prefix meter at 15:56Z, plus about $0.09 for the
 orphaned container in the same window.
 
@@ -665,8 +665,30 @@ orphaned container in the same window.
 From the F276 poll (`tests/m7/raw/bf62r5/poll.jsonl`, every 5 s to 15:27): site a led term 2 through the seed; at
 15:03:43 the group had no leader, and site b led term 3 from 15:03:56; at 15:08:52, under the split's load, site a led
 term 4 to the end. No member's instance reset (`heapPeak` never fell, 262 polls each), at most 66.9, 97.8 and
-80.7 MiB of Wasm memory on sites a, b and c, and 0 shed reads on every member. Why the leader moved twice is not traced
-[unverified: site a is the group's home, so the second move may be the preferred-leader transfer].
+80.7 MiB of Wasm memory on sites a, b and c, and 0 shed reads on every member.
+
+**The two moves, traced at $0** (the lead, 2026-12-04; Workers Logs of the three site scripts, 15:02:40 to 15:04:10 and
+15:08:20 to 15:09:05, with the F276 poll):
+
+1. **15:03:10 to 15:03:56, site a to site b.** At 15:03:10, as `seedrows.mjs` released each member's snapshot hold,
+   site a's member of repo:196608 came back a follower with `leader: null` in term 2, and so did b and c; its
+   `/stats` `inbound` counts started again from zero (`raft` 271 to none, `bench_seed` 16 to 1), so its object
+   restarted; what restarted it is not in the logs (no exception, abort or trap line from 15:02:40) [unverified]. No voter campaigned for 33
+   s, F302's case (`decisions/OPEN-QUESTIONS.md`), until the F275 probe's `ls-remote` at 15:03:40 reached the group
+   (its first try 503'd for that reason). Site a led again at 15:03:49; each site script logged its once-per-isolate
+   release line for several member objects from 15:03:48 to 15:03:51, so new isolates served them [inference]. Its first
+   AppendEntries to sites b and c met members loading their 422 MB folds: `/raft` calls on b and c took 2,993 to
+   3,046 ms (15:03:52 to 15:03:54), past `CALL_DEADLINE` (1 s). At 15:03:55.055 site a logged `StepDown { why:
+   CommitErrors { calls: [(SiteId(1), 6, 3), (SiteId(2), 6, 3)] }, to: Some(SiteId(1)) }` and `TransferStarted { to:
+   SiteId(1), why: StepDown }`: 3 of 6 calls to each failed in the 10 s window, and a leader that had committed two
+   entries is not busy (`HOLD_ENTRIES` 5, `step-busy`), so it moved. Site b led term 3 from 15:03:56.
+2. **15:08:52, site b to site a.** Site b logged `TransferStarted { to: SiteId(0), why: Home }` (15:08:55.578 on its
+   clock): site a is the group's `home`, recovered and caught up, and the transfer back waits for a quiet leader
+   (`home-quiet`, at most `HOME_DEFER_MAX` 600 s). This is the designed move, and the one that made the cursor's
+   follower the leader (F316).
+
+So move 1 is F302 (a restarted leader object, then nobody campaigns) followed by a STEP_DOWN on cold followers'
+first calls, and move 2 is `home` by design. Neither is F315 or F316's cause; move 2 is F316's trigger.
 
 ### Split line (fifth run)
 
@@ -715,19 +737,53 @@ each 0 of 3. In the fourth run `POST git/trees` and `POST git/commits` read 2 to
 | Line | Result |
 | --- | --- |
 | Zero `SQLITE_FULL` | Pass (0, 0, 0) |
-| No metadata write gets 503 | **Fail**: 145 merges of 2,236 (6.5% of merges, 0.76% of the load) answered 503 from the git cache container (cause A). Every other write kind had 0 |
+| No metadata write gets 503 | **Fail**: 145 merges of 2,236 (6.5% of merges, 0.76% of the load) answered 503 from the git cache container (F315). Every other write kind had 0 |
 | `MetaHalf` within 60 s, none lost or doubled | Not measured by `row.mjs`, as in the earlier runs |
 | Comment never delivered before its issue, 100 of 100 | Pass (100 of 100) |
-| Pre-split feed cursors continue with no 410 | **Fail**: 410 after the cursor's follower became the leader (cause B) |
+| Pre-split feed cursors continue with no 410 | **Fail**: 410 after the cursor's follower became the leader (F316) |
 
-**Cause A, the merge 503s.** `merge_plan` asks the leader's site's git cache shard; under the load that container
+**F315, the merge 503s.** `merge_plan` asks the leader's site's git cache shard; under the load that container
 passed its runtime's 4,096 inbound connections and answered `warming` while catching up. A merge's command is not sent,
 so nothing is half-written; the client gets 503 with `Retry-After`. Not F310: no read was shed.
 
-**Cause B, the feed 410.** A follower's ring starts at its first poll, so a cursor lives only on the follower that
+**F316, the feed 410.** A follower's ring starts at its first poll, so a cursor lives only on the follower that
 served it, and a leader change that makes that follower the leader leaves no member able to continue it. The design's
 ring rule (`design/AGENT-LAYER.md`, "Activity feed": "An install or a first poll ... restarts the ring") allows the 410,
 but BF-62's line does not. The fourth run's 410 had a different cause (resets from F310's dumps).
+
+### F315's trace and bed (after the fifth run, $0)
+
+Site a's Workers Logs for 15:31 to 15:33 (`GitShard` fetch events, 403 of them on the network's first shard):
+
+| Route | Outcome | Count | Wall p50 | Wall max |
+| --- | --- | --- | --- | --- |
+| `/validate` | ok | 141 | 176 ms | 896 ms |
+| `/validate` | canceled | 156 | 8,671 ms | 17,033 ms |
+| `/merge` | ok | 55 | 1,847 ms | 4,294 ms |
+| `/catchup` | ok | 17 | 1,037 ms | 5,830 ms |
+
+At most 13 `/merge` calls were in flight on one object at once (from wall times). The 4,096-connection error also
+failed 13 shard catch-ups, 6 compose steps and 3 warms. So the connections were not merges: the canceled validates
+(callers the edge's hedge or a pool forward gave up) each held their container call while the container queued them,
+because nothing ended it.
+
+`tests/connbed/run.sh` (local workerd 1.20261023, the site's own test-faults build, a stand-in container port that
+holds every call and counts the open ones): 20 calls to one shard object, each given up at 1,500 ms, all 20 reaching
+the container first (peak 20).
+
+| Build | The edge aborts its call | Open at the container 2 s later |
+| --- | --- | --- |
+| main (`7c669e91`), no flag | no | 20 of 20 |
+| main (`7c669e91`), no flag | yes | 20 of 20 |
+| `f315-f316`, no flag | yes | 20 of 20 |
+| `f315-f316`, `enable_request_signal` | no | 0 of 20 |
+| `f315-f316`, `enable_request_signal` | yes | 0 of 20 |
+
+In smaller beds of the same shape: a dropped stub fetch alone never fired the shard's signal, nor did a client
+leaving an edge that awaited the shard (0 of 10); the request's own signal set on the fetch fired 10 of 10 times and
+left all 10 connections open, while `AbortSignal.any` of it closed them; unread 70 KB 409 bodies held 40 of 40
+connections until the isolate collected them, about 5 s, and cancelled held none. With the flag, workerd logs each
+given-up call as "Uncaught Error: AbortError: The client has disconnected", the abort ending the call.
 
 ### Spend (fifth run)
 

@@ -14568,3 +14568,45 @@ Hosted on M7-WP12's GC-on rerun (`tests/m7/results/gcon2.md`): no sweep on any s
 **Evidence.** `graftyard_release::pager::tests::an_isolate_pages_each_alarm_key_once_and_forgets_all_at_the_cap`; `sweep::tests::marker_for_a_missing_object_alarms_and_keeps_the_marker` (`crates/git/src/sweep.rs`): a lost pack and a bad copy page under different keys, a failed lookup does not; `host::tests::a_refusal_and_an_own_defect_page_once_per_key` and `fold_audit::tests::audit_mismatches_page_once_per_chain_and_index` (`workers/site`): each alarm path's keys over repeats, other indexes, groups and refusers; `crates/release/src/tests/group.rs`'s `graft_front_alarms_only_when_a_pinned_call_ran_another_version`. `tests/m0carried/plant449.py`, 9 of 9 caught. The call sites are wasm only: wasm clippy for the site and the front, and both edgeboots, which build `graftyard_lookup`.
 
 **Flip.** A hosted install whose pages from one key repeat past the operator's patience (an isolate that restarts often): key the page in the `Registry` object instead. A design alarm found that still only logs: add its `(key, line)` here.
+
+### `feed-ring-miss`: a feed cursor below a member's ring floor is a miss, not proof it is gone; the leader serves it on that miss alone, 2026-12-04
+
+**Status.** F316 (`decisions/OPEN-QUESTIONS.md`), the lead's order after BF-62's fifth run (T-01a17bda, 2026-12-04), built at $0 on branch `f315-f316`. No format version, R number or row id was taken: no command, record or event changes; the poll gains a field and the answer a flag, both between the edge and members.
+
+**Decision.**
+- **A miss.** A member whose ring floor is above a cursor of its own group, at or below the commit index, answers `gone` with `"miss": true` (`graftyard_git::feed::ring_miss`). A cursor of another group, or past the commit index, is gone as before, with no miss.
+- **The edge tries every member.** A miss does not count among the three members `route` tries, so a member that holds the cursor is asked even when misses came first.
+- **The leader on a miss alone.** When every member asked answered a miss (`ask_leader`), the edge asks the leader once with `ring_miss: true`, and a Full leader serves the poll from its ring as a follower would (`feed_role`); a leading Witness holds no ring and stays `notServing`. The leader's answer is final: held or answered, 429 on `tooMany`, 410 on its own `gone`, and anything else drops the cached member list and answers 429.
+- **Counted.** Each voter's `/status` counts `missPolls`, the polls it served while leading on this fallback, beside `leaderPolls`.
+
+**Why.** BF-62's fifth run: site a's ring held the `before` cursor (973 through 8,836), site a then led by design (`home`, 15:08:55Z), and sites b and c had started their rings at their first poll (8,836), so all three answered 410 [measured, each voter's `/status`, `tests/m7/results/m7-wp4-bf62.md`, "`after` (fifth run)"]. Rings start at a member's first poll (LM-1: a backlog cost 46 s) and are kept per member (`feed-per-member`), so a cursor lives on the members that served it, and any leader change can make its only holder the leader.
+
+**What it beat.**
+- **Starting a follower's ring from the leader's floor** (a catch-up of the ring when a member starts serving). It keeps the leader off the poll path entirely, but every new ring then pays the backlog LM-1 measured at 46 s, and it needs a ring transfer between members that nothing else has. It is the flip below.
+- **A leader that serves every poll.** It is what the agent layer keeps off the leader: at 500 pollers, about 45 polls a second (`design/AGENT-LAYER.md`, Scale).
+- **410 as the design allowed.** BF-62's line forbids it, and a client then reloads every lease and task.
+
+**Evidence.** `crates/git/tests/lease_gates.rs`, `a_cursor_below_a_rings_floor_is_a_miss_the_leader_may_still_hold`: a miss, a gone and a held answer in each order; `route` asks past misses, and the leader is asked only when every answer is a miss. `workers/site/src/feed.rs`, `only_a_solo_groups_leader_serves_the_feed`, with the ring-miss cases. `tests/m0carried/plant445.py`, 7 of 7 caught.
+
+**Flip.** When a row's route map shows the leader's fallback load (`missPolls`) above a tenth of the group's polls in any minute, or above 5 polls a second on one leader [guess: a tenth of journey 9's 45 a second, which a leader's 1,000 requests a second holds 20 times over], start a follower's ring from the leader's floor instead.
+
+### `container-calls-end`: a shard object's container call ends with its caller, its unread answers are cancelled, and its merges wait in a per-object line, 2026-12-04
+
+**Status.** F315 (`decisions/OPEN-QUESTIONS.md`), the lead's order after BF-62's fifth run (T-01a17bda, 2026-12-04), built at $0 on branch `f315-f316`. No format version, R number or row id was taken. The site's half adds the `enable_request_signal` compatibility flag, a new site-script version, so it ships only through a site day.
+
+**Decision.**
+- **The edge ends what it gives up.** Its validate tries and merge plans call the shard through `shard_call`, which aborts the stub fetch when its future is dropped unanswered (a hedge or another site answered, or the request went away), and not after an answer, whose body the caller still reads.
+- **The shard passes the end on.** The site script sets `enable_request_signal`, and the shard object's `ShardHost` carries the request's signal into every container call it sends for that request (`ShardHost::send`), derived through `AbortSignal.any`. Background work (catch-ups, compose steps, the alarm, `wait_until`) carries none, so a caller that leaves never cuts a catch-up later callers share.
+- **No unread answer holds a connection.** Every container answer the shard does not read is cancelled at once (`discard`): a merge, predict or chain miss's 409, a validate's 429, an `/idx` miss, ingests' and refs' answers read only for their status.
+- **The backstop.** A shard object runs at most `MERGE_IN_FLIGHT` (26 [guess]) merge calls to its container at once, and the rest wait in arrival order within `MERGE_WAIT` (`merge_slot`): a wait, not a refusal. `warming` during a leader move stays a 503 with `Retry-After`.
+
+**Why.** BF-62's fifth run: 114 merges answered 503 because the leader site's container refused calls past its runtime's 4,096 inbound connections, while its `GitShard` logged 156 validates `canceled` in two minutes (wall p50 8.7 s) against 141 `ok`, and at most 13 merges in flight [measured, Workers Logs, `tests/m7/results/m7-wp4-bf62.md`]. In `tests/connbed` (local workerd 1.20261023, the site's own build), 20 shard calls given up at 300 ms left 20 container connections open 2 s later on main's build, with or without an abort at the edge; on this build with the flag, 0 of 20 with the edge's abort and 0 of 20 without it [measured]. A dropped stub fetch alone does not fire the shard's signal, and a client that leaves the edge does not either (no abort reached the object in 10 of 10 calls) [measured, same]. The request's own signal set on the container fetch fired but left the connection open; a derived one closed it [measured, same]. Unread 409 bodies of 70 KB held 40 of 40 connections until collected, about 5 s; cancelled, none [measured, same].
+
+**What it beat.**
+- **A timeout on every container call.** A validate or merge may run long with its caller still there; a timeout either cuts them or is long enough to let the leak build.
+- **A 503 at the cap.** BF-62 counts every metadata 503, and a merge that waits its turn within `MERGE_WAIT` answers.
+- **Moving the site to compatibility date 2026-11-17**, which enables the signal by default: it also changes the module registry and every other default since 2026-10-01, and local workerd 1.20261023 does not run that date.
+
+**Evidence.** `tests/connbed/run.sh`, before and after as above. `crates/git/src/merge_cache.rs`, `merges_past_the_cap_wait_in_order_and_a_left_waiter_holds_no_place`. `tests/m0carried/plant450.py`, the backstop's mutants. The connection half runs only in workerd, so connbed is its check.
+
+**Flip.** A hosted row where a container still passes 4,096 inbound connections, or where merges wait in the line past `MERGE_WAIT` and answer `warming` while the container is not catching up: then cap every container call per object, not merges alone.

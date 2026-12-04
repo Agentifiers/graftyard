@@ -48,6 +48,11 @@ pub struct Poll {
     /// (`graftyard_git::feed::route`): held under FEED_HELD_MAX although it lags.
     #[serde(default)]
     pub lagging_ok: bool,
+    /// The edge's fallback after every member it asked missed the cursor below its ring floor: the leader serves this
+    /// poll as a follower would, from its own ring (`decisions/DECISIONS.md`, `feed-ring-miss`). No other poll reaches
+    /// a leader's ring.
+    #[serde(default)]
+    pub ring_miss: bool,
 }
 
 /// One member's feed: its ring, its held polls, and the owner's `Authz` it last read (lease checks read it).
@@ -66,6 +71,8 @@ pub struct Feed {
     pub gap: bool,
     /// Every `/feed` that reached this member while it led, and in all: LF-12 and L0-15 count them.
     pub leader_polls: u64,
+    /// Polls this member took while it led, on the edge's ring-miss fallback (`feed-ring-miss`'s flip counts them).
+    pub miss_polls: u64,
     pub polls: u64,
     /// Held polls per token and per IP.
     by_token: BTreeMap<String, u8>,
@@ -144,6 +151,7 @@ impl Default for Feed {
             installing: false,
             gap: false,
             leader_polls: 0,
+            miss_polls: 0,
             polls: 0,
             by_token: BTreeMap::new(),
             by_ip: BTreeMap::new(),
@@ -244,7 +252,7 @@ impl Feed {
         json!({ "held": self.serving.held, "peak": self.serving.peak, "refused": self.serving.refused,
                 "floor": floor.0, "through": newest.0, "events": self.ring.events.len(),
                 "following": self.following().following(), "lagMs": self.following().lag.as_millis() as u64,
-                "polls": self.polls, "leaderPolls": self.leader_polls, "gap": self.gap, "installing": self.installing,
+                "polls": self.polls, "leaderPolls": self.leader_polls, "missPolls": self.miss_polls, "gap": self.gap, "installing": self.installing,
                 "stops": self.stops,
                 "lastStop": self.last_stop.map(|(at, n, why)| json!({ "at": at, "held": n, "why": why })),
                 "lastResume": self.last_resume })
@@ -270,7 +278,12 @@ pub async fn poll(feed: Rc<RefCell<Feed>>, repo: RepoId, role: FeedRole, committ
         feed::start(repo, p.cursor.as_deref(), oldest, newest, committed.max(newest))
     };
     let (after, ahead) = match start {
-        Start::Gone { oldest } => return json!({ "admit": "gone", "oldest": oldest.encode() }),
+        // `miss`: the cursor is below this member's ring floor, which a member whose ring started later answers for a
+        // cursor another served; the edge asks on (`graftyard_git::feed::ring_miss`).
+        Start::Gone { oldest } => {
+            let miss = feed::ring_miss(repo, p.cursor.as_deref(), oldest.index);
+            return json!({ "admit": "gone", "oldest": oldest.encode(), "miss": miss });
+        }
         Start::After(i) => (i, false),
         Start::Ahead(i) => (i, true),
     };
@@ -367,12 +380,13 @@ pub fn event_json(e: &feed::ActivityEvent) -> Value {
 /// How a member serves the feed: a learner as a learner, a leader or a witness not at all, any other voter as a
 /// follower. A `Solo` group's one member (`alone`: one voter, no learner) leads and is the only member there is, so
 /// it serves as a follower would (`design/AGENT-LAYER.md`, "Deployment modes", evaluation: "Leases and the feed run on
-/// the one site").
-fn feed_role(leading: bool, kind: graftyard_types::MemberKind, alone: bool) -> FeedRole {
-    use graftyard_types::MemberKind::{Learner, Witness};
+/// the one site"), and so does a leader on the edge's ring-miss fallback (`ring_miss`, `feed-ring-miss`).
+fn feed_role(leading: bool, kind: graftyard_types::MemberKind, alone: bool, ring_miss: bool) -> FeedRole {
+    use graftyard_types::MemberKind::{Full, Learner, Witness};
     match (leading, kind) {
         (_, Learner) => FeedRole::Learner,
         (true, _) if alone => FeedRole::Follower,
+        (true, Full) if ring_miss => FeedRole::Follower,
         (true, _) => FeedRole::Leader,
         (_, Witness) => FeedRole::Witness,
         _ => FeedRole::Follower,
@@ -388,13 +402,15 @@ pub async fn route(host: &Rc<crate::host::Host<crate::family::Repo>>, body: Valu
         let alone = c.m.committed_config().is_some_and(|(_, g)| {
             graftyard_raft::quorums::voters(g).len() == 1 && graftyard_raft::quorums::learners(g).is_empty()
         });
-        let role = feed_role(c.m.role() == graftyard_raft::Role::Leader, c.join.me.kind, alone);
+        let leading = c.m.role() == graftyard_raft::Role::Leader;
+        let role = feed_role(leading, c.join.me.kind, alone, p.ring_miss);
         // What this member has applied and heard of, for `Following` before any input since boot fed it.
         let feed = of(&c.join.me.do_name, c.m.boot());
         let mut f = feed.borrow_mut();
         f.polls += 1;
-        if role == FeedRole::Leader {
+        if leading {
             f.leader_polls += 1;
+            f.miss_polls += u64::from(p.ring_miss && role == FeedRole::Follower && !alone);
         }
         let applied = c.m.group_fold().applied();
         if let Some(e) = c.m.entry_at(c.m.state().commit) {
@@ -407,7 +423,8 @@ pub async fn route(host: &Rc<crate::host::Host<crate::family::Repo>>, body: Valu
         (repo, role, c.join.owner, c.join.record.clone(), committed, feed)
     };
     if matches!(role, FeedRole::Leader | FeedRole::Witness) {
-        // Never a leader's or a witness's: answered before any read.
+        // Never a witness's, and a leader's only on the edge's ring-miss fallback (`feed_role`): answered before any
+        // read.
         return Ok(json!({ "admit": "notServing" }));
     }
     let (refresh, wait) = feed.borrow_mut().refresh(now_ms(), owner.is_some());
@@ -454,16 +471,20 @@ mod tests {
     use std::time::Duration;
 
     /// M7-WP5: a `Solo` group's leader serves the feed, since it has no follower or learner; a leader with others
-    /// never does, nor a witness.
+    /// does only on the edge's ring-miss fallback (`feed-ring-miss`), and a witness never.
     #[test]
     fn only_a_solo_groups_leader_serves_the_feed() {
         use graftyard_types::MemberKind::{Full, Learner, Witness};
-        assert_eq!(feed_role(true, Full, true), FeedRole::Follower);
-        assert_eq!(feed_role(true, Full, false), FeedRole::Leader);
-        assert_eq!(feed_role(false, Full, false), FeedRole::Follower);
-        assert_eq!(feed_role(false, Witness, false), FeedRole::Witness);
-        assert_eq!(feed_role(true, Witness, false), FeedRole::Leader);
-        assert_eq!(feed_role(false, Learner, false), FeedRole::Learner);
+        assert_eq!(feed_role(true, Full, true, false), FeedRole::Follower);
+        assert_eq!(feed_role(true, Full, false, false), FeedRole::Leader);
+        assert_eq!(feed_role(false, Full, false, false), FeedRole::Follower);
+        assert_eq!(feed_role(false, Witness, false, false), FeedRole::Witness);
+        assert_eq!(feed_role(true, Witness, false, false), FeedRole::Leader);
+        assert_eq!(feed_role(false, Learner, false, false), FeedRole::Learner);
+        // `feed-ring-miss`: a leader serves the edge's ring-miss fallback as a follower; a witness never serves.
+        assert_eq!(feed_role(true, Full, false, true), FeedRole::Follower);
+        assert_eq!(feed_role(true, Witness, false, true), FeedRole::Leader);
+        assert_eq!(feed_role(false, Witness, false, true), FeedRole::Witness);
     }
 
     /// LF-13: a held poll is woken by every fed entry and waits again, so between two of its waits it holds no waiter.
@@ -509,6 +530,7 @@ mod tests {
             token: "t".into(),
             ip: "i".into(),
             lagging_ok: true,
+            ring_miss: false,
         };
         let fut = super::poll(feed.clone(), repo, FeedRole::Learner, graftyard_types::Index(40), p);
         let mut fut = std::pin::pin!(fut);
@@ -517,6 +539,7 @@ mod tests {
             panic!("held: the poll waits past a restore")
         };
         assert_eq!(v["admit"], "gone", "{v}");
+        assert_eq!(v["miss"], false, "past every commit index is proved gone, not a ring miss: {v}");
         assert_eq!(feed.borrow().serving.held, 0, "nothing held");
     }
 

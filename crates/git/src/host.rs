@@ -816,6 +816,9 @@ pub struct ShardHost<'a> {
     /// The image map's key this shard starts (`git` or `git_prev`).
     pub image: &'a str,
     pub instance: &'a str,
+    /// The client request's signal, for a host serving one: every container call it sends ends when the caller of the
+    /// shard object goes away (F315). `None` for work no client waits on (catch-ups, the alarm, `wait_until`).
+    pub signal: Option<&'a worker::AbortSignal>,
 }
 
 #[derive(Debug)]
@@ -832,6 +835,15 @@ fn alarm_at(now: Timestamp, at: Timestamp) -> std::time::Duration {
 
 fn worker_err(e: worker::Error) -> StoreError {
     err(e)
+}
+
+/// Cancels a container answer's body that its caller does not read, so its connection closes now. Left unread, it
+/// stayed open until the isolate collected it, about 5 s in local workerd, and 20 of 40 merge misses' 409s were still
+/// open when the next 40 arrived [measured, `tests/connbed`] (F315).
+fn discard(r: &Response) {
+    if let worker::ResponseBody::Stream(s) = r.body() {
+        let _ = s.cancel();
+    }
 }
 
 thread_local! {
@@ -873,14 +885,32 @@ impl ShardHost<'_> {
     }
 
     /// One request to the container's `path`: through its port, or to the seam's server (`shard_url`)
-    /// with the global fetch, with the same method, headers, and body.
+    /// with the global fetch, with the same method, headers, and body. With `signal`, the request ends when the client
+    /// request does. Without one, a call whose caller gave up held its container connection until the container
+    /// answered, and the container queues a human's validate with no deadline: on BF-62's fifth run the leader site's
+    /// container refused calls past 4,096 connections while its object logged 156 validates canceled in two minutes
+    /// (`decisions/OPEN-QUESTIONS.md`, F315). The signal is passed derived (`AbortSignal.any`): the request's own signal
+    /// set on a fetch fired and left the connection open in local workerd 1.20261023, a derived one closed it
+    /// [measured, `tests/connbed`]. It fires only under the site's `enable_request_signal` flag.
     async fn send(&self, path: &str, init: &RequestInit) -> Result<Response, StoreError> {
+        let signal = self.signal.map(|s| {
+            let s: &worker::web_sys::AbortSignal = s;
+            worker::AbortSignal::from(worker::web_sys::AbortSignal::any(&js_sys::Array::of1(s)))
+        });
         if let Some(base) = shard_url() {
             let url = format!("{}{path}", base.trim_end_matches('/'));
-            let req = Request::new_with_init(&url, init).map_err(worker_err)?;
-            return worker::Fetch::Request(req).send().await.map_err(worker_err);
+            let req = worker::Fetch::Request(Request::new_with_init(&url, init).map_err(worker_err)?);
+            return match &signal {
+                Some(s) => req.send_with_signal(s).await,
+                None => req.send().await,
+            }
+            .map_err(worker_err);
         }
-        let req = Request::new_with_init(&format!("http://container{path}"), init).map_err(worker_err)?;
+        let ri = worker::web_sys::RequestInit::from(init);
+        ri.set_signal(signal.as_deref());
+        let req: Request = worker::web_sys::Request::new_with_str_and_init(&format!("http://container{path}"), &ri)
+            .map_err(|e| StoreError(format!("{e:?}")))?
+            .into();
         self.port()?.fetch_request(req).await.map_err(worker_err)
     }
 
@@ -941,7 +971,7 @@ impl ShardHost<'_> {
         if !self.running()? {
             return Ok(());
         }
-        self.ok(Method::Post, &format!("/maint/hold?net={}", network.0.0), None).await.map(|_| ())
+        self.ok(Method::Post, &format!("/maint/hold?net={}", network.0.0), None).await.map(|r| discard(&r))
     }
 
     /// The container's running git processes (`GET /procs`: command, nice, CPU seconds, RSS), most CPU first, and the
@@ -1163,6 +1193,7 @@ impl ShardHost<'_> {
         let mut r = self.send(&path, &init).await.map_err(none)?;
         if r.status_code() == 429 {
             let retry = r.headers().get("retry-after").ok().flatten().and_then(|v| v.trim().parse().ok());
+            discard(&r);
             return Ok(Validated::Busy { retry_after_s: retry.unwrap_or(1).max(1) });
         }
         if r.status_code() == 409 && matches!(disk, OnDisk::AsItStands | OnDisk::HeldOnDisk(_)) {
@@ -1197,7 +1228,9 @@ impl ShardHost<'_> {
     }
 
     pub async fn init(&self, network: NetworkId, fresh: bool) -> Result<(), StoreError> {
-        self.ok(Method::Post, &format!("/init?net={}&fresh={}", network.0.0, u8::from(fresh)), None).await.map(|_| ())
+        self.ok(Method::Post, &format!("/init?net={}&fresh={}", network.0.0, u8::from(fresh)), None)
+            .await
+            .map(|r| discard(&r))
     }
 
     /// The whole ref set of the network's member chains, as their leaders gave it.
@@ -1221,7 +1254,7 @@ impl ShardHost<'_> {
             u8::from(repack),
             crate::catchup::head_param(head)
         );
-        self.ok(Method::Put, &path, Some(body.into_bytes())).await.map(|_| ())
+        self.ok(Method::Put, &path, Some(body.into_bytes())).await.map(|r| discard(&r))
     }
 
     /// The names of the container's refs under `prefix`: `GET /refs` with `prefix=`.
@@ -1274,7 +1307,10 @@ impl ShardHost<'_> {
             self.call(Method::Get, &format!("/idx?net={}&sha256={}", network.0.0, sum.hex()), None, &[]).await?;
         match r.status_code() {
             200 => Ok(Some(r.bytes().await.map_err(worker_err)?)),
-            _ => Ok(None),
+            _ => {
+                discard(&r);
+                Ok(None)
+            }
         }
     }
 
@@ -1313,7 +1349,10 @@ impl ShardHost<'_> {
         let path = format!("/merge?net={}&base={}&head={}", network.0.0, base.hex(), head.hex());
         let mut r = self.call(Method::Post, &path, None, &[]).await?;
         match r.status_code() {
-            c if crate::merge_cache::needs_catch_up(c) => return Ok((None, None)),
+            c if crate::merge_cache::needs_catch_up(c) => {
+                discard(&r);
+                return Ok((None, None));
+            }
             c if c >= 300 => return Err(StoreError(format!("{path}: {c} {}", r.text().await.unwrap_or_default()))),
             _ => {}
         }
@@ -1337,7 +1376,10 @@ impl ShardHost<'_> {
             .map_err(|e| StoreError(e.to_string()))?;
         let mut r = self.call(Method::Post, &path, Some(body), &[("content-type", "application/json")]).await?;
         match r.status_code() {
-            c if crate::merge_cache::needs_catch_up(c) => Ok(None),
+            c if crate::merge_cache::needs_catch_up(c) => {
+                discard(&r);
+                Ok(None)
+            }
             c if c >= 300 => Err(StoreError(format!("{path}: {c} {}", r.text().await.unwrap_or_default()))),
             _ => r.json().await.map(Some).map_err(worker_err),
         }
@@ -1358,7 +1400,10 @@ impl ShardHost<'_> {
         let mut r = self.call(Method::Post, &path, None, &[]).await?;
         match r.status_code() {
             // A commit of the chain, or the whole repository, is not here yet: the caller catches up and asks again.
-            c if crate::merge_cache::needs_catch_up(c) => Ok(None),
+            c if crate::merge_cache::needs_catch_up(c) => {
+                discard(&r);
+                Ok(None)
+            }
             c if c >= 300 => Err(StoreError(format!("{path}: {c} {}", r.text().await.unwrap_or_default()))),
             _ => r.json().await.map(Some).map_err(worker_err),
         }
@@ -1456,11 +1501,14 @@ impl ShardHost<'_> {
         for b in to {
             let r = self.call(Method::Get, &path, None, &[]).await?;
             if r.status_code() != 200 {
+                discard(&r);
                 break;
             }
             put |= put_body(b, key, r).await?;
         }
-        let _ = self.call(Method::Delete, &path, None, &[]).await;
+        if let Ok(r) = self.call(Method::Delete, &path, None, &[]).await {
+            discard(&r);
+        }
         Ok(put)
     }
 
@@ -1504,10 +1552,11 @@ impl ShardHost<'_> {
         let key = R2Key::Compose { network, file: file.to_owned() }.to_string();
         let path = format!("/compose-file?net={}&name={file}", network.0.0);
         for b in buckets {
-            if let Some(r) = self.put_stream(b, &key, Method::Put, &path).await?
-                && r.status_code() == 200
-            {
-                return Ok(true);
+            if let Some(r) = self.put_stream(b, &key, Method::Put, &path).await? {
+                discard(&r);
+                if r.status_code() == 200 {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -1663,6 +1712,7 @@ impl ShardHost<'_> {
     ) -> Result<bool, StoreError> {
         let body = serde_json::to_vec(head).map_err(err)?;
         let r = self.call(Method::Put, &format!("/compose-head?net={}", network.0.0), Some(body), &[]).await?;
+        discard(&r);
         Ok(r.status_code() == 200)
     }
 
@@ -1749,6 +1799,10 @@ impl ShardHost<'_> {
             self.state.storage().delete(&Self::rehydrating_key(n)).await.map_err(worker_err)?;
             let mut e = self.call(Method::Post, &format!("/evict?net={}", n.0.0), None, &[]).await?;
             match e.status_code() {
+                200 | 409 => discard(&e),
+                _ => {}
+            }
+            match e.status_code() {
                 200 => room.evicted.push(n.0.0),
                 409 => {
                     if let Some(c) = saved {
@@ -1814,8 +1868,14 @@ impl ShardHost<'_> {
         init.with_method(Method::Post).with_body(Some(body.0));
         let mut r = self.send(&path, &init).await?;
         match r.status_code() {
-            200 => Ok(Some(Ingested::Done)),
-            409 => Ok(Some(Ingested::Later)),
+            200 => {
+                discard(&r);
+                Ok(Some(Ingested::Done))
+            }
+            409 => {
+                discard(&r);
+                Ok(Some(Ingested::Later))
+            }
             // A copy whose bytes do not match the checksum: the caller tries the next bucket.
             422 if r.text().await.unwrap_or_default().starts_with("checksum") => Ok(None),
             c => Err(StoreError(format!("ingest {}: {c} {}", sum.hex(), r.text().await.unwrap_or_default()))),
@@ -1882,6 +1942,7 @@ impl ShardIo for Io<'_, '_> {
         let mut r = self.host.send(&path, &init).await?;
         // A container on the previous release's image (`git_prev`) has no `/ingest-batch`: one `/ingest` a pack.
         if r.status_code() == 404 {
+            discard(&r);
             let mut out = Vec::with_capacity(packs.len());
             for (sum, b) in packs {
                 let b = JsBody(js_sys::Uint8Array::from(*b).into());
@@ -1938,6 +1999,7 @@ impl ShardIo for Io<'_, '_> {
                     200 => r.json().await.map_err(worker_err)?,
                     // The previous release's image: the pack is read from the bucket again at its turn.
                     404 | 405 => {
+                        discard(&r);
                         self.direct.borrow_mut().insert(checksum, id);
                         return Ok(Some(Spool { have: false, bytes: 0, spool_ms: 0 }));
                     }
@@ -1951,7 +2013,8 @@ impl ShardIo for Io<'_, '_> {
                     // put is not an error.
                     let path = format!("/spool-idx?net={net}&sha256={}", checksum.hex());
                     for o in std::iter::once(b).chain(self.buckets.iter().map(|(_, o)| *o)) {
-                        if self.host.put_stream(o, &idx_key, Method::Put, &path).await.unwrap_or(None).is_some() {
+                        if let Some(r) = self.host.put_stream(o, &idx_key, Method::Put, &path).await.unwrap_or(None) {
+                            discard(&r);
                             break;
                         }
                     }
@@ -2019,7 +2082,10 @@ impl ShardIo for Io<'_, '_> {
         let mut r = self.host.call(Method::Post, &path, None, &[]).await?;
         let (a, o) = match r.status_code() {
             200 => (Ingested::Done, r.json::<Out>().await.unwrap_or_default()),
-            409 => (Ingested::Later, Out::default()),
+            409 => {
+                discard(&r);
+                (Ingested::Later, Out::default())
+            }
             c => return Err(StoreError(format!("{path}: {c} {}", r.text().await.unwrap_or_default()))),
         };
         let mut st = self.stored.borrow_mut();
@@ -2075,6 +2141,7 @@ impl ShardIo for Io<'_, '_> {
         let path = format!("/ingest-spooled-batch?net={}", self.network.0.0);
         let mut r = self.host.call(Method::Post, &path, Some(body.into_bytes()), &[]).await?;
         if r.status_code() == 404 {
+            discard(&r);
             return each().await;
         }
         if r.status_code() != 200 {

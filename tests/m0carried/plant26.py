@@ -19,7 +19,7 @@ MUTANTS = [
      '            _ => {}\n        }\n    }\n    let admitted',
      '            Answer::Gone => return Route::Gone(i),\n            _ => {}\n        }\n    }\n    let admitted', RUST),
     ('every member gone answers 429, not 410', FEED,
-     '        return if answers.is_empty() { retry } else { Route::Gone(0) };', '        return retry;', RUST),
+     '        return tried.first().map_or(retry, |(i, _)| Route::Gone(*i));', '        return retry;', RUST),
     ('any gone among the answers is the poll\'s', FEED,
      '    if admitted.is_empty() {', '    if admitted.len() < answers.len() {', RUST),
     ('a gone counts against the last resort', FEED,

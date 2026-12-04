@@ -56,6 +56,8 @@ thread_local! {
     /// Per shard object, the stock upload-packs waiting for one of its container's `STOCK_MAX` slots, across every
     /// network, which share the container's memory (`graftyard_git::compose::StockLine`).
     static STOCK: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<std::cell::RefCell<graftyard_git::compose::StockLine>>>> = Default::default();
+    /// Per shard object, its merge calls to its container in flight and waiting (`graftyard_git::merge_cache::MergeGate`).
+    static MERGES: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<std::cell::RefCell<graftyard_git::merge_cache::MergeGate>>>> = Default::default();
 }
 
 /// A catch-up's log index on each chain it read (`CURSORS`).
@@ -161,7 +163,13 @@ impl Compose {
         let site = SiteEnv::read(&self.env).map_err(|e| e.to_string())?;
         let region = site.sites.get(site.id).ok_or("this site is not in GRAFTYARD_SITES")?.region;
         let instance = instance(&self.env).map_err(|e| e.to_string())?.0;
-        let host = ShardHost { state: &self.state, region, image: image(&self.env, &self.state, site.id), instance };
+        let host = ShardHost {
+            state: &self.state,
+            region,
+            image: image(&self.env, &self.state, site.id),
+            instance,
+            signal: None,
+        };
         let home = self.record.home;
         let ns = self.env.durable_object(&format!("SHARD_{}", site.id.0)).map_err(|e| e.to_string())?;
         let first = ns.id_from_name(&graftyard_git::first_shard_name(self.net, site.id)).map_err(|e| e.to_string())?;
@@ -622,7 +630,13 @@ impl Jobs {
         let site = SiteEnv::read(&self.env).map_err(|e| e.to_string())?;
         let region = site.sites.get(site.id).ok_or("this site is not in GRAFTYARD_SITES")?.region;
         let instance = instance(&self.env).map_err(|e| e.to_string())?.0;
-        let host = ShardHost { state: &self.state, region, image: image(&self.env, &self.state, site.id), instance };
+        let host = ShardHost {
+            state: &self.state,
+            region,
+            image: image(&self.env, &self.state, site.id),
+            instance,
+            signal: None,
+        };
         let chain = ChainId::Repo(self.net.root());
         // Logs this chain's lookup-mark holders in this isolate: B0-35 m57's catch-ups failed "no member answered" for
         // about 2 min after a term change while the group committed (`decisions/OPEN-QUESTIONS.md`, F101).
@@ -1029,7 +1043,15 @@ impl DurableObject for GitShard {
         let region = site.sites.get(site.id).ok_or("this site is not in GRAFTYARD_SITES")?.region;
         let img = image(&self.env, &self.state, site.id);
         restart_on_image(&self.state, img).await?;
-        let host = ShardHost { state: &self.state, region, image: img, instance: instance(&self.env)?.0 };
+        // The caller's signal: a container call this request makes ends when its caller goes away (F315).
+        let signal = worker::AbortSignal::from(req.inner().signal());
+        let host = ShardHost {
+            state: &self.state,
+            region,
+            image: img,
+            instance: instance(&self.env)?.0,
+            signal: Some(&signal),
+        };
         let path = url.path().to_owned();
         // With `?repo=`, also the network's test-merge budget here (`testMerges`, B0-35's instruments) and the
         // container's running git processes and the network's pack counts, all and kept (`procs`).
@@ -1239,7 +1261,7 @@ impl DurableObject for GitShard {
             if due {
                 let (state, inst) = (self.state.clone(), instance(&self.env)?.0);
                 self.state.wait_until(async move {
-                    let host = ShardHost { state: &state, region, image: "git", instance: inst };
+                    let host = ShardHost { state: &state, region, image: "git", instance: inst, signal: None };
                     if let Err(e) = host.maint_hold(net).await {
                         console_error!("shard maint hold {}: {e}", net.0.0);
                     }
@@ -1569,7 +1591,7 @@ impl DurableObject for GitShard {
                     let (state, env, home) = (self.state.clone(), self.env.clone(), log.record.home);
                     let inst = instance(&self.env)?.0;
                     self.state.wait_until(async move {
-                        let host = ShardHost { state: &state, region, image: img, instance: inst };
+                        let host = ShardHost { state: &state, region, image: img, instance: inst, signal: None };
                         let Ok(b) = env.bucket(&format!("BUCKET_{}", home.0)).map(R2) else { return };
                         if let Err(e) = host.put_spooled(spool, &[&b], &key.to_string()).await {
                             console_error!("shard clone-cache fill {}: {e}", net.0.0);
@@ -1844,10 +1866,16 @@ impl DurableObject for GitShard {
                 // A miss waits for this network's catch-ups a piece at a time and merges again after each piece:
                 // `waited` while the run in flight at the miss goes on, `catchup` for runs that started after it.
                 let from = std::cell::Cell::new(None);
+                // At most MERGE_IN_FLIGHT of this object's merges call the container at once; the rest wait their
+                // turn within MERGE_WAIT (F315's backstop).
+                let gate = MERGES.with(|m| m.borrow_mut().entry(self.state.id().to_string()).or_default().clone());
                 let a = graftyard_git::merge_cache::merge_then_catch_up(
                     worker::Delay::from(graftyard_git::merge_cache::MERGE_WAIT),
                     || async { host.up().await.map(|_| ()) },
-                    || host.merge_chain(net, base, &chain, method, fork),
+                    || async {
+                        let _slot = graftyard_git::merge_cache::merge_slot(&gate).await;
+                        host.merge_chain(net, base, &chain, method, fork).await
+                    },
                     || {
                         let from = from.get().unwrap_or_else(|| {
                             let f = RUNS.with(|r| r.borrow().get(&jobs.key()).map_or(1, |run| run.runs.next()));
@@ -2114,7 +2142,7 @@ impl DurableObject for GitShard {
         let region = site.sites.get(site.id).ok_or("this site is not in GRAFTYARD_SITES")?.region;
         let img = image(&self.env, &self.state, site.id);
         restart_on_image(&self.state, img).await?;
-        let host = ShardHost { state: &self.state, region, image: img, instance: instance(&self.env)?.0 };
+        let host = ShardHost { state: &self.state, region, image: img, instance: instance(&self.env)?.0, signal: None };
         let renewed = host.on_alarm(Timestamp(now_ms())).await.map_err(se);
         // Once a day, the disk's networks with their bytes and last fetch, push, and catch-up, which measure the daily
         // working set (`decisions/OPEN-QUESTIONS.md`, G1). It never fails the alarm.

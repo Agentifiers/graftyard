@@ -865,8 +865,11 @@ fn may_write(u: &graftyard_git::refs::RefUpdate, force: bool, detail: &[graftyar
 
 // ---- the activity feed's routing (AM1's hosted half) ----
 
-/// A group's feed members as an edge isolate caches them: when read, and each (site, object, learner).
-type FeedMembers = (u64, Vec<(graftyard_types::SiteId, String, bool)>);
+/// One member a poll may go to: (site, object, learner).
+type FeedMember = (graftyard_types::SiteId, String, bool);
+/// A group's feed members as an edge isolate caches them: when read, each one a poll may go to, and the voter whose
+/// status said it leads, which a poll reaches only on the ring-miss fallback (`feed-ring-miss`).
+type FeedMembers = (u64, Vec<FeedMember>, Option<FeedMember>);
 
 thread_local! {
     /// Per isolate: each group's members (learners first, then voters), from its committed config.
@@ -875,14 +878,14 @@ thread_local! {
 }
 
 /// The group's members a poll may go to: learners first, then the voters but the one the status names as leader (the
-/// member route also refuses a leader or witness). Read from a voter's committed config at most once a minute per
-/// isolate.
-async fn feed_members(c: &Ctx<'_>, repo: &crate::Repo) -> Vec<(graftyard_types::SiteId, String, bool)> {
+/// member route also refuses a witness, and a leader but on the ring-miss fallback), and that leader. Read from a
+/// voter's committed config at most once a minute per isolate.
+async fn feed_members(c: &Ctx<'_>, repo: &crate::Repo) -> (Vec<FeedMember>, Option<FeedMember>) {
     let now = crate::now().0;
-    if let Some((at, m)) = FEED_MEMBERS.with(|f| f.borrow().get(&repo.id.0.0).cloned())
+    if let Some((at, m, l)) = FEED_MEMBERS.with(|f| f.borrow().get(&repo.id.0.0).cloned())
         && at + 60_000 > now
     {
-        return m;
+        return (m, l);
     }
     let chain = ChainId::Repo(repo.id);
     // Every voter's `/status` at once: the committed config (every member carries it) names the learners, and a
@@ -902,6 +905,7 @@ async fn feed_members(c: &Ctx<'_>, repo: &crate::Repo) -> Vec<(graftyard_types::
         .map(|(m, _)| m.site)
         .collect();
     let mut out = Vec::new();
+    let mut leader = None;
     if let Some(cfg) = seen.iter().flatten().find_map(|v| v.pointer("/config/config").cloned())
         && let Ok(cfg) = serde_json::from_value::<graftyard_raft::GroupConfig>(cfg)
     {
@@ -919,17 +923,23 @@ async fn feed_members(c: &Ctx<'_>, repo: &crate::Repo) -> Vec<(graftyard_types::
                 .filter(|l| alone || !leading.contains(&l.site))
                 .map(|l| (l.site, l.do_name.to_string(), false)),
         );
+        if !alone {
+            leader =
+                p.voters().iter().find(|l| leading.contains(&l.site)).map(|l| (l.site, l.do_name.to_string(), false));
+        }
     }
-    FEED_MEMBERS.with(|f| f.borrow_mut().insert(repo.id.0.0, (now, out.clone())));
-    out
+    FEED_MEMBERS.with(|f| f.borrow_mut().insert(repo.id.0.0, (now, out.clone(), leader.clone())));
+    (out, leader)
 }
 
 /// `GET /activity` (`design/AGENT-LAYER.md`, "Activity feed"): sent to the group's learners first, then followers
 /// with `learner_answers` set when a learner answered; a member that refuses as lagging or answers `gone` sends the poll
 /// on, up to three tried. If every one tried that did not answer `gone` refused as lagging and the least lagged is a
 /// learner, that learner holds it; if every one tried answered `gone`, the first one's 410; otherwise, or at once from a
-/// full member, 429 with `Retry-After` of FEED_BATCH_ALL (`graftyard_git::feed::route`). Never the leader: the member
-/// route refuses it before reading anything.
+/// full member, 429 with `Retry-After` of FEED_BATCH_ALL (`graftyard_git::feed::route`). A ring miss (`gone` with
+/// `miss`: a cursor below that member's ring floor) is not one of the three, so every member is asked; when every one
+/// missed, the leader is asked with `ring_miss`, the one poll a leader serves, and the 410 is the poll's only when it
+/// misses too (`decisions/DECISIONS.md`, `feed-ring-miss`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn activity(
     c: &Ctx<'_>,
@@ -944,20 +954,20 @@ pub(crate) async fn activity(
     if !contents {
         return Ok(Reply::not_found());
     }
-    let members = feed_members(c, &rd.repo).await;
+    let (members, mut leader) = feed_members(c, &rd.repo).await;
     let body = |learner_answers: bool, wait: u64| {
         json!({ "cursor": q.cursor, "wait_s": wait, "paths": q.paths, "learner_answers": learner_answers,
                 "token": token, "ip": ip })
         .to_string()
     };
+    let deadline = std::time::Duration::from_secs(q.wait.as_secs() + 5);
     // Each answer the routing weighs, with the member it came from; a `gone` keeps its `oldest`.
     let mut answers: Vec<(Answer, usize, Option<FeedCursor>)> = Vec::new();
     let mut learner_answered = false;
     for (i, (site, name, learner)) in members.iter().enumerate() {
-        if answers.len() >= 3 {
+        if answers.iter().filter(|a| a.0 != Answer::Miss).count() >= 3 {
             break;
         }
-        let deadline = std::time::Duration::from_secs(q.wait.as_secs() + 5);
         let b = body(learner_answered && !learner, q.wait.as_secs());
         let Some((200, v)) =
             graftyard_lookup::post_within(&c.bindings(), *site, name, "/feed", b.as_bytes(), deadline).await
@@ -971,7 +981,7 @@ pub(crate) async fn activity(
             // learner served answers it `gone` (L0-12 m3fr9), so the poll goes on to the next member.
             Some("gone") => {
                 let Some(o) = v["oldest"].as_str().and_then(FeedCursor::decode) else { continue };
-                answers.push((Answer::Gone, i, Some(o)));
+                answers.push((if v["miss"] == true { Answer::Miss } else { Answer::Gone }, i, Some(o)));
             }
             Some("tooMany") => return Ok(graftyard_api::leases::too_many()),
             Some("full") => answers.push((Answer::Admit(Admit::Full, role, std::time::Duration::ZERO), i, None)),
@@ -981,15 +991,36 @@ pub(crate) async fn activity(
                 answers.push((Answer::Admit(Admit::Lagging, role, lag), i, None));
             }
             Some("notServing") if *learner => learner_answered = true,
-            // A voter that leads now: the cached members are stale.
+            // A voter that leads now: the cached members are stale, and it is the leader a ring miss goes to.
             Some("notServing") => {
                 FEED_MEMBERS.with(|f| f.borrow_mut().remove(&rd.repo.id.0.0));
+                leader = Some((*site, name.clone(), false));
             }
             _ => {}
         }
     }
-    let routed: Vec<Answer> = answers.iter().map(|(a, _, _)| *a).collect();
-    match graftyard_git::feed::route(&routed) {
+    let all: Vec<Answer> = answers.iter().map(|(a, _, _)| *a).collect();
+    if graftyard_git::feed::ask_leader(&all)
+        && let Some((site, name, _)) = &leader
+    {
+        // Every member missed the cursor below its ring floor: the leader's ring may hold it (the follower that served
+        // it may lead now). It holds the poll, or misses too, and then the 410 is the poll's.
+        let b = json!({ "cursor": q.cursor, "wait_s": q.wait.as_secs(), "paths": q.paths, "learner_answers": false,
+                        "token": token, "ip": ip, "ring_miss": true });
+        match graftyard_lookup::post_within(&c.bindings(), *site, name, "/feed", b.to_string().as_bytes(), deadline)
+            .await
+        {
+            Some((200, v)) if v["admit"] == "hold" => return Ok(render_feed(view, &v)),
+            Some((200, v)) if v["admit"] == "tooMany" => return Ok(graftyard_api::leases::too_many()),
+            Some((200, v)) if v["admit"] == "gone" => {}
+            // A leader that no longer leads, or did not answer: the cached members are stale, and the poll retries.
+            _ => {
+                FEED_MEMBERS.with(|f| f.borrow_mut().remove(&rd.repo.id.0.0));
+                return Ok(graftyard_api::leases::too_many());
+            }
+        }
+    }
+    match graftyard_git::feed::route(&all) {
         graftyard_git::feed::Route::Gone(k) => match answers[k].2 {
             Some(o) => Ok(graftyard_api::leases::gone(o)),
             None => Ok(graftyard_api::leases::too_many()),
@@ -999,7 +1030,6 @@ pub(crate) async fn activity(
             let (site, name, _) = &members[answers[k].1];
             let b = json!({ "cursor": q.cursor, "wait_s": q.wait.as_secs(), "paths": q.paths, "learner_answers": false,
                             "token": token, "ip": ip, "lagging_ok": true });
-            let deadline = std::time::Duration::from_secs(q.wait.as_secs() + 5);
             match graftyard_lookup::post_within(&c.bindings(), *site, name, "/feed", b.to_string().as_bytes(), deadline)
                 .await
             {

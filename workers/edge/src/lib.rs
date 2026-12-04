@@ -2243,6 +2243,29 @@ fn shard(c: &Ctx<'_>, repo: &Repo) -> Result<Stub> {
     shard_at(c, repo, None)
 }
 
+/// One call to a shard object that the shard sees end when this future is dropped unanswered: a validate try the
+/// hedge (`hedged`) or an answer from another site ends, or a merge plan whose request went away. A dropped stub
+/// fetch kept running, so the shard's container call behind it went on (F315); the abort fires the shard's
+/// `request.signal`, which `ShardHost::send` passes to its container call [measured, `tests/connbed`].
+pub(crate) async fn shard_call(stub: &Stub, req: Request) -> Result<Response> {
+    struct AbortOnDrop(Option<AbortController>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            if let Some(a) = self.0.take() {
+                a.abort();
+            }
+        }
+    }
+    let mut ctl = AbortOnDrop(Some(AbortController::default()));
+    let ri = web_sys::RequestInit::new();
+    ri.set_signal(Some(&ctl.0.as_ref().expect("held until the answer").signal()));
+    let req: Request = web_sys::Request::new_with_request_and_init(req.inner(), &ri)?.into();
+    let r = stub.fetch_with_request(req).await;
+    // Answered: the shard's call ended, and an abort now would cut the body the caller still reads.
+    ctl.0 = None;
+    r
+}
+
 /// Site `at`'s shard of the network, the home's when `None`. Only test installs pick another site (BF-18).
 fn shard_at(c: &Ctx<'_>, repo: &Repo, at: Option<SiteId>) -> Result<Stub> {
     let site = at.unwrap_or(repo.record.home);
@@ -3899,7 +3922,7 @@ async fn validate_on(
     let send = |url: String| async move {
         let mut init = RequestInit::new();
         init.with_method(Method::Post).with_body(body());
-        shard_at(c, repo, Some(site))?.fetch_with_request(Request::new_with_init(&url, &init)?).await
+        shard_call(&shard_at(c, repo, Some(site))?, Request::new_with_init(&url, &init)?).await
     };
     let mut r = send(url.to_owned()).await?;
     // A pool shard that did not answer: the first shard validates it itself.
