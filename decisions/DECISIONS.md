@@ -13929,6 +13929,9 @@ cap offered admitted at most 4.5 MiB in a counter window against the bound of 8 
 the cap and `capa`, and no `capb` push failed. `capb`'s push p99 was 6,785 ms capped, 1.18 times its 5,767 ms with
 `capa` pushing only its cap uncapped, and 3.68 times its 1,845 ms alone: the bed runs every script on one workerd
 thread, so the cap's admitted bytes alone slow `capb` there; BF-86's 20% of base is judged hosted.
+Hosted [measured, `tests/m7/results/bf86-caps.md`, "Rerun", graft-m2b, 2026-12-04]: every capped window held at most the
+cap plus its largest push, 173 of 173 refusals named, the admission round trip took p50 11 ms and p90 22 ms, and unset
+answers as before; `capb`'s p99 capped was 1.40 times base (onex 0.90), so BF-86's 20% line is open (F298).
 
 **Flip.**
 - If a hosted BF-86 shows the other account's push p99 past 20% of base with the capped one throttled, the cap moves

@@ -1,0 +1,158 @@
+2026-12-04T09:12:15Z
+7a35071d
+graft-m2b today $2.33; the row $0.04 since $2.29 (stop $1)
+{"round": 0, "kind": "base", "b_pushes": 17, "b_failed": 0, "b_p50": 3689.21855201188, "b_p99": 4530.037788004847, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 0, "kind": "onex", "b_pushes": 18, "b_failed": 0, "b_p50": 3500.592875498114, "b_p99": 4409.051951995934, "a_offered": 4194304, "a_admitted": 2097152, "a_pushes": 8, "a_refused": 4, "a_refusals_named": 4, "a_admitted_windows": [2097152], "a_admitted_per_min": 2097152, "a_refused_bytes": 2, "a_refused_pushes": 2}
+{"round": 0, "kind": "capped", "b_pushes": 16, "b_failed": 0, "b_p50": 3593.140623495856, "b_p99": 6764.689186995383, "a_offered": 21495808, "a_admitted": 3670016, "a_pushes": 41, "a_refused": 34, "a_refusals_named": 34, "a_admitted_windows": [3670016], "a_admitted_per_min": 3670016, "a_refused_bytes": 29, "a_refused_pushes": 5, "counter_windows": [{"isolates": {"311b8dc8ec6658610ff8": 524823, "37f1d317be7bad1945a4": 1574298, "f9babf4a72fc3ed23f26": 524822}, "largest": 1049476, "used": 2623943, "window": 1796375722}, {"isolates": {"311b8dc8ec6658610ff8": 524851, "773bcd3adad4efe689a7": 1049454, "cec25794a7211ca134ed": 524851}, "largest": 1049454, "used": 2099156, "window": 1796375782}]}
+{"round": 1, "kind": "base", "b_pushes": 19, "b_failed": 0, "b_p50": 3268.3344050019514, "b_p99": 4251.7456249915995, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 1, "kind": "onex", "b_pushes": 19, "b_failed": 0, "b_p50": 3288.7343829934252, "b_p99": 4244.870809998247, "a_offered": 4194304, "a_admitted": 1572864, "a_pushes": 8, "a_refused": 5, "a_refusals_named": 5, "a_admitted_windows": [1572864], "a_admitted_per_min": 1572864, "a_refused_bytes": 0, "a_refused_pushes": 5}
+{"round": 1, "kind": "capped", "b_pushes": 17, "b_failed": 0, "b_p50": 3473.0938430002425, "b_p99": 6801.112939006998, "a_offered": 20971520, "a_admitted": 3670016, "a_pushes": 40, "a_refused": 33, "a_refusals_named": 33, "a_admitted_windows": [3670016], "a_admitted_per_min": 3670016, "a_refused_bytes": 28, "a_refused_pushes": 5, "counter_windows": [{"isolates": {"311b8dc8ec6658610ff8": 524825, "42792a1881d60941994c": 524821, "c4b1771c86b2cf7ef953": 524877, "d9c55f896fd59e53c349": 524825}, "largest": 524877, "used": 2099348, "window": 1796375962}, {"isolates": {"311b8dc8ec6658610ff8": 524903, "d9c55f896fd59e53c349": 524879, "f9babf4a72fc3ed23f26": 1049477}, "largest": 1049477, "used": 2099259, "window": 1796376022}]}
+{"round": 2, "kind": "base", "b_pushes": 19, "b_failed": 0, "b_p50": 3300.9940710035153, "b_p99": 4150.230981002096, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 2, "kind": "onex", "b_pushes": 19, "b_failed": 0, "b_p50": 3380.814463002025, "b_p99": 4188.914668004145, "a_offered": 4194304, "a_admitted": 2097152, "a_pushes": 8, "a_refused": 4, "a_refusals_named": 4, "a_admitted_windows": [2097152], "a_admitted_per_min": 2097152, "a_refused_bytes": 2, "a_refused_pushes": 2}
+{"round": 2, "kind": "capped", "b_pushes": 17, "b_failed": 0, "b_p50": 3348.7583820096916, "b_p99": 6628.9418960077455, "a_offered": 21495808, "a_admitted": 3670016, "a_pushes": 41, "a_refused": 34, "a_refusals_named": 34, "a_admitted_windows": [2097152, 1572864], "a_admitted_per_min": 2097152, "a_refused_bytes": 29, "a_refused_pushes": 5, "counter_windows": [{"isolates": {"37f1d317be7bad1945a4": 524823, "680ec4e92eb20e45fad3": 1049474, "f9babf4a72fc3ed23f26": 1049646}, "largest": 1049474, "used": 2623943, "window": 1796376202}, {"isolates": {"42792a1881d60941994c": 524879, "c4b1771c86b2cf7ef953": 524878, "d9c55f896fd59e53c349": 1049477}, "largest": 1049477, "used": 2099234, "window": 1796376262}]}
+{"round": 3, "kind": "base", "b_pushes": 20, "b_failed": 0, "b_p50": 3268.318468995858, "b_p99": 3709.917875996325, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 3, "kind": "onex", "b_pushes": 18, "b_failed": 0, "b_p50": 3408.5078635034733, "b_p99": 4611.306465012603, "a_offered": 4194304, "a_admitted": 1572864, "a_pushes": 8, "a_refused": 5, "a_refusals_named": 5, "a_admitted_windows": [1572864], "a_admitted_per_min": 1572864, "a_refused_bytes": 0, "a_refused_pushes": 5}
+{"round": 3, "kind": "capped", "b_pushes": 18, "b_failed": 0, "b_p50": 3346.275854004489, "b_p99": 5951.043214998208, "a_offered": 20971520, "a_admitted": 2097152, "a_pushes": 40, "a_refused": 36, "a_refusals_named": 36, "a_admitted_windows": [1572864, 524288], "a_admitted_per_min": 1572864, "a_refused_bytes": 31, "a_refused_pushes": 5, "counter_windows": [{"isolates": {"311b8dc8ec6658610ff8": 524823, "37f1d317be7bad1945a4": 524824, "42792a1881d60941994c": 524822, "c4b1771c86b2cf7ef953": 1049477}, "largest": 1049477, "used": 2623946, "window": 1796376502}]}
+{"round": 4, "kind": "base", "b_pushes": 18, "b_failed": 0, "b_p50": 3394.666373496875, "b_p99": 5102.844280991121, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 4, "kind": "onex", "b_pushes": 19, "b_failed": 0, "b_p50": 3410.6552110024495, "b_p99": 3777.4039519863436, "a_offered": 4194304, "a_admitted": 1572864, "a_pushes": 8, "a_refused": 5, "a_refusals_named": 5, "a_admitted_windows": [1572864], "a_admitted_per_min": 1572864, "a_refused_bytes": 0, "a_refused_pushes": 5}
+{"round": 4, "kind": "capped", "b_pushes": 18, "b_failed": 0, "b_p50": 3213.356099498924, "b_p99": 7164.452253986383, "a_offered": 20971520, "a_admitted": 2097152, "a_pushes": 40, "a_refused": 36, "a_refusals_named": 36, "a_admitted_windows": [1572864, 524288], "a_admitted_per_min": 1572864, "a_refused_bytes": 31, "a_refused_pushes": 5, "counter_windows": [{"isolates": {"0559b90c10bc5b49ca88": 524823, "42792a1881d60941994c": 524822, "680ec4e92eb20e45fad3": 524823, "c4b1771c86b2cf7ef953": 1049476}, "largest": 1049476, "used": 2623944, "window": 1796376742}]}
+{
+ "cap_bytes": 2097152,
+ "cap_pushes": 3,
+ "push_bytes": 524288,
+ "bound_one_push": 2621440,
+ "counter_windows": [
+  {
+   "used": 2623943,
+   "largest": 1049476,
+   "isolates": 3
+  },
+  {
+   "used": 2099156,
+   "largest": 1049454,
+   "isolates": 3
+  },
+  {
+   "used": 2099348,
+   "largest": 524877,
+   "isolates": 4
+  },
+  {
+   "used": 2099259,
+   "largest": 1049477,
+   "isolates": 3
+  },
+  {
+   "used": 2623943,
+   "largest": 1049474,
+   "isolates": 3
+  },
+  {
+   "used": 2099234,
+   "largest": 1049477,
+   "isolates": 3
+  },
+  {
+   "used": 2623946,
+   "largest": 1049477,
+   "isolates": 4
+  },
+  {
+   "used": 2623944,
+   "largest": 1049476,
+   "isolates": 4
+  }
+ ],
+ "capask_ms": 11.0,
+ "capask_p90_ms": 22.0,
+ "isolates_by_header": 12,
+ "pushes": {
+  "base": 93,
+  "onex": 93,
+  "capped": 86
+ },
+ "p50": {
+  "base": 3338,
+  "onex": 3382,
+  "capped": 3400.5
+ },
+ "p99": {
+  "base": 5103,
+  "onex": 4611,
+  "capped": 7164
+ },
+ "round_p99": {
+  "base": [
+   4530,
+   4252,
+   4150,
+   3710,
+   5103
+  ],
+  "onex": [
+   4409,
+   4245,
+   4189,
+   4611,
+   3777
+  ],
+  "capped": [
+   6765,
+   6801,
+   6629,
+   5951,
+   7164
+  ]
+ },
+ "capped_offered_per_min": [
+  21495808.0,
+  20971520.0,
+  21495808.0,
+  20971520.0,
+  20971520.0
+ ],
+ "capped_admitted_windows": [
+  [
+   3670016
+  ],
+  [
+   3670016
+  ],
+  [
+   2097152,
+   1572864
+  ],
+  [
+   1572864,
+   524288
+  ],
+  [
+   1572864,
+   524288
+  ]
+ ],
+ "capped_admitted_per_min": [
+  3670016,
+  3670016,
+  2097152,
+  1572864,
+  1572864
+ ],
+ "control_admitted_per_round": [],
+ "refused_by": {
+  "bytes": 152,
+  "pushes": 44
+ },
+ "b_failed": 0,
+ "a_refused": 173,
+ "a_refusals_named": 173,
+ "refusal_sample": "count bf86capa already has 3 pushes in flight, its cap.        \nremote: Pushed by bf86capa. Retry once one of them finishes.        \nTo https://graft-m2b-edge.<sub>.workers.dev/bf86capa/r.git\n ! [remote rejected] HEAD -> a2-6433708 (push cap: account bf86capa at 3 pushes in flight)\nerror: failed to push some refs to 'https://graft-m2b-edge.<sub>.workers.dev/bf86capa/r.git'\n",
+ "b_errors": [],
+ "capped_over_base": 1.4038800705467371,
+ "fails": [
+  "capb's push p99 under capped load is past 120% of base"
+ ]
+}
+FAIL: capb's push p99 under capped load is past 120% of base
+driver exit 1
+graft-m2b today $2.65; the row $0.36 since $2.29 (stop $1)
