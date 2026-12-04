@@ -4,14 +4,17 @@
 # own build (workers/site, test-faults) runs as three separate workerd processes, one per account: each script binds
 # only its own classes and bucket, and its `RING_KEY` from its own local Secrets Store, and every site in
 # `GRAFTYARD_SITES` is `SiteLink::Https` with `ring_host` 127.0.0.1:<its port>. So a group's members reach each other
-# only through each other's site Worker, signed.
+# only through each other's site Worker, signed. Site 1's own table lists itself as `Binding`, as a managed front's
+# sites do, while its peers list it as `Https`: the shape of graft-m4a's sites taking a cell's ring calls (F284).
 #
 # `driver.mjs` reaches each process's own member. The bed joins one test-register group (`repo:900001`, as exportbed
 # does), campaigns on site 0 and commits a put; then a second put, after which both followers must hold the leader's
 # commit index. Then, against site 1's ring route, signed here in Python as an independent check of the message: a
 # call under a listed key is answered, and one under an unlisted key, with a changed body, with a time outside the skew,
-# or signed for another host is refused 401, and an internal path is 404 on the public route. Last, workerd logged
-# ring calls from every site and no wasm trap.
+# or signed for another host is refused 401. Every internal path of the site script (`/prsync/first`,
+# `/archive/promote`, `/_graftyard/ssh/active`) and any other non-ring path is 404 on the public route of site 1
+# (`Binding` in its own table) and site 2 (`Https`), each method the script serves it under. Last, workerd logged ring
+# calls from every site and no wasm trap.
 # Exits 1 unless all hold. Needs worker-build, tests/m0's wrangler, and python3's `cryptography`. PREBUILT=<dir> takes
 # the site build from <dir> (`worker-build --release --out-dir <dir> --features test-faults`). Run from the
 # repository root.
@@ -42,11 +45,14 @@ for s in sites:
 json.dump(seeds, open(f"{b}/seeds.json", "w"))
 classes = [("MEMBER", "Member"), ("REGISTRY", "Registry"), ("SHARD", "GitShard"), ("HOOKSEQ", "HookSequencer"),
            ("SEARCH", "SearchShard"), ("INBOX", "Inbox"), ("LOGRELAY", "LogRelay"), ("BROKER", "RunnerBroker")]
+# Site 1's own table: itself `Binding`, the others `Https`.
+own = {s["id"]: sites for s in sites}
+own[1] = [dict(s, link={"binding": {"member_class": "Member"}}) if s["id"] == 1 else s for s in sites]
 for s in sites:
     me = s["id"]
     json.dump({
         "name": s["script"], "main": f"{b}/driver.mjs", "compatibility_date": "2026-10-01",
-        "vars": {"SITE_ID": str(me), "GRAFTYARD_SITES": json.dumps(sites)},
+        "vars": {"SITE_ID": str(me), "GRAFTYARD_SITES": json.dumps(own[me])},
         # Its own classes only: no binding crosses an account.
         "durable_objects": {"bindings": [{"name": f"{n}_{me}", "class_name": c} for n, c in classes]},
         "r2_buckets": [{"binding": f"BUCKET_{me}", "bucket_name": s["bucket"]}],
@@ -150,9 +156,14 @@ s, _ = ring(seeds[0], sign_host=f"127.0.0.1:{port + 2}")
 check("a call signed for another site is refused", s == 401, str(s))
 s, _ = call(1, path)
 check("an unsigned call is refused", s == 401, str(s))
-# The public route reaches nothing but the ring route: the site's own internal paths answer 404 from outside.
-s, _ = call(1, "/_graftyard/ssh/active")
-check("an internal path is not served on the ring host", s == 404, str(s))
+# The public route reaches nothing but the ring route, on a site that lists itself `Binding` (1) and one that lists itself
+# `Https` (2): each internal path answers 404 from outside under the method the script serves it with, and so does any
+# other path.
+probes = [("POST", "/prsync/first", b"{}"), ("POST", "/archive/promote", b"{}"), ("GET", "/_graftyard/ssh/active", None),
+          ("GET", "/", None), ("GET", "/anything", None), ("POST", "/_graftyard/ringx/MEMBER/x/status", b"{}")]
+for site in (1, 2):
+    got = [(m, p_, call(site, p_, body, None, m)[0]) for m, p_, body in probes]
+    check(f"site {site}: every non-ring path is 404 on the public route", all(st == 404 for _, _, st in got), str(got))
 sys.exit(0 if ok else 1)
 PY
 ok=$?

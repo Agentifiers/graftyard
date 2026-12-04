@@ -143,10 +143,12 @@ impl SiteEnv {
     }
 }
 
-/// No public route on a `Binding` site: `workers_dev` and preview URLs are off, so only this script's own `SITE` binding
-/// reaches the handler, with a `PrSync` first attempt (`prsync::in_band`), an archive promotion (`archive::in_band`), or
-/// the SSH front's host-key slot (`SSH_ACTIVE_PATH`). An `Https` site's `ring_host` routes here too, and serves only
-/// signed ring calls (`ring`). Anything else is refused.
+/// This script's own `SITE` binding calls the handler at `https://site/...`, a host no public request can carry, with a
+/// `PrSync` first attempt (`prsync::in_band`), an archive promotion (`archive::in_band`), or the SSH front's host-key
+/// slot (`SSH_ACTIVE_PATH`). A public route serves only signed ring calls (`ring`): an `Https` site's `ring_host`, and a
+/// `Binding` site's when it takes ring calls from another account, as a managed front's sites take a cell's calls to
+/// their `Names` and `Tokens` (`design/DESIGN.md`, Shape, "Managed cells"). Anything else on another host is 404,
+/// whatever the site's link, so turning a route on never exposes the internal paths.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     if site_down(&env) {
@@ -155,9 +157,7 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     if ring::is_ring(&req.path()) {
         return ring::handled(req, env, &ctx).await;
     }
-    // An `Https` site has a public route, which reaches nothing but the ring route: this script's own `SITE` binding
-    // calls `https://site/...`, a host no public request can carry.
-    if ring::public(&env) && req.url()?.host_str() != Some("site") {
+    if req.url()?.host_str() != Some("site") {
         return Response::error("not found", 404);
     }
     if req.method() == Method::Post && req.path() == prsync::FIRST_PATH {

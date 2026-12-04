@@ -17,12 +17,6 @@ pub fn is_ring(path: &str) -> bool {
     path.starts_with(ring::RING_PATH) && path[ring::RING_PATH.len()..].starts_with('/')
 }
 
-/// Whether this site's own link is `Https`, so its Worker has a public route.
-pub fn public(env: &Env) -> bool {
-    SiteEnv::read(env)
-        .is_ok_and(|s| s.sites.get(s.id).is_some_and(|me| matches!(me.link, graftyard_types::SiteLink::Https { .. })))
-}
-
 /// `{RING_PATH}/...`: 401 for a call whose signature, key, or time does not verify, 404 for a target this site does
 /// not bind, else the object's own answer.
 pub async fn handled(mut req: Request, env: Env, ctx: &Context) -> Result<Response> {
