@@ -392,21 +392,137 @@ pub async fn org_installation(c: &Ctx<'_>, req: &Request, org: &str) -> Result<R
     installation_of(c, req, org, None, doc).await
 }
 
+/// The App an App JWT names, verified against its record, with the record's owner; `Err` is the 401 or 503 to send.
+async fn app_caller(
+    c: &Ctx<'_>,
+    req: &Request,
+    doc: &str,
+) -> Result<std::result::Result<(AccountId, AppRecord), Reply>> {
+    let Some(jwt) = crate::token_of(req)? else { return Ok(Err(Reply::error(401, "Requires authentication", doc))) };
+    let jwt_401 =
+        |e: &dyn std::fmt::Display| Reply::error(401, &format!("A JSON web token could not be decoded ({e})"), doc);
+    let Some(app) = graftyard_identity::appauth::claimed_app(&jwt) else { return Ok(Err(jwt_401(&"no App in iss"))) };
+    let (owner, rec) = match app_record(c, app).await {
+        Ok(Some(x)) => x,
+        Ok(None) => return Ok(Err(jwt_401(&"no such App"))),
+        Err(x) => return Ok(Err(x)),
+    };
+    if let Err(e) = graftyard_identity::appauth::verify_app_jwt(&jwt, &rec, now()) {
+        return Ok(Err(jwt_401(&e)));
+    }
+    Ok(Ok((owner, rec)))
+}
+
+/// An account's `simple-user`, by its login row (`login_of`) and its fold's kind.
+async fn account_json(c: &Ctx<'_>, id: AccountId, authz: &AuthzFold) -> (String, bool, Value) {
+    let login = login_of(c, id).await.unwrap_or_default();
+    let org = authz.opened == Some(graftyard_identity::AccountKind::Org);
+    let v = user_json(c, id, &login, org);
+    (login, org, v)
+}
+
+fn host_of(c: &Ctx<'_>) -> Result<graftyard_wire::Host> {
+    graftyard_wire::Host::new(&c.cfg.host, false).map_err(|e| Error::RustError(e.to_string()))
+}
+
+/// `GET /app` (GHES 3.22's "Get the authenticated app", F286): the App the JWT names, as `integration`, with its
+/// owner read fresh.
+pub async fn get_app(c: &Ctx<'_>, req: &Request) -> Result<Reply> {
+    let doc = "rest/apps/apps#get-the-authenticated-app";
+    let (owner, rec) = match app_caller(c, req, doc).await? {
+        Ok(x) => x,
+        Err(r) => return Ok(r),
+    };
+    let authz = match authz_of(c, owner).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Ok(Reply::error(404, "Not Found", doc)),
+        Err(e) => return Ok(crate::api::unavailable(&e)),
+    };
+    let (_, _, owner_json) = account_json(c, owner, &authz).await;
+    Ok(Reply::json(200, graftyard_api::rest::integration(&host_of(c)?, &rec, owner_json, None)))
+}
+
+/// `GET /app/installations` (GHES 3.22's "List installations for the authenticated app", F286): the App's live
+/// installations on its own owner's account, read fresh from that `Authz` fold, in id order. No index maps an App to
+/// installations on other accounts, so those are not listed (`decisions/OPEN-QUESTIONS.md`, F286).
+pub async fn app_installations(c: &Ctx<'_>, req: &Request, query: &str) -> Result<Reply> {
+    let doc = "rest/apps/apps#list-installations-for-the-authenticated-app";
+    let (owner, rec) = match app_caller(c, req, doc).await? {
+        Ok(x) => x,
+        Err(r) => return Ok(r),
+    };
+    let authz = match authz_of(c, owner).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Ok(Reply::json(200, json!([]))),
+        Err(e) => return Ok(crate::api::unavailable(&e)),
+    };
+    let (login, org, account) = account_json(c, owner, &authz).await;
+    let host = host_of(c)?;
+    let all = authz
+        .more
+        .installations
+        .iter()
+        .filter_map(|(id, st)| {
+            let row = st.row.as_ref().filter(|r| r.app == rec.id)?;
+            let v = graftyard_api::rest::installation(
+                &host,
+                &rec,
+                *id,
+                (row, st.not_before),
+                (owner, &login, org),
+                account.clone(),
+            );
+            Some(v)
+        })
+        .collect();
+    Ok(graftyard_api::rest::installations_page(&host, all, graftyard_wire::Page::parse(query)))
+}
+
+/// `GET /app/installations/{id}` (GHES 3.22's "Get an installation for the authenticated app", F286): the id's
+/// `Names` route, which must name the JWT's App, then the installation's row on its owner's `Authz` fold, read fresh;
+/// 404 for another App's, a removed one, or an unknown id.
+pub async fn app_installation(c: &Ctx<'_>, req: &Request, id: &str) -> Result<Reply> {
+    let doc = "rest/apps/apps#get-an-installation-for-the-authenticated-app";
+    let (_, rec) = match app_caller(c, req, doc).await? {
+        Ok(x) => x,
+        Err(r) => return Ok(r),
+    };
+    let not_found = || Reply::error(404, "Not Found", doc);
+    let Ok(id) = id.parse::<i64>().map(|i| InstallationId(DbId(i))) else { return Ok(not_found()) };
+    let route =
+        system_read(c, ChainId::Names(name_shard(&NameKey::Installation(id))), json!({ "installation": id.0.0 }))
+            .await
+            .map_err(Error::RustError)?;
+    let Some((app, owner)) = serde_json::from_value::<Option<(AppId, AccountId)>>(route["installation"].clone())?
+    else {
+        return Ok(not_found());
+    };
+    if app != rec.id {
+        return Ok(not_found());
+    }
+    let authz = match authz_of(c, owner).await {
+        Ok(Some(a)) => a,
+        Ok(None) => return Ok(not_found()),
+        Err(e) => return Ok(crate::api::unavailable(&e)),
+    };
+    let Some((row, since)) =
+        authz.installation(id).and_then(|st| st.row.as_ref().filter(|r| r.app == app).map(|r| (r, st.not_before)))
+    else {
+        return Ok(not_found());
+    };
+    let (login, org, account) = account_json(c, owner, &authz).await;
+    let v = graftyard_api::rest::installation(&host_of(c)?, &rec, id, (row, since), (owner, &login, org), account);
+    Ok(Reply::json(200, v))
+}
+
 /// The App's live installation on `owner` whose selection reaches `repo`, or any of its installations there with no
 /// `repo`; 404 when there is none.
 async fn installation_of(c: &Ctx<'_>, req: &Request, owner: &str, repo: Option<&str>, doc: &str) -> Result<Reply> {
-    let Some(jwt) = crate::token_of(req)? else { return Ok(Reply::error(401, "Requires authentication", doc)) };
-    let jwt_401 =
-        |e: &dyn std::fmt::Display| Reply::error(401, &format!("A JSON web token could not be decoded ({e})"), doc);
-    let Some(app) = graftyard_identity::appauth::claimed_app(&jwt) else { return Ok(jwt_401(&"no App in iss")) };
-    let rec = match app_record(c, app).await {
-        Ok(Some((_, r))) => r,
-        Ok(None) => return Ok(jwt_401(&"no such App")),
-        Err(x) => return Ok(x),
+    let (_, rec) = match app_caller(c, req, doc).await? {
+        Ok(x) => x,
+        Err(r) => return Ok(r),
     };
-    if let Err(e) = graftyard_identity::appauth::verify_app_jwt(&jwt, &rec, now()) {
-        return Ok(jwt_401(&e));
-    }
+    let app = rec.id;
     let not_found = || Reply::error(404, "Not Found", doc);
     let account = match account_of(c, owner).await {
         Ok(Some(a)) => a,
@@ -434,28 +550,18 @@ async fn installation_of(c: &Ctx<'_>, req: &Request, owner: &str, repo: Option<&
         reaches.then_some((*id, row, st.not_before))
     });
     let Some((id, row, since)) = found else { return Ok(not_found()) };
-    let api = format!("https://{}/api/v3", c.cfg.host);
     let org = account.1 == graftyard_identity::AccountKind::Org;
     crate::install_authz(c).await;
-    let selection = match row.repos {
-        RepoScope::All => "all",
-        RepoScope::Selected(_) => "selected",
-    };
-    // The installation's row keeps when it was last reset (`not_before`), which stands for both times [inference].
-    let at = graftyard_wire::iso(since);
-    Ok(Reply::json(
-        200,
-        json!({
-            "id": id.0.0, "account": user_json(c, account.0, owner, org), "repository_selection": selection,
-            "access_tokens_url": format!("{api}/app/installations/{}/access_tokens", id.0.0),
-            "repositories_url": format!("{api}/installation/repositories"),
-            "html_url": format!("https://{}/organizations/{owner}/settings/installations/{}", c.cfg.host, id.0.0),
-            "app_id": app.0.0, "app_slug": rec.slug.as_str(), "target_id": account.0.0.0,
-            "target_type": if org { "Organization" } else { "User" }, "permissions": permissions_json(&row.permissions),
-            "events": rec.events.iter().map(|e| &*e.0).collect::<Vec<_>>(), "created_at": at, "updated_at": at,
-            "single_file_name": null, "suspended_by": null, "suspended_at": null,
-        }),
-    ))
+    let target = (account.0, owner, org);
+    let v = graftyard_api::rest::installation(
+        &host_of(c)?,
+        &rec,
+        id,
+        (row, since),
+        target,
+        user_json(c, account.0, owner, org),
+    );
+    Ok(Reply::json(200, v))
 }
 
 /// Asks `graft-ops` to sign `grant`, and renders GitHub's `installation-token`.

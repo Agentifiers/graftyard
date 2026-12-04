@@ -364,18 +364,34 @@ pub fn upload_source(split: &Split) -> Option<VersionId> {
 /// beta Workers API version endpoints take an `inherit` binding's `version_id` (R57).
 pub const KEPT_BINDINGS: &[&str] = &["secret_text"];
 
+/// The `props` of the service bindings whose target checks them, by binding name: `graft-controller`'s `AGENTS_FRONT`
+/// (`graft-agents-front` answers `GET /_agents_front/pointer` only under them) and a site's `EDGE` (the edge takes
+/// `SshOutbound`'s calls only under them). A version read returns a service binding without its `props`, and an upload
+/// that omits them binds none [measured, F288: a 2-Worker bed on the runner account, 2026-12-04], so `upload_metadata`
+/// sets them again.
+pub const BINDING_PROPS: &[(&str, &str, bool)] = &[("AGENTS_FRONT", "pointer", true), ("EDGE", "ssh", true)];
+
 /// A version upload's metadata for `main` tagged `tag`, configured as `source` is: `source` is the `result` of the
 /// versions API's read of `upload_source`'s version. Every binding but a `KEPT_BINDINGS` one is sent as that version
 /// holds it, so a version uploaded since and never deployed sets none of the upload's vars (`keep_bindings` takes them
-/// from the newest upload: DECISIONS "`deployed-bindings`"). The compatibility date, flags, limits and container map
-/// come from `source` too: an upload keeps none of them from any version.
+/// from the newest upload: DECISIONS "`deployed-bindings`"). A `BINDING_PROPS` service binding gets its `props`, which
+/// the read drops (F288). The compatibility date, flags, limits and container map come from `source` too: an upload
+/// keeps none of them from any version.
 pub fn upload_metadata(source: &Value, main: &str, tag: &str) -> Value {
     let bindings: Vec<Value> = source["resources"]["bindings"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|b| !KEPT_BINDINGS.contains(&b["type"].as_str().unwrap_or("")))
-        .cloned()
+        .map(|b| {
+            let mut b = b.clone();
+            if b["type"] == "service"
+                && let Some((_, k, v)) = BINDING_PROPS.iter().find(|(n, _, _)| b["name"] == *n)
+            {
+                b["props"][*k] = json!(v);
+            }
+            b
+        })
         .collect();
     let mut meta = json!({
         "main_module": main,

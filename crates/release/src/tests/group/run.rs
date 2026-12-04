@@ -1011,7 +1011,8 @@ fn a_lifeboat_silent_for_seven_days_pages_and_a_decoder_or_removal_clears_it() {
 /// R57: an upload is configured as the deployed version is, not as the newest upload. The deployment serves N at 99%
 /// and N+1 at 1%; a version uploaded since by hand, never deployed, has a stray var and another value for a shared one.
 /// The upload sends N's vars, buckets and runtime settings as N holds them, keeps no plain-text binding from the newest
-/// upload, and sends no secret (it is kept: no read returns its value).
+/// upload, and sends no secret (it is kept: no read returns its value). F288: the read drops a service binding's
+/// `props`, so the upload sets `AGENTS_FRONT`'s again; without them a rolled controller's boxes never read the pointer.
 #[test]
 fn r57_an_upload_takes_the_deployed_version_s_bindings_not_the_newest_upload_s() {
     use serde_json::{Value, json};
@@ -1030,6 +1031,9 @@ fn r57_an_upload_takes_the_deployed_version_s_bindings_not_the_newest_upload_s()
             json!({ "type": "plain_text", "name": "FORMATS_ENABLED", "text": formats }),
             json!({ "type": "r2_bucket", "name": "BUCKET_0", "bucket_name": "packs-a" }),
             json!({ "type": "secret_text", "name": "BED_TOKEN" }),
+            // A version read returns a service binding without its `props` (F288).
+            json!({ "type": "service", "name": "AGENTS_FRONT", "service": "graft-agents-front", "environment": "production" }),
+            json!({ "type": "service", "name": "OPS", "service": "graft-ops", "environment": "production" }),
         ];
         b.extend(extra);
         json!({ "resources": { "bindings": b, "script_runtime": { "compatibility_date": "2026-10-01", "limits": { "cpu_ms": cpu } } } })
@@ -1045,6 +1049,14 @@ fn r57_an_upload_takes_the_deployed_version_s_bindings_not_the_newest_upload_s()
     assert_eq!(var("FORCE_FORMAT"), None, "the stray upload's var is not carried");
     assert!(bindings.iter().any(|b| b["name"] == json!("BUCKET_0") && b["bucket_name"] == json!("packs-a")));
     assert!(bindings.iter().all(|b| b["type"] != json!("secret_text")), "a secret's value is never sent");
+    let service = |name: &str| bindings.iter().find(|b| b["name"] == json!(name)).cloned().unwrap();
+    assert_eq!(
+        service("AGENTS_FRONT")["props"],
+        json!({ "pointer": true }),
+        "F288: the pointer binding keeps its props"
+    );
+    assert_eq!(service("AGENTS_FRONT")["service"], json!("graft-agents-front"));
+    assert!(service("OPS").get("props").is_none(), "a binding no target checks gets none");
     assert_eq!(meta["keep_bindings"], json!(["secret_text"]), "only secrets are kept from the newest upload");
     assert_eq!(meta["limits"], json!({ "cpu_ms": 300_000 }), "N's runtime settings");
     assert_eq!(meta["annotations"]["workers/tag"], json!("7-ab"));

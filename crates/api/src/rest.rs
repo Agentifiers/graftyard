@@ -2612,6 +2612,93 @@ pub fn check_repo_assignee(perm: Option<graftyard_identity::RepoPermission>) -> 
     if perm >= Some(graftyard_identity::RepoPermission::Write) { Reply::empty(204) } else { Reply::not_found() }
 }
 
+// ---- rest:apps under an App JWT (F286) ----
+
+/// An App's or an installation's permissions as GitHub names their levels.
+pub fn app_permissions(p: &graftyard_identity::PermissionSet) -> Value {
+    use graftyard_identity::Access;
+    let level = |a: &Access| match a {
+        Access::Read => "read",
+        Access::Write => "write",
+        Access::Admin => "admin",
+    };
+    Value::Object(p.0.iter().map(|(k, a)| (k.to_string(), json!(level(a)))).collect())
+}
+
+/// GHES's `integration` for an App (`GET /app`, and the manifest conversion's reply). `owner` is the owner's
+/// `simple-user`. `AppRecord` keeps no homepage, description, or creation time: the conversion passes its manifest's
+/// `url` and `description`, and every other caller passes `None` for both, which renders `external_url` as the App's
+/// own page and `description` as null [inference]. `created_at` and `updated_at` are the App's first key's time, which
+/// is its conversion's or its registration's [inference].
+pub fn integration(
+    h: &crate::wire::Host,
+    rec: &graftyard_identity::AppRecord,
+    owner: Value,
+    external: Option<(&str, Option<&str>)>,
+) -> Value {
+    let html = format!("{}/apps/{}", h.web(), rec.slug.as_str());
+    let at = iso(rec.keys.iter().map(|k| k.created).min().unwrap_or(Timestamp(0)));
+    let (external_url, description) = external.unwrap_or((&html, None));
+    json!({
+        "id": rec.id.0.0,
+        "slug": rec.slug.as_str(),
+        "node_id": graftyard_wire::ids::legacy("Integration", rec.id.0.0),
+        "client_id": rec.client.as_str(),
+        "owner": owner,
+        "name": &*rec.name,
+        "description": description,
+        "external_url": external_url,
+        "html_url": html,
+        "created_at": at,
+        "updated_at": at,
+        "permissions": app_permissions(&rec.permissions),
+        "events": rec.events.iter().map(|e| &*e.0).collect::<Vec<_>>(),
+    })
+}
+
+/// GHES's `installation` for one of `rec`'s installations, `id`, on the account `account` renders (`simple-user`).
+/// The row keeps when it was last reset (`not_before`), which stands for both times [inference].
+pub fn installation(
+    h: &crate::wire::Host,
+    rec: &graftyard_identity::AppRecord,
+    id: graftyard_identity::InstallationId,
+    st: (&graftyard_identity::InstallationRow, Timestamp),
+    target: (graftyard_types::AccountId, &str, bool),
+    account: Value,
+) -> Value {
+    let ((row, since), (target_id, login, org)) = (st, target);
+    let api = h.api();
+    let selection = match row.repos {
+        graftyard_identity::RepoScope::All => "all",
+        graftyard_identity::RepoScope::Selected(_) => "selected",
+    };
+    let at = iso(since);
+    json!({
+        "id": id.0.0, "account": account, "repository_selection": selection,
+        "access_tokens_url": format!("{api}/app/installations/{}/access_tokens", id.0.0),
+        "repositories_url": format!("{api}/installation/repositories"),
+        "html_url": format!("{}/organizations/{login}/settings/installations/{}", h.web(), id.0.0),
+        "app_id": rec.id.0.0, "app_slug": rec.slug.as_str(), "target_id": target_id.0.0,
+        "target_type": if org { "Organization" } else { "User" }, "permissions": app_permissions(&row.permissions),
+        "events": rec.events.iter().map(|e| &*e.0).collect::<Vec<_>>(), "created_at": at, "updated_at": at,
+        "single_file_name": null, "suspended_by": null, "suspended_at": null,
+    })
+}
+
+/// `GET /app/installations`: one page of `all`, in id order, with GitHub's `link` header when more follow.
+pub fn installations_page(h: &crate::wire::Host, all: Vec<Value>, page: Page) -> Reply {
+    let more = all.len() > page.end();
+    let items: Vec<Value> = all.into_iter().skip(page.skip()).take(page.per_page).collect();
+    let reply = Reply::json(200, Value::Array(items));
+    if more {
+        let next =
+            format!("<{}/app/installations?per_page={}&page={}>; rel=\"next\"", h.api(), page.per_page, page.page + 1);
+        reply.with("link", next)
+    } else {
+        reply
+    }
+}
+
 // ---- issue labels (B0-36's labels write) ----
 
 const ISSUE_LABELS_DOC: &str = "rest/issues/labels#add-labels-to-an-issue";

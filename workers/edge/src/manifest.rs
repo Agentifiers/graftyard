@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use graftyard_identity::finish::Step;
 use graftyard_identity::manifest::{self, Manifest};
 use graftyard_identity::{
-    AUTHZ_FORMAT_V21, Access, Actor, AppId, AppRecord, AuthzOp, AuthzRead as _, NameKey, NamesOp, Principal, UserId,
+    AUTHZ_FORMAT_V21, Actor, AppId, AuthzOp, AuthzRead as _, NameKey, NamesOp, Principal, UserId,
 };
 use graftyard_types::{AccountId, ChainId, CredentialShard, RequestId, Ulid};
 use graftyard_wire::{FieldError, Reply};
@@ -298,40 +298,15 @@ pub async fn convert(c: &Ctx<'_>, code: &str) -> Result<Reply> {
     }
     let login = crate::ident::login(c, owner).await.unwrap_or_default();
     let org = fold.opened == Some(graftyard_identity::AccountKind::Org);
-    let mut v = integration(c, &rec, &row, crate::ident::user_json(c, owner, &login, org));
+    let Ok(host) = graftyard_wire::Host::new(&c.cfg.host, false) else { return Ok(not_found()) };
+    let owner_json = crate::ident::user_json(c, owner, &login, org);
+    let external = Some((&*row.url.0, row.description.as_deref()));
+    let mut v = graftyard_api::rest::integration(&host, &rec, owner_json, external);
+    v["installations_count"] = json!(0);
     v["client_secret"] = json!(secret);
     v["webhook_secret"] = json!(hook);
     v["pem"] = json!(pem);
     Ok(Reply::json(201, v))
-}
-
-/// GHES's `integration` for a just-converted App, with its `client_id` [inference: `created_at` and `updated_at` are
-/// the conversion's time, which is its key's].
-fn integration(c: &Ctx<'_>, rec: &AppRecord, row: &manifest::ManifestCode, owner: Value) -> Value {
-    let at = graftyard_wire::iso(crate::now());
-    let level = |a: &Access| match a {
-        Access::Read => "read",
-        Access::Write => "write",
-        Access::Admin => "admin",
-    };
-    let permissions: serde_json::Map<String, Value> =
-        rec.permissions.0.iter().map(|(k, a)| (k.to_string(), json!(level(a)))).collect();
-    json!({
-        "id": rec.id.0.0,
-        "slug": rec.slug.as_str(),
-        "node_id": graftyard_wire::ids::legacy("Integration", rec.id.0.0),
-        "client_id": rec.client.as_str(),
-        "owner": owner,
-        "name": &*rec.name,
-        "description": row.description.as_deref(),
-        "external_url": &*row.url.0,
-        "html_url": format!("https://{}/apps/{}", c.cfg.host, rec.slug.as_str()),
-        "created_at": at,
-        "updated_at": at,
-        "permissions": permissions,
-        "events": rec.events.iter().map(|e| &*e.0).collect::<Vec<_>>(),
-        "installations_count": 0,
-    })
 }
 
 /// A fresh RSA-2048 key from WebCrypto as PKCS#8 DER: the edge has no randomness for the `rsa` crate's keygen.

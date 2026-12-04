@@ -23,7 +23,8 @@
 //!   isolate's memory. A hook whose secret cannot be unwrapped gets a failed attempt, never an unsigned one.
 //! - **App deliveries** (R24). Where the site variable `GRAFTYARD_APP_HOOKS` is `1`, the consumer also delivers to each
 //!   App installed on the owner (`graftyard_git::sequencer::app_targets`): the owner's installations and each App's
-//!   record, read at most every `DIR_FOR_MS` per owner in this isolate. The App's webhook rides the owner's store as
+//!   record, read again whenever a round's entries committed after the rows it holds were read, so an App installed
+//!   before an entry is a target of it (`rows_serve`, F287). The App's webhook rides the owner's store as
 //!   hook `HookId::app`, signed with its own secret, with target type `integration`. A repository with no hook and no
 //!   cursor that an App reaches first commits a cursor at its applied entry, so the App gets no older history.
 //!
@@ -210,43 +211,64 @@ async fn read_owner_apps(
     Ok(OwnerApps { installations, apps })
 }
 
-/// The App targets of `repo` for a round: the rows this isolate holds, refreshed beside the round when stale; with
-/// none held yet, the round waits for the first read, so it never records an entry without its App rows.
+/// The App targets of `repo` for a round whose first entry to render committed at `first_at`, and when the rows they
+/// come from were read: the rows this isolate holds if read at or after `first_at` (`rows_serve`), otherwise rows the
+/// round reads now and waits for, so it never records an entry without its App rows or with rows from before it.
 async fn round_apps(
     h: &Rc<Host<Repo>>,
     owner: AccountId,
     record: &PlacementRecord,
     repo: RepoId,
-) -> std::result::Result<Vec<git::sequencer::AppTarget>, String> {
-    if let Some(a) = cached_apps(h, owner, record, repo) {
+    first_at: u64,
+) -> std::result::Result<(Vec<git::sequencer::AppTarget>, u64), String> {
+    if let Some(a) = cached_apps(h, owner, record, repo, first_at) {
         return Ok(a);
     }
+    let read_at = now_ms();
     let a = crate::host::within(STORE_FOR, read_owner_apps(&h.env, owner, record))
         .await
         .ok_or_else(|| format!("the App read took over {} s", STORE_FOR.as_secs()))??;
     let out = a.targets(repo);
-    OWNER_APPS.with(|m| m.borrow_mut().insert(owner, (now_ms(), a)));
-    Ok(out)
+    OWNER_APPS.with(|m| m.borrow_mut().insert(owner, (read_at, a)));
+    Ok((out, read_at))
 }
 
-/// The App targets of `repo`, from the owner's rows this isolate holds: a stale or missing read starts a refresh
-/// beside the caller, and `None` means none has answered yet.
+/// Whether App rows whose read started at `read_at` may render an entry committed at `entry_at` (F287). An
+/// installation that committed before the entry did is in every read that started after the entry, because the read
+/// goes through the owner's leader (`fresh`), so such rows name every App installed before the entry. Rows read
+/// before the entry may predate an installation: LF-19 r1 rendered a vendor App's first pull request and check run
+/// with rows read 2.5 minutes before its installation, and neither reached its hook.
+fn rows_serve(read_at: u64, entry_at: u64) -> bool {
+    read_at >= entry_at
+}
+
+/// The last entry of `from + 1 ..= through` that rows read at `read_at` may render (`rows_serve`), given each entry's
+/// commit time: the round records up to it, and the next round reads rows for the rest.
+fn rows_cover(read_at: u64, from: Index, through: Index, at: impl Fn(Index) -> Option<u64>) -> Index {
+    (from.0 + 1..=through.0)
+        .take_while(|i| at(Index(*i)).is_none_or(|t| rows_serve(read_at, t)))
+        .last()
+        .map_or(from, Index)
+}
+
+/// The App targets of `repo` and their read time, from the owner's rows this isolate holds, when read at or after
+/// `first_at`; otherwise `None`, and a refresh starts beside the caller so the next round may find rows to serve.
 fn cached_apps(
     h: &Rc<Host<Repo>>,
     owner: AccountId,
     record: &PlacementRecord,
     repo: RepoId,
-) -> Option<Vec<git::sequencer::AppTarget>> {
-    let now = now_ms();
+    first_at: u64,
+) -> Option<(Vec<git::sequencer::AppTarget>, u64)> {
     let held = OWNER_APPS.with(|m| m.borrow().get(&owner).cloned());
-    if held.as_ref().is_none_or(|(at, _)| now >= at + DIR_FOR_MS)
-        && APPS_REFRESHING.with(|r| r.borrow_mut().insert(owner))
-    {
+    let fresh = held.as_ref().is_some_and(|(at, _)| rows_serve(*at, first_at));
+    if !fresh && APPS_REFRESHING.with(|r| r.borrow_mut().insert(owner)) {
         let (env, record) = (h.env.clone(), record.clone());
         spawn_local(async move {
+            let read_at = now_ms();
             match crate::host::within(STORE_FOR, read_owner_apps(&env, owner, &record)).await {
                 Some(Ok(a)) => OWNER_APPS.with(|m| {
-                    m.borrow_mut().insert(owner, (now_ms(), a));
+                    m.borrow_mut().insert(owner, (read_at, a));
                 }),
                 Some(Err(e)) => console_error!("webhooks apps of {}: {e}", owner.0.0),
                 None => console_error!("webhooks apps of {}: no answer in {} s", owner.0.0, STORE_FOR.as_secs()),
@@ -254,7 +276,7 @@ fn cached_apps(
             APPS_REFRESHING.with(|r| r.borrow_mut().remove(&owner));
         });
     }
-    held.map(|(_, a)| a.targets(repo))
+    held.filter(|_| fresh).map(|(at, a)| (a.targets(repo), at))
 }
 
 /// The leader's half, on the member's alarm.
@@ -275,7 +297,8 @@ pub async fn on_alarm(h: &Rc<Host<Repo>>) {
             let applied = c.m.state().applied;
             if !app_hooks(&h.env)
                 || applied == Index(0)
-                || cached_apps(h, owner, &c.join.record, repo).is_none_or(|a| a.is_empty())
+                || cached_apps(h, owner, &c.join.record, repo, now_ms().saturating_sub(DIR_FOR_MS))
+                    .is_none_or(|(a, _)| a.is_empty())
             {
                 return;
             }
@@ -409,9 +432,19 @@ async fn round(
     // even though it holds the chain only to before `from`.
     let start = consumer_start(committed, held);
     let replay = held.is_none_or(|h| h < start);
-    let through = Index(applied.0.min(start.0 + BATCH_ENTRIES));
-    // The Apps installed on the owner ride the store as hooks of their own.
-    let apps = if app_hooks(&h.env) { round_apps(h, owner, record, repo).await? } else { Vec::new() };
+    let mut through = Index(applied.0.min(start.0 + BATCH_ENTRIES));
+    // The Apps installed on the owner ride the store as hooks of their own, from rows read after the entries they
+    // render committed (`rows_serve`): the batch stops before the first entry newer than its rows.
+    let apps = if app_hooks(&h.env) && through > start {
+        let at = |i: Index| entry_time(h, i).map(|t| t.0);
+        let (apps, read_at) = round_apps(h, owner, record, repo, at(Index(start.0 + 1)).unwrap_or(0)).await?;
+        through = rows_cover(read_at, start, through, at);
+        apps
+    } else if app_hooks(&h.env) {
+        round_apps(h, owner, record, repo, 0).await?.0
+    } else {
+        Vec::new()
+    };
     let app_hooks_now: Vec<(HookId, HookRecord)> = apps.iter().map(|a| (a.hook, a.record.clone())).collect();
     let (rows, mut hooks, through) = if through > start || replay {
         let dir = match dir_cached {
@@ -793,6 +826,16 @@ fn render_over(
 /// The API host payload URLs name: the edge's `HOST`, which the site scripts get as `GRAFTYARD_HOST`.
 pub(crate) fn api_host(env: &Env) -> String {
     env.var("GRAFTYARD_HOST").map(|v| v.to_string()).unwrap_or_else(|_| "graftyard.dev".into())
+}
+
+/// When the entry at `i` was appended, by the leader's clock, from the member's log or the stored log.
+fn entry_time(h: &Rc<Host<Repo>>, i: Index) -> Option<Timestamp> {
+    let core = h.core.borrow();
+    let c = core.as_ref()?;
+    match c.m.entry_at(i) {
+        Some(e) => Some(e.at),
+        None => crate::host::stored_entry::<Repo>(&h.state.storage().sql(), i).map(|e| e.at),
+    }
 }
 
 /// When the entry at `i` was appended, by the leader's clock, if it carries an event other than `HookCursor`; from the
@@ -1536,6 +1579,47 @@ mod tests {
             public: false,
         };
         (a, rec)
+    }
+
+    /// F287: rows read before an entry committed do not render it, so an App installed just before the entry is
+    /// read in, however young the held rows; rows read after it do, and a batch stops before its first entry newer
+    /// than its rows.
+    #[test]
+    fn app_rows_render_only_entries_committed_before_they_were_read() {
+        // LF-19 r1: rows read at 01:48:29, the vendor App installed at 01:50:50, its pull request at 01:51:08.
+        let (read, installed, pr) = (1_796_348_909_000, 1_796_349_050_000, 1_796_349_068_000);
+        assert!(installed < pr);
+        assert!(!rows_serve(read, pr), "rows from before the installation never render the pull request");
+        assert!(!rows_serve(pr - 1, pr), "rows a moment older than the entry are read again");
+        assert!(rows_serve(pr, pr) && rows_serve(pr + 400, pr), "rows read after the entry render it");
+
+        let times = [pr - 3_000, pr, pr + 1_000, pr + 2_000];
+        let at = |i: Index| times.get(i.0 as usize - 11).copied();
+        assert_eq!(rows_cover(pr + 500, Index(10), Index(14), at), Index(12), "stops before the first newer entry");
+        assert_eq!(rows_cover(pr + 5_000, Index(10), Index(14), at), Index(14));
+        assert_eq!(
+            rows_cover(pr - 1, Index(11), Index(14), at),
+            Index(11),
+            "nothing past rows older than the next entry"
+        );
+
+        // The rows read after the installation name the vendor App as a target of the repository.
+        let repo = RepoId(DbId(65_654));
+        assert!(OwnerApps::default().targets(repo).is_empty());
+        let (vendor, mut rec) = app(7_143_424, "claude-lf19-r1");
+        rec.events = smallvec::smallvec![graftyard_identity::EventKind("pull_request".into())];
+        rec.webhook = Some(graftyard_identity::Url("https://sink.example/hooks/claude".into()));
+        let row = graftyard_identity::InstallationRow {
+            app: vendor,
+            repos: graftyard_identity::RepoScope::Selected(smallvec::smallvec![repo]),
+            permissions: PermissionSet::default(),
+        };
+        let state = graftyard_identity::InstallationState { row: Some(row), not_before: Timestamp(0) };
+        let read = OwnerApps {
+            installations: [(graftyard_identity::InstallationId(DbId(7_190_007)), state)].into(),
+            apps: [(vendor, rec)].into(),
+        };
+        assert_eq!(read.targets(repo).iter().map(|t| t.hook).collect::<Vec<_>>(), [HookId::app(vendor)]);
     }
 
     /// F143's first assignment: the round's directory was read before any row named `graftyard-agent`'s bot, so it
