@@ -11,13 +11,23 @@
 //! flushes beside a request (`flush_due`). A counter that does not answer within `CALL` leaves the isolate counting
 //! alone against the full limit. A spent window answers 403 with `x-ratelimit-remaining: 0` before the handler runs.
 //! `/rate_limit` reads the same windows and does not count against them, and a `304` gives its count back.
+//!
+//! M7-WP14 (`decisions/DECISIONS.md`, "`push-caps`"):
+//! - **Per-token keys.** An installation token of an App the install flags `AgentApp` keys its minted token (`jti`),
+//!   not its installation (`design/AGENT-LAYER.md`, A1.12).
+//! - **Content limits.** An issue-family write counts against `content_minute` (80) and `content_hour` (500), and a
+//!   spent window answers GitHub's secondary rate limit. `graftyard-insights` writes and agent-gate approvals are
+//!   exempt from them only; `core` still counts.
+//! - **Push caps.** With the edge's `PUSH_CAPS` set, a push counts its pack bytes against its repository owner's and its
+//!   network's `push_bytes` minute, and holds a push lease on each for as long as it runs. A spent window or a full
+//!   lease answers a refusal that names the cap. Unset, the edge counts nothing and answers as before.
 
 use std::cell::RefCell;
 use std::time::Duration;
 
 use graftyard_identity::{Actor, Credential, Principal};
 use graftyard_types::SiteTable;
-use graftyard_wire::rate::{Admit, Flush, Isolate, RateKey, Resource, Total};
+use graftyard_wire::rate::{Admit, CapHit, Flush, Isolate, PushCaps, RateKey, Resource, Total};
 use graftyard_wire::{RateLimits, Reply, Window};
 use serde_json::{Value, json};
 use worker::*;
@@ -45,6 +55,46 @@ fn isolate_id() -> String {
 /// Whether this install counts rate limits.
 pub(crate) fn on(env: &Env) -> bool {
     env.var("RATE_LIMITS").is_ok_and(|v| v.to_string() == "on")
+}
+
+/// A minted token's key: the SHA-256 of its `jti`, so the object's name never carries the token's id.
+fn token_key(jti: &graftyard_identity::Jti) -> RateKey {
+    use sha2::Digest as _;
+    RateKey::Token(
+        sha2::Sha256::new().chain_update(b"graftyard/rate/jti/").chain_update(jti.0.to_string()).finalize().into(),
+    )
+}
+
+/// `key`, with an `AgentApp`'s installation token keyed by its minted token (`design/AGENT-LAYER.md`, A1.12): only
+/// that case reads the install's `Authz` (`install_authz`, cached per request).
+async fn key_of(c: &Ctx<'_>, who: Option<&Principal>, req: &Request) -> Option<RateKey> {
+    let k = key(who, req)?;
+    let app = match (&k, who) {
+        (RateKey::Installation(_), Some(Principal { actor: Actor::App { app, .. }, .. })) => *app,
+        _ => return Some(k),
+    };
+    let flagged =
+        crate::install_authz(c).await.is_some_and(|f| graftyard_identity::AuthzRead::agent_app(&f, app).is_some());
+    Some(agent_key(k, who, flagged))
+}
+
+/// `k` for an `AgentApp`'s installation token (`flagged`): its minted token's key; any other key is `k`.
+fn agent_key(k: RateKey, who: Option<&Principal>, flagged: bool) -> RateKey {
+    match (&k, who.map(|w| &w.credential)) {
+        (RateKey::Installation(_), Some(Credential::Stateless(claims))) if flagged => token_key(&claims.jti),
+        _ => k,
+    }
+}
+
+/// Whether an issue-family write is exempt from the content limits (`design/AGENT-LAYER.md`, A1.12):
+/// `graftyard-insights`' verdicts, and an approval of a pull request with `AgentMeta`, which writes `AgentGate`.
+pub(crate) fn content_exempt<B>(op: &graftyard_git::issue_ops::IssueOp<B>, agent_meta: bool) -> bool {
+    use graftyard_git::issue_ops::IssueOp;
+    match op {
+        IssueOp::PutInsight(_) => true,
+        IssueOp::Review { state, .. } => *state == graftyard_git::issues::ReviewState::Approved && agent_meta,
+        _ => false,
+    }
 }
 
 /// The caller's key. An installation token keys its installation (a job's `GITHUB_TOKEN` its repository, whose
@@ -145,7 +195,7 @@ pub(crate) async fn count(c: &Ctx<'_>, who: Option<&Principal>, req: &Request) -
         return Ok(());
     };
     c.rate.borrow_mut().counted = true;
-    let Some(key) = key(who, req) else { return Ok(()) };
+    let Some(key) = key_of(c, who, req).await else { return Ok(()) };
     let got = admit(c, &key, r).await;
     let mut s = c.rate.borrow_mut();
     s.key = Some(key);
@@ -163,9 +213,17 @@ pub(crate) async fn count(c: &Ctx<'_>, who: Option<&Principal>, req: &Request) -
 
 /// Admits one request of `key` in `r`, asking the counter when the isolate's state says to.
 async fn admit(c: &Ctx<'_>, key: &RateKey, r: Resource) -> Admit {
+    match key.limit(r) {
+        Some(limit) => admit_n(c, key, r, limit, 1).await,
+        None => Admit::Uncounted,
+    }
+}
+
+/// `admit` against `limit` with weight `n` (`Isolate::admit_n`).
+async fn admit_n(c: &Ctx<'_>, key: &RateKey, r: Resource, limit: u64, n: u64) -> Admit {
     for _ in 0..3 {
         let now = crate::now().0;
-        match ISOLATE.with(|i| i.borrow_mut().admit(key, r, now)) {
+        match ISOLATE.with(|i| i.borrow_mut().admit_n(key, r, limit, n, now)) {
             Admit::Yes(w) => {
                 let due = ISOLATE.with(|i| i.borrow_mut().flush_due(key, now));
                 if let Some(f) = due {
@@ -199,7 +257,7 @@ pub(crate) fn release(c: &Ctx<'_>) {
 /// `/rate_limit`'s windows for the caller, after one ask so a cold isolate reports the counter's totals. It does not
 /// count against them.
 pub(crate) async fn windows(c: &Ctx<'_>, who: Option<&Principal>, req: &Request) -> RateLimits {
-    let Some(key) = key(who, req) else { return RateLimits::Off };
+    let Some(key) = key_of(c, who, req).await else { return RateLimits::Off };
     let now = crate::now().0;
     let f = ISOLATE.with(|i| i.borrow_mut().flush(&key, &Resource::ALL, now));
     let since = js_sys::Date::now();
@@ -208,4 +266,198 @@ pub(crate) async fn windows(c: &Ctx<'_>, who: Option<&Principal>, req: &Request)
     c.timing.add("rate", since);
     let now = crate::now().0;
     RateLimits::On(ISOLATE.with(|i| i.borrow_mut().windows(&key, now)))
+}
+
+/// The content limits on one issue-family write (`design/SHARED.md`, "Public service concerns": 80 content-creating
+/// requests a minute, 500 an hour), against the key `count` found. `None` lets it through: limits off, nothing
+/// counted, or `exempt` (`graftyard-insights` and agent-gate writes, `design/AGENT-LAYER.md`, A1.12). A spent window
+/// answers GitHub's secondary rate limit.
+pub(crate) async fn content(c: &Ctx<'_>, exempt: bool) -> Option<Reply> {
+    let key = c.rate.borrow().key.clone()?;
+    if exempt || !on(c.env) {
+        return None;
+    }
+    for r in [Resource::ContentMinute, Resource::ContentHour] {
+        if let Admit::No(w) = admit(c, &key, r).await {
+            if r == Resource::ContentHour {
+                let now = crate::now().0;
+                ISOLATE.with(|i| i.borrow_mut().release(&key, Resource::ContentMinute, now));
+            }
+            let retry = w.reset.saturating_sub(crate::now().0 / 1_000).max(1);
+            return Some(Reply::secondary_rate_limit(u32::try_from(retry).unwrap_or(u32::MAX)));
+        }
+    }
+    None
+}
+
+/// The edge's `PUSH_CAPS` (`decisions/DECISIONS.md`, "`push-caps`"), `None` when unset or empty: then no push counts.
+pub(crate) fn push_caps(env: &Env) -> Option<PushCaps> {
+    let v = env.var("PUSH_CAPS").ok()?.to_string();
+    if v.trim().is_empty() {
+        return None;
+    }
+    match PushCaps::parse(&v) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            console_error!("{e}: push caps off");
+            None
+        }
+    }
+}
+
+/// One push's caps: the owner's and the network's keys, each with its byte cap and lease cap.
+pub(crate) struct PushCapped {
+    pub(crate) scopes: Vec<(RateKey, String, graftyard_wire::Cap)>,
+    lease: String,
+    held: std::cell::RefCell<Vec<RateKey>>,
+}
+
+impl PushCapped {
+    /// The caps of a push to `owner_login`'s repository on `net`, or `None` when neither has one.
+    pub(crate) fn new(
+        caps: &PushCaps,
+        owner: graftyard_types::AccountId,
+        owner_login: &str,
+        net: graftyard_types::NetworkId,
+        rid: graftyard_types::RequestId,
+    ) -> Option<PushCapped> {
+        let scopes: Vec<_> = [
+            (RateKey::Account(owner), format!("account {owner_login}"), caps.account(owner_login)),
+            (RateKey::Network(net), format!("network {}", net.0.0), caps.network(net)),
+        ]
+        .into_iter()
+        .filter(|(_, _, cap)| cap.bytes.is_some() || cap.pushes.is_some())
+        .collect();
+        (!scopes.is_empty()).then(|| PushCapped { scopes, lease: rid.0.to_string(), held: Default::default() })
+    }
+}
+
+/// The byte windows of `p`: the first spent one's refusal, checked before any byte is read.
+pub(crate) async fn push_bytes_spent(c: &Ctx<'_>, p: &PushCapped) -> Option<CapHit> {
+    for (key, scope, cap) in &p.scopes {
+        let Some(limit) = cap.bytes else { continue };
+        if let Admit::No(w) = admit_n(c, key, Resource::PushBytes, limit, 0).await {
+            let retry_s = w.reset.saturating_sub(crate::now().0 / 1_000);
+            return Some(CapHit::Bytes { scope: scope.clone(), cap: limit, used: w.used, retry_s });
+        }
+    }
+    None
+}
+
+/// Takes `p`'s push leases, one per capped scope. A scope at its cap refuses, and the leases taken before it go back.
+/// A counter that does not answer lets the push through: the lease is a bound on one tenant, not a lock.
+pub(crate) async fn push_hold(c: &Ctx<'_>, p: &PushCapped) -> Option<CapHit> {
+    for (key, scope, cap) in &p.scopes {
+        let Some(max) = cap.pushes else { continue };
+        match lease_call(c.env, c.sites, key, "/hold", &p.lease, max).await {
+            Some(429) => {
+                push_release(c, p);
+                return Some(CapHit::Pushes { scope: scope.clone(), cap: max });
+            }
+            Some(_) => p.held.borrow_mut().push(key.clone()),
+            None => console_error!("push lease {}: no answer, held without it", key.name()),
+        }
+    }
+    None
+}
+
+/// Gives `p`'s leases back after its push, beside the reply.
+pub(crate) fn push_release(c: &Ctx<'_>, p: &PushCapped) {
+    for key in p.held.borrow_mut().drain(..) {
+        let (env, sites, lease) = (c.env.clone(), c.sites.clone(), p.lease.clone());
+        c.ctx.wait_until(async move {
+            lease_call(&env, &sites, &key, "/release", &lease, 0).await;
+        });
+    }
+}
+
+/// Counts a push's `bytes` against `p`'s byte windows, flushing beside the reply when due.
+pub(crate) fn push_count(c: &Ctx<'_>, p: &PushCapped, bytes: u64) {
+    let now = crate::now().0;
+    for (key, _, cap) in &p.scopes {
+        if cap.bytes.is_none() || bytes == 0 {
+            continue;
+        }
+        let due = ISOLATE.with(|i| {
+            let mut i = i.borrow_mut();
+            i.add(key, Resource::PushBytes, bytes, now);
+            i.flush_due(key, now)
+        });
+        if let Some(f) = due {
+            let (env, sites, key) = (c.env.clone(), c.sites.clone(), key.clone());
+            c.ctx.wait_until(async move { ask(&env, &sites, &key, f).await });
+        }
+    }
+}
+
+async fn lease_call(env: &Env, sites: &SiteTable, key: &RateKey, path: &str, id: &str, max: u32) -> Option<u16> {
+    let stub = stub(env, sites, key).ok()?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_body(Some(json!({ "id": id, "max": max }).to_string().into()));
+    let req = Request::new_with_init(&format!("https://rate{path}"), &init).ok()?;
+    let r = graftyard_lookup::within(CALL, stub.fetch_with_request(req)).await?.ok()?;
+    Some(r.status_code())
+}
+
+#[cfg(test)]
+mod tests {
+    use graftyard_git::issue_ops::IssueOp;
+    use graftyard_git::issues::{IssueNumber, ReviewState};
+    use graftyard_git::refs::ObjectId;
+    use graftyard_identity::stateless::InstallationClaims;
+    use graftyard_identity::{
+        Actor, AppId, Credential, InstallationId, Jti, Kid, PermissionSet, Principal, RepoScope, ScopeSet,
+    };
+    use graftyard_types::{DbId, Timestamp, Ulid};
+    use graftyard_wire::RateKey;
+
+    fn app_token(jti: u128) -> Principal {
+        Principal {
+            actor: Actor::App { app: AppId(DbId(5)), installation: InstallationId(DbId(9)) },
+            scopes: ScopeSet(0),
+            credential: Credential::Stateless(Box::new(InstallationClaims {
+                app: AppId(DbId(5)),
+                installation: InstallationId(DbId(9)),
+                repos: RepoScope::All,
+                permissions: PermissionSet::default(),
+                jti: Jti(Ulid(jti)),
+                iat: Timestamp(5),
+                exp: Timestamp(3605),
+                kid: Kid(0),
+                task: None,
+            })),
+            sso_orgs: Default::default(),
+        }
+    }
+
+    /// A1.12: an `AgentApp`'s installation tokens each get their own window; another App's share the installation's.
+    #[test]
+    fn an_agent_apps_tokens_each_key_their_own_window_and_another_apps_share_the_installation() {
+        let inst = || RateKey::Installation(DbId(9));
+        let (a, b) = (app_token(1), app_token(2));
+        let ka = super::agent_key(inst(), Some(&a), true);
+        assert!(matches!(ka, RateKey::Token(_)), "{ka:?}");
+        assert_ne!(ka, super::agent_key(inst(), Some(&b), true), "two minted tokens, two windows");
+        assert_eq!(ka, super::agent_key(inst(), Some(&a), true), "one token, one window");
+        assert_eq!(super::agent_key(inst(), Some(&a), false), inst(), "not an AgentApp: the installation's");
+        let user = RateKey::User(graftyard_types::AccountId(DbId(3)));
+        assert_eq!(super::agent_key(user.clone(), Some(&a), true), user, "only an installation key moves");
+    }
+
+    /// A1.12's exemption covers an approval of an agent's pull request (it writes `AgentGate`) and insights, and no
+    /// other write: not a comment, not an approval of a human's pull request, not a request for changes.
+    #[test]
+    fn only_insights_and_an_agent_gate_approval_are_exempt_from_content_limits() {
+        let review =
+            |state| IssueOp::<()>::Review { n: IssueNumber(1), state, commit: ObjectId([1; 20]), body: "".into() };
+        assert!(super::content_exempt(&review(ReviewState::Approved), true));
+        assert!(!super::content_exempt(&review(ReviewState::Approved), false));
+        assert!(!super::content_exempt(&review(ReviewState::ChangesRequested), true));
+        let comment = IssueOp::<()>::Comment {
+            on: graftyard_git::issues::CommentTarget::Issue(IssueNumber(1)),
+            body: "x".into(),
+            reply_to: None,
+        };
+        assert!(!super::content_exempt(&comment, true));
+    }
 }

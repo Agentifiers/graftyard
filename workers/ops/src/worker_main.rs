@@ -278,6 +278,9 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
             crate::exec::run(&env).await;
         }
     }
+    if jobs.vcpu && !agents {
+        crate::crons::vcpu(&env).await;
+    }
     if jobs.daily && !agents {
         crate::crons::daily(&env).await;
     }

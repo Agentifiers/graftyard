@@ -28,8 +28,11 @@
 //	                                 changes against its merge base with HEAD and against the old tip, whether it is a
 //	                                 fast-forward, and refs/notes/ai's changed entries. With an empty pack, only
 //	                                 "detail", read from the repository's own objects (a REST ref write).
-//	                                 At most min(16, max(4, 2*NumCPU)) validates run at once; humans (the default) wait without
-//	                                 a deadline and queued humans go before agents (FIFO within each lane). Agents wait
+//	                                 At most min(16, max(4, 2*NumCPU)) validates run at once, and one network at most
+//	                                 max(1, ceil(slots*netShare)) of them while another network's validate waits (a
+//	                                 network alone takes every slot); humans (the default) wait without a deadline and
+//	                                 a free slot goes to the oldest human, else agent, whose network is under its cap
+//	                                 (FIFO within each lane). Agents wait
 //	                                 up to 2s (slot_ms=M: M ms, at most 2s), with at most 8*slots queued and no more
 //	                                 queued than drain within that wait, or get 429 and Retry-After whole seconds.
 //	                                 derived=1 is the shard's own archive-promotion validate: its CPU is derived
@@ -109,7 +112,9 @@
 //	                                 resumed rehydrate skips them
 //	GET  /info-refs?net=N            upload-pack's advertisement, in the protocol the git-protocol header asks for
 //	POST /upload-pack?net=N          upload-pack --stateless-rpc, streamed. A stock fetch past stockMax running in
-//	                                 the container answers 429 at once, with x-graft-stock: full
+//	                                 the container answers 429 at once, with x-graft-stock: full, and so does one
+//	                                 past its network's share, max(1, ceil(stockMax*netShare)), while another network
+//	                                 started or was refused a stock fetch within stockShareWindow
 //	POST /fsck?net=N                 git fsck --strict, refs, and object counts
 //	POST /merge?net=N&base=B&head=H  the test merge of a pull request, in a quarantine: {"conflict": [paths]}, or
 //	                                 {"merge": oid, "pack": base64} once the tree-diff check passed, the pack holding
@@ -875,6 +880,12 @@ func handleInit(w http.ResponseWriter, r *http.Request) {
 
 const agentQueuePerSlot = 8
 
+// netShare: the fraction of the validate slots, and of the stock fetch slots, one network may hold while another
+// network wants them too [guess] (design/DESIGN.md, "Failure modes", git caches, noisy-tenant: "Per-network CPU
+// caps"). A home shard's container serves many networks, and without it one network took every validate slot and both
+// stock slots and starved the rest. A network alone still takes every slot.
+const netShare = 0.5
+
 var (
 	validateSlots        = min(16, max(4, 2*runtime.NumCPU()))
 	agentValidateWait    = 2 * time.Second
@@ -886,23 +897,74 @@ var (
 // deadline races with a grant can tell whether it owns a slot.
 type validateWaiter struct {
 	ready   chan struct{}
+	net     string
 	granted bool
 	started time.Time
 }
 
-// validateGate admits the index-pack work in two FIFO lanes. A released slot always goes to the oldest human waiter,
-// if there is one, before the oldest agent waiter.
+// validateGate admits the index-pack work in two FIFO lanes. A free slot goes to the oldest human waiter whose
+// network is under its cap (`capLocked`), else to the oldest agent waiter under its cap; with none, it stays free.
 type validateGate struct {
-	mu      sync.Mutex
-	slots   int
-	running int
-	humans  []*validateWaiter
-	agents  []*validateWaiter
-	average float64
+	mu         sync.Mutex
+	slots      int
+	running    int
+	netRunning map[string]int // running validates per network
+	queued     map[string]int // waiters per network, both lanes
+	humans     []*validateWaiter
+	agents     []*validateWaiter
+	average    float64
 }
 
 func newValidateGate(slots int) *validateGate {
-	return &validateGate{slots: slots, average: 0.5}
+	return &validateGate{slots: slots, netRunning: map[string]int{}, queued: map[string]int{}, average: 0.5}
+}
+
+// capLocked is how many validates net may run: max(1, ceil(slots*netShare)) while a waiter of another network is
+// queued, every slot otherwise.
+func (g *validateGate) capLocked(net string) int {
+	if len(g.humans)+len(g.agents) > g.queued[net] {
+		return max(1, int(math.Ceil(float64(g.slots)*netShare)))
+	}
+	return g.slots
+}
+
+// eligibleLocked is the index of the oldest waiter in lane whose network is under its cap, or -1.
+func (g *validateGate) eligibleLocked(lane []*validateWaiter) int {
+	for i, w := range lane {
+		if g.netRunning[w.net] < g.capLocked(w.net) {
+			return i
+		}
+	}
+	return -1
+}
+
+// grantLocked hands free slots to eligible waiters, humans first, until no slot is free or no waiter is eligible. It
+// runs after every change to the running counts or the queues, since each can raise or lower a network's cap.
+func (g *validateGate) grantLocked() {
+	for g.running < g.slots {
+		lane := &g.humans
+		i := g.eligibleLocked(g.humans)
+		if i < 0 {
+			lane, i = &g.agents, g.eligibleLocked(g.agents)
+		}
+		if i < 0 {
+			return
+		}
+		w := (*lane)[i]
+		*lane = append((*lane)[:i], (*lane)[i+1:]...)
+		g.dequeueLocked(w.net)
+		g.running++
+		g.netRunning[w.net]++
+		w.granted = true
+		w.started = time.Now()
+		close(w.ready)
+	}
+}
+
+func (g *validateGate) dequeueLocked(net string) {
+	if g.queued[net]--; g.queued[net] == 0 {
+		delete(g.queued, net)
+	}
 }
 
 // acquire returns a release function for a granted slot. Agents use wait as their deadline; humans have no deadline.
@@ -911,25 +973,27 @@ func newValidateGate(slots int) *validateGate {
 // full pool shard held 1,306 agent validates its whole 2 s and then refused them, and the pushes reached the next site
 // with too little of their bound left to commit. A refusal includes a positive Retry-After value. Context
 // cancellation is not a queue-full refusal.
-func (g *validateGate) acquire(ctx context.Context, agent bool, wait time.Duration) (func(), int, error) {
+func (g *validateGate) acquire(ctx context.Context, net string, agent bool, wait time.Duration) (func(), int, error) {
 	g.mu.Lock()
-	if g.running < g.slots {
+	if g.running < g.slots && g.netRunning[net] < g.capLocked(net) {
 		g.running++
+		g.netRunning[net]++
 		started := time.Now()
 		g.mu.Unlock()
-		return func() { g.release(started) }, 0, nil
+		return func() { g.release(net, started) }, 0, nil
 	}
 	if agent && (len(g.agents) >= agentQueuePerSlot*g.slots || g.drainLocked(len(g.agents)) > wait) {
 		retry := g.retryAfterLocked()
 		g.mu.Unlock()
 		return nil, retry, errValidateQueueFull
 	}
-	w := &validateWaiter{ready: make(chan struct{})}
+	w := &validateWaiter{ready: make(chan struct{}), net: net}
 	if agent {
 		g.agents = append(g.agents, w)
 	} else {
 		g.humans = append(g.humans, w)
 	}
+	g.queued[net]++
 	g.mu.Unlock()
 
 	var timer *time.Timer
@@ -947,25 +1011,24 @@ func (g *validateGate) acquire(ctx context.Context, agent bool, wait time.Durati
 		if w.granted {
 			// The grant won the race with the deadline or cancellation. Use it; the returned release will
 			// put it back even if the caller's context has since ended.
-			return func() { g.release(w.started) }, 0, nil
+			return func() { g.release(net, w.started) }, 0, nil
 		}
+		lane := &g.humans
 		if agent {
-			for i, queued := range g.agents {
-				if queued == w {
-					g.agents = append(g.agents[:i], g.agents[i+1:]...)
-					break
-				}
-			}
-			if err != errValidateQueueFull {
-				return nil, 0, err
-			}
-			return nil, g.retryAfterLocked(), errValidateQueueFull
+			lane = &g.agents
 		}
-		for i, queued := range g.humans {
+		for i, queued := range *lane {
 			if queued == w {
-				g.humans = append(g.humans[:i], g.humans[i+1:]...)
+				*lane = append((*lane)[:i], (*lane)[i+1:]...)
 				break
 			}
+		}
+		g.dequeueLocked(net)
+		// A waiter gone can lift another network's cap. With netShare at 0.5 no slot is free while anyone waits (two
+		// capped networks fill every slot), so this grants only with a smaller share.
+		g.grantLocked()
+		if agent && err == errValidateQueueFull {
+			return nil, g.retryAfterLocked(), errValidateQueueFull
 		}
 		return nil, 0, err
 	}
@@ -975,7 +1038,7 @@ func (g *validateGate) acquire(ctx context.Context, agent bool, wait time.Durati
 		if timer != nil {
 			timer.Stop()
 		}
-		return func() { g.release(w.started) }, 0, nil
+		return func() { g.release(net, w.started) }, 0, nil
 	case <-ctx.Done():
 		return finish(ctx.Err())
 	case <-deadline:
@@ -983,26 +1046,15 @@ func (g *validateGate) acquire(ctx context.Context, agent bool, wait time.Durati
 	}
 }
 
-func (g *validateGate) release(started time.Time) {
+func (g *validateGate) release(net string, started time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.average += 0.1 * (time.Since(started).Seconds() - g.average)
 	g.running--
-	w := (*validateWaiter)(nil)
-	if len(g.humans) > 0 {
-		w = g.humans[0]
-		g.humans = g.humans[1:]
-	} else if len(g.agents) > 0 {
-		w = g.agents[0]
-		g.agents = g.agents[1:]
-	} else {
-		return
+	if g.netRunning[net]--; g.netRunning[net] == 0 {
+		delete(g.netRunning, net)
 	}
-	w.granted = true
-	w.started = time.Now()
-	// The released slot was transferred directly to this waiter.
-	g.running++
-	close(w.ready)
+	g.grantLocked()
 }
 
 // drainLocked estimates how long the gate takes to grant the agents already queued, ahead of one more: each slot
@@ -1064,7 +1116,7 @@ func handleValidate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad held")
 		return
 	}
-	release, retryAfter, err := validateAdmission.acquire(r.Context(), agent, agentWait(query.Get("slot_ms")))
+	release, retryAfter, err := validateAdmission.acquire(r.Context(), net, agent, agentWait(query.Get("slot_ms")))
 	if err != nil {
 		if err == errValidateQueueFull {
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
@@ -1548,8 +1600,8 @@ func handleProcs(w http.ResponseWriter, r *http.Request) {
 // handleLoad answers the container's NetworkLoad (design/DESIGN.md, Shape, `NetworkLoad`): cpu_p99, the 99th
 // percentile of the last minute's one-second busy fractions of its vCPUs, and queue_depth, the client validates waiting
 // or running now. CPU excludes derived work (ingest, refs, repack, promotion packs, init, and derived validates), because
-// fanout steps k from it and that work runs on every shard whatever k is. A container is one network's shard, so its load
-// is the network's on this shard.
+// fanout steps k from it and that work runs on every shard whatever k is. A pool shard's container serves one network,
+// so its load is the network's on this shard; a home shard's serves many, and its load is theirs together.
 func handleLoad(w http.ResponseWriter, r *http.Request) {
 	cpuSamples.Lock()
 	s := append([]float64{}, cpuSamples.last...)
@@ -3444,15 +3496,20 @@ func upload(w http.ResponseWriter, r *http.Request, advertise bool) {
 	}
 	// A stock fetch takes one of the container's stockMax slots for as long as its process runs, a spooled one to the
 	// end of its file; past them it is answered 429 at once and the shard object holds it in line (`stockLine`).
+	// While another network wants them too, a network holds at most its share of them (`stockTake`).
 	if !advertise && !lsRefs(body) {
-		if stockRunning.Add(1) > stockMax {
-			stockRunning.Add(-1)
+		held, share, ok := stockTake(net)
+		if !ok {
 			w.Header().Del("x-graft-spool")
 			w.Header().Set("x-graft-stock", "full")
-			fail(w, 429, "stock upload-packs full (%d running)", stockMax)
+			if held < 0 {
+				fail(w, 429, "stock upload-packs full (%d running)", stockMax)
+			} else {
+				fail(w, 429, "stock upload-packs: network %s holds its share (%d of %d)", net, held, share)
+			}
 			return
 		}
-		defer stockRunning.Add(-1)
+		defer stockGive(net)
 	}
 	l.RLock()
 	release = sync.OnceFunc(l.RUnlock)
@@ -3553,6 +3610,56 @@ var stockMax int64 = 2
 
 // stockRunning: stock fetches running in this container, across every network, which share its memory.
 var stockRunning atomic.Int64
+
+// stockShareWindow: how long a network's stock fetch, started or refused, counts as that network wanting a stock slot
+// [guess: a refused fetch comes back from the shard object's line within seconds]. While another network wanted one
+// within it, a network holds at most max(1, ceil(stockMax*netShare)) slots (netShare); a network alone holds all
+// stockMax. A var for the tests.
+var stockShareWindow = 10 * time.Second
+
+// stockNets: per network, the stock fetches it runs and when it last started or was refused one, under its mutex;
+// wanted forgets a network stockShareWindow after its last.
+var stockNets = struct {
+	sync.Mutex
+	running map[string]int64
+	wanted  map[string]time.Time
+}{running: map[string]int64{}, wanted: map[string]time.Time{}}
+
+// stockTake takes a stock slot for net. Refused, it answers held -1 when every slot runs, or the slots net holds and
+// its share when net holds its share while another network wanted a slot within stockShareWindow.
+func stockTake(net string) (held, share int64, ok bool) {
+	stockNets.Lock()
+	defer stockNets.Unlock()
+	now := time.Now()
+	share = stockMax
+	for n, t := range stockNets.wanted {
+		if now.Sub(t) > stockShareWindow {
+			delete(stockNets.wanted, n)
+		} else if n != net {
+			share = max(1, int64(math.Ceil(float64(stockMax)*netShare)))
+		}
+	}
+	stockNets.wanted[net] = now
+	if stockRunning.Load() >= stockMax {
+		return -1, share, false
+	}
+	if held = stockNets.running[net]; held >= share {
+		return held, share, false
+	}
+	stockRunning.Add(1)
+	stockNets.running[net]++
+	return held + 1, share, true
+}
+
+// stockGive puts back the slot stockTake gave net.
+func stockGive(net string) {
+	stockNets.Lock()
+	defer stockNets.Unlock()
+	stockRunning.Add(-1)
+	if stockNets.running[net]--; stockNets.running[net] <= 0 {
+		delete(stockNets.running, net)
+	}
+}
 
 // lsRefs is whether a v2 request body is `command=ls-refs`, a short ref listing rather than a pack.
 func lsRefs(body []byte) bool {

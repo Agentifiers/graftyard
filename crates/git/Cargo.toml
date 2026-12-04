@@ -9,6 +9,8 @@ publish.workspace = true
 # The Workers host: R2 buckets and the git container behind a shard object, through worker-rs. Pure decisions and
 # their tests build without it.
 worker = ["dep:worker", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-streams"]
+# Test installs only: `host::set_shard_url`, which serves shard objects from a local `shard-server` (`tests/capbed`).
+test-faults = []
 
 [dependencies]
 arrayvec.workspace = true

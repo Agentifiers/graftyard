@@ -22,6 +22,10 @@ func serve(t *testing.T) *httptest.Server {
 		t.Skip("no git")
 	}
 	data = t.TempDir()
+	// A new container: no other network's stock fetch counts against this test's share (stockShareWindow).
+	stockNets.Lock()
+	stockNets.running, stockNets.wanted = map[string]int64{}, map[string]time.Time{}
+	stockNets.Unlock()
 	t.Setenv("GRAFT_DISK_BYTES", "1000000")
 	s := httptest.NewServer(mux())
 	t.Cleanup(s.Close)

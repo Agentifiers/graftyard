@@ -21,10 +21,10 @@ type gateResult struct {
 	err        error
 }
 
-func acquireAsync(g *validateGate, ctx context.Context, agent bool, wait time.Duration) <-chan gateResult {
+func acquireAsync(g *validateGate, ctx context.Context, net string, agent bool, wait time.Duration) <-chan gateResult {
 	result := make(chan gateResult, 1)
 	go func() {
-		release, retryAfter, err := g.acquire(ctx, agent, wait)
+		release, retryAfter, err := g.acquire(ctx, net, agent, wait)
 		result <- gateResult{release, retryAfter, err}
 	}()
 	return result
@@ -67,15 +67,15 @@ func receiveGateResult(t *testing.T, result <-chan gateResult) gateResult {
 
 func TestGateHumanWaiterPrecedesEarlierAgent(t *testing.T) {
 	g := newValidateGate(1)
-	held, _, err := g.acquire(context.Background(), false, 0)
+	held, _, err := g.acquire(context.Background(), "n", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	agent := acquireAsync(g, ctx, true, time.Second)
+	agent := acquireAsync(g, ctx, "n", true, time.Second)
 	waitGateQueue(t, g, true, 1)
-	human := acquireAsync(g, ctx, false, 0)
+	human := acquireAsync(g, ctx, "n", false, 0)
 	waitGateQueue(t, g, false, 1)
 
 	held()
@@ -105,12 +105,12 @@ func TestGateHumanWaiterPrecedesEarlierAgent(t *testing.T) {
 
 func TestGateAgentDeadlineRefusesWithoutLeakingSlot(t *testing.T) {
 	g := newValidateGate(1)
-	held, _, err := g.acquire(context.Background(), false, 0)
+	held, _, err := g.acquire(context.Background(), "n", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	release, retryAfter, err := g.acquire(context.Background(), true, 50*time.Millisecond)
+	release, retryAfter, err := g.acquire(context.Background(), "n", true, 50*time.Millisecond)
 	elapsed := time.Since(started)
 	if !errors.Is(err, errValidateQueueFull) || release != nil {
 		t.Fatalf("acquire = (release %t, %v), want queue-full refusal", release != nil, err)
@@ -129,7 +129,7 @@ func TestGateAgentDeadlineRefusesWithoutLeakingSlot(t *testing.T) {
 	started = time.Now()
 	permits := make([]func(), 0, g.slots)
 	for i := 0; i < g.slots; i++ {
-		release, _, err = g.acquire(context.Background(), true, 0)
+		release, _, err = g.acquire(context.Background(), "n", true, 0)
 		if err != nil {
 			t.Fatalf("acquire %d of %d after refusal leaked a slot: %v", i+1, g.slots, err)
 		}
@@ -138,7 +138,7 @@ func TestGateAgentDeadlineRefusesWithoutLeakingSlot(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
 		t.Fatalf("available acquire took %v", elapsed)
 	}
-	if release, _, err = g.acquire(context.Background(), true, 0); !errors.Is(err, errValidateQueueFull) || release != nil {
+	if release, _, err = g.acquire(context.Background(), "n", true, 0); !errors.Is(err, errValidateQueueFull) || release != nil {
 		t.Fatalf("slots+1 acquire = (release %t, %v), want refusal", release != nil, err)
 	}
 	for _, release := range permits {
@@ -153,12 +153,12 @@ func TestGateAgentDeadlineRefusesWithoutLeakingSlot(t *testing.T) {
 func TestGateDeadlineGrantRaceDoesNotLeakSlot(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		g := newValidateGate(1)
-		held, _, err := g.acquire(context.Background(), false, 0)
+		held, _, err := g.acquire(context.Background(), "n", false, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		const wait = time.Millisecond
-		result := acquireAsync(g, context.Background(), true, wait)
+		result := acquireAsync(g, context.Background(), "n", true, wait)
 		waitGateQueue(t, g, true, 1)
 		time.Sleep(wait)
 		held()
@@ -172,7 +172,7 @@ func TestGateDeadlineGrantRaceDoesNotLeakSlot(t *testing.T) {
 		if running := gateRunning(g); running != 0 {
 			t.Fatalf("round %d: deadline/grant race left running = %d", i, running)
 		}
-		release, _, err := g.acquire(context.Background(), true, 0)
+		release, _, err := g.acquire(context.Background(), "n", true, 0)
 		if err != nil {
 			t.Fatalf("round %d: slot unusable after deadline/grant race: %v", i, err)
 		}
@@ -183,18 +183,18 @@ func TestGateDeadlineGrantRaceDoesNotLeakSlot(t *testing.T) {
 func TestGateAgentsBeyondQueueLimitRefusedAtOnce(t *testing.T) {
 	g := newValidateGate(1)
 	g.average = 0.001 // validates that run 1 ms: the count limit binds, not the drain time (`slot-bound`)
-	held, _, err := g.acquire(context.Background(), false, 0)
+	held, _, err := g.acquire(context.Background(), "n", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	waiting := make([]<-chan gateResult, 0, agentQueuePerSlot*g.slots)
 	for i := 0; i < agentQueuePerSlot*g.slots; i++ {
-		waiting = append(waiting, acquireAsync(g, ctx, true, 500*time.Millisecond))
+		waiting = append(waiting, acquireAsync(g, ctx, "n", true, 500*time.Millisecond))
 		waitGateQueue(t, g, true, i+1)
 	}
 	started := time.Now()
-	release, retryAfter, err := g.acquire(context.Background(), true, 500*time.Millisecond)
+	release, retryAfter, err := g.acquire(context.Background(), "n", true, 500*time.Millisecond)
 	elapsed := time.Since(started)
 	if !errors.Is(err, errValidateQueueFull) || release != nil {
 		t.Fatalf("overflow acquire = (release %t, %v), want queue-full refusal", release != nil, err)
@@ -213,7 +213,7 @@ func TestGateAgentsBeyondQueueLimitRefusedAtOnce(t *testing.T) {
 		}
 	}
 	held()
-	release, _, err = g.acquire(context.Background(), true, 0)
+	release, _, err = g.acquire(context.Background(), "n", true, 0)
 	if err != nil {
 		t.Fatalf("slot leaked after queued agents left: %v", err)
 	}
@@ -222,12 +222,12 @@ func TestGateAgentsBeyondQueueLimitRefusedAtOnce(t *testing.T) {
 
 func TestGateCancelledHumanLeavesQueueWithoutSlot(t *testing.T) {
 	g := newValidateGate(1)
-	held, _, err := g.acquire(context.Background(), false, 0)
+	held, _, err := g.acquire(context.Background(), "n", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	result := acquireAsync(g, ctx, false, 0)
+	result := acquireAsync(g, ctx, "n", false, 0)
 	waitGateQueue(t, g, false, 1)
 	cancel()
 	got := receiveGateResult(t, result)
@@ -238,7 +238,7 @@ func TestGateCancelledHumanLeavesQueueWithoutSlot(t *testing.T) {
 		t.Fatalf("cancelled human changed running to %d, want 1", running)
 	}
 	held()
-	release, _, err := g.acquire(context.Background(), true, 0)
+	release, _, err := g.acquire(context.Background(), "n", true, 0)
 	if err != nil {
 		t.Fatalf("cancelled human consumed or retained a slot: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestGateHTTPAgentRefusalDoesNotReadBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	validateAdmission = newValidateGate(1)
-	held, _, err := validateAdmission.acquire(context.Background(), false, 0)
+	held, _, err := validateAdmission.acquire(context.Background(), "55", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestGateHTTPAgentRefusalDoesNotReadBody(t *testing.T) {
 func TestGateAgentRefusedAtOnceWhenTheQueueWillNotDrainInItsWait(t *testing.T) {
 	g := newValidateGate(1)
 	g.average = 0.5 // a validate runs 0.5 s: the slot frees twice a second
-	held, _, err := g.acquire(context.Background(), false, 0)
+	held, _, err := g.acquire(context.Background(), "n", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,12 +304,12 @@ func TestGateAgentRefusedAtOnceWhenTheQueueWillNotDrainInItsWait(t *testing.T) {
 	// Three agents queue: 0, 0.5 and 1 s of queue ahead of each, all inside a 5 s wait.
 	var waiting []<-chan gateResult
 	for i := 0; i < 3; i++ {
-		waiting = append(waiting, acquireAsync(g, ctx, true, 5*time.Second))
+		waiting = append(waiting, acquireAsync(g, ctx, "n", true, 5*time.Second))
 		waitGateQueue(t, g, true, i+1)
 	}
 	// A fourth with 1.2 s to wait has 1.5 s of queue ahead: refused at once, not after 1.2 s.
 	started := time.Now()
-	release, retryAfter, err := g.acquire(context.Background(), true, 1200*time.Millisecond)
+	release, retryAfter, err := g.acquire(context.Background(), "n", true, 1200*time.Millisecond)
 	if elapsed := time.Since(started); !errors.Is(err, errValidateQueueFull) || release != nil || elapsed > 300*time.Millisecond {
 		t.Fatalf("acquire = (release %t, %v) after %v, want a refusal at once", release != nil, err, elapsed)
 	}
@@ -317,7 +317,7 @@ func TestGateAgentRefusedAtOnceWhenTheQueueWillNotDrainInItsWait(t *testing.T) {
 		t.Fatalf("Retry-After = %d, want [1, 60]", retryAfter)
 	}
 	// One with 2 s to wait, 1.5 s ahead, still queues: the slot frees within its wait.
-	queued := acquireAsync(g, ctx, true, 2*time.Second)
+	queued := acquireAsync(g, ctx, "n", true, 2*time.Second)
 	waitGateQueue(t, g, true, 4)
 	select {
 	case got := <-queued:
@@ -353,7 +353,7 @@ func TestGateHTTPSlotMsCapsTheAgentWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	validateAdmission = newValidateGate(1)
-	held, _, err := validateAdmission.acquire(context.Background(), false, 0)
+	held, _, err := validateAdmission.acquire(context.Background(), "56", false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

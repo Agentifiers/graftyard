@@ -16,7 +16,7 @@ GO = 'containers/git/server/main.go'
 CG = 'containers/git/server/compose.go'
 RS = 'crates/git/src/compose.rs'
 R = ['-p', 'graftyard-git', '--test', 'shard', '--', 'a_miss_on', 'a_stuck', 'stock_waits']
-G = ['go', 'go', 'test', '-count=1', '-run', 'TestStockFetchesPastStockMax|TestComposeStepOnAFarChain|TestIngestReportsTheMidx|TestComposedMiss$', '.']
+G = ['go', 'go', 'test', '-count=1', '-run', 'TestStockFetchesPastStockMax|TestStockShare|TestComposeStepOnAFarChain|TestIngestReportsTheMidx|TestComposedMiss$', '.']
 
 MUTANTS = [
     ("main's rule: over the cap is not retried", RS,
@@ -36,9 +36,10 @@ MUTANTS = [
     ('a late stock request keeps its place', RS,
      '            if let Some(t) = self.1 {\n                self.0.borrow_mut().leave(t);\n            }',
      '            let _ = &self.1;', R),
+    # Since M7-WP14's network shares, a lone network's share is stockMax, so only a test with two networks sees this.
     ("main's rule: no stock cap in the container", GO,
-     '\t\tif stockRunning.Add(1) > stockMax {', '\t\tif stockRunning.Add(1) > 1<<30 {', G),
-    ('a stock slot never freed', GO, '\t\tdefer stockRunning.Add(-1)\n', '', G),
+     '\tif stockRunning.Load() >= stockMax {\n', '\tif stockRunning.Load() >= 1<<30 {\n', G),
+    ('a stock slot never freed', GO, '\tstockRunning.Add(-1)\n\tif stockNets.running[net]--', '\tif stockNets.running[net]--', G),
     ('ls-refs takes a stock slot', GO,
      '\tif !advertise && !lsRefs(body) {', '\tif !advertise {', G),
     ("main's rule: a far chain's step is a part", CG,

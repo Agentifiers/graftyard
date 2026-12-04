@@ -7,8 +7,8 @@
 //! for at most `SIGNING_KEY_CACHE`, so a rotated secret is read within that long without a new script version.
 //!
 //! The executor of signed intents runs on the Cron Trigger (`exec`, M5-WP3), and so do the jobs that call the
-//! Cloudflare API or read Analytics Engine (`crons`, M7-WP12): the pager, the bucket location check, and
-//! `place_learners`. No request path calls the Cloudflare API: only this script's cron does.
+//! Cloudflare API or read Analytics Engine (`crons`, M7-WP12): the pager, the account vCPU alarm, the bucket location
+//! check, and `place_learners`. No request path calls the Cloudflare API: only this script's cron does.
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -434,13 +434,14 @@ pub fn oidc_slot_ready(sites: &[(u8, serde_json::Value)], slot: u8) -> Result<St
 }
 
 /// What one `graft-ops` cron run does (`crate::crons`; `build/BUILD-PLAN.md`, M7-WP12). The trigger fires every
-/// minute: the pager runs every time, the executor on the minutes `EXEC_EVERY_MIN` divides as before, and the daily
+/// minute: the pager and the account vCPU alarm run every time, the executor on the minutes `EXEC_EVERY_MIN` divides as before, and the daily
 /// jobs (the bucket location check and `place_learners`) once a day at `DAILY_AT_MIN` past midnight UTC [guess: a quiet
 /// hour for the US and Europe]. A deploy's own cron, such as a test install's `* * * * *` executor, keeps working:
 /// every minute runs the pager and the executor's minutes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Jobs {
     pub pager: bool,
+    pub vcpu: bool,
     pub exec: bool,
     pub daily: bool,
 }
@@ -457,6 +458,7 @@ pub fn jobs(cron: &str, ms: u64, exec_every_min: u64) -> Jobs {
     let exec_every = exec_every_min.max(1);
     Jobs {
         pager: true,
+        vcpu: true,
         exec: !every_minute || minute.is_multiple_of(exec_every),
         daily: minute % (24 * 60) == DAILY_AT_MIN,
     }
@@ -470,6 +472,46 @@ pub fn jobs(cron: &str, ms: u64, exec_every_min: u64) -> Jobs {
 pub fn location_mismatch(site: u8, bucket: &str, want: graftyard_types::Region, got: &str) -> Option<String> {
     (!got.eq_ignore_ascii_case(want.hint()))
         .then(|| format!("site {site}'s bucket {bucket} is in {got}, not its region {}", want.hint()))
+}
+
+/// The account vCPU share that pages (`design/DESIGN.md`, Failure modes, git caches, bad-config: "alarm at 70% of
+/// account vCPU").
+pub const VCPU_ALARM_PCT: u32 = 70;
+
+/// `x` with commas between thousands and its shortest decimals: `10,612.5`, `15,000`, `0.25`.
+fn grouped(x: f64) -> String {
+    let s = x.to_string();
+    let (int, frac) = s.split_once('.').map_or((s.as_str(), None), |(i, f)| (i, Some(f)));
+    let (sign, digits) = int.strip_prefix('-').map_or(("", int), |d| ("-", d));
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{sign}{out}{}", frac.map(|f| format!(".{f}")).unwrap_or_default())
+}
+
+/// The account vCPU alarm (`crate::crons::vcpu`) over the `result` of `GET /accounts/{id}/containers/usage`: a page
+/// line's text when `usage.vcpus` is at or past `VCPU_ALARM_PCT` percent of `maximum.vcpus`, `None` below. The ratio is
+/// computed here, not taken from `utilization.vcpus`, which a live call answered as 0 with 0.25 of 15,000 vCPUs in use
+/// [measured: 2026-12-03]. An answer without both numbers, or with a maximum of zero or less, is an error.
+pub fn vcpu_alarm(result: &serde_json::Value) -> Result<Option<String>, String> {
+    let used = result["usage"]["vcpus"].as_f64().ok_or("no usage.vcpus")?;
+    let max = result["maximum"]["vcpus"].as_f64().ok_or("no maximum.vcpus")?;
+    if max <= 0.0 {
+        return Err(format!("maximum.vcpus is {max}"));
+    }
+    let pct = f64::from(VCPU_ALARM_PCT);
+    Ok((used * 100.0 >= pct * max).then(|| {
+        format!(
+            "account vCPU at {} of {} ({:.1}%), past the {VCPU_ALARM_PCT}% alarm",
+            grouped(used),
+            grouped(max),
+            used * 100.0 / max
+        )
+    }))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -489,8 +531,8 @@ mod tests {
     fn the_minute_trigger_pages_every_minute_and_runs_the_executor_and_daily_jobs_on_their_minutes() {
         let at = |min: u64| min * 60_000;
         let every = "* * * * *";
-        assert_eq!(jobs(every, at(3), 5), Jobs { pager: true, exec: false, daily: false });
-        assert_eq!(jobs(every, at(10), 5), Jobs { pager: true, exec: true, daily: false });
+        assert_eq!(jobs(every, at(3), 5), Jobs { pager: true, vcpu: true, exec: false, daily: false });
+        assert_eq!(jobs(every, at(10), 5), Jobs { pager: true, vcpu: true, exec: true, daily: false });
         assert!(jobs(every, at(3), 1).exec, "BF-39's test install runs the executor every minute");
         let day = 24 * 60;
         assert!(jobs(every, at(5 * day + DAILY_AT_MIN), 5).daily);
@@ -500,6 +542,60 @@ mod tests {
         assert!(jobs(five, at(3), 5).exec);
         let daily: Vec<u64> = (0..day).step_by(5).filter(|m| jobs(five, at(*m), 5).daily).collect();
         assert_eq!(daily, [DAILY_AT_MIN]);
+    }
+
+    fn usage(used: f64, max: f64, utilization: f64) -> serde_json::Value {
+        serde_json::json!({
+            "usage": { "vcpus": used, "memory_mib": 0, "disk_mb": 0, "instances": 1 },
+            "maximum": { "vcpus": max, "memory_mib": 0, "disk_mb": 0 },
+            "utilization": { "vcpus": utilization },
+        })
+    }
+
+    #[test]
+    fn the_vcpu_alarm_pages_at_exactly_70_percent_and_not_below() {
+        // 10,500 / 15,000 = 0.7 exactly.
+        assert_eq!(
+            vcpu_alarm(&usage(10_500.0, 15_000.0, 70.0)).unwrap().as_deref(),
+            Some("account vCPU at 10,500 of 15,000 (70.0%), past the 70% alarm")
+        );
+        // 69.99% of 15,000 is 10,498.5.
+        assert_eq!(vcpu_alarm(&usage(10_498.5, 15_000.0, 69.99)), Ok(None));
+        // The live answer: one 0.25-vCPU instance.
+        assert_eq!(vcpu_alarm(&usage(0.25, 15_000.0, 0.0)), Ok(None));
+        // 10,612.5 / 15,000 = 0.7075, shown as 70.8%.
+        assert_eq!(
+            vcpu_alarm(&usage(10_612.5, 15_000.0, 70.75)).unwrap().as_deref(),
+            Some("account vCPU at 10,612.5 of 15,000 (70.8%), past the 70% alarm")
+        );
+    }
+
+    #[test]
+    fn the_vcpu_alarm_ignores_utilization_and_uses_the_reported_maximum() {
+        // 10,600 / 15,000 = 0.70666..., shown as 70.7%, though utilization says 0.
+        assert_eq!(
+            vcpu_alarm(&usage(10_600.0, 15_000.0, 0.0)).unwrap().as_deref(),
+            Some("account vCPU at 10,600 of 15,000 (70.7%), past the 70% alarm")
+        );
+        // Utilization past the alarm with usage below it does not page.
+        assert_eq!(vcpu_alarm(&usage(100.0, 15_000.0, 99.0)), Ok(None));
+        // A raised quota: 10,600 of 30,000 is 35.3%, and 21,000 of 30,000 is 70.0%.
+        assert_eq!(vcpu_alarm(&usage(10_600.0, 30_000.0, 0.0)), Ok(None));
+        assert_eq!(
+            vcpu_alarm(&usage(21_000.0, 30_000.0, 0.0)).unwrap().as_deref(),
+            Some("account vCPU at 21,000 of 30,000 (70.0%), past the 70% alarm")
+        );
+    }
+
+    #[test]
+    fn a_vcpu_answer_without_both_numbers_or_with_no_maximum_is_an_error() {
+        use serde_json::json;
+        assert!(vcpu_alarm(&json!({ "maximum": { "vcpus": 15_000 } })).is_err());
+        assert!(vcpu_alarm(&json!({ "usage": { "vcpus": 1 } })).is_err());
+        assert!(vcpu_alarm(&json!({ "usage": { "vcpus": "1" }, "maximum": { "vcpus": 15_000 } })).is_err());
+        assert!(vcpu_alarm(&json!(null)).is_err());
+        assert!(vcpu_alarm(&usage(0.0, 0.0, 0.0)).is_err());
+        assert!(vcpu_alarm(&usage(1.0, -1.0, 0.0)).is_err());
     }
 
     #[test]

@@ -2434,8 +2434,14 @@ struct Tail {
 }
 
 impl Tail {
-    fn new(s: graftyard_git::smart::Streaming, body: ByteStream, cap: u64) -> Tail {
-        Tail { pack: s.pack, cap_head: s.cap_head, rest: Box::pin(capped(body, s.read, cap)) }
+    /// `seen` follows the body's bytes read so far, for the push's byte caps (`rate::push_count`).
+    fn new(
+        s: graftyard_git::smart::Streaming,
+        body: ByteStream,
+        cap: u64,
+        seen: &std::rc::Rc<std::cell::Cell<u64>>,
+    ) -> Tail {
+        Tail { pack: s.pack, cap_head: s.cap_head, rest: Box::pin(capped(body, s.read, cap, seen.clone())) }
     }
 }
 
@@ -2444,11 +2450,14 @@ fn capped(
     body: impl futures_util::Stream<Item = Result<Vec<u8>>>,
     read: u64,
     cap: u64,
+    seen: std::rc::Rc<std::cell::Cell<u64>>,
 ) -> impl futures_util::Stream<Item = std::result::Result<Vec<u8>, Cut>> {
     let mut n = read;
+    seen.set(n);
     body.map(move |c| {
         let c = c.map_err(Cut::Broke)?;
         n += c.len() as u64;
+        seen.set(n);
         if n > cap { Err(Cut::OverCap) } else { Ok(c) }
     })
 }
@@ -2799,14 +2808,68 @@ impl Ctx<'_> {
     }
 }
 
-/// `who` is the caller the read gate authenticated.
+/// The push's caps refusal (`decisions/DECISIONS.md`, "`push-caps`"): which cap, whose, and who pushed.
+async fn cap_refusal_of(c: &Ctx<'_>, hit: &graftyard_wire::CapHit, who: &Principal) -> Refusal {
+    let pusher = match who.actor {
+        graftyard_identity::Actor::User(u) | graftyard_identity::Actor::SiteAdmin(u) => {
+            ident::login(c, u.0).await.unwrap_or_else(|| format!("account {}", u.0.0.0))
+        }
+        graftyard_identity::Actor::App { app, .. } => format!("App {}", app.0.0),
+        graftyard_identity::Actor::Anonymous => "an anonymous caller".into(),
+    };
+    Refusal { unpack: "ok".into(), reason: hit.reason(), remote: hit.lines(&pusher) }
+}
+
+/// A push to a repository whose owner or network has `PUSH_CAPS` (M7-WP14): refused before any byte is read when a
+/// byte window is spent or a lease cap is full, its bytes counted once read, and its leases given back after. A push
+/// refused before its pack (by the caps or the gate) has its body drained but not counted: nothing of it was stored.
+/// With `PUSH_CAPS` unset this is `receive_pack_body` alone, byte for byte.
 async fn receive_pack(
+    c: &Ctx<'_>,
+    req: Request,
+    repo: &Repo,
+    path: &str,
+    who: Option<Principal>,
+    early: Option<Refusal>,
+) -> Result<Response> {
+    let owner = path.split('/').next().unwrap_or_default();
+    let capped = match (&who, rate::push_caps(c.env)) {
+        (Some(_), Some(caps)) => rate::PushCapped::new(&caps, repo.owner, owner, repo.network(), c.rid),
+        _ => None,
+    };
+    let Some(p) = capped else { return receive_pack_body(c, req, repo, path, who, early, &Default::default()).await };
+    let mut early = early;
+    if early.is_none()
+        && let Some(w) = &who
+    {
+        let hit = match rate::push_bytes_spent(c, &p).await {
+            Some(h) => Some(h),
+            None => rate::push_hold(c, &p).await,
+        };
+        if let Some(h) = hit {
+            c.timing.put("capped", 0.0);
+            early = Some(cap_refusal_of(c, &h, w).await);
+        }
+    }
+    let refused = early.is_some();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let r = receive_pack_body(c, req, repo, path, who, early, &seen).await;
+    if !refused {
+        rate::push_count(c, &p, seen.get());
+    }
+    rate::push_release(c, &p);
+    r
+}
+
+/// `who` is the caller the read gate authenticated.
+async fn receive_pack_body(
     c: &Ctx<'_>,
     mut req: Request,
     repo: &Repo,
     path: &str,
     who: Option<Principal>,
     early: Option<Refusal>,
+    seen: &std::rc::Rc<std::cell::Cell<u64>>,
 ) -> Result<Response> {
     let Some(actor) = who else { return unauthorized(c.rid, "No anonymous write access.") };
     let gz = req.headers().get("content-encoding")?.is_some_and(|e| e == "gzip");
@@ -2825,12 +2888,13 @@ async fn receive_pack(
     };
     let (rp, body, mut tail) = if streams {
         let (rp, st) = head.streaming();
-        (rp, Vec::new(), Some(Tail::new(st, s, c.cfg.cap)))
+        (rp, Vec::new(), Some(Tail::new(st, s, c.cfg.cap, seen)))
     } else {
         let body = match head.end() {
             smart::Ended::Whole(b) => b,
             smart::Ended::Bad(e) => return text(c.rid, 400, &format!("{e}\n")),
         };
+        seen.set(body.len() as u64);
         let body = if gz { gunzip(&body, c.cfg.cap)? } else { body };
         // git's `probe_rpc` (remote-curl.c): before streaming a request over `http.postBuffer` it posts a bare flush,
         // after authentication, and streams the real body only on a 200. Nothing reaches the group.
@@ -4126,7 +4190,14 @@ async fn ls_refs(c: &Ctx<'_>, repo: &Repo, ls: &graftyard_git::ls_refs::LsRefs) 
 // ---- advertisements ----
 
 /// `signed_in` is whether the read gate found a caller.
-async fn info_refs(c: &Ctx<'_>, req: &Request, repo: &Repo, service: Service, signed_in: bool) -> Result<Response> {
+async fn info_refs(
+    c: &Ctx<'_>,
+    req: &Request,
+    repo: &Repo,
+    service: Service,
+    who: Option<&Principal>,
+) -> Result<Response> {
+    let signed_in = who.is_some();
     let proto = req.headers().get("git-protocol")?;
     match service {
         Service::UploadPack if wants_v2(proto.as_deref()) => {
@@ -4155,6 +4226,17 @@ async fn info_refs(c: &Ctx<'_>, req: &Request, repo: &Repo, service: Service, si
             if !signed_in {
                 return unauthorized(c.rid, "No anonymous write access.");
             }
+            // M7-WP14: a spent push byte window refuses at the advertisement, before git sends any pack byte, with a
+            // text 429 git prints as `remote:` lines.
+            if let (Some(w), Some(caps)) = (who, rate::push_caps(c.env))
+                && let Some(p) = rate::PushCapped::new(&caps, repo.owner, &owner_login(req), repo.network(), c.rid)
+                && let Some(h) = rate::push_bytes_spent(c, &p).await
+            {
+                let r = cap_refusal_of(c, &h, w).await;
+                let res = text(c.rid, 429, &format!("{}\n", r.remote.join("\n")))?;
+                res.headers().set("retry-after", &h.retry_s().to_string())?;
+                return Ok(res);
+            }
             let caps = receive_pack_caps(AGENT, &graftyard_wire::request_id_header(c.rid));
             match receive_pack_stream(c, repo, caps).await? {
                 Ok(r) => Ok(r.with_headers(git_headers(c.rid, &service.advertisement_type())?)),
@@ -4162,6 +4244,11 @@ async fn info_refs(c: &Ctx<'_>, req: &Request, repo: &Repo, service: Service, si
             }
         }
     }
+}
+
+/// The owner login a git URL names, `/<owner>/<repo>[.git]/...`.
+fn owner_login(req: &Request) -> String {
+    req.path().trim_start_matches('/').split('/').next().unwrap_or_default().to_owned()
 }
 
 // ---- the test driver's routes (test installs only) ----
@@ -5593,7 +5680,7 @@ async fn serve(
         // Dumb HTTP is refused: info/refs without a service is 403 and object paths 404, as on github.com.
         Route::InfoRefs { service: None, .. } => text(rid, 403, "Please upgrade your git client.\n"),
         Route::Dumb { .. } => text(rid, 404, "Not Found\n"),
-        Route::InfoRefs { service: Some(s), .. } => info_refs(&c, &req, repo, s, who.is_some()).await,
+        Route::InfoRefs { service: Some(s), .. } => info_refs(&c, &req, repo, s, who.as_ref()).await,
         Route::Rpc { service: Service::UploadPack, .. } => {
             if req.method() != Method::Post {
                 return text(rid, 405, "Method Not Allowed\n");
@@ -5878,7 +5965,7 @@ mod tests {
     #[test]
     fn the_send_check_reads_the_advert_at_each_commit_send_on_the_budget_left_there() {
         let src = include_str!("lib.rs");
-        let start = src.find("\nasync fn receive_pack(").expect("receive_pack");
+        let start = src.find("\nasync fn receive_pack_body(").expect("receive_pack_body");
         let body = &src[start..start + src[start..].find("\n}\n").expect("its end")];
         let at = |pat: &str| body.find(pat).unwrap_or_else(|| panic!("receive_pack has no `{pat}`"));
         let send = at("At::Send,");
@@ -5969,7 +6056,10 @@ mod tests {
         use futures_util::{FutureExt, StreamExt};
         let run = |read: u64, cap: u64| {
             let body = futures_util::stream::iter((0..4).map(|_| Ok(vec![0u8; 100])));
-            let out: Vec<_> = capped(body, read, cap).collect().now_or_never().expect("ready");
+            let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+            let out: Vec<_> = capped(body, read, cap, seen.clone()).collect().now_or_never().expect("ready");
+            // The push caps count what the stream read, head included (`push-caps`).
+            assert_eq!(seen.get(), read + 400);
             out.iter().map(|c| matches!(c, Err(Cut::OverCap))).collect::<Vec<bool>>()
         };
         assert_eq!(run(1000, 1400), [false; 4]);
