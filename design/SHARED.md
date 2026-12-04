@@ -1093,12 +1093,13 @@ Graftyard ships one signed release in every mode. `design/DESIGN.md`, "Deploymen
 - Authenticated limits follow GitHub's numbers: 5,000 REST requests per hour per user, 1,000 per repository for `GITHUB_TOKEN`, 5,000 GraphQL points per hour, and secondary limits of 100 concurrent requests and 80 content-creating requests per minute (`#18`, `#35`).
 - Limits do not multiply with the number of serving processes. One `RateCounter` object per key holds the window's total, and each isolate adds its own count every 20 requests or 1 s [guess] (`design/DESIGN.md`, Shape, Identity). So `x-ratelimit-remaining` overstates by at most 20 requests, or one second of requests, for each other isolate serving that key, and enforcement errs the same way. GitHub documents its own counts as approximate, with per-region variation (`#18`). A lost counter refunds at most one window, and an isolate that cannot reach the counter counts locally against the full limit.
 - Excess gets 429 before any git byte. Under load, a repository admits authenticated traffic first and sheds anonymous requests first, with 503 and `Retry-After`.
+- In managed these rules run on the edge behind its `MANAGED` variable, each counted in a `RateCounter` like the limits above: anonymous git by address apart from its REST window, each upload-pack request counted and each upload-pack POST holding one of the 8 leases until its answer ends; an anonymous fetch asks only its home shard and waits there 2 s [guess] before it is shed; and the signup, new-account and creation limits below (`decisions/DECISIONS.md`, "`managed-rules`"; the numbers are F244's).
 - Identical public clones are served from a response cache keyed by wants, haves, and capabilities, so a clone storm at one tip costs reads instead of `pack-objects` CPU [inference: identical full clones dominate anonymous traffic]. `design/DESIGN.md` supplies it as the clone cache ("Shape").
 
 **Abuse and spam.**
 
-- Signup sits behind limits per IP and per ASN, with email verification and 24 hours of reduced content-creation limits for new accounts.
-- Repository creation and forks are capped per account per hour, because each writes the owner's `Authz` chain.
+- Signup sits behind limits per IP and per ASN, with email verification and 24 hours of reduced content-creation limits for new accounts: 5 signups an hour per IP and 100 per ASN, and 20 content-creating requests a minute and 100 an hour for an account under 24 hours old [guess].
+- Repository creation and forks are capped per account per hour, because each writes the owner's `Authz` chain: 50 an hour into one owner [guess].
 - Suspension is one `Account` write. The leader reads that row fresh in every write's entry, so the next write fails, and reads fail within the token read bound of `design/DESIGN.md`. Content is hidden at render time.
 
 **Takedowns.**

@@ -16,6 +16,7 @@ test-faults = ["graftyard-lookup/test-faults"]
 [dependencies]
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 graftyard-actions = { path = "../../crates/actions" }
 graftyard-api = { path = "../../crates/api" }

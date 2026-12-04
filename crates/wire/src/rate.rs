@@ -105,6 +105,41 @@ pub enum RateKey {
     Account(AccountId),
     /// A network's push caps, likewise.
     Network(NetworkId),
+    /// Managed (`MANAGED=on`): an anonymous caller's git negotiations, by source address, apart from its REST window,
+    /// with its concurrent-negotiation leases (`ANON_GIT_HOUR`, `ANON_GIT_CONCURRENT`).
+    Git(IpPrefix),
+    /// Managed: signups from one source address (`SIGNUP_IP_HOUR`).
+    Signup(IpPrefix),
+    /// Managed: signups from one autonomous system (`SIGNUP_ASN_HOUR`).
+    SignupAsn(u32),
+    /// Managed: repositories created and forked into one owner, each a write to the owner's `Authz` chain
+    /// (`CREATES_HOUR`).
+    Creates(AccountId),
+}
+
+/// Managed mode's public-service limits (`design/SHARED.md`, "Public service concerns"), each counted in its key's
+/// hour window (`Resource::Core`'s), all [guess]. Anonymous git: negotiations an hour and at once per address.
+pub const ANON_GIT_HOUR: u64 = 600;
+pub const ANON_GIT_CONCURRENT: u32 = 8;
+/// Signups an hour per source address and per autonomous system.
+pub const SIGNUP_IP_HOUR: u64 = 5;
+pub const SIGNUP_ASN_HOUR: u64 = 100;
+/// Repository creations and forks an hour per owner.
+pub const CREATES_HOUR: u64 = 50;
+/// An account is new for its first 24 hours, and its content limits are these, per minute and per hour, against
+/// GitHub's 80 and 500.
+pub const NEW_ACCOUNT_MS: u64 = 24 * 3_600_000;
+pub const NEW_CONTENT_MINUTE: u64 = 20;
+pub const NEW_CONTENT_HOUR: u64 = 100;
+
+/// The content limits (per minute, per hour) of an account created at `created_ms`: reduced while it is new, under
+/// managed mode, and GitHub's otherwise. An account with no recorded creation is not new; one created ahead of this
+/// clock is.
+pub fn content_limits(created_ms: Option<u64>, now_ms: u64) -> (u64, u64) {
+    match created_ms {
+        Some(t) if now_ms.saturating_sub(t) < NEW_ACCOUNT_MS => (NEW_CONTENT_MINUTE, NEW_CONTENT_HOUR),
+        _ => (80, 500),
+    }
 }
 
 /// An IPv4 address, or an IPv6 address's /64, in canonical text.
@@ -208,6 +243,10 @@ impl RateKey {
             RateKey::Ip(p) => format!("rate:ip:{}", p.0),
             RateKey::Account(a) => format!("rate:account:{}", a.0.0),
             RateKey::Network(n) => format!("rate:network:{}", n.0.0),
+            RateKey::Git(p) => format!("rate:git:{}", p.0),
+            RateKey::Signup(p) => format!("rate:signup:{}", p.0),
+            RateKey::SignupAsn(n) => format!("rate:signup-asn:{n}"),
+            RateKey::Creates(a) => format!("rate:creates:{}", a.0.0),
         }
     }
 
@@ -217,11 +256,20 @@ impl RateKey {
     /// are not computed]; a job's `GITHUB_TOKEN`: 1,000 an hour per repository (`design/SHARED.md`, "Public service
     /// concerns"; GHES 3.22's search page).
     /// Content-creating requests: 80 a minute and 500 an hour for every authenticated key. An `Account` or `Network`
-    /// key has no GitHub limit; its `push_bytes` cap comes from `PUSH_CAPS` (`PushCaps`).
+    /// key has no GitHub limit; its `push_bytes` cap comes from `PUSH_CAPS` (`PushCaps`). A managed key counts only its
+    /// hour window, in `Core`.
     pub fn limit(&self, r: Resource) -> Option<u64> {
         let anon = matches!(self, RateKey::Ip(_));
-        if matches!(self, RateKey::Account(_) | RateKey::Network(_)) {
-            return None;
+        let managed = match self {
+            RateKey::Account(_) | RateKey::Network(_) => return None,
+            RateKey::Git(_) => ANON_GIT_HOUR,
+            RateKey::Signup(_) => SIGNUP_IP_HOUR,
+            RateKey::SignupAsn(_) => SIGNUP_ASN_HOUR,
+            RateKey::Creates(_) => CREATES_HOUR,
+            _ => 0,
+        };
+        if managed > 0 {
+            return (r == Resource::Core).then_some(managed);
         }
         match r {
             Resource::Core if anon => Some(60),
@@ -752,6 +800,39 @@ mod tests {
         assert_eq!(Resource::of_rest("/rate_limit"), None);
         assert_eq!(Resource::of_rest("/search/issues"), Some(Resource::Search));
         assert_eq!(Resource::of_rest("/searchable"), Some(Resource::Core));
+    }
+
+    /// Managed mode's keys (`MANAGED=on`): each counts one hour window in `Core` against its own limit, apart from
+    /// the address's REST window, and no other resource; a new account's content limits are reduced for exactly its
+    /// first 24 hours, and an account with no recorded creation keeps GitHub's.
+    #[test]
+    fn managed_keys_count_one_hour_window_each_and_a_new_account_is_new_for_24_hours() {
+        let ip = || IpPrefix::parse("203.0.113.9").unwrap();
+        let (git, signup) = (RateKey::Git(ip()), RateKey::Signup(ip()));
+        let (asn, creates) = (RateKey::SignupAsn(13335), RateKey::Creates(AccountId(DbId(7))));
+        for (k, limit) in [(&git, 600), (&signup, 5), (&asn, 100), (&creates, 50)] {
+            assert_eq!(k.limit(Resource::Core), Some(limit), "{k:?}");
+            for r in [Resource::Search, Resource::Graphql, Resource::ContentMinute, Resource::PushBytes] {
+                assert_eq!(k.limit(r), None, "{k:?} {r:?}");
+            }
+        }
+        // One address's git, signup and REST windows are three counters.
+        let names = [git.name(), signup.name(), RateKey::Ip(ip()).name()];
+        assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2], "{names:?}");
+        assert_ne!(creates.name(), RateKey::Account(AccountId(DbId(7))).name(), "creates is not the push-cap key");
+        // The git window admits 600 and refuses the 601st, once the counter answered.
+        let (mut i, now) = (Isolate::new("a".into()), 1_800_000_000_000);
+        let f = i.flush(&git, &[Resource::Core], now);
+        i.answered(&git, &f, &[Total { resource: "core".into(), window: f.counts[0].window, total: 598 }]);
+        assert!(matches!(i.admit(&git, Resource::Core, now), Admit::Yes(w) if w.remaining() == 1));
+        assert!(matches!(i.admit(&git, Resource::Core, now), Admit::Yes(w) if w.remaining() == 0));
+        assert!(matches!(i.admit(&git, Resource::Core, now), Admit::No(_)));
+        let day = NEW_ACCOUNT_MS;
+        assert_eq!(content_limits(Some(now), now), (20, 100));
+        assert_eq!(content_limits(Some(now - day + 1), now), (20, 100));
+        assert_eq!(content_limits(Some(now - day), now), (80, 500));
+        assert_eq!(content_limits(Some(now + 5_000), now), (20, 100), "created ahead of this clock: new");
+        assert_eq!(content_limits(None, now), (80, 500));
     }
 
     #[test]

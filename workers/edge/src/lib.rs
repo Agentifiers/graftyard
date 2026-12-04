@@ -2694,6 +2694,10 @@ struct Ctx<'a> {
     /// GC's push guard: the chain index the disk that answered this request's last `validate` had caught up to (the
     /// shard's `x-graft-walked`), which `gc_walked` puts on the push (`graftyard_git::repo::Push::walked`).
     walked: std::cell::Cell<Option<graftyard_types::Index>>,
+    /// Managed (`rate::managed`): an anonymous fetch, which asks only its network's home shard and waits there at
+    /// most `rate::ANON_SHARD_WAIT_S`, so under load it is shed with 503 and `Retry-After` before an authenticated
+    /// one (`shard_read`). False for every other request.
+    shed_first: std::cell::Cell<bool>,
 }
 
 impl<'a> Ctx<'a> {
@@ -2772,6 +2776,7 @@ impl<'a> Ctx<'a> {
             ssh_front,
             chain: Default::default(),
             walked: std::cell::Cell::new(None),
+            shed_first: std::cell::Cell::new(false),
         }
     }
 }
@@ -3529,6 +3534,14 @@ fn shard_url(url: &str, i: usize, n: usize, moved: bool) -> String {
     format!("{url}&wait={wait}{next}{moved}")
 }
 
+/// `shard_url` for a read (`shard_read`), or, for an anonymous fetch under managed mode (`shed`), the home shard's
+/// URL with `wait=ANON_SHARD_WAIT_S` and no `next`: a shard still catching up, or with every stock slot taken past
+/// that wait, answers it 503 `warming`, which the edge answers 503 with `Retry-After`, while an authenticated fetch
+/// waits there `VALIDATE_WAIT_HOME_S` and goes on to the other shards.
+fn read_url(url: &str, i: usize, n: usize, moved: bool, shed: bool) -> String {
+    if shed { format!("{url}&wait={}", rate::ANON_SHARD_WAIT_S) } else { shard_url(url, i, n, moved) }
+}
+
 /// `GitCacheShard::validate` on the network's home shard, or, while that one catches up past its wait or fails,
 /// another placement site's shard of the network (`shard_order`): tips in the body ahead of the pack. With
 /// `detail` (the `"<new> <old> <ref>"` lines of an agent push, `graftyard_git::agent::detail_lines`), the shard also
@@ -3852,7 +3865,10 @@ pub(crate) async fn shard_read(
     // (`tests/m0/results/merge-tail.md`).
     let record = serde_json::to_string(&repo.record).map(|r| String::from(js_sys::encode_uri_component(&r)))?;
     let url = format!("{url}&record={record}");
-    for (i, site) in sites.iter().enumerate() {
+    // Managed: an anonymous fetch asks the home shard alone, briefly (`Ctx::shed_first`).
+    let shed = c.shed_first.get();
+    let n = if shed { 1 } else { sites.len() };
+    for (i, site) in sites.iter().take(n).enumerate() {
         let h = Headers::new();
         h.set("git-protocol", proto)?;
         let mut init = RequestInit::new();
@@ -3860,10 +3876,10 @@ pub(crate) async fn shard_read(
         if let Some(b) = body {
             init.with_body(Some(js_sys::Uint8Array::from(b).into()));
         }
-        let req = Request::new_with_init(&shard_url(&url, i, sites.len(), moved_to(repo, *site)), &init)?;
+        let req = Request::new_with_init(&read_url(&url, i, n, moved_to(repo, *site), shed), &init)?;
         let r = shard_at(c, repo, Some(*site))?.fetch_with_request(req).await;
         mark_shard(repo, *site, !r.as_ref().is_ok_and(|r| r.status_code() == 200));
-        if i + 1 == sites.len() || r.as_ref().is_ok_and(|r| r.status_code() == 200) {
+        if i + 1 == n || r.as_ref().is_ok_and(|r| r.status_code() == 200) {
             return r;
         }
     }
@@ -5440,6 +5456,7 @@ async fn serve(
         ssh_front: ssh::from_front(ctx),
         chain,
         walked: std::cell::Cell::new(None),
+        shed_first: std::cell::Cell::new(false),
         #[cfg(feature = "test-faults")]
         kill: req.headers().get("x-graft-kill")?,
         #[cfg(feature = "test-faults")]
@@ -5897,6 +5914,22 @@ async fn serve(
             }
         }
     }
+    // Managed: an anonymous fetch the gate allowed counts against its address's git limits before any git byte, and
+    // is shed first under load (`rate::anon_git`, `Ctx::shed_first`).
+    let anon_fetch = who.is_none()
+        && matches!(
+            route,
+            Route::InfoRefs { service: Some(Service::UploadPack), .. }
+                | Route::Rpc { service: Service::UploadPack, .. }
+        );
+    let mut lease = None;
+    if anon_fetch && rate::managed(env) {
+        c.shed_first.set(true);
+        match rate::anon_git(&c, &req, upload).await? {
+            Ok(l) => lease = l,
+            Err(refused) => return Ok(refused),
+        }
+    }
     let r = match route {
         // Dumb HTTP is refused: info/refs without a service is 403 and object paths 404, as on github.com.
         Route::InfoRefs { service: None, .. } => text(rid, 403, "Please upgrade your git client.\n"),
@@ -5947,9 +5980,10 @@ async fn serve(
             r
         }
     };
-    match r {
-        Ok(r) => Ok(r),
-        Err(e) => text(rid, 500, &format!("{e}\n")),
+    match (r, lease) {
+        (Ok(r), Some(l)) => rate::git_end(&c, l, r),
+        (Ok(r), None) => Ok(r),
+        (Err(e), _) => text(rid, 500, &format!("{e}\n")),
     }
 }
 
@@ -6679,6 +6713,9 @@ mod tests {
         assert_eq!(shard_url("u?repo=1", 2, 3, false), "u?repo=1&wait=60");
         assert_eq!(shard_url("u?repo=1", 0, 1, false), "u?repo=1&wait=15");
         assert_eq!(shard_url("u?repo=1", 1, 3, true), "u?repo=1&wait=60&next=1&moved=1");
+        // Managed: an anonymous fetch asks its home shard alone and waits 2 s there, not 15, before it is shed.
+        assert_eq!(super::read_url("u?repo=1", 0, 1, false, true), "u?repo=1&wait=2");
+        assert_eq!(super::read_url("u?repo=1", 0, 3, false, false), shard_url("u?repo=1", 0, 3, false));
     }
 
     /// A call elsewhere is moved load only while the home is cold because a try failed on it: a hedge that passed a

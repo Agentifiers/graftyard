@@ -129,6 +129,10 @@ async fn create(c: &Ctx<'_>, rd: &Read, who: Option<&graftyard_identity::Princip
         Ok(t) => t,
         Err(r) => return Ok(r),
     };
+    // Managed: forks count with repository creations into the owner (`crate::rate::creates_spent`).
+    if let Some(r) = crate::rate::creates_spent(c, owner).await {
+        return Ok(r);
+    }
     let id = match commit(c, rd, who.credential_shard(), owner, &name).await? {
         Ok(id) => id,
         Err(r) => return Ok(r),

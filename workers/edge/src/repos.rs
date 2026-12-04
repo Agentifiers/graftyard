@@ -141,6 +141,10 @@ pub async fn create(c: &Ctx<'_>, req: &mut Request, via: Via, body: Value) -> Re
     {
         return Ok(crate::usertok::scope_refusal(need, have));
     }
+    // Managed: repository creations an hour into one owner (`crate::rate::creates_spent`), before its `Authz` write.
+    if let Some(r) = crate::rate::creates_spent(c, owner).await {
+        return Ok(r);
+    }
     // 1. The name, the commit point; with 0x12.11 and 32.17, with the settings the `Audit` consumer finishes from.
     let audited = [graftyard_identity::AUTHZ_FORMAT_V11, graftyard_git::lifecycle::REPO_FORMAT_LIFECYCLE];
     let op = if audited.iter().all(|f| c.cfg.enabled.contains(f)) {
