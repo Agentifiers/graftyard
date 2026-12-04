@@ -46,6 +46,8 @@ ISOLATES, CAPASK = set(), []
 ROLE = os.environ.get("ROLE", "both")
 START = float(os.environ["START"]) if os.environ.get("START") else None
 GAP_S = int(os.environ.get("GAP_S", "15"))
+# A round that starts later than this past its slot fails the run: the sides' rounds no longer pair.
+LATE_MAX = 2.0
 MERGE = os.environ.get("MERGE") == "1"
 seed = json.load(open(f"{B}/seed.json"))
 
@@ -165,7 +167,7 @@ def run_b(stop, out):
         t = time.monotonic()
         ok, ms, err, at = c.push(B_KIB)
         out.append({"ok": ok, "ms": ms, "at": at, "err": err.strip()[-300:] if not ok else ""})
-        time.sleep(max(0, 1 - (time.monotonic() - t)))
+        stop.wait(max(0, 1 - (time.monotonic() - t)))
 
 
 def run_a(stop, out, i, edge, times):
@@ -176,7 +178,9 @@ def run_a(stop, out, i, edge, times):
         t = time.monotonic()
         ok, ms, err, at = c.push(A_KIB)
         out.append({"ok": ok, "ms": ms, "at": at, "bytes": A_KIB * 1024, "err": err})
-        time.sleep(max(0, gap - (time.monotonic() - t)))
+        # `stop.wait`, not `time.sleep`: onex's gap is 120 s, and a sleep the stop cannot cut ran each onex round
+        # past its slot, so capa's rounds drifted up to 117 s late on BF-86's two-orb run.
+        stop.wait(max(0, gap - (time.monotonic() - t)))
 
 
 def round_(kind):
@@ -280,11 +284,13 @@ else:
             rounds.append(row)
             bulky = ("a_refusal_sample", "a_unnamed", "b_errors", "b_ms", "b_at", "a_at")
             print(json.dumps({k: v for k, v in row.items() if k not in bulky}), flush=True)
+    late = [(x["kind"], x["late_s"]) for x in raw if x["late_s"] > LATE_MAX]
     if ROLE != "both":
         json.dump({"role": ROLE, "egress": EGRESS, "capask": CAPASK, "isolates": sorted(ISOLATES), "rounds": raw},
                   open(f"{B}/capbed-{ROLE}.json", "w"))
-        print(json.dumps({"role": ROLE, "egress": EGRESS, "slots": slot, "wrote": f"capbed-{ROLE}.json"}))
-        sys.exit(0)
+        print(json.dumps({"role": ROLE, "egress": EGRESS, "slots": slot, "wrote": f"capbed-{ROLE}.json",
+                          "late": late}))
+        sys.exit(1 if late else 0)
 
 def overlap(rounds):
     """Per kind, capb's pushes by how many admitted and refused capa pushes overlapped them in time: the count and the
@@ -344,6 +350,11 @@ summary = {
     "b_errors": [e for x in rounds for e in x["b_errors"]][:5],
 }
 fails = []
+if MERGE:
+    for x in rounds:
+        for side, late in x["late_s"].items():
+            if late > LATE_MAX:
+                fails.append(f"side {side}'s {x['kind']} round {x['round']} started {late:.1f} s past its slot")
 # capb failures count in the rounds the cap is judged by; control is capa uncapped, for comparison only.
 judged = sum(x["b_failed"] for x in rounds if x["kind"] != "control")
 if judged:

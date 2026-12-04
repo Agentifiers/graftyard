@@ -133,6 +133,18 @@ run)
     spend
   } 2>&1 | log ;;
 revert)
+  # Two machines (ROLE=b): the edge stays capped until capa's side has written its last round. Its capbed-a.json,
+  # uploaded here when its driver exits, must hold every slot, each ended before now. FORCE=1 reverts regardless.
+  if [ -n "${START:-}" ] && [ -z "${FORCE:-}" ]; then
+    python3 - "$W/capbed-a.json" <<'PY' || { echo "not reverted: capa's side has not reported its last round (FORCE=1 to revert anyway)"; exit 5; }
+import json, sys, time
+d = json.load(open(sys.argv[1]))
+r = d["rounds"]
+ends = [p["at"] + p["ms"] / 1000 for x in r for p in x["a"]]
+print(f"capa's side: {len(r)} slots, last push ended {time.time() - max(ends):.0f} s ago" if ends else "capa: no pushes")
+sys.exit(0 if len(r) == 15 and ends and max(ends) < time.time() + 10 else 1)
+PY
+  fi
   { v=$(cat "$W/edge.version"); echo "rollback $EDGE to $v"
     (cd tests/m0 && npx wrangler rollback "$v" --name $EDGE --message "BF-86 caps row revert" -y >"$W/edge.rollback.raw" 2>&1)
     echo "rollback exit $?"
