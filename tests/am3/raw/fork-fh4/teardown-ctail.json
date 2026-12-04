@@ -1,0 +1,40 @@
+{
+    "wallTime": 729,
+    "cpuTime": 2,
+    "truncated": false,
+    "executionModel": "durableObject",
+    "outcome": "ok",
+    "durableObjectId": "a1c3bbfa0592ae84949e6f58ae02abc51146dbadfc71c3b74bd031547d30aa04",
+    "scriptVersion": {
+        "id": "247bf78f-88e6-4194-bea2-fe440765dec2"
+    },
+    "entrypoint": "TaskBox",
+    "scriptName": "graft-agents-m4a-controller",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1796372674749,
+    "event": {
+        "scheduledTime": "2026-12-04T08:24:34.749Z"
+    }
+}
+{
+    "wallTime": 766,
+    "cpuTime": 2,
+    "truncated": false,
+    "executionModel": "durableObject",
+    "outcome": "ok",
+    "durableObjectId": "a1c3bbfa0592ae84949e6f58ae02abc51146dbadfc71c3b74bd031547d30aa04",
+    "scriptVersion": {
+        "id": "247bf78f-88e6-4194-bea2-fe440765dec2"
+    },
+    "entrypoint": "TaskBox",
+    "scriptName": "graft-agents-m4a-controller",
+    "diagnosticsChannelEvents": [],
+    "exceptions": [],
+    "logs": [],
+    "eventTimestamp": 1796372705469,
+    "event": {
+        "scheduledTime": "2026-12-04T08:25:05.469Z"
+    }
+}

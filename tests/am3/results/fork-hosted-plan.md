@@ -572,3 +572,76 @@ the hook step last). No site or edge day if LM-1's days already run main with F2
 Pass: fh3's A3 fork clauses (the delivery names `fork`, the workspace fork in the network, the Shared lease held by
 graftyard-agent, the draft's head the fork on REST and GraphQL, the task completes, no lease after). **Stop at $1.00**,
 teardown at $0.90, counted from graft-m4a's figure at fh4's start. Needs the lead's GO.
+
+## Results, row `fh4` (2026-12-04)
+
+The lead's GO: A3 fork alone on graft-m4a, after LM-1's LF-19 r2 tore its agents half down (07:44Z). The lead raised
+the stop to **$2.00** from graft-m4a's $3.23 at 07:47Z (kill at $5.23, teardown at $5.13), since fh4 brought its own
+agents half. Driver from main `e3d568cb`. Raw logs are in `tests/am3/raw/fork-fh4/` and `tests/am3/raw/kill-fh4/`.
+
+**Versions and the lead's condition.** No site or edge day. The deployed sites carry no commit (each version's
+`annotations` is null, source wrangler), so the check is by bytes: sites a/b/c `9ea179ed` / `924c0a21` / `27a8f0d6` hold
+one wasm (`content/v2`, sha256 `8c879c93…0330f`), and `worker-build --release --features test-faults` from main
+`12fce469`, which contains `90ccdcdc` (F287), builds the same sha256. Edge `79d8ccd6` (59 formats, no fork format
+missing).
+
+| Piece | Version | Condition |
+| --- | --- | --- |
+| Agents half (07:58–08:02Z): the kill row's `init register keys infra`, then `graftyard agents rotate` for both Apps (slot B staged) and both rotate `PutApp`s committed on `authz:1` (`ok`), taskbox, controller, front and taskbox again with slots A and B, `probe-deploy install hook` last | controller `247bf78f`, front `f9ba5b91` | Both bind `AGENT_APP_KEY_1 -> AGENTS_APP_KEY_B` (controller also `WORKSPACE_APP_KEY_1 -> WORKSPACE_APP_KEY_B`), `slots.log`; `/hook` answered the front's URL with secret `********`, signed ping 202 |
+
+**Line.**
+
+| Line | Verdict | Numbers |
+| --- | --- | --- |
+| A3 fork (`a3`) | **FAIL: the task never ends; held by the view's stale `ControllerPointer`** | Six of the eight clauses pass; the task completes and no lease after fail (below) |
+
+Timeline (Cloudflare's clock, controller log `a3-controller.jsonl`; the driver's own lines in `a3.log`):
+
+| Time (Z) | What |
+| --- | --- |
+| 08:04:54 | org mode `in_repo` → `fork` (200), 45 s wait for the directory |
+| 08:05:56 | `create from m3org/fork-fh4#1: 201`: the assignment delivery reached the controller (fh3's three runs never did) |
+| 08:06:07 | `workspace of m3org/fork-fh4: 201 "m3org-agents/fork-fh4"`: the delivery's mode is `fork` (`workspace_target`, not the in-repo path) |
+| 08:06:15 | Sandbox `-1` started from the base |
+| 08:06:27 | `WORKSPACE access_tokens: 422 "graftyard_task names no task of this repository"`, then `open: no workspace token`; five `refused ReceivePackBase` 08:06:42–08:06:54 |
+| 08:07:00 | Sandbox `-2` started from the base |
+| 08:07:06 | `lease: 201`; the driver read the Shared lease held by graftyard-agent (3801088) |
+| 08:07:09 | the workspace fork `m3org-agents/fork-fh4` (200, parent `m3org/fork-fh4`) in the base's `forks` list; `draft push 23f2edab…: 200 ok true` |
+| 08:07:14 | `draft: 200 Some(2)`; draft #2, REST `head.repo` `m3org-agents/fork-fh4`; GraphQL `headRepository` `m3org-agents/fork-fh4`, owner `m3org-agents`, `isCrossRepository: true` |
+| 08:07:15.8 | the front: `ALARM graft-agents-front: graft-controller pinned to 31bb9bcb-… answered from 247bf78f-…` |
+| 08:07:45.9 | the box's first heartbeat after the draft: `alarm: Stop, hold Some(("31bb9bcb-…", …))`; `App key slots {0,0} -> {1,1}` |
+| 08:07:47 | `refused late traffic from …-2` |
+| 08:19:17 | the driver's 12-minute wait for a final state ended: `end: null`, the task's lease still held |
+
+**Cause [measured].** The Release view's `ControllerPointer` is pinned to `31bb9bcb`, LF-19 r2's c1 controller
+version, committed by r2's cell 7 undo (index 1527), and that script was deleted by r2's teardown. A pin stays until the
+next `ControllerRoll` (`crates/release/src/group.rs`, `Pointers`), and no entry after r2 rolled the controller (the view
+at 08:21Z: count 631, `current: null`). The box's alarm reads the front's caught-up pointer, and any pointer to a
+version other than the box's (`247bf78f`) holds it (`TaskBox::held_for`, `crates/git/src/taskbox.rs`): the Sandbox is
+destroyed and its reports are late until the pointer clears or `HOLD_MAX` (60 min) fails the task. No controller
+deployed outside a Release entry can run a box to its end on this view. fh3 ran under the same kind of pin
+(`1b3c315d`), but its A3 fork never reached a task, so the hold did not show; its in-repo control passed at 04:57Z, before
+LF-19's pin. This is not fh3's symptom: the delivery reached the controller, so the refresh log line the lead asked for
+on a repeat of "no hookseq attempt" was not added.
+
+**Second observation [measured, not the cause].** Sandbox `-1`'s workspace token was refused 422 ("graftyard_task names
+no task of this repository") and its pushes went to the base (`ReceivePackBase`, 5 refusals); Sandbox `-2` started 45 s
+later from the base and its draft push reached the fork. Why the first token request named no task of the fork is not
+traced.
+
+**To pass A3 fork on graft-m4a** the pin must clear: a signed `ControllerRoll` to a release whose controller is the
+agents half's (`lf7-day.sh roll`, as LF-19's N did), which moves the view and the agents `graft-ops`, or an install
+where the view holds no pin. Either is a Release entry, which no fh row has signed; the lead decides. Filed as F300.
+
+**Teardown (08:24–08:27Z).** `fork-row.sh fh4 teardown` exit 0: the box namespace (1 object, the held task) and
+OrgSlots deleted with the controller, 0 box alarm lines in the 60 s before; `m3org/fork-fh4` and `m3org-agents/fork-fh4`
+deleted (204), org back to `in_repo`; runner account only `graft-runners`, no `graft-agents-m4a-` secrets (A and B),
+buckets or container apps; 0 Sandboxes; sweep exit 0, shardkill deleted. At 08:33Z graft-m4a had 0 containers running.
+
+**Cost.** By `fork-row.sh fh4 cost` from 07:54:02Z: graft-m4a **$0.23**, the agents prefix and `graft-runners` $0.00.
+graft-m4a's day total by `acctcost.py` (prefix graft-m4a) is $3.47, under the $5.13 teardown line.
+
+**Left on graft-m4a.** The Release view is unchanged by fh4: `AgentsAppKey` and `WorkspaceAppKey` at slot 1,
+`ControllerPointer` pinned to `31bb9bcb` (deleted). fh4's `Keys` entry (index 1532, its agents executor key) is the
+view's last. Both Apps on `authz:1` list keys A and B from fh4's `PutApp`s, whose B private keys are deleted;
+graftyard-agent's webhook points at the deleted front.
