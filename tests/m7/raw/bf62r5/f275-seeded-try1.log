@@ -1,0 +1,33 @@
+remote: the repository's access rows did not answer; retry (repo:196608: the leader answered no member's read index: overloaded (unanswered))
+fatal: unable to access 'https://graft-m7w4-edge.<sub>.workers.dev/m7w/bf62.git/': The requested URL returned error: 503
+node:internal/errors:999
+  const err = new Error(message);
+              ^
+
+Error: Command failed: git -c credential.helper= -c credential.helper=~/.graft-m7w4/row/.f275-cred.sh ls-remote https://graft-m7w4-edge.<sub>.workers.dev/m7w/bf62.git
+remote: the repository's access rows did not answer; retry (repo:196608: the leader answered no member's read index: overloaded (unanswered))
+fatal: unable to access 'https://graft-m7w4-edge.<sub>.workers.dev/m7w/bf62.git/': The requested URL returned error: 503
+
+    at genericNodeError (node:internal/errors:999:15)
+    at wrappedFn (node:internal/errors:544:14)
+    at checkExecSyncError (node:child_process:990:11)
+    at execFileSync (node:child_process:1026:15)
+    at file://~/workspace/repo/tests/m7/wp4/f275.mjs:15:33
+    at ModuleJobSync.run (node:internal/modules/esm/module_job:679:46)
+    at node:internal/modules/run_main:199:19
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5) {
+  status: 128,
+  signal: null,
+  output: [
+    null,
+    '',
+    "remote: the repository's access rows did not answer; retry (repo:196608: the leader answered no member's read index: overloaded (unanswered))\n" +
+      "fatal: unable to access 'https://graft-m7w4-edge.<sub>.workers.dev/m7w/bf62.git/': The requested URL returned error: 503\n"
+  ],
+  pid: 1064685,
+  stdout: '',
+  stderr: "remote: the repository's access rows did not answer; retry (repo:196608: the leader answered no member's read index: overloaded (unanswered))\n" +
+    "fatal: unable to access 'https://graft-m7w4-edge.<sub>.workers.dev/m7w/bf62.git/': The requested URL returned error: 503\n"
+}
+
+Node.js v26.12.0

@@ -1,0 +1,6 @@
+13:16Z reading: placement fbdebe6c-1942-42c1-953b-a9452c1954be (instance ecf7f59f..., lhr19 WEUR) running since 12:46Z at 0.63 CPU-s and 6 GiB a minute through 13:14Z; earlier placement 4eae0cef-47c2-424e-aac6-74513583e099 (same instance id) ran 11:15Z to 12:45Z and stopped when the new one started. Orphan cost since 12:47Z: about $0.03 (12:45 to 13:15 buckets, fbdebe6c).
+14:10Z reading: last bucket 14:00Z on fbdebe6c (lhr19), 0.64 CPU-s and 6 GiB a minute, $0.080 since 12:46Z.
+14:17Z reading: last bucket 14:15Z on fbdebe6c (lhr19), 0.64 CPU-s and 6 GiB a minute, $0.087 since 12:46Z.
+15:02Z reading: last bucket 14:45Z on fbdebe6c (lhr19), 0.65 CPU-s and 6 GiB a minute, $0.129 since 12:46Z.
+15:20Z reading: last bucket 15:15Z on fbdebe6c (lhr19), partial (19 GiB-min so far, 6 GiB a minute), $0.147 since 12:46Z; still running.
+15:50Z reading: last bucket 15:45Z on fbdebe6c (lhr19), 0.65 CPU-s and 6 GiB a minute, $0.174 since 12:46Z; still running.
