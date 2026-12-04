@@ -191,7 +191,17 @@ pub fn read_plan(src: &Source, cutoff: Timestamp) -> Res<(Plan, usize)> {
         Some(b) => VaultState::decode(&b)?,
         None => return Err(format!("the bucket has no {STATE_KEY}: is it a vault bucket?")),
     };
-    Ok((plan(&objects, &state.networks, cutoff)?, objects.len()))
+    let mut p = plan(&objects, &state.networks, cutoff)?;
+    // A chain's entry 1 is its bootstrap config, whose `at` is its placement record's, not the chain's creation: a
+    // repository created after the cutoff under an owner placed before it shows entry 1 at or before the cutoff. Its
+    // `RepoOwner` row is past the cutoff, so the restored `Names` rows name no owner for it: it did not exist then.
+    let owned = owners(&p);
+    p.chains.retain(|c, _| match c {
+        ChainId::Repo(r) | ChainId::RepoMeta(r) => owned.contains_key(r),
+        ChainId::Network(n) => owned.contains_key(&n.root()),
+        _ => true,
+    });
+    Ok((p, objects.len()))
 }
 
 /// The report `restore plan` writes: every chain's index at the cutoff and what it needs, and the chains that cannot
@@ -780,11 +790,45 @@ mod tests {
             fs::write(p, b).unwrap();
         };
         let (a, b) = (ChainId::Tokens(TokenShard(3)), ChainId::Tokens(TokenShard(4)));
+        // Two repositories under one owner whose placement record is from 30 s, so each one's bootstrap entry 1 is at
+        // 30 s: `old`'s `RepoOwner` row is before the cutoff, `new`'s (created after it) past it (M7-WP7's hosted row,
+        // `m7ra/after`).
+        use graftyard_identity::NamesEvent;
+        use graftyard_types::{AccountId, DbId, NameShard, RepoId};
+        let id = |b: u32| DbId::pack(0, b, 1).unwrap();
+        let (old, new, owner) = (RepoId(id(10)), RepoId(id(11)), AccountId(id(20)));
+        let names_row = |i: u64, at: u64, repo: RepoId| {
+            codec::to_bytes(&LogEntry::<NamesEvent> {
+                term: Term(1),
+                index: Index(i),
+                prev: Digest([0; 32]),
+                format: Format { family: 0x10, version: 4 },
+                tiers: TierSet::CORE,
+                at: Timestamp(at),
+                requests: Default::default(),
+                extend: None,
+                body: EntryBody::Events([NamesEvent::RepoOwner { repo, owner }].into_iter().collect()),
+            })
+        };
+        let names = ChainId::Names(NameShard(5));
         let o = ExportObject {
-            batch: ChangeBatch { minute: 1, seq: 0, chains: vec![(a, Index(3)), (b, Index(1))] },
+            batch: ChangeBatch {
+                minute: 1,
+                seq: 0,
+                chains: vec![
+                    (a, Index(3)),
+                    (b, Index(1)),
+                    (names, Index(2)),
+                    (ChainId::Repo(old), Index(1)),
+                    (ChainId::Repo(new), Index(1)),
+                ],
+            },
             entries: vec![
                 (a, Index(1), vec![row(1, 60_000), row(2, 120_000), row(3, 180_000)]),
                 (b, Index(1), vec![row(1, 60_000)]),
+                (names, Index(1), vec![names_row(1, 90_000, old), names_row(2, 150_000, new)]),
+                (ChainId::Repo(old), Index(1), vec![row(1, 30_000)]),
+                (ChainId::Repo(new), Index(1), vec![row(1, 30_000)]),
             ],
         };
         put("feed/000000000001/0000000000", &export::encode_object(&o));
@@ -809,6 +853,10 @@ mod tests {
         assert_eq!(r["chains"]["tokens:3"]["stuck"], Value::Null);
         assert_eq!(r["chains"]["tokens:4"]["stuck"], json!("entry 2 is not in the vault"));
         assert_eq!(r["stuck"], json!(["tokens:4"]));
+        // A repository whose owner row is past the cutoff did not exist then, though its entry 1 is before it.
+        let repo = |n: u32| format!("repo:{}", graftyard_types::DbId::pack(0, n, 1).unwrap().0);
+        assert_eq!(r["chains"][repo(10)]["index"], json!(1));
+        assert_eq!(r["chains"][repo(11)], Value::Null);
         assert_eq!((r["newest"].clone(), r["behind_cutoff_ms"].clone()), (json!(120_000), json!(0)));
         // A bucket with no vault state is no vault bucket.
         fs::remove_file(dir.join("bucket").join(STATE_KEY)).unwrap();
