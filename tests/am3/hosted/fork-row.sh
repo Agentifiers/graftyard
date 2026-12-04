@@ -17,6 +17,8 @@
 #   agents     the kill row's agents half under this tag (as inrepo-row.sh)
 #   repo | reader | big | forks | stopped | cross | j2forks | j2 | forksgone | siteclones | leader | lf9 | b036 | a3 |
 #   a3inrepo | l012      `fork.mjs <line>`
+#   alarms     F299: each timed-out pointer read since a3.t0 and when the box's next alarm came (runner account)
+#   f305       F305: the edge's `workspace_base:` and `graftyard_task:` lines and its token requests since a3.t0
 #   shardstop  every shard container stopped (fb2, F282's clause (1)); bslog  the base network's backstop counts
 #   teardown   as inrepo-row.sh's, plus the row's forks deleted
 #   cost       graft-m4a and the runner account since `site`
@@ -299,12 +301,60 @@ pin)
       echo "pin FAIL: controller ${live:-split $dep}, view pin ${pin:-none}, front pin ${fpin:-none}"
     fi
   } 2>&1 | log ;;
+f305)
+  # F305's reason (`workspace_base`'s one `Ok(None)`, main `dc812845`): every edge line since `a3.t0` that names
+  # `workspace_base:` (the check that found a repository no workspace fork) or `graftyard_task:` (a fork read that did
+  # not answer, then a 503), and every installation token request with its status and wall time. A 422 next to a
+  # `workspace_base:` line names the check that sent the token to the task check; a 422 with neither line is a new gap.
+  { FROM=$(cat "$O/a3.t0") TO=${F305_TO:-$(date +%s%3N)} python3 - <<'PY'
+import json, os, urllib.request
+acct, tok = os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["CLOUDFLARE_API_TOKEN"]
+url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/workers/observability/telemetry/query"
+def query(a, b, needle):
+    f = [{"key": "$metadata.service", "operation": "eq", "type": "string", "value": "graft-m4a-edge"}]
+    if needle: f.append({"key": "$metadata.message", "operation": "includes", "type": "string", "value": needle})
+    body = {"queryId": "q", "timeframe": {"from": a, "to": b}, "view": "events", "limit": 100, "parameters": {"filters": f}}
+    r = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                               headers={"authorization": f"Bearer {tok}", "content-type": "application/json"})
+    return json.load(urllib.request.urlopen(r, timeout=60)).get("result", {}).get("events", {}).get("events", [])
+def events(a, b, needle):
+    out, todo, full = {}, [(a, b)], 0
+    while todo:
+        x, y = todo.pop(); ev = query(x, y, needle)
+        if len(ev) >= 100:
+            if y - x > 1000: todo += [(x, (x + y) // 2), ((x + y) // 2, y)]; continue
+            full += 1
+        for e in ev:
+            out[(e["timestamp"], e.get("$workers", {}).get("requestId"), (e.get("$metadata") or {}).get("message"))] = e
+    return sorted(out.values(), key=lambda e: e["timestamp"]), full
+frm, to = int(os.environ["FROM"]), int(os.environ["TO"])
+lines, reqs, full = [], [], 0
+for needle in ("workspace_base:", "graftyard_task:"):
+    ev, f = events(frm, to, needle); full += f
+    lines += [(e["timestamp"], e["$metadata"]["message"]) for e in ev]
+ev, f = events(frm, to, "access_tokens"); full += f
+for e in ev:
+    w = e.get("$workers", {}); x = w.get("event") or {}
+    if "access_tokens" in str(x.get("path", "")):
+        reqs.append((e["timestamp"], (x.get("response") or {}).get("status"), w.get("wallTimeMs")))
+for t, m in sorted(set(lines)): print(json.dumps({"at": t, "line": m}))
+for t, st, wall in sorted(set(reqs)): print(json.dumps({"at": t, "access_tokens": st, "wall_ms": wall}))
+refused = [r for r in reqs if r[1] == 422]
+reasons = sorted({m.split(": ", 2)[-1] for _, m in lines if m.startswith("workspace_base:")})
+print(json.dumps({"token_requests": len(reqs), "refused_422": len(refused), "workspace_base_lines": sum(
+    m.startswith("workspace_base:") for _, m in lines), "unread_lines": sum(m.startswith("graftyard_task:") for _, m in lines),
+    "reasons": reasons, "full_windows": full,
+    "verdict": "no 422" if not refused else ("422 named" if reasons else "422 with no reason line")}))
+PY
+  } 2>&1 | log ;;
 alarms)
   # fh5, F299 hosted: every TaskBox alarm of the controller and every `/_agents_front/pointer` call since `a3.t0`, from
   # Workers Logs on the runner account. A pointer call over POINTER_READ_MS (2 s) or not answered 200 is a read the box
   # took as `Pointer::Unread`; F299 then wants the box's next alarm within POINTER_TTL (5 s), and HEARTBEAT (30 s)
-  # after every answered read, both counted from the end of the alarm that read it. Prints each Unread with the gap to
-  # the next alarm, and the distribution of gaps between one alarm's end and the next one's start.
+  # after every answered read. Since F299's fix (main `dc812845`) the POINTER_TTL counts from the read, so an Unread
+  # passes when the next alarm starts by the read's end plus 5 s, or as its alarm ends if the alarm ran past that.
+  # Prints each Unread with both gaps and its verdict, and the distribution of gaps between one alarm's end and the
+  # next one's start. No Unread in the window means F299 was not exercised.
   { FROM=$(cat "$O/a3.t0") TO=${ALARMS_TO:-$(date +%s%3N)} CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID \
       CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN AP=$AP python3 - <<'PY'
 import json, os, urllib.request
@@ -340,8 +390,13 @@ unread = [r for r in reads if r[2] != 200 or (r[1] or 0) > 2000]
 for t, wall, st in unread:
     end = next((b for a, b in alarms if a <= t - (wall or 0) <= b), None)
     nxt = next((a for a, _ in alarms if end is not None and a > end), None)
+    # F299 as built (`next_alarm`, from the read): the next alarm by the read's end plus POINTER_TTL, or as the alarm
+    # ends when it ran past that; 1 s of slack for the runtime's alarm dispatch.
+    due = end is not None and max(t + 5000, end)
+    ok = nxt is not None and due is not False and nxt <= due + 1000
     print(json.dumps({"unread_end": t, "wall_ms": wall, "status": st, "alarm_end": end,
-                      "next_alarm_after_alarm_end_ms": nxt and nxt - end, "next_alarm_after_read_ms": nxt and nxt - t}))
+                      "next_alarm_after_alarm_end_ms": nxt and nxt - end, "next_alarm_after_read_ms": nxt and nxt - t,
+                      "f299": "PASS" if ok else "FAIL"}))
 gaps = [c - b for (_, b), (c, _) in zip(alarms, alarms[1:])]
 print(json.dumps({"alarms": len(alarms), "pointer_reads": len(reads), "unread": len(unread),
                   "gaps_le_6s": sum(g <= 6000 for g in gaps), "gaps_29_32s": sum(29000 <= g <= 32000 for g in gaps),
