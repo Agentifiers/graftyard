@@ -46,6 +46,8 @@ Every variant Access does not normalize into the application reaches a path the 
 
 A signed-in non-admin should still get the edge's 404, and a site admin should get through. Both checks need an Access session (a `CF_Authorization` cookie) for an address in the policy. The account's only identity provider is Cloudflare's one-time PIN, which mails a code to that address, so the agent cannot sign in. A service token would need a second policy, and the lead's condition is a policy that lists the operator's email only. Behind Access, the edge's own check is unchanged: BF-85 (`tests/m7/results/bf85.md`) recorded a non-admin's 404 and a site admin's 2xx on these routes.
 
+The lead closed F233 on check 1 and BF-85's measurements, since Access only adds a wall in front of the edge's own check. The lead did not add a service-token policy for the check, because that would change the policy under test, and did not ask the operator to sign in, because BF-85 had already measured the edge's half hosted.
+
 ## Cost
 
 $0. Access is free under 50 users (`research/cloudflare.md`), and the run made API calls only.
