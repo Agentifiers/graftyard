@@ -7,7 +7,7 @@
 // lm3-inrepo.md, lf7.md, lf8.md, tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md, tests/am4/results/am4-wp1.md,
 // am4-wp2.md and lf18.md, and tests/m7/results/m7-wp1-smoke.md, m7-wp9-bf80.md, m7-wp10-bf82.md, m7-wp11-bf83.md, m7-wp11-f264.md,
 // bf85.md, m7-wp3-bf66.md, bf84-rerun.md, m7-wp6-bf65.md, m7-wp7-restore.md, m7-wp7-restore-time.md, bf86-caps.md,
-// m7-wp3-managed-row.md, m7-wp4-bf62.md, m7-wp5-bf64.md, f280-residency-hosted.md, tests/am3/results/fork-hosted-plan.md
+// m7-wp3-managed-row.md, m7-wp7-lifeboat-restore.md, m7-wp4-bf62.md, m7-wp5-bf64.md, f280-residency-hosted.md, tests/am3/results/fork-hosted-plan.md
 // and lf19.md. The plan wins wherever this file is shorter or older.
 export const asOf = '4 December 2026';
 const row = (id: string) => ` <span class="rid">${id}</span>`;
@@ -218,6 +218,7 @@ const plan: Milestone[] = [
         'Operations: deleted objects unreadable with the clone cache included, a learner placed from traffic counts, SLO points queryable, pages and a bucket health probe' + row('BF-84'),
         'Import from GHES: an archive imported with no webhook, run or notification fired, numbers, dates and authors kept, and every old id resolved' + row('BF-65'),
         'Restore from the vault to a chosen cutoff: 1,601 chains byte for byte, and a token revoked after the cutoff refused. A whole restore of 4,106 chains took 49 minutes 34 seconds' + row('BM-7'),
+        'Restore from a lifeboat export after the source was torn down: 2,111 of 2,111 chains byte for byte, every write before the cutoff kept, tokens, keys, repositories and the org working, and a token revoked after the cutoff refused' + row('BM-7'),
         'Per-tenant caps: a capped account held to its limits while another account\'s pushes stayed at their baseline' + row('BF-86'),
         'Managed cell accounts behind a front: public rate limits with retry-after, each tenant\'s App key minting only for that tenant, and a tenant whose stored keys were lost signing again 13.1 s after new ones were drawn' + row('M7-WP3'),
         'Metadata child groups under load: a split during 18,826 commands in 24 minutes, none refused with 503, no storage-full error, feed cursors kept and deliveries in order' + row('BF-62'),
@@ -227,7 +228,6 @@ const plan: Milestone[] = [
         'Leaving single-site evaluation mode: the moves, writes and vendor refusal passed hosted; member registry rows still name the old site' + row('BF-64'),
         'Residency: the rules held hosted; objects for a forked network still land in the wrong region\'s bucket' + row('BF-86'),
         'SAML, SCIM and LDAP, deployment approvals and a container registry' + row('BF-86'),
-        'The second restore, from a lifeboat export, running on a hosted test install now' + row('BM-7'),
         'S/MIME-signed commits, set aside for now' + row('BF-83'),
       ] },
       { title: 'Gate', items: ['A self-hosted install with no vendor key passes the gates of Milestones 1 to 6, and two restores into new accounts lose no entry up to their cutoff' + row('BM-7')] },
