@@ -275,3 +275,149 @@ The row's figure is $1.75. Both runs together: $3.25 of the two $10 stops.
   no split, and the loop takes the group's leader with it. This is the second run in a row to show it, on a fresh
   install from a newer main.
 - `GET git/ref/{ref}` is a whole-tier read F107 does not cover (F275).
+
+# Third run, after F276's reset fix (2026-12-04): stopped before the split, $1.48; F276's trigger traced
+
+The lead's GO (T-01a17bda, 2026-12-04): a fresh graft-m7w4 from main `7a35071d`, which carries F276's reset fix
+(`decisions/DECISIONS.md`, "`abort-at-entry`"), with the same $10 stop. It measures three things: F276 (no reinit
+loop), F275 (`git/ref` answers 200, not "too large"), and F302 (the first write after the seed).
+
+**Result: stopped before the split, $1.42, and then traced at the lead's GO, +$0.06.** The reset fix holds: no member
+trapped. But site a's member kept being terminated, each termination failed every request it had in flight, and the
+group's writes answered 503. A hosted trace on the same build named the trigger: whole-table SQL scans run each
+terminated instance out of Wasm memory (below, "F276's trigger"). The split was not run, because it would fail on that.
+The install was handed to M7-WP6 at 09:36:30Z for its edge rows, under the lead's bounds.
+
+## Steps (third run)
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| Builds from `7a35071d` | 08:29 to 08:41 | CLI; site with `test-faults`; image `graft-m7w4-gitshard:7a35071d`, pinned by digest |
+| Row start | 08:29:11 | $0 on `graft-m7w4-` |
+| `init`, `sites add` a, b, c | 08:41 to 08:44 | All three on the first try; rtt 0 -> 1 88 ms, 0 -> 2 208 ms |
+| `apps init`, site day, genesis, edge, `install --genesis` | 08:44 to 08:52 | Same flags and 70-format list as the rerun; genesis `9a02f1ed…` at `Release` index 3; precreate loop stopped |
+| Apps, tools edge, hook sink, mint key, `graft-m7w4-ops`, edge with `--ops` | 08:52 to 08:54 | App 65536 and 131072; `PutVerifyingKey` ok |
+| Seed, agent heads `pre1` | 08:54 to 08:56 | Same as the rerun |
+| F275 probe `small` | 08:56 | Every route 200 or 201, `GET git/ref` included (0.3 s) |
+| Comment seed | 08:57:03 to 08:58:05 | 140,000 rows; 422,031,360, 421,978,112 and 421,978,112 bytes; digests equal |
+| F276 poll (`f276.mjs`, every 5 s) | 08:56:58 to 09:24 | `tests/m7/raw/bf62r3/f276-poll.jsonl` |
+| Three writes, twice; F275 probe `seeded` (stopped at its `ls-remote`) | 09:03, 09:13, 09:19 | Below |
+| Report to the lead; GO for one trace | 09:24 to 09:28 | |
+| Site day with the trace glue | 09:31:37 | The same bundle, rewritten by `tests/f276bed/glue.mjs` (no `INJECT`, no `FIX`), checked first in the local bed |
+| Trace: the same probe as before (three writes and the 5 s poll) | 09:32 to 09:35 | 111 terminations logged, then stopped |
+| Handover to M7-WP6 | 09:36:30 | $1.48 |
+
+## F276 under the reset fix
+
+Workers Logs for the three site scripts, 08:45 to 09:24Z, before the trace:
+
+| | Site a | Site b | Site c |
+| --- | --- | --- | --- |
+| Our handler's line ("instance terminated") | 187 | 7 | 8 |
+| "Reinitializing" (a new instance at the next entry) | 187 | 7 | 8 |
+| "Module terminated" (an export call between the two) | 358 | 6 | 4 |
+| `memory access out of bounds`, `null function`, `unreachable` | 0 | 0 | 0 |
+| "previous WASM instance" (old closures refused in JS) | 1,918 | 11 | 22 |
+| "Promise will never complete" (requests in flight at a termination) | 145 | 35 | 11 |
+
+The fix does what `abort-at-entry` says: there is no trap and no old pointer runs against new memory, which is what the
+rerun's loop was. But the terminations it handles keep coming. Every one on site a is the leader of `repo:196608`,
+and they came only while something read the group:
+- the first at 08:57:35, during the seed;
+- 105 from 09:00 to 09:05, after three writes and the 5 s poll;
+- none from 09:05 to 09:14, when the group was idle;
+- again with the F275 probe and three more writes.
+
+Each termination fails every request then in flight on that member, so the group answers 503 while they repeat. The
+group stayed in term 2 throughout; the leader is lost and found again. Writes:
+
+| When | Writes | Statuses |
+| --- | --- | --- |
+| 09:03 | 3 comments | 201 in 15.0 s, 4.5 s and 2.0 s |
+| 09:19 | 3 comments | 503 ("every member asked shed the read" / "not leader") |
+| 09:32 (trace) | 3 comments | 503, about 25 s each |
+
+## F276's trigger
+
+The trace rewrote the site's glue (`tests/f276bed/glue.mjs`, the lead's ask). At each error that terminates an
+instance it logs the stack, the Wasm memory size and the object entries in flight with their ages. It ran on the same
+build, on all three sites, under the same probe [measured: `tests/m7/raw/bf62r3/trace.jsonl`, 111 lines, 09:32:13 to
+09:35:35Z]:
+
+- **All 111 are `Error: Critical error`, inside one SQL cursor read.** wasm-bindgen's `__wbindgen_rethrow_critical`
+  is reached from `js_sys::Uint8Array::copy_to`, in `worker::sql::SqlCursorRawIterator::next`, under
+  `TierSql::stored_prefix`. That is a `prefix(table, &[])` scan: a whole-table read with an empty prefix.
+- **There are two callers, both of which read every `NAMING` table**:
+  - `hookseq::directory` (94): `graftyard_api::hosted::accounts`, run for each event's hook delivery;
+  - `family::named_accounts` (17): `TierSql::named`, building the `NamedIndex` again, for a narrow `/read`.
+
+  Both reach `comment`, which holds 140,000 rows of 1,800 bytes, about 252 MB.
+- **Wasm memory was 129.1 to 129.3 MiB at every one of them.** It is the same size each time, because each new
+  instance starts again and grows to the same point. Workers allow 128 MB per isolate [doc: `research/cloudflare.md`].
+  So the failing step is the copy of one more row into Wasm memory that cannot grow [inference: the error is the JS
+  exception wasm-bindgen rethrows as critical; the runtime's own message is not in the log].
+- **In flight:** from 1 to 92 entries at a time, almost all `fetch /read` (5,348 counted over the 111), plus `/raft`
+  (165). Old reads pile up across terminations because each new instance starts the same scan again.
+- 109 of the 111 were on site a, then the leader. Sites b and c each had one, at 09:32:36 and 09:32:38: two reads
+  routed to them while the leader was failing.
+
+So: a read that needs the accounts a repository names (a narrow `/read` after the cached `NamedIndex` went stale with
+the instance, and each hook delivery's directory) scans the whole `comment` table into Wasm memory. At ~422 MB a member,
+that alone passes 128 MB. The terminated instance takes the leader and every request in flight with it. The next
+instance has an empty `NamedIndex` and memo, so the next such read scans again: the loop F276 named, minus the traps.
+
+The first rerun's trap loop had the same shape: the member never grew past 2.8 MB between samples, because each
+instance died young [inference: those samples came from instances already reset, not from the scan].
+
+## Proposed fix (not built)
+
+Neither scan has to hold the table:
+
+1. **Stream the scans that only count.** `NamedIndex::build` and `hosted::accounts` need one `AccountId` per row, not
+   the rows. They should read each `NAMING` table through a cursor that decodes and drops one row at a time, or read
+   pages of a fixed number of rows by key. Then Wasm memory holds a page, not the table. For `comment`, the author could also
+   come from SQL: a stored `author` column, or `named` kept in a table that `apply` writes, which `TierSql::named`
+   reads without rebuilding.
+2. **Make `hookseq::directory` use the tier's `NamedIndex` (`TierSql::named`, as `family::named_accounts` does)**
+   instead of `hosted::accounts`, so a hook delivery never scans.
+3. **Keep the `NamedIndex` across instances.** Store it in the member's SQLite at each `applied`, with its index. A new instance then
+   reads it once instead of scanning. This also covers F276's own trigger: a reset no longer costs a whole-tier rebuild.
+
+Option 1 alone stops the termination. Options 2 and 3 take the scan off the hot paths. A native test: a `TierSql`-style
+store whose `prefix` panics past N rows must still answer `named` and `directory` for a fold with more than N comment
+rows. The bed check: `tests/f276bed` at 451 MB with the trace glue, where a narrow `/read` after a reset logs no
+termination.
+
+`hosted::accounts` is also called by the edge (`workers/edge/src/api.rs`) over a whole-tier read the member already
+sent, and by tests. Those are outside this bug.
+
+## F302: explained
+
+Site a's leader was terminated at 08:57:35, during `seedrows.mjs`'s release. The new instance came up as a follower
+with no leader (`leader: null`, term 2) and stayed so until 09:03. Sites b and c still named site 0 leader and had
+heard no `/campaign`, so none started an election [measured: `f276-poll.jsonl`, 08:57:32 to 09:03:35]. The first write
+then took 15.0 s and the next two 4.5 s and 2.0 s. The bed's idle followers are the same thing: an instance reset that
+drops the leader's in-memory role while the followers' timers see no lapse. The trigger is F276's scan [inference: the
+reset at 08:57:35 logged no trace line, because the glue was not yet on]. Fixing the scan removes this instance of
+F302. A leader reset for any other reason would leave the group the same way until a request arrives.
+
+## F275 on the third run
+
+0 "too large" answers on any site or the edge, 08:45 to 09:35Z. `GET git/ref/{ref}` answered 200 in 0.3 s on the small
+repository. On the seeded tier it answered 503 while the leader was being terminated ("not leader", "shed"), never
+"too large", so F275's narrow read holds there.
+
+## Spend (third run)
+
+`PREFIX=graft-m7w4- tests/fanout/acctcost.py 2026-12-04T08:29:11Z` (`tests/m7/raw/bf62r3/spend.jsonl`):
+
+| Read | `graft-m7w4-` |
+| --- | --- |
+| 08:29:11Z, start | $0 |
+| 08:57:11Z, seeded | $0 |
+| 09:13:52Z | $1.40 |
+| 09:21:04Z, before the trace | $1.42 |
+| 09:36:30Z, handover to M7-WP6 | **$1.48** |
+
+The row's figure is $1.48: $1.42 for the row, $0.06 for the trace. M7-WP6 counts its own $1 stop from $1.48.
+Teardown: below, once M7-WP6 hands the install back.

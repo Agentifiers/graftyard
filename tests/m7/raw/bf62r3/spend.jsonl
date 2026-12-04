@@ -1,0 +1,4 @@
+{"from": "2026-12-04T08:29:11Z", "to": "2026-12-04T08:57:09Z", "containers": 0.09, "do_rows": 0.42, "do_duration": 0.13, "do_requests": 0.09, "workers": 0.02, "usd": 0.74, "prefix": "graft-m7w4-", "prefix_usd": 0.0}
+{"from": "2026-12-04T08:29:11Z", "to": "2026-12-04T09:13:52Z", "containers": 0.33, "do_rows": 2.61, "do_duration": 0.36, "do_requests": 0.26, "workers": 0.02, "usd": 3.58, "prefix": "graft-m7w4-", "prefix_usd": 1.4}
+{"from": "2026-12-04T08:29:11Z", "to": "2026-12-04T09:21:03Z", "containers": 0.5, "do_rows": 2.66, "do_duration": 0.4, "do_requests": 0.27, "workers": 0.02, "usd": 3.84, "prefix": "graft-m7w4-", "prefix_usd": 1.42}
+{"from": "2026-12-04T08:29:11Z", "to": "2026-12-04T09:36:30Z", "containers": 0.83, "do_rows": 3.16, "do_duration": 0.63, "do_requests": 0.35, "workers": 0.03, "usd": 4.99, "prefix": "graft-m7w4-", "prefix_usd": 1.48}
