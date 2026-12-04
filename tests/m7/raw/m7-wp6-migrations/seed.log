@@ -1,0 +1,11 @@
+2026-12-04T09:43:25Z
+m7xa = 7500001
+m7xm = 7500002
+m7xo = 7500003
+m7x = 7500010: m7xa admin, m7xm member
+m7x/one = repo:327680
+m7x/two = repo:327681
+m7xa/own = repo:524288
+m7x/big = repo:327682
+m7x/mid = repo:327683
+seeded

@@ -1,0 +1,16 @@
+2026-12-04T09:38:30Z
+env.GRAFTYARD_MIGRATIONS ("1")                                                Environment Variable         
+Current Version ID: eb38eeb5-5dfd-4e99-a1c5-3f0e7c964924
+GET /api/v3/orgs/o/migrations: 401
+POST /api/v3/orgs/o/migrations: 401
+GET /api/v3/orgs/o/migrations/1: 401
+GET /api/v3/orgs/o/migrations/1/archive: 401
+DELETE /api/v3/orgs/o/migrations/1/archive: 401
+DELETE /api/v3/orgs/o/migrations/1/repos/r/lock: 401
+GET /api/v3/orgs/o/migrations/1/repositories: 401
+GET /api/v3/user/migrations: 401
+POST /api/v3/user/migrations: 401
+GET /api/v3/user/migrations/1/archive: 401
+GET /api/v3/user/migrations/1/repositories: 401
+GET /_services/migration/100/1/00000000000000000000000000000000: 503
+FAIL: want 401 on every path

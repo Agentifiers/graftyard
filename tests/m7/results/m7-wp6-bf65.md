@@ -113,7 +113,27 @@ The bed found two bugs the type checks did not: every route answered 503 on a re
 was read through `artifacts::home_bucket`, which takes an Actions chain only (it now reads the owner's `Placement`
 record), and a user export left its owner out of `users`, so the user's own records imported as `ghost`.
 
-Not hosted yet: the export's run time and memory against `waitUntil` on Cloudflare (F293).
+### Hosted on graft-m7w4 (2026-12-04, 09:38 to 09:51Z)
+
+The lead's GO, stop $1, on WP4's graft-m7w4 after its BF-62 run, edge days only (`tests/migbed/hosted.sh`; raw logs in
+`tests/m7/raw/m7-wp6-migrations/`). Both edge days deployed main's edge code at `3470772c`, the merge of `m7-import`
+`3be81121` (built from `3be81121`), with WP4's own deploy line: version `eb38eeb5` with `GRAFTYARD_MIGRATIONS=1`, then
+`c887b7bf` without it. The driver is migbed's, against `graft-m7w4-edge` from this orb. **34 of 34, no start retried.**
+
+| Check | Result |
+| --- | --- |
+| Org export, `m7x/one` and `m7x/two` | 201 `pending`, `exported` seen at 3.8 s; the 302 followed with no token, 3,971 bytes; `tar -xzf`, `git fsck --strict --no-dangling` clean and 3 refs each at the objects `git ls-remote` reads; each repository imports again to the same records (3 issues, 4 records) |
+| User export, `m7xa/own` | the same: `exported` at 1.2 s, 2,547 bytes, fsck clean, 3 refs, imports again to the same records |
+| Over `EXPORT_PACK_MAX` (`m7x/big`, 40 MiB of random bytes) | `failed`, 6 s from `created_at` to `updated_at` (seen at 7.3 s) |
+| Under it (`m7x/mid`, 24 MiB) | `exported` in 7 s against `RUN_MS` 25 s; its 25,179,241-byte archive downloads |
+| Non-admins | org member `m7xm` and outsider `m7xo`: 404 on the org's list, start and export; `m7xo` 404 on m7xa's export |
+| Lock, list, repositories, unlock, delete | 422 naming `lock_repositories`; the list names the export; both repositories listed; unlock 204; archive delete 204, then 404 and no `archive_url` |
+| On, unauthenticated | the 11 API routes 401; `/_services/migration/100/1/<zeros>` 503, since owner 100 has no `Placement` row (a 404 would be truer; no data is reachable either way) |
+| Off | all 12 paths 404 after `c887b7bf`, and a token's `GET /user/migrations` 404 |
+
+Cost: the prefix meter (`acctcost.py` from 08:29:11Z) read $1.49 at the handover and $1.57 after the off day, about
+$0.08 for the row, which shares the install's meter with BF-62's idle members. Accounts `m7xa`, `m7xm`, `m7xo` and org
+`m7x` (7500001 to 7500003, 7500010) and their repositories stayed for WP4's teardown, which deletes the install.
 
 `tests/m0carried/plant421.py`, plants 421 to 423, each caught:
 
