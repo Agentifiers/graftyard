@@ -96,7 +96,7 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str)
 }
 
-fn time(v: &Value, k: &str) -> Result<Option<Timestamp>, String> {
+pub fn time(v: &Value, k: &str) -> Result<Option<Timestamp>, String> {
     match v.get(k) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(t)) => {
@@ -146,42 +146,10 @@ fn color(hex: &str) -> [u8; 3] {
 
 /// Maps one repository of `records` (`source`, `owner/name`) to its import steps, `items` at most to a step.
 /// `import` names the import; `repo` is the repository's id on this install, which a pull request's head names.
-pub fn plan(
-    records: &Records,
-    source: &str,
-    repo: RepoId,
-    import: Ulid,
-    who: &dyn Accounts,
-    git: Git,
-    items_per_step: usize,
-) -> Result<Plan, String> {
-    let mine = |v: &Value| s(v, "repository").or(s(v, "url")).and_then(repo_of).as_deref() == Some(source);
-    let mut ghosts: Vec<String> = Vec::new();
-    let mut user = |v: &Value, k: &str| -> Option<AccountId> {
-        let login = s(v, k).and_then(login_of)?;
-        let a = who.account(login);
-        if a.is_none() && !ghosts.iter().any(|g| g == login) {
-            ghosts.push(login.to_owned());
-        }
-        a
-    };
-    let r = records
-        .of("repositories")
-        .iter()
-        .find(|v| s(v, "url").and_then(repo_of).as_deref() == Some(source))
-        .ok_or_else(|| format!("the archive holds no repository {source}"))?;
-    let mut items: Vec<ImportItem> = Vec::new();
-    let item = |event: RepoEvent, legacy: i64, created: Timestamp, author: Option<AccountId>| ImportItem {
-        event,
-        legacy,
-        created,
-        author,
-        merged: None,
-    };
-    let repo_created = time(r, "created_at")?.unwrap_or(Timestamp(0));
-    // The repository record: settings, then its labels and hooks. `owner`, `enterprise`, merge methods and retention
-    // are the chain's, which `decide` keeps.
-    let settings = RepoSettings {
+/// The repository record's settings. `owner`, `enterprise`, merge methods and retention are the chain's, which the
+/// import's `decide` keeps; the CLI's create sets the owner.
+pub fn settings(r: &Value) -> Result<RepoSettings, String> {
+    Ok(RepoSettings {
         owner: AccountId(DbId(0)),
         enterprise: None,
         visibility: if r.get("private").and_then(Value::as_bool).unwrap_or(true) {
@@ -202,7 +170,48 @@ pub fn plan(
         allow_auto_merge: false,
         allow_update_branch: false,
         check_retention_days: 90,
+    })
+}
+
+/// The repository record for `source` (`owner/name`).
+pub fn repository<'r>(records: &'r Records, source: &str) -> Result<&'r Value, String> {
+    records
+        .of("repositories")
+        .iter()
+        .find(|v| s(v, "url").and_then(repo_of).as_deref() == Some(source))
+        .ok_or_else(|| format!("the archive holds no repository {source}"))
+}
+
+pub fn plan(
+    records: &Records,
+    source: &str,
+    repo: RepoId,
+    import: Ulid,
+    who: &dyn Accounts,
+    git: Git,
+    items_per_step: usize,
+) -> Result<Plan, String> {
+    let mine = |v: &Value| s(v, "repository").or(s(v, "url")).and_then(repo_of).as_deref() == Some(source);
+    let mut ghosts: Vec<String> = Vec::new();
+    let mut user = |v: &Value, k: &str| -> Option<AccountId> {
+        let login = s(v, k).and_then(login_of)?;
+        let a = who.account(login);
+        if a.is_none() && !ghosts.iter().any(|g| g == login) {
+            ghosts.push(login.to_owned());
+        }
+        a
     };
+    let r = repository(records, source)?;
+    let mut items: Vec<ImportItem> = Vec::new();
+    let item = |event: RepoEvent, legacy: i64, created: Timestamp, author: Option<AccountId>| ImportItem {
+        event,
+        legacy,
+        created,
+        author,
+        merged: None,
+    };
+    let repo_created = time(r, "created_at")?.unwrap_or(Timestamp(0));
+    let settings = settings(r)?;
     items.push(item(RepoEvent::Settings(settings), 0, repo_created, None));
     let mut label_legacy: BTreeMap<String, i64> = BTreeMap::new();
     for (i, l) in r.get("labels").and_then(Value::as_array).into_iter().flatten().enumerate() {

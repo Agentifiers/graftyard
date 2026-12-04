@@ -29,6 +29,7 @@ pub mod gpg;
 pub mod group_move;
 mod identity;
 mod ids;
+pub mod legacy;
 pub mod lifeboat;
 pub mod manifest;
 mod names;
@@ -65,9 +66,9 @@ pub use credential::{
 pub use identity::{
     ADMIN_AUDIT_MAX, AUDIT_KEEP, AccountCapture, AuditEvent, CredentialEvent, CredentialRef, GrantRow, IDENTITY_FORMAT,
     IDENTITY_FORMAT_V2, IDENTITY_FORMAT_V3, IDENTITY_FORMAT_V4, IDENTITY_FORMAT_V5, IDENTITY_FORMAT_V6,
-    IDENTITY_FORMAT_V7, IDENTITY_FORMAT_V9, IdentityCmd, IdentityErr, IdentityEvent, IdentityFold, IdentityMore,
-    IdentityOp, IdentityOut, IdentityScratch, McpGrant, McpRows, RecordAt, SessionEvent, SsoEvent, ThreadId, ThreadRow,
-    UserRecord, UserRows, WatchRow, admin_audit_line, key_fingerprint,
+    IDENTITY_FORMAT_V7, IDENTITY_FORMAT_V8, IDENTITY_FORMAT_V9, IdentityCmd, IdentityErr, IdentityEvent, IdentityFold,
+    IdentityMore, IdentityOp, IdentityOut, IdentityScratch, McpGrant, McpRows, RecordAt, SessionEvent, SsoEvent,
+    ThreadId, ThreadRow, UserRecord, UserRows, WatchRow, admin_audit_line, key_fingerprint,
 };
 pub use ids::{IdBlock, IdCursor, IdsCmd, IdsErr, IdsEvent, IdsFold, IdsScratch};
 pub use manifest::{ManifestCode, ManifestRows};
@@ -142,6 +143,9 @@ pub const AUTHZ_FORMAT_V18: Format = Format { family: 0x12, version: 18 };
 /// M7-WP10: `AuthzOp::SetTwoFactorRequired` and `AuthzEvent::TwoFactorRequired`, an org's
 /// `OrgPolicy.two_factor_required`. Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V19: Format = Format { family: 0x12, version: 19 };
+/// M7-WP6: `AuthzOp::Legacy` and `AuthzEvent::Legacy`, an import's `legacy_id` rows for accounts, teams, and
+/// repositories on the importing owner's chain (`crate::legacy`). Read and enabled on the same terms as version 2.
+pub const AUTHZ_FORMAT_V20: Format = Format { family: 0x12, version: 20 };
 /// AM3-WP6: the GitHub App manifest flow (`crate::manifest`), `AuthzOp::PutManifestApp` and `ConvertManifest` and the
 /// one-hour code's row, `AuthzEvent::ManifestCode`. Read and enabled on the same terms as version 2.
 pub const AUTHZ_FORMAT_V21: Format = Format { family: 0x12, version: 21 };

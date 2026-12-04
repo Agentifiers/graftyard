@@ -376,6 +376,8 @@ fn current() -> (Vec<String>, Vec<String>) {
         git::audit::AccessType,
         // M7-WP6 (`REPO_FORMAT_IMPORT`): inside `RepoEvent::Imported`, the `legacy_id` key, and the import's refusal.
         git::import::ImportStep, git::import::LegacyKind, git::import::ImportErr,
+        // M7-WP6 (Authz 0x12.20): the kind inside `AuthzEvent::Legacy` and `AuthzOp::Legacy`.
+        id::legacy::LegacyKind,
     }
 }
 

@@ -52,3 +52,42 @@ plan's limit and refuses one byte over it, for Pro, Business and Enterprise.
 | 385 | no `legacy_id` row is written |
 | 386 | a merged pull request imports as closed |
 | 387 | the preflight lets a pack one byte over the limit through |
+
+## Piece 2a: accounts, teams, keys and `legacy_id` (2026-12-04)
+
+Branch `m7-import`, all native, $0 (DECISIONS, "`import-accounts`"). The archive's account fields are synthetic too
+(`decisions/OPEN-QUESTIONS.md`, F253).
+
+`cli/src/import/accounts.rs`, `a_whole_archive_s_accounts_teams_keys_and_legacy_rows_commit_in_file_order`: users
+`mona` (an email, an SSH key with a comment, a GPG key), `devon`, `pat`, and `Hubot`, who has an account here already
+and is mapped; org `octo` with mona an admin, devon and hubot members and pat pending; teams `core` (push on the
+repository, mona and devon) and `docs` (pull on another repository only); collaborator hubot with triage. Every request
+of every stage is decided by its chain's leader, with each `deps` chain read from the folds so far, and checked as a
+follower checks it.
+
+| Check | Result |
+| --- | --- |
+| Claims | one `ClaimLogin` each for mona, devon, pat and octo, users first; none for the mapped `Hubot` |
+| Accounts | each new login resolves, each owner has its placement and `Account` rows, each user's `Identity` was created at the archive's `created_at`, and the org has no `Identity` chain |
+| Keys and email | mona's email, lowercased (the malformed one skipped), her GPG key, and her SSH key's `Tokens` row and listed text, with the comment dropped |
+| Memberships | mona admin, devon and hubot members, pat (pending) not a member |
+| Teams | `Core` with mona and devon and write on the repository; `Docs` with no grant on it |
+| Collaborator | hubot triage |
+| `legacy_id` | every account (mapped hubot too), both teams and the repository resolve to their ids here |
+| Re-send | stage 3 sent twice leaves the org's fold unchanged |
+| Mapped account | no chain of its own was written |
+| Secrets | none: the requests carry no token, secret or registration |
+
+`crates/identity/tests/legacy.rs` covers the ops on real members: `Legacy` and `ImportTeam` from the operator only,
+re-sends writing nothing, `Taken`, `NoTeam`, `NoRepo`, `BadRecord`, a follower's refusal of a second row for one URL,
+`ImportGpg` the operator's, and a fold with no row keeping 0x12.21's bytes.
+
+`tests/m0carried/plant409.py`, plants 409 to 413, each caught:
+
+| Plant | Mutant |
+| --- | --- |
+| 409 | an org admin may write the `legacy_id` rows |
+| 410 | a row re-mapped to another id is taken as new |
+| 411 | a re-sent team import creates a second team |
+| 412 | a user's own credential may import a GPG key |
+| 413 | a pending org membership imports as a member |

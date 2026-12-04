@@ -1,9 +1,18 @@
 //! `graftyard import ghes <archive>` (`design/SHARED.md`, `rest:migrations`; `build/BUILD-PLAN.md`, M7-WP6): reads a
-//! `ghe-migrator` archive (a tar.gz of `<kind>_NNNNNN.json` record files and `repositories/<owner>/<repo>.git`), maps
-//! one repository of it into import steps (`graftyard_git::migration::plan`), checks the install's plan against the
-//! repository's pack, and writes the steps as `graftyard.repo.command` request files, one `RepoCmd::Import` each, in
-//! order. No operator route sends repository commands yet (`decisions/OPEN-QUESTIONS.md`, R14), so a driver posts them
-//! as M1 posts the `Names` and `Authz` requests `placement set` and `apps init` write.
+//! `ghe-migrator` archive (a tar.gz of `<kind>_NNNNNN.json` record files and `repositories/<owner>/<repo>.git`), checks
+//! the install's plan against the repository's pack, and writes request files in order. No operator route sends these
+//! commands yet (`decisions/OPEN-QUESTIONS.md`, R14), so a driver posts them as M1 posts the `Names` and `Authz`
+//! requests `placement set` and `apps init` write. Each run writes the next stage, from what it is given:
+//!
+//! 1. `claims.json` while an archive user or org has no account here (`accounts::claims`): one login claim each. The
+//!    driver records each answer in the `--claimed` file.
+//! 2. `accounts.json` once every account is known and no `--repo` is given (`accounts::accounts_requests`): the new
+//!    accounts, their emails and SSH and GPG keys, org memberships, and last the repository's create, whose answer is
+//!    the next run's `--repo`. A repository that already exists refuses its create `Taken` after every account step
+//!    committed; its id is then the `--repo`, and an archive whose accounts all exist here skips this stage.
+//! 3. With `--repo`: `owner.json`, the owner org's teams and their grants, collaborators, and the `legacy_id` rows for
+//!    accounts, teams and the repository (`accounts::owner_requests`), then `requests.json`, the repository's steps
+//!    (`graftyard_git::migration::plan`), one `RepoCmd::Import` each.
 //!
 //! The preflight (`design/DESIGN.md`, \"Review resolutions\", CF-ACT-12) refuses before anything is written when the
 //! pack is larger than the plan's request body limit (`graftyard_git::smart::Plan::body_limit`). A pack up to
@@ -24,7 +33,9 @@ use graftyard_git::smart::Plan;
 use graftyard_types::{AccountId, ChainId, DbId, RepoId, RequestId, Ulid};
 use serde_json::{Value, json};
 
-use crate::config::{Res, now, random};
+use crate::config::{InstallToml, Res, now, random};
+
+mod accounts;
 
 /// Items to a step: well under `IMPORT_ITEMS_MAX`, so a step of long bodies stays inside `COMMAND_MAX` [guess].
 const ITEMS_PER_STEP: usize = 64;
@@ -33,10 +44,15 @@ pub struct Opts<'a> {
     pub archive: &'a Path,
     /// `owner/name` in the archive.
     pub source: &'a str,
-    pub repo: RepoId,
+    /// The repository's id here, once it is `Live` on its owner's chain (stage 3).
+    pub repo: Option<RepoId>,
     pub plan: Plan,
-    /// `{"login": account id}` for the archive's users that have accounts here; every other login is `ghost`.
+    /// `{"login": account id}` for the archive's users and orgs that had accounts here before the import (`map`).
     pub accounts: Option<&'a Path>,
+    /// `{"login": account id}` for the ones stage 1's claims created.
+    pub claimed: Option<&'a Path>,
+    /// install.toml, whose default placement record a new account copies (stage 2).
+    pub config: &'a Path,
     pub out: &'a Path,
 }
 
@@ -61,11 +77,12 @@ pub fn preflight(pack_bytes: u64, plan: Plan) -> Res<()> {
     Ok(())
 }
 
+/// Accounts by lowercase login.
 struct Map(BTreeMap<String, AccountId>);
 
 impl Accounts for Map {
     fn account(&self, login: &str) -> Option<AccountId> {
-        self.0.get(login).copied()
+        self.0.get(&login.to_ascii_lowercase()).copied()
     }
     fn login(&self, id: AccountId) -> Option<String> {
         self.0.iter().find(|(_, a)| **a == id).map(|(l, _)| l.clone())
@@ -139,39 +156,87 @@ fn bundle(dir: &Path) -> Res<(Git, Vec<u8>)> {
     Ok((Git { refs, pack: None }, pack))
 }
 
+fn logins(path: Option<&Path>) -> Res<accounts::Logins> {
+    let Some(p) = path else { return Ok(BTreeMap::new()) };
+    let text = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let m: BTreeMap<String, i64> = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(m.into_iter().map(|(l, a)| (l.to_ascii_lowercase(), AccountId(DbId(a)))).collect())
+}
+
 pub fn ghes(o: &Opts) -> Res<()> {
-    let accounts = match o.accounts {
-        None => Map(BTreeMap::new()),
-        Some(p) => {
-            let text = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let m: BTreeMap<String, i64> =
-                serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-            Map(m.into_iter().map(|(l, a)| (l, AccountId(DbId(a)))).collect())
-        }
-    };
+    let (known, claimed) = (logins(o.accounts)?, logins(o.claimed)?);
     let scratch = std::env::temp_dir().join(format!("graftyard-import-{}", crate::config::hex(&random::<6>())));
     std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-    let res = run(o, &accounts, &scratch);
+    let res = run(o, &known, &claimed, &scratch);
     let _ = std::fs::remove_dir_all(&scratch);
     res
 }
 
-fn run(o: &Opts, accounts: &Map, scratch: &Path) -> Res<()> {
+fn write(o: &Opts, name: &str, requests: &[Value]) -> Res<PathBuf> {
+    let path = o.out.join(name);
+    crate::apps::write_requests(&path, requests)?;
+    Ok(path)
+}
+
+fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: &Path) -> Res<()> {
     let records = read_archive(o.archive, scratch)?;
     let bare: PathBuf = scratch.join("repositories").join(format!("{}.git", o.source));
     let (mut git_data, pack) = if bare.is_dir() { bundle(&bare)? } else { (Git::default(), Vec::new()) };
     preflight(pack.len() as u64, o.plan)?;
+    migration::repository(&records, o.source)?;
     std::fs::create_dir_all(o.out).map_err(|e| format!("{}: {e}", o.out.display()))?;
+    let ids = accounts::Ids { known, claimed };
+    let every: accounts::Logins = known.iter().chain(claimed).map(|(l, a)| (l.clone(), *a)).collect();
+    let claims = accounts::claims(&records, &every)?;
+    if !claims.is_empty() {
+        let path = write(o, "claims.json", &claims)?;
+        println!(
+            "{}: {} login claims for the archive's users and orgs with no account here. Send them, record each answer \
+             as {{\"login\": id}} in a file, and run again with --claimed <file>",
+            path.display(),
+            claims.len()
+        );
+        return Ok(());
+    }
+    let Some(repo) = o.repo else {
+        let default = InstallToml::load(o.config).ok().and_then(|t| t.default_placement);
+        let (reqs, sum) = accounts::accounts_requests(&records, o.source, &ids, default.as_ref(), now())?;
+        let path = write(o, "accounts.json", &reqs)?;
+        println!(
+            "{}: {} requests: {} accounts created ({} mapped), {} emails, {} SSH keys, {} GPG keys, {} org memberships, \
+             then the repository's create. Send them in order and run again with --repo <its AuthzOut::Repo id>",
+            path.display(),
+            reqs.len(),
+            sum.created,
+            sum.mapped,
+            sum.emails,
+            sum.ssh_keys,
+            sum.gpg_keys,
+            sum.members
+        );
+        return Ok(());
+    };
+    let (reqs, sum) = accounts::owner_requests(&records, o.source, repo, &ids)?;
+    let owner_path = write(o, "owner.json", &reqs)?;
+    println!(
+        "{}: {} requests: {} teams, {} grants, {} legacy_id rows",
+        owner_path.display(),
+        reqs.len(),
+        sum.teams,
+        sum.grants,
+        sum.legacy_rows
+    );
+    let accounts = Map(every);
     let placed = (pack.len() > INLINE_MAX).then(|| o.out.join(format!("{}.pack", o.source.replace('/', "_"))));
     if placed.is_none() && !pack.is_empty() {
         git_data.pack = Some(graftyard_git::PackRef::Inline(pack.clone()));
     }
     let import = Ulid::new(now(), random());
-    let p = migration::plan(&records, o.source, o.repo, import, accounts, git_data, ITEMS_PER_STEP)?;
+    let p = migration::plan(&records, o.source, repo, import, &accounts, git_data, ITEMS_PER_STEP)?;
     if let Some(path) = &placed {
         std::fs::write(path, &pack).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    let chain = ChainId::Repo(o.repo);
+    let chain = ChainId::Repo(repo);
     let total = p.steps.len();
     let requests: Vec<Value> = p
         .steps
@@ -188,13 +253,12 @@ fn run(o: &Opts, accounts: &Map, scratch: &Path) -> Res<()> {
             r
         })
         .collect();
-    let path = o.out.join("requests.json");
-    crate::apps::write_requests(&path, &requests)?;
+    let path = write(o, "requests.json", &requests)?;
     println!(
         "{}: {total} steps for repo:{} ({} issues, {} pull requests of which {} merged, {} comments, {} reviews, {} \
          releases, {} hooks); pack {} bytes, within the {:?} plan's {}",
         path.display(),
-        o.repo.0.0,
+        repo.0.0,
         p.issues,
         p.pulls,
         p.merged,
@@ -234,7 +298,7 @@ mod tests {
         t.append_data(&mut h, name, body.as_bytes()).unwrap();
     }
 
-    /// A tar.gz as `ghe-migrator` writes one: two record files and a bare repository with `main` and a tag.
+    /// A tar.gz as `ghe-migrator` writes one: three record files and a bare repository with `main` and a tag.
     fn archive(dir: &Path) -> PathBuf {
         let work = dir.join("work");
         std::fs::create_dir_all(&work).unwrap();
@@ -253,6 +317,8 @@ mod tests {
         let repo = json!([{ "type": "repository", "url": r, "name": "tool", "default_branch": "main",
             "created_at": "2019-01-02T03:04:05Z", "private": true }]);
         add(&mut t, "./repositories_000001.json", repo);
+        let users = json!([{ "type": "user", "url": "https://ghes.example.com/alice", "login": "alice" }]);
+        add(&mut t, "./users_000001.json", users);
         let issue = json!([{ "type": "issue", "url": format!("{r}/issues/5"), "repository": r,
             "user": "https://ghes.example.com/alice", "title": "five", "body": "see #5",
             "created_at": "2019-02-01T00:00:00Z" }]);
@@ -266,24 +332,40 @@ mod tests {
     fn an_archive_becomes_ordered_import_requests_with_the_bundle_inline() {
         let dir = scratch();
         let accounts = dir.join("accounts.json");
-        std::fs::write(&accounts, r#"{"alice": 41}"#).unwrap();
         let out = dir.join("out");
-        let o = Opts {
+        let mut o = Opts {
             archive: &archive(&dir),
             source: "octo/tool",
-            repo: RepoId(DbId(7)),
+            repo: None,
             plan: Plan::Pro,
-            accounts: Some(&accounts),
+            accounts: None,
+            claimed: None,
+            config: &dir.join("install.toml"),
             out: &out,
         };
+        let read =
+            |name: &str| -> Vec<Value> { serde_json::from_slice(&std::fs::read(out.join(name)).unwrap()).unwrap() };
+        let ops = |v: &[Value]| v.iter().map(|r| r["op"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        // The stage follows what the run is given: claims while alice has no account, then the accounts stage, which
+        // here only creates the repository, then the repository's own steps.
         ghes(&o).unwrap();
+        assert_eq!(ops(&read("claims.json")), ["ClaimLogin (alice)"]);
+        assert!(!out.join("accounts.json").exists() && !out.join("requests.json").exists());
+        std::fs::write(&accounts, r#"{"Alice": 41, "octo": 40}"#).unwrap();
+        o.accounts = Some(&accounts);
+        ghes(&o).unwrap();
+        assert_eq!(ops(&read("accounts.json")), ["CreateRepoWith (octo/tool)"]);
+        assert!(!out.join("requests.json").exists());
+        o.repo = Some(RepoId(DbId(7)));
+        ghes(&o).unwrap();
+        assert_eq!(ops(&read("owner.json")), ["Legacy"]);
         let v: Vec<Value> = serde_json::from_slice(&std::fs::read(out.join("requests.json")).unwrap()).unwrap();
         let cmds: Vec<ImportCmd> = v
             .iter()
             .map(|r| {
                 assert_eq!(
                     (r["kind"].as_str(), &r["chain"]),
-                    (Some("graftyard.repo.command"), &json!(ChainId::Repo(o.repo)))
+                    (Some("graftyard.repo.command"), &json!(ChainId::Repo(RepoId(DbId(7)))))
                 );
                 match serde_json::from_value::<RepoCmd>(r["cmd"].clone()).unwrap() {
                     RepoCmd::Import(c) => c,

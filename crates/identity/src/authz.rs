@@ -22,6 +22,7 @@ use crate::credential::{
 };
 use crate::enc;
 use crate::ids::{IdBlock, IdCursor};
+use crate::legacy::{LEGACY_ROWS_MAX, LEGACY_URL_MAX, LegacyKind, LegacyRow, LegacyRows};
 use crate::names::{ClientRoute, NameKey, NamesRead, RepoName, RepoNameKey, SlugRow, name_shard};
 use crate::org::{
     self, INVITATION_TTL, InstanceAuth, InvitationEvent, InvitationGrant, InvitationId, InvitationRow, Invitee,
@@ -33,7 +34,7 @@ use crate::tokens::RepoScope;
 use crate::{
     AUTHZ_FORMAT, AUTHZ_FORMAT_V2, AUTHZ_FORMAT_V3, AUTHZ_FORMAT_V4, AUTHZ_FORMAT_V11, AUTHZ_FORMAT_V12,
     AUTHZ_FORMAT_V13, AUTHZ_FORMAT_V14, AUTHZ_FORMAT_V15, AUTHZ_FORMAT_V16, AUTHZ_FORMAT_V17, AUTHZ_FORMAT_V18,
-    AUTHZ_FORMAT_V19, AUTHZ_FORMAT_V21,
+    AUTHZ_FORMAT_V19, AUTHZ_FORMAT_V20, AUTHZ_FORMAT_V21,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -234,6 +235,9 @@ pub enum AuthzEvent {
         code: [u8; 32],
         row: Option<crate::manifest::ManifestCode>,
     },
+    // ---- M7-WP6, format 20 ----
+    /// An import's `legacy_id` row (`crate::legacy`): an archive account, team, or repository and its id here.
+    Legacy(LegacyRow),
 }
 
 /// An account's tombstone (`AuthzEvent::Deleted`).
@@ -458,8 +462,29 @@ impl Record for AuthzEvent {
                     e.option(r.description.as_ref(), |e, d| e.str(d));
                 });
             }
+            AuthzEvent::Legacy(r) => {
+                e.u8(27);
+                legacy_row(&mut e, r);
+            }
         }
     }
+}
+
+/// A `legacy_id` row's URL: a web URL with a path, at most `LEGACY_URL_MAX` bytes.
+fn legacy_url(url: &str) -> bool {
+    let web = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    url.len() <= LEGACY_URL_MAX && web.is_some_and(|w| w.contains('/'))
+}
+
+/// Whether this chain names `repo` `Live`, in the entry's view.
+fn live_here(s: &AuthzScratch<'_>, repo: RepoId) -> bool {
+    s.fold.names.iter().any(|(k, _)| matches!(s.name(k), Some(RepoEntry::Live { repo: r, .. }) if r == repo))
+}
+
+fn legacy_row(e: &mut Enc, r: &LegacyRow) {
+    e.u8(r.kind as u8);
+    e.str(&r.url);
+    enc::db(e, r.id);
 }
 
 /// Whether every repository `a` reaches, `b` reaches too.
@@ -684,6 +709,9 @@ impl ActionsRows {
             AuthzEvent::ManifestCode { code, row: None } => {
                 self.more.more.more.more.more.codes.remove(code);
             }
+            AuthzEvent::Legacy(r) => {
+                self.more.more.more.more.more.more.ids.insert((r.kind, r.url.clone()), r.id);
+            }
             _ => {}
         }
     }
@@ -817,6 +845,11 @@ impl AuthzFold {
     /// The owner's Actions rows: `SealKey`s and org secrets and variables.
     pub fn actions(&self) -> &ActionsRows {
         &self.more.more.more.more
+    }
+
+    /// An import's `legacy_id` rows for accounts, teams, and repositories (format 0x12.20, `crate::legacy`).
+    pub fn legacy(&self) -> &LegacyRows {
+        &self.actions().more.more.more.more.more.more
     }
 
     /// The name `/repositories/{id}` renders a repository under, for the owner its `RepoOwner` row names: its `Live`
@@ -1086,7 +1119,8 @@ where
         | AuthzEvent::CodeMode { .. }
         | AuthzEvent::Deleted { .. }
         | AuthzEvent::Undeleted { .. }
-        | AuthzEvent::ManifestCode { .. } => {}
+        | AuthzEvent::ManifestCode { .. }
+        | AuthzEvent::Legacy(_) => {}
         AuthzEvent::TwoFactorRequired { .. } => {}
         AuthzEvent::Team(TeamEvent::Created { team, .. }) => t.ids.apply_assigned(team.0),
         AuthzEvent::Invitation(InvitationEvent::Sent { id, .. }) => t.ids.apply_assigned(id.0),
@@ -1223,6 +1257,7 @@ impl Scratch for AuthzScratch<'_> {
                 | AuthzEvent::Undeleted { .. }
                 | AuthzEvent::TwoFactorRequired { .. }
                 | AuthzEvent::ManifestCode { .. }
+                | AuthzEvent::Legacy(_)
         ) {
             self.actions.to_mut().write(ev);
         }
@@ -1281,6 +1316,9 @@ impl Scratch for AuthzScratch<'_> {
             }
             AuthzEvent::InstanceAuth(_) if !self.fold.owner.is_some_and(is_install_account) => {
                 Err("InstanceAuth off the install's own chain".into())
+            }
+            AuthzEvent::Legacy(r) if self.actions.more.more.more.more.more.more.get(r.kind, &r.url).is_some() => {
+                Err(format!("{:?} {} has a legacy_id row", r.kind, r.url).into())
             }
             AuthzEvent::Deleted { .. } if self.tombstone().is_some() => Err("the account is deleted twice".into()),
             AuthzEvent::Deleted { .. } if self.fold.owner.is_some_and(is_install_account) => {
@@ -1652,6 +1690,23 @@ pub enum AuthzOp {
         client_secret: crate::apps::SecretHash,
         webhook_secret: Box<[u8]>,
     },
+    // ---- M7-WP6, format 20 ----
+    /// An import's `legacy_id` rows on the importing owner's chain (`crate::legacy`), the operator's only. A row already
+    /// written with the same id is skipped, so a re-sent command writes nothing; one with another id is refused
+    /// `Taken`. A team row names a team of this chain and a repository row a repository it names.
+    Legacy {
+        rows: Vec<LegacyRow>,
+    },
+    /// An imported team, the operator's only: in one entry the team (the next id of the block), its members who are org
+    /// members (one who is not is left out, so an import into an existing org needs no list of who is already in it),
+    /// its grants on repositories this chain names `Live`, and its `legacy_id` row under the archive's `url`. For a team already imported under `url` it writes only the members and grants the team lacks,
+    /// so a re-sent command never makes a second team and a later repository's import adds that repository's grant.
+    ImportTeam {
+        url: Box<str>,
+        name: Box<str>,
+        members: Vec<UserId>,
+        grants: Vec<(RepoId, RepoPermission)>,
+    },
 }
 
 /// `SetActionsSubstitution.pin_map` in a text format: `null` keeps, a digest approves, and `"withdraw"` withdraws.
@@ -1961,6 +2016,27 @@ impl Record for AuthzCmd {
                 e.bytes(&public.0);
                 e.0.extend_from_slice(&client_secret.0);
                 e.bytes(webhook_secret);
+            }
+            AuthzOp::Legacy { rows } => {
+                e.u8(48);
+                e.count(rows.len());
+                for r in rows {
+                    legacy_row(&mut e, r);
+                }
+            }
+            AuthzOp::ImportTeam { url, name, members, grants } => {
+                e.u8(49);
+                e.str(url);
+                e.str(name);
+                e.count(members.len());
+                for u in members {
+                    enc::account(&mut e, u.0);
+                }
+                e.count(grants.len());
+                for (repo, p) in grants {
+                    enc::repo(&mut e, *repo);
+                    e.u8(perm(*p));
+                }
             }
         }
     }
@@ -2643,6 +2719,79 @@ impl AuthzCmd {
                 ];
                 Ok((evs, AuthzOut::Done))
             }
+            AuthzOp::Legacy { rows } => {
+                if !self.cred.is_operator() {
+                    return Err(AuthzErr::Forbidden);
+                }
+                if rows.len() > LEGACY_ROWS_MAX {
+                    return Err(AuthzErr::BadRecord);
+                }
+                let have = &s.actions.more.more.more.more.more.more;
+                let mut seen = LegacyRows::default();
+                let mut evs = SmallVec::new();
+                for r in rows {
+                    if !legacy_url(&r.url) || r.id.0 <= 0 {
+                        return Err(AuthzErr::BadRecord);
+                    }
+                    match have.get(r.kind, &r.url).or_else(|| seen.get(r.kind, &r.url)) {
+                        Some(id) if id == r.id => continue,
+                        Some(_) => return Err(AuthzErr::Taken),
+                        None => {}
+                    }
+                    match r.kind {
+                        LegacyKind::Account => {}
+                        LegacyKind::Team if !s.org.teams.contains_key(&TeamId(r.id)) => return Err(AuthzErr::NoTeam),
+                        LegacyKind::Team => {}
+                        LegacyKind::Repo => {
+                            if !live_here(s, RepoId(r.id)) {
+                                return Err(AuthzErr::NoRepo);
+                            }
+                        }
+                    }
+                    seen.ids.insert((r.kind, r.url.clone()), r.id);
+                    evs.push(AuthzEvent::Legacy(r.clone()));
+                }
+                Ok((evs, AuthzOut::Done))
+            }
+            AuthzOp::ImportTeam { url, name, members, grants } => {
+                if !self.cred.is_operator() {
+                    return Err(AuthzErr::Forbidden);
+                }
+                org_only(s)?;
+                if !legacy_url(url) || members.len() + grants.len() > LEGACY_ROWS_MAX {
+                    return Err(AuthzErr::BadRecord);
+                }
+                if grants.iter().any(|(repo, _)| !live_here(s, *repo)) {
+                    return Err(AuthzErr::NoRepo);
+                }
+                let mut evs: SmallVec<[AuthzEvent; 4]> = SmallVec::new();
+                let (team, row) = match s.actions.more.more.more.more.more.more.get(LegacyKind::Team, url) {
+                    Some(id) => (TeamId(id), s.org.teams.get(&TeamId(id)).ok_or(AuthzErr::NoTeam)?),
+                    None => {
+                        let team = TeamId(s.ids.peek().ok_or(AuthzErr::NeedIdBlock)?);
+                        evs.push(AuthzEvent::Team(TeamEvent::Created { team, name: name.clone() }));
+                        evs.push(AuthzEvent::Legacy(LegacyRow {
+                            kind: LegacyKind::Team,
+                            url: url.clone(),
+                            id: team.0,
+                        }));
+                        (team, &TeamRow::default())
+                    }
+                };
+                let mut joined = std::collections::BTreeSet::new();
+                for u in members.iter().filter(|u| !row.members.contains(u) && s.role(**u).is_some()) {
+                    if joined.insert(*u) {
+                        evs.push(AuthzEvent::Team(TeamEvent::Member { team, user: *u, on: true }));
+                    }
+                }
+                let mut granted = BTreeMap::new();
+                for (repo, p) in grants.iter().filter(|(repo, p)| s.org.team_grants.get(&(*repo, team)) != Some(p)) {
+                    if granted.insert(*repo, *p).is_none() {
+                        evs.push(AuthzEvent::TeamGrant { repo: *repo, team, permission: Some(*p) });
+                    }
+                }
+                Ok((evs, AuthzOut::Team(team)))
+            }
         }
     }
 
@@ -2756,6 +2905,7 @@ impl Command for AuthzCmd {
             }
             AuthzOp::SetTwoFactorRequired { .. } => AUTHZ_FORMAT_V19,
             AuthzOp::PutManifestApp { .. } | AuthzOp::ConvertManifest { .. } => AUTHZ_FORMAT_V21,
+            AuthzOp::Legacy { .. } | AuthzOp::ImportTeam { .. } => AUTHZ_FORMAT_V20,
             AuthzOp::Install { ref row, .. } if row.app == crate::stateless::ACTIONS_APP => AUTHZ_FORMAT_V14,
             AuthzOp::PutAgentApp(_) | AuthzOp::DeleteAgentApp { .. } | AuthzOp::SetOrgAgents { .. } => AUTHZ_FORMAT_V3,
             AuthzOp::PutApp { .. }

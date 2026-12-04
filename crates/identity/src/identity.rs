@@ -57,6 +57,10 @@ pub const IDENTITY_FORMAT_V6: Format = Format { family: 0x14, version: 6 };
 /// M7-WP10: second factors (`crate::factors`): `AddFactor`, `RemoveFactor`, `StartAttempt`, `UseFactor`, `FailAttempt`,
 /// `Confirm` and `HoldForOrg`, with their `IdentityEvent::Factor`. Sent only once `FormatsEnable` enabled it.
 pub const IDENTITY_FORMAT_V7: Format = Format { family: 0x14, version: 7 };
+/// M7-WP6: `IdentityOp::ImportGpg`, an import's GPG key added by the operator (`design/SHARED.md`, `rest:migrations`).
+/// It writes `IdentityEvent::Gpg`, which members read since 0x14.6, so the format guards the op alone. Sent only once
+/// `FormatsEnable` enabled it.
+pub const IDENTITY_FORMAT_V8: Format = Format { family: 0x14, version: 8 };
 /// M7-WP13: `IdentityOp::AdminAudit`, a site admin's line on another account's audit log (DECISIONS "`admin-audit`").
 /// Sent only once `FormatsEnable` enabled it.
 pub const IDENTITY_FORMAT_V9: Format = Format { family: 0x14, version: 9 };
@@ -937,6 +941,13 @@ pub enum IdentityOp {
         action: Box<str>,
         reason: Box<str>,
     },
+    // ---- format 0x14.8 (M7-WP6) ----
+    /// An import's GPG public key (`graftyard import ghes`), the operator's only: `GpgOp::Add`'s checks, and a key
+    /// already listed with the same text writes nothing, so a re-sent import is a no-op.
+    ImportGpg {
+        name: Box<str>,
+        armored: Box<str>,
+    },
 }
 
 /// The longest action and reason an `AdminAudit` line carries [guess: an action name and a sentence].
@@ -1139,6 +1150,11 @@ impl Record for IdentityCmd {
                 e.str(action);
                 e.str(reason);
             }
+            IdentityOp::ImportGpg { name, armored } => {
+                e.u8(38);
+                e.str(name);
+                e.str(armored);
+            }
         }
     }
 }
@@ -1256,6 +1272,7 @@ impl Command for IdentityCmd {
             | IdentityOp::Confirm { .. }
             | IdentityOp::FailAttempt { .. } => IDENTITY_FORMAT_V7,
             IdentityOp::AdminAudit { .. } => IDENTITY_FORMAT_V9,
+            IdentityOp::ImportGpg { .. } => IDENTITY_FORMAT_V8,
             _ => IDENTITY_FORMAT,
         }
     }
@@ -1482,6 +1499,24 @@ impl Command for IdentityCmd {
             | IdentityOp::Confirm { .. }
             | IdentityOp::FailAttempt { .. } => decide_factor(self, f, account, deps),
             IdentityOp::AdminAudit { .. } => unreachable!("decide's 0x14.9 branch above"),
+            IdentityOp::ImportGpg { name, armored } => {
+                if !self.cred.is_operator() {
+                    return Err(IdentityErr::Forbidden);
+                }
+                let rows = f.gpg();
+                let key = crate::gpg::parse(armored).ok_or(IdentityErr::BadGpgKey)?;
+                let key_id = key.primary.key_id;
+                match rows.keys.get(&key_id) {
+                    Some(r) if r.armored == *armored => none(),
+                    Some(_) => Err(IdentityErr::BadGpgKey),
+                    None if rows.keys.len() >= MAX_GPG_KEYS => Err(IdentityErr::BadGpgKey),
+                    None => one(IdentityEvent::Gpg(GpgEvent::Added {
+                        key_id,
+                        name: name.clone(),
+                        armored: armored.clone(),
+                    })),
+                }
+            }
         }
     }
     fn replay(&self, events: &[IdentityEvent]) -> IdentityOut {

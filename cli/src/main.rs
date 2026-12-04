@@ -263,23 +263,30 @@ enum RestoreCmd {
 
 #[derive(Subcommand)]
 enum ImportCmd {
-    /// Maps one repository of a `ghe-migrator` archive into the repository's import steps, checks the install's plan
-    /// against its pack, and writes the steps as request files in order. Creates nothing in Cloudflare.
+    /// Maps one repository of a `ghe-migrator` archive, its users, orgs, teams and keys into request files, in stages:
+    /// login claims, then the accounts and the repository's create, then (with --repo) the owner's teams and
+    /// `legacy_id` rows and the repository's import steps. Checks the install's plan against the pack first. Creates
+    /// nothing in Cloudflare.
     Ghes {
         /// The archive: the tar.gz `ghe-migrator export` writes.
         archive: PathBuf,
         /// The repository in the archive, `owner/name`.
         #[arg(long)]
         source: String,
-        /// The repository's id on this install, already created and empty.
+        /// The repository's id on this install, once the accounts stage's create committed (or an empty repository
+        /// created beforehand); without it the run writes the claims or the accounts stage.
         #[arg(long)]
-        repo: i64,
+        repo: Option<i64>,
         /// The install's zone plan: pro, business or enterprise.
         #[arg(long, default_value = "pro")]
         plan: String,
-        /// JSON `{"login": account id}` for the archive's users that have accounts here; others import as ghost.
+        /// JSON `{"login": account id}` for the archive's users and orgs that already have accounts here, which the
+        /// import maps to instead of creating.
         #[arg(long)]
         accounts: Option<PathBuf>,
+        /// JSON `{"login": account id}` of the answers to the claims stage's login claims.
+        #[arg(long)]
+        claimed: Option<PathBuf>,
         #[arg(long, default_value = "import")]
         out: PathBuf,
     },
@@ -1029,13 +1036,15 @@ fn run(cli: Cli) -> Res<()> {
             };
             restore::apply(config, &src, &genesis, &key, edge.as_deref(), &out, !no_tokens)
         }
-        Cmd::Import { cmd: ImportCmd::Ghes { archive, source, repo, plan, accounts, out } } => {
+        Cmd::Import { cmd: ImportCmd::Ghes { archive, source, repo, plan, accounts, claimed, out } } => {
             import::ghes(&import::Opts {
                 archive: &archive,
                 source: &source,
-                repo: graftyard_types::RepoId(graftyard_types::DbId(repo)),
+                repo: repo.map(|r| graftyard_types::RepoId(graftyard_types::DbId(r))),
                 plan: import::parse_plan(&plan)?,
                 accounts: accounts.as_deref(),
+                claimed: claimed.as_deref(),
+                config,
                 out: &out,
             })
         }
