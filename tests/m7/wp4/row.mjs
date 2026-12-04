@@ -182,12 +182,15 @@ if (line === "before") {
   // A 410 names the oldest cursor its member's ring holds, not the member: each voter's `/status` gives its ring's
   // floor (`feed.floor`) and boots, so the member whose floor is that index served it (the lead, run 5). The cursor is
   // base64url of [1, group u64, index u64].
+  // F316: every voter's ring counters, read whether or not the feed answered 410 (`missPolls` is its flip signal).
+  const sts = await statuses(C);
+  const rings = sts.map((s) => ({ site: s.site, role: s.role, polls: s.feed?.polls ?? null, leaderPolls: s.feed?.leaderPolls ?? null,
+    missPolls: s.feed?.missPolls ?? null, floor: s.feed?.floor ?? null, through: s.feed?.through ?? null }));
   let gone = null;
   if (feed.status === 410) {
     const o = feed.body?.oldest_cursor;
     const b = o ? Buffer.from(o.replace(/-/g, "+").replace(/_/g, "/"), "base64") : null;
     const at = (c) => (c ? Buffer.from(c.replace(/-/g, "+").replace(/_/g, "/"), "base64").readBigUInt64BE(9).toString() : null);
-    const sts = await statuses(C);
     gone = { oldest: b ? b.readBigUInt64BE(9).toString() : null, before: at(before.cursor),
       members: sts.map((s) => ({ site: s.site, role: s.role, boot: s.boot, boots: s.boots, floor: s.feed?.floor ?? null, through: s.feed?.through ?? null })) };
   }
@@ -216,7 +219,7 @@ if (line === "before") {
   const cl2 = await clusters();
   ev({
     bodies: { same, of: Object.keys(b0).length },
-    feed: { status: feed.status, events: feed.body?.events?.length ?? null, cursor: !!feed.body?.cursor, gone },
+    feed: { status: feed.status, events: feed.body?.events?.length ?? null, cursor: !!feed.body?.cursor, gone, rings },
     deliveries: { pairs: pairs.length, inOrder: order.filter((o) => o.ok).length, bad: order.filter((o) => !o.ok).slice(0, 10) },
     clusters: { before: before.clusters, after: cl, unchanged: JSON.stringify(before.clusters) === JSON.stringify(cl) },
     lf17: { pushed, checkRun: run && { conclusion: run.conclusion, title: run.output?.title, head: run.head_sha }, verdict: verdict && { verdict: verdict.verdict, last_push: verdict.last_push }, clustersAfterPush: cl2 },

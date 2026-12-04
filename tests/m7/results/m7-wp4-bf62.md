@@ -809,3 +809,122 @@ plus the orphan.
 | 15:02Z | 14:45Z, `fbdebe6c` | 0.65 CPU-s and 6 GiB a minute | $0.129 |
 | 15:20Z | 15:15Z, `fbdebe6c` | the same | $0.147 |
 | 15:50Z | 15:45Z, `fbdebe6c` | the same | $0.174 |
+
+## Sixth run (2026-12-04, main `4e52e2b0`): F315 and F316 hold hosted; every measured BF-62 line passes
+
+**Result: PASS on the four BF-62 lines `row.mjs` measures; the `MetaHalf` line is still not measured.** Under the
+split's load, 18,826 commands in 23.9 min, 0 answered 503 (145 merges did in the fifth run), and `merge_plan`'s git cache
+logged no 4,096-connection error. The pre-split feed cursor continued (200, cursor returned, no 410). Every voter's
+`/status` counted `missPolls` 0 during the row. $3.41 on the prefix meter at 21:33:36Z, torn down by 21:42:33Z.
+
+### Steps (sixth run)
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| Builds from `4e52e2b0` | 20:23 to 20:35 | CLI; site with `test-faults`; image `graft-m7w4-gitshard:4e52e2b0` (new digest: `containers/git/server/compose.go` changed since the fifth run) |
+| Row start | 20:23:13 | $0 on `graft-m7w4-` |
+| `init`, `sites add` a, then b and c | 20:31 to 20:39 | Site a added alone first, so a, b, c are ids 0, 1, 2 with no retry (the fifth run's id-order unwind avoided); rtt 0 -> 1 103 ms, 0 -> 2 153 ms |
+| `apps init`, site day, genesis, edge, `install --genesis` | 20:39 to 20:46 | The site day's scripts carry `enable_request_signal` (F315), compat date 2026-10-01; genesis `18f605ee…` at `Release` index 3; precreate loop stopped |
+| Apps, tools edge, hook sink, mint key, `graft-m7w4-ops`, edge with `--ops` | 20:46 to 20:48 | App 65536 and 131072, all seven commands `ok`; `PutVerifyingKey` ok |
+| Seed, agent heads `pre1`, F275 probe `small` | 20:48 to 20:52 | Every route 200 or 201 |
+| Comment seed, F276 poll (`f276.mjs`, 1,500 s) | 20:53:00 to 20:53:55 | 140,000 rows; 422,047,744, 421,994,496 and 421,994,496 bytes; digests equal (`tests/m7/raw/bf62r6/seedrows.json`). Site a led throughout the poll |
+| F275 probe `seeded` | 20:55, 20:56 | Every route 200 or 201 five times (the first try was cut by a local 35 s timeout, not by the install) |
+| `before` | 20:56:47 | 100 of 100 bodies; feed 200 with a cursor at index 959; clusters PRs #1 and #2 `overlap:1`, #3 none |
+| `split` | 20:56:57 to 21:20:54 | `splitAt` 421,338,560 on each member, `force` on the leader (site a); slim from 20:58:14, done at 21:20:34 (22.3 min); the service stopped at the summary line |
+| `after` | 21:21:53 | Below |
+| F310's route map (`f310.mjs 3`) | 21:30 to 21:32 | Below |
+| Teardown | 21:33 to 21:42 | Below |
+
+### Split line (sixth run)
+
+`row.mjs split` sent 18,826 commands in 23.9 min (13.1 a second), to the slim end, under the $9 stop
+(`tests/m7/raw/bf62r6/bf62.jsonl`, the `summary` line):
+
+| Kind | 2xx | 503 | Other |
+| --- | --- | --- | --- |
+| comment | 13,277 | 0 | 9 no answer (client) |
+| ref | 3,660 | 0 | |
+| commit (tree, commit, ref update) | 3,658 | 0 | 2 no answer (client) |
+| pr | 2,831 | 0 | 829 422 (a head branch whose load write had not landed, as in the fifth run) |
+| release | 1,880 | 0 | |
+| issue | 100 | 0 | |
+| merge | 345 | **0** | 1,787 409 (base moved), 1 no answer (client) |
+
+**F315 hosted.** Site a's `GitShard` fetch events for 21:16 to 21:18, the load's busiest minutes on the leader's site
+(Workers Logs, 35,003 events): `/validate` 607 ok (p50 184 ms) and 677 canceled (p50 2.9 s), `/merge` 339 ok and 3
+canceled, `/objects` 232 ok, `/catchup` 44 ok, and no event naming the container's concurrent-connection limit or
+`warming`. The canceled calls are the given-up calls F315 ends with their caller; in the fifth run the same kind
+stayed open and the container reached 4,096 connections at about minute 25.
+
+### `after` (sixth run)
+
+| Line | Result |
+| --- | --- |
+| 100 seeded bodies by key | 100 of 100 equal |
+| Feed cursor from `before` | **200**, cursor returned, no 410. `feed.rings`: site a (leader) `polls` 0; site b (follower) `polls` 15, ring floor 839 through 8,920, which holds the cursor's index 959; site c `polls` 0. `missPolls` 0 on every voter, so no poll needed the leader fallback (`feed-ring-miss`) |
+| Hook deliveries | **Pass.** 100 pairs, 100 in order, 0 bad |
+| Clusters | Unchanged: PRs #1 and #2 `overlap:1`, #3 none |
+| LF-17 | **Pass.** The `after-slim` head `227033bd…` on `graftyard/a1/work` got its `graftyard/overlap` check run, `neutral`, "1 overlapping ref(s), worst conflict"; `/overlaps` for a1 answered a2 `conflict` at its `pre1` head |
+| `sqliteFull` | 0, 0, 0 |
+| Split state | Slim done on all three members (table 5, `last` empty); 467.1, 463.7 and 463.6 MB |
+
+The feed answered 0 events past index 959 because the load's commands make no `ActivityEvent` (no lease, task,
+agent push, verdict or agent PR between `before` and `after`); the `after-slim` push came after the read.
+
+### After the row: the group idles and every member restarts
+
+From 21:22:58 every voter's ring read floor = through = 8,929 (`tests/m7/raw/bf62r6/feed-idle.txt`), and the same
+`before` cursor got 410 from 21:23. Each `/status` read 50 s or more apart from 21:28 showed a new `boot` on all three
+members, with `leader: null` in term 2 until the next write (the F302 state: no member campaigns while idle). Site b's
+Workers Logs for 21:21 to 21:26 hold no error or exceeded-limit event, only three `canceled` invocations [inference:
+idle object restarts, since the boot changes only when the object restarts; why each restart drops the leader role is
+F302, not fixed by the lead's ruling]. Each member's ring is keyed by object and boot (`feed-per-member`), so a restart
+clears it, and a cursor from before the restart gets 410 by the ring rule in `design/AGENT-LAYER.md`, "Activity feed".
+F310's route map then ran first on the idle group: its first `POST issues/{n}/comments` answered 503 after 4.9 s ("the
+repository's tier rows did not answer; retry (repo:196608: every member asked shed the read: overloaded)"), while the
+group had no leader; its next two and every other route answered 200 or 201. Neither falls inside the row's window,
+and BF-62's lines pass as measured, but a client polling the feed across an idle minute loses its cursor.
+
+### F310's route map (sixth run)
+
+`f310.mjs 3` after the load (`tests/m7/raw/bf62r6/f310.jsonl`): every route answered 200 or 201 three times except the
+first comment above, and none moved a voter's whole-tier `rows` count (0 of 3 each).
+
+### BF-62 by line (sixth run)
+
+| Line | Result |
+| --- | --- |
+| Zero `SQLITE_FULL` | Pass (0, 0, 0) |
+| No metadata write gets 503 | **Pass** (0 of 18,826) |
+| `MetaHalf` within 60 s, none lost or doubled | Not measured by `row.mjs`, as in every run |
+| Comment never delivered before its issue, 100 of 100 | Pass (100 of 100) |
+| Pre-split feed cursors continue with no 410 | **Pass** (200 at `after`, from the cursor's own follower's ring) |
+
+### Spend (sixth run)
+
+`PREFIX=graft-m7w4- tests/fanout/acctcost.py 2026-12-04T20:23:13Z` (`tests/m7/raw/bf62r6/spend.jsonl`):
+
+| Read | `graft-m7w4-` |
+| --- | --- |
+| 20:23:13Z, start | $0 |
+| 20:52:50Z, before the comment seed | $0.06 |
+| 21:02:05Z, split (the row's own read) | $1.76 |
+| 21:17:26Z, split (the row's own read) | $2.97 |
+| 21:29:32Z, after `after` | $3.38 |
+| 21:33:36Z, before teardown | **$3.41** |
+
+The prefix meter names usage by listed application and script, so it reads $0 once they are deleted (21:43:34Z). Six
+runs: $11.12 + $3.41 = $14.53 on the prefix, plus the fourth run's orphan ($0.354).
+
+## Teardown (sixth run)
+
+| Step | Result |
+| --- | --- |
+| 21:33:36Z, before teardown | `prefix_usd` **$3.41** |
+| `teardown.py --sweep` | 15 torn down, all 200, no shard container running, exit 0 |
+| Workers Logs saved first | `~/.cache/m7w4c/logs/`: the idle window on each site, site a's load minutes, the route map's edge minute |
+| Deleted (21:36:40Z) | 3 queue consumers; 7 scripts with `force=true` (edge, hooksink, ops, site-a, site-b, site-c, tools-edge); 3 container applications |
+| Buckets | Emptied (28, 27 and 5 objects); no open multipart upload on any of the three; deleted |
+| Queues, secrets | One queue DELETE hung over 4 minutes with no answer; the script was stopped, and the queue it was on was gone at the read-back. The other two queues and the 5 secrets (`MCP_APP_KEY_A`, `MCP_CLIENT_SECRET_A`, `INSIGHTS_APP_KEY_A`, `MCP_SEAL_KEY_A`, `mint-wrap-key`) were deleted one by one, all `success` |
+| Durable Object namespaces, image | Namespaces gone with their scripts; image `graft-m7w4-gitshard:4e52e2b0` deleted |
+| 21:42:33Z, read-back | No script, container application, bucket, queue, secret or Durable Object namespace with the prefix; the image list holds none for `m7w4` |
