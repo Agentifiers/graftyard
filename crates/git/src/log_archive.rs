@@ -589,6 +589,11 @@ pub trait ArchiveHost {
     async fn mark(&self, pack: &PackRef, index: Index);
     /// Create-only puts of the archive object; how many buckets hold it.
     async fn put(&self, key: &str, bytes: &[u8], digest: Digest) -> Result<usize, String>;
+    /// What must hold an archive object before it is recorded (`Copies::of` the group's record): two buckets, or one on
+    /// `Solo`.
+    fn copies(&self) -> crate::Copies {
+        crate::Copies::TwoRegions
+    }
     /// Records the events under `request` in `format` and waits for the entry: its index.
     async fn record(&self, request: RequestId, format: Format, events: Vec<RepoEvent>) -> Result<Index, String>;
     /// The wall clock in ms, which paces a failed promotion's retries (`RETRY_FIRST_MS`). Not the fold's time, which an
@@ -909,7 +914,7 @@ async fn archive<H: ArchiveHost>(h: &H, v: &View, first: Due, target: u64, range
         drop(rows);
         let key = a.key.to_string();
         let held = h.put(&key, &object, a.digest).await?;
-        if held < 2 {
+        if held < h.copies().count() {
             return Err(format!("archive {key} is in {held} buckets"));
         }
         done.push((a, key));

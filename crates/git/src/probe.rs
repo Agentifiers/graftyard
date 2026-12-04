@@ -111,11 +111,7 @@ fn meets(sites: &SiteTable, held: &[SiteId], copies: Copies) -> bool {
     let mut regions: Vec<Region> = held.iter().filter_map(|s| sites.get(*s)).map(|s| s.region).collect();
     regions.sort_by_key(|r| r.hint());
     regions.dedup();
-    let need = match copies {
-        Copies::TwoRegions => 2,
-        Copies::Solo => 1,
-    };
-    regions.len() >= need
+    regions.len() >= copies.count()
 }
 
 #[cfg(test)]

@@ -533,6 +533,21 @@ pub fn shard_network(repo: RepoId, net: Option<NetworkId>) -> NetworkId {
     net.unwrap_or(NetworkId::of_root(repo))
 }
 
+/// The local `shard-server` a shard object serves from instead of its container (`host::set_shard_url`), or `None`.
+/// Only an evaluation install on workerd has one (`design/DESIGN.md`, "Deployment modes"): the genesis carries the
+/// signed `evaluation` flag, the object has no container (the bundle's config binds none, and a Cloudflare script
+/// always does), and `url` is `http://` to a loopback address, where the bundle runs `shard-server` beside workerd.
+/// Any other `SHARD_URL` is ignored, so a variable set on a hosted script never moves its shards off their containers.
+pub fn local_shard_url(url: &str, evaluation: bool, container: bool) -> Option<&str> {
+    let authority = url.strip_prefix("http://")?.split('/').next()?;
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once("]:")?.0,
+        None => authority.rsplit_once(':')?.0,
+    };
+    let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback());
+    (evaluation && !container && loopback).then_some(url)
+}
+
 /// The policy has no `max_instances`, so a shard object starts its container only while its index is under the cap.
 pub fn may_start(shard: u16, count: u16) -> bool {
     shard < count + HOT_POOL

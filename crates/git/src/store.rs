@@ -2,7 +2,9 @@
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use graftyard_types::{ChainId, Digest, Index, NetworkId, Region, SiteId, SiteSet, SiteTable};
+use graftyard_types::{
+    ChainId, Digest, Index, NetworkId, PlacementName, PlacementRecord, Region, SiteId, SiteSet, SiteTable,
+};
 use sha2::{Digest as _, Sha256};
 
 use crate::bucket::{Bucket, PutNew, StoreError};
@@ -16,6 +18,22 @@ pub enum Copies {
     TwoRegions,
     /// One bucket, for `Solo`.
     Solo,
+}
+
+impl Copies {
+    /// What a stored pack or blob of a group on `record` needs: one bucket on `Solo`, whose record names one site, and
+    /// two regions on every other placement.
+    pub fn of(record: &PlacementRecord) -> Copies {
+        if record.name == PlacementName::Solo { Copies::Solo } else { Copies::TwoRegions }
+    }
+
+    /// How many buckets, each in its own region, must hold the bytes.
+    pub fn count(self) -> usize {
+        match self {
+            Copies::TwoRegions => 2,
+            Copies::Solo => 1,
+        }
+    }
 }
 
 /// One bucket's answer to a create-only put of the pack.
@@ -52,11 +70,7 @@ pub fn durable_sites(results: &[(SiteId, Region, PutOutcome)], copies: Copies) -
     let mut regions: Vec<Region> = held.iter().map(|(_, r)| *r).collect();
     regions.sort_by_key(|r| r.hint());
     regions.dedup();
-    let need = match copies {
-        Copies::TwoRegions => 2,
-        Copies::Solo => 1,
-    };
-    if regions.len() >= need {
+    if regions.len() >= copies.count() {
         Ok(SiteSet::of(held.iter().map(|(s, _)| *s)))
     } else {
         Err(PlaceError::TooFew { held: held.len(), regions: regions.len() })

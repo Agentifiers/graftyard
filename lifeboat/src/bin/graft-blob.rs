@@ -7,6 +7,9 @@
 //! - `GET /<key>?sha256=<hex>`: the bytes if they hash to it; 404 if absent; 500 `corrupt` and never the bytes if not.
 //! - `POST /_scrub`: each key against its recorded SHA-256 (`<key>.sha256` beside it), repaired from `--sibling` roots
 //!   that hold a good copy; answers each key's outcome.
+//! - Any request with `x-graft-bucket: <bucket>`: workerd's R2 binding protocol on that bucket (`graftyard_lifeboat::r2`),
+//!   which an evaluation bundle's `BUCKET_<n>` reaches through an external service that injects the header (F250).
+//!   Its objects live under `r2/<bucket>/`, durable before each answer as a put above is.
 //!
 //!     graft-blob --root <dir> [--listen 127.0.0.1:8790] [--sibling <dir>]...
 
@@ -15,6 +18,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use graftyard_lifeboat::blob::{self, BlobError, Fs, FsError, Scrubbed};
+use graftyard_lifeboat::r2;
 
 /// The host's filesystem under `root`. `fsync` and `fsync_dir` are real (`File::sync_all` on the file or the open
 /// directory), and `link` is a hard link, which fails when the name exists.
@@ -52,7 +56,11 @@ impl Fs for Disk {
         fs::hard_link(self.at(from), t).map_err(io)
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
-        fs::rename(self.at(from), self.at(to)).map_err(io)
+        let t = self.at(to);
+        if let Some(d) = t.parent() {
+            fs::create_dir_all(d).map_err(io)?;
+        }
+        fs::rename(self.at(from), t).map_err(io)
     }
     fn fsync_dir(&mut self, dir: &str) -> Result<(), FsError> {
         fs::File::open(self.at(dir)).and_then(|f| f.sync_all()).map_err(io)
@@ -137,10 +145,29 @@ fn main() {
     let left = blob::start(&mut disk).expect("start");
     eprintln!("graft-blob: {} on {listen}; {left} temp files removed", root.display());
     let server = tiny_http::Server::http(&listen).expect("listen");
-    let mut nonce: u64 =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let mut nonce: u64 = now();
+    // The R2 store's names come from its own nonce, from the clock at start, so a restart never reuses one.
+    let mut store = r2::Store::new(now() ^ (1 << 62));
     for mut req in server.incoming_requests() {
         nonce = nonce.wrapping_add(1);
+        let header = |k: &'static str| req.headers().iter().find(|h| h.field.equiv(k)).map(|h| h.value.to_string());
+        if let Some(bucket) = header("x-graft-bucket") {
+            let rpc = header("cf-r2-request");
+            let size = header("cf-r2-metadata-size").and_then(|v| v.parse().ok());
+            let mut body = Vec::new();
+            if req.as_reader().read_to_end(&mut body).is_err() {
+                reply(req, 400, "body\n");
+                continue;
+            }
+            let r = r2::serve(&mut store, &mut disk, &bucket, rpc.as_deref(), size, &body, now() / 1_000_000);
+            let mut resp = tiny_http::Response::from_data(r.body).with_status_code(r.status);
+            for (k, v) in r.headers {
+                resp.add_header(tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()).expect("header"));
+            }
+            let _ = req.respond(resp);
+            continue;
+        }
         let url = req.url().to_string();
         let (path, query) = url.split_once('?').unwrap_or((&url, ""));
         let key = path.trim_start_matches('/').to_string();

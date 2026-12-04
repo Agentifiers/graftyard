@@ -2967,8 +2967,8 @@ impl<F: Family> Host<F> {
     /// `to` (`design/DESIGN.md`, Shape, "Packs": "followers truncate only through a committed range whose key they
     /// can HEAD in two buckets"). The row at `to` stays as the stored log's base: its term and digest anchor the next
     /// entry, and restore starts above it. Entries through `to` are archived either way (`RepoFold::first_index`).
-    /// A key in fewer than two buckets truncates nothing and raises an alarm; re-putting the copy is not built. A
-    /// lifeboat truncates nothing.
+    /// A key in fewer than two buckets (one on `Solo`, `Copies::of`) truncates nothing and raises an alarm;
+    /// re-putting the copy is not built. A lifeboat truncates nothing.
     /// Whether the log was truncated.
     async fn truncate(self: &Rc<Self>, key: &str, to: u64) -> bool {
         // A lifeboat keeps its whole log: its git copy rebuilds from every entry's own packs, and it has no buckets
@@ -2978,6 +2978,7 @@ impl<F: Family> Host<F> {
         }
         self.settled().await;
         let Ok(site) = SiteEnv::read(&self.env) else { return false };
+        let need = self.core.borrow().as_ref().map_or(2, |c| graftyard_git::Copies::of(&c.join.record).count());
         let mut held = 0;
         for s in &site.sites.0 {
             if let Ok(b) = self.env.bucket(&format!("BUCKET_{}", s.id.0))
@@ -2986,7 +2987,7 @@ impl<F: Family> Host<F> {
                 held += 1;
             }
         }
-        if held < 2 {
+        if held < need {
             console_error!("archive {key} is in {held} buckets; the log is not truncated");
             self.stats.borrow_mut().alarms.push(format!("{} archive {key} in {held} buckets", now_ms()));
             return false;

@@ -459,6 +459,10 @@ impl ArchiveHost for SiteHost<'_> {
         self.h.stats.borrow_mut().marker_failures += failed as u32;
     }
 
+    fn copies(&self) -> git::Copies {
+        self.chain().map_or(git::Copies::TwoRegions, |(_, r)| git::Copies::of(&r))
+    }
+
     /// The first two of the record's sites, as the bed's archive route put them; `Host::truncate` HEADs every
     /// site's bucket, so any two count.
     /// Both puts at once, from the same bytes: an archive step puts up to `ARCHIVE_PIECES` objects, and their puts are
@@ -607,7 +611,7 @@ async fn promote(env: &Env, p: &Promote) -> std::result::Result<Option<PackRef>,
         .map(|s| Ok((*s, git::host::R2(env.bucket(&format!("BUCKET_{}", s.0)).map_err(|e| e.to_string())?))))
         .collect::<std::result::Result<_, String>>()?;
     let refs: Vec<(SiteId, &git::host::R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
-    let store = git::PackStore { sites: &site.sites, buckets: &refs, copies: git::Copies::TwoRegions };
+    let store = git::PackStore { sites: &site.sites, buckets: &refs, copies: git::Copies::of(&p.record) };
     let (mut last, mut skipped) = (String::new(), 0);
     let sites = git::promote_sites(&p.record, site.id);
     for (i, at) in sites.iter().copied().enumerate() {

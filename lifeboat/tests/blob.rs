@@ -164,3 +164,124 @@ fn the_scrub_repairs_from_a_sibling_that_matches_and_reports_what_none_can() {
     assert_eq!(d.after_crash().read(KEY).unwrap().as_deref(), Some(&b"good"[..]), "the repair is durable");
     assert_eq!(blob::scrub(&mut d, "pack/5/gone", &want, &[&good], 5), Ok(Scrubbed::Restored));
 }
+
+/// F250's R2 store on the same disk: a crash before any call of an overwriting put, or of a multipart completion,
+/// leaves the key serving either the old object or the new one whole, never a missing or unchecked body; an `Ok` always
+/// survives; and once restarted, the same completion again succeeds.
+#[test]
+fn r2_writes_survive_a_crash_at_every_call() {
+    use graftyard_lifeboat::r2::{OnlyIf, Store};
+    let (old, new) = (b"old object".to_vec(), b"the new object, longer".to_vec());
+    let any = OnlyIf::default();
+    let read = |d: &mut Disk| {
+        let mut s = Store::new(9);
+        s.load(d, "b0").unwrap();
+        match s.head("b0", "k") {
+            Ok(_) => Some(s.get(d, "b0", "k", None, &any).expect("a listed object serves its checked bytes").1),
+            Err(e) => {
+                assert_eq!(e.code, 10007);
+                None
+            }
+        }
+    };
+    // An overwriting put.
+    let base = || {
+        let mut d = Disk::default();
+        Store::new(1).put(&mut d, "b0", "k", &old, vec![], None, &any, 1).unwrap();
+        let mut a = d.after_crash();
+        a.calls = 0;
+        a
+    };
+    let calls = {
+        let mut d = base();
+        let mut s = Store::new(2);
+        s.load(&mut d, "b0").unwrap();
+        s.put(&mut d, "b0", "k", &new, vec![], None, &any, 2).unwrap();
+        d.calls
+    };
+    for (at, names) in (1..=calls + 1).flat_map(|at| [(at, false), (at, true)]) {
+        let mut d = base();
+        let mut s = Store::new(2);
+        s.load(&mut d, "b0").unwrap();
+        d.crash_at = Some(d.calls + at);
+        let r = s.put(&mut d, "b0", "k", &new, vec![], None, &any, 2);
+        let mut after = d.after_crash_with(names);
+        blob::start(&mut after).unwrap();
+        let got = read(&mut after);
+        assert!(got == Some(old.clone()) || got == Some(new.clone()), "put crash at {at}: {got:?}");
+        if r.is_ok() {
+            assert_eq!(got, Some(new.clone()), "put crash at {at}: an Ok put lost its bytes");
+        }
+    }
+    // A completion of two parts.
+    let staged = || {
+        let mut d = Disk::default();
+        let mut s = Store::new(1);
+        let id = s.create_upload(&mut d, "b0", "k", vec![("sha256".into(), "x".into())]).unwrap();
+        let p1 = s.upload_part(&mut d, "b0", "k", &id, 1, &new[..5]).unwrap();
+        let p2 = s.upload_part(&mut d, "b0", "k", &id, 2, &new[5..]).unwrap();
+        let mut a = d.after_crash();
+        a.calls = 0;
+        (a, id, vec![(1, p1), (2, p2)])
+    };
+    let calls = {
+        let (mut d, id, parts) = staged();
+        Store::new(2).complete(&mut d, "b0", "k", &id, &parts, 2).unwrap();
+        d.calls
+    };
+    for (at, names) in (1..=calls + 1).flat_map(|at| [(at, false), (at, true)]) {
+        let (mut d, id, parts) = staged();
+        d.crash_at = Some(at);
+        let mut s = Store::new(2);
+        s.load(&mut d, "b0").unwrap();
+        let r = s.complete(&mut d, "b0", "k", &id, &parts, 2);
+        let mut after = d.after_crash_with(names);
+        blob::start(&mut after).unwrap();
+        let got = read(&mut after);
+        assert!(got.is_none() || got == Some(new.clone()), "complete crash at {at}: {got:?}");
+        if r.is_ok() {
+            assert_eq!(got, Some(new.clone()), "complete crash at {at}: an Ok completion lost its object");
+        }
+        if got.is_none() {
+            let mut s = Store::new(3);
+            s.load(&mut after, "b0").unwrap();
+            s.complete(&mut after, "b0", "k", &id, &parts, 3).expect("the upload is whole, so completing again works");
+            assert_eq!(read(&mut after.after_crash()), Some(new.clone()), "complete crash at {at}: the retry");
+        }
+    }
+}
+
+/// R2's conditionals and listing as the site's code uses them: a create-only put refuses an existing key and an etag
+/// match reads only the version it names; a delimited list folds keys under prefixes and pages by cursor.
+#[test]
+fn r2_conditionals_and_lists_answer_as_r2_does() {
+    use graftyard_lifeboat::r2::{OnlyIf, Store};
+    let mut d = Disk::default();
+    let mut s = Store::new(1);
+    s.load(&mut d, "b0").unwrap();
+    let create = OnlyIf { matches: None, does_not_match: Some(vec!["*".into()]) };
+    let any = OnlyIf::default();
+    let m = s.put(&mut d, "b0", "pack/7/a", b"one", vec![], None, &create, 1).unwrap();
+    assert_eq!(s.put(&mut d, "b0", "pack/7/a", b"two", vec![], None, &create, 2).unwrap_err().status, 412);
+    let pinned = OnlyIf { matches: Some(vec![m.etag().to_owned()]), does_not_match: None };
+    assert_eq!(s.get(&d, "b0", "pack/7/a", Some((Some(1), Some(1), None)), &pinned).unwrap().1, b"n");
+    s.put(&mut d, "b0", "pack/7/a", b"three", vec![], None, &any, 3).unwrap();
+    assert_eq!(s.get(&d, "b0", "pack/7/a", None, &pinned).unwrap_err().status, 412, "the etag named the old bytes");
+    for k in ["pack/7/b", "pack/8/c", "pack/9", "packs/x"] {
+        s.put(&mut d, "b0", k, b"x", vec![], None, &any, 4).unwrap();
+    }
+    let l = s.list("b0", "pack/", Some("/"), None, 1000);
+    assert_eq!(l.prefixes, ["pack/7/", "pack/8/"]);
+    assert_eq!(l.objects.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), ["pack/9"]);
+    let (mut keys, mut after) = (Vec::new(), None::<String>);
+    loop {
+        let l = s.list("b0", "pack/", None, after.as_deref(), 2);
+        keys.extend(l.objects.iter().map(|m| m.key.clone()));
+        let Some(c) = l.cursor else { break };
+        after = Some(
+            String::from_utf8((0..c.len()).step_by(2).map(|i| u8::from_str_radix(&c[i..i + 2], 16).unwrap()).collect())
+                .unwrap(),
+        );
+    }
+    assert_eq!(keys, ["pack/7/a", "pack/7/b", "pack/8/c", "pack/9"]);
+}

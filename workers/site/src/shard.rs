@@ -959,11 +959,18 @@ fn buckets(env: &Env, site: &SiteEnv) -> Vec<(SiteId, R2)> {
 
 impl DurableObject for GitShard {
     fn new(state: State, env: Env) -> Self {
-        // Test installs only: a local bed (`tests/capbed`, wrangler dev) serves this script's shard objects from a
-        // local `shard-server` at `SHARD_URL` (empty is unset), because Cloudflare Containers do not run in this orb's
-        // local workerd: the egress sidecar needs iptables NAT (`tests/capbed/README.md`). A product build has no seam.
-        #[cfg(feature = "test-faults")]
-        graftyard_git::host::set_shard_url(env.var("SHARD_URL").map(|v| v.to_string()).ok().filter(|u| !u.is_empty()));
+        // An evaluation install on workerd serves this script's shard objects from the `shard-server` its bundle runs
+        // beside workerd at `SHARD_URL` (empty is unset), only under `local_shard_url`'s three conditions: the signed
+        // evaluation flag, no container on this object, and a loopback address. A test-faults build waives the flag
+        // for a local bed (`tests/capbed`, wrangler dev), because Cloudflare Containers do not run in this orb's local
+        // workerd: the egress sidecar needs iptables NAT (`tests/capbed/README.md`).
+        let evaluation = cfg!(feature = "test-faults") || crate::release::evaluation(&env);
+        let url = env.var("SHARD_URL").map(|v| v.to_string()).ok();
+        graftyard_git::host::set_shard_url(
+            url.as_deref()
+                .and_then(|u| graftyard_git::local_shard_url(u, evaluation, state.container().is_some()))
+                .map(str::to_owned),
+        );
         // An unknown `SHARD_INSTANCE` budgets nothing here; every route refuses it below.
         let vcpu = instance(&env).map_or(0.0, |(_, v)| v);
         // The inactivity timeout belongs to the object instance that set it, so one that restarts while its

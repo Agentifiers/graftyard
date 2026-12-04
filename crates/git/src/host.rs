@@ -829,33 +829,25 @@ fn worker_err(e: worker::Error) -> StoreError {
     err(e)
 }
 
-#[cfg(feature = "test-faults")]
 thread_local! {
     static SHARD_URL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Test-faults only: serves this isolate's shard objects from a local `shard-server` (`containers/git/server`) at
-/// `url` instead of each object's container, as the lifeboat reads `graft-git` at `GIT_URL`
-/// (`workers/edge/src/lifeboat.rs`). A local bed (`tests/capbed`, wrangler dev) needs it because Cloudflare
-/// Containers do not run in this orb's local workerd: the egress sidecar needs iptables NAT (`tests/capbed/README.md`).
-/// The site script's shard class sets it from its `SHARD_URL` variable; `None` restores the containers. A product
-/// build never compiles it.
-#[cfg(feature = "test-faults")]
+/// Serves this isolate's shard objects from a local `shard-server` (`containers/git/server`) at `url` instead of each
+/// object's container, as the lifeboat reads `graft-git` at `GIT_URL` (`workers/edge/src/lifeboat.rs`). The site
+/// script's shard class sets it from its `SHARD_URL` variable: in a product build only through
+/// `crate::shard::local_shard_url` (an evaluation install on workerd, `design/DESIGN.md`, "Deployment modes"), and in a
+/// test-faults build for any local bed (`tests/capbed`, wrangler dev), because Cloudflare Containers do not run in
+/// this orb's local workerd: the egress sidecar needs iptables NAT (`tests/capbed/README.md`). `None` restores the
+/// containers.
 pub fn set_shard_url(url: Option<String>) {
     SHARD_URL.with(|u| *u.borrow_mut() = url);
 }
 
-/// The test-faults seam's base URL (`set_shard_url`), always `None` in a build without the feature, so callers need no
-/// cfg. While it is set, `ShardHost` counts its container as running, starts, stops, and times out none, and sends
-/// every container request to `{base}{path}`.
-#[cfg(feature = "test-faults")]
+/// The seam's base URL (`set_shard_url`). While it is set, `ShardHost` counts its container as running, starts, stops,
+/// and times out none, and sends every container request to `{base}{path}`.
 pub fn shard_url() -> Option<String> {
     SHARD_URL.with(|u| u.borrow().clone())
-}
-
-#[cfg(not(feature = "test-faults"))]
-pub fn shard_url() -> Option<String> {
-    None
 }
 
 impl ShardHost<'_> {
@@ -867,7 +859,7 @@ impl ShardHost<'_> {
         self.container()?.get_tcp_port(8080).map_err(worker_err)
     }
 
-    /// Whether the container runs; always, under the test-faults seam (`shard_url`).
+    /// Whether the container runs; always, under the seam (`shard_url`).
     fn running(&self) -> Result<bool, StoreError> {
         if shard_url().is_some() {
             return Ok(true);
@@ -875,7 +867,7 @@ impl ShardHost<'_> {
         Ok(self.container()?.running())
     }
 
-    /// One request to the container's `path`: through its port, or to the test-faults seam's server (`shard_url`)
+    /// One request to the container's `path`: through its port, or to the seam's server (`shard_url`)
     /// with the global fetch, with the same method, headers, and body.
     async fn send(&self, path: &str, init: &RequestInit) -> Result<Response, StoreError> {
         if let Some(base) = shard_url() {
@@ -1022,7 +1014,7 @@ impl ShardHost<'_> {
 
     /// Starts the container if it is not running, waits for its server, and applies the start-time region check:
     /// a container outside the site's container regions is replaced at most `REGION_RETRIES` times, then kept with
-    /// an alarm (`check` is `Alarm`). Under the test-faults seam (`shard_url`) the server already runs and its check is
+    /// an alarm (`check` is `Alarm`). Under the seam (`shard_url`) the server already runs and its check is
     /// `Keep`: a local server with no `CLOUDFLARE_REGION` reports region "", which the check would replace.
     pub async fn up(&self) -> Result<Started, StoreError> {
         let was_running = self.running()?;
@@ -2189,7 +2181,7 @@ pub async fn inactivity_of(s: &worker::Storage) -> Result<std::time::Duration, S
 /// `setInactivityTimeout` on a container. The timeout belongs to the Durable Object instance that set it: an instance
 /// that restarts while its container runs starts without one, and the runtime then stops the container shortly after
 /// the object goes idle, so the shard object's constructor sets it again (`workers/site/src/shard.rs`), to the value
-/// its storage names (`inactivity_of`). A no-op under the test-faults seam (`shard_url`), whose server has none.
+/// its storage names (`inactivity_of`). A no-op under the seam (`shard_url`), whose server has none.
 pub async fn set_inactivity(c: &Container, ms: u64) -> Result<(), StoreError> {
     if shard_url().is_some() {
         return Ok(());

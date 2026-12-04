@@ -48,7 +48,7 @@ MUTANTS = [
      '                PackRef::Stored { checksum, .. } => checksum,',
      '                PackRef::Stored { id, .. } => Digest(Sha256::digest(id.0.0.to_be_bytes()).into()),', ARCHIVE),
     ('archive: recorded while held in one bucket', LA,
-     '        if held < 2 {\n            return Err(format!("archive {key} is in {held} buckets"));',
+     '        if held < h.copies().count() {\n            return Err(format!("archive {key} is in {held} buckets"));',
      '        if held < 1 {\n            return Err(format!("archive {key} is in {held} buckets"));', ARCHIVE),
     ('archive: the promote request id ignores the range', LA,
      'request(&[b"graftyard-log-promote", chain.to_string().as_bytes(), &from.0.to_be_bytes(), &to.0.to_be_bytes()])',
