@@ -172,6 +172,16 @@ pub fn ghes(o: &Opts) -> Res<()> {
     res
 }
 
+fn print_omitted(sum: &accounts::Summary) {
+    let lines = [
+        accounts::report("archive memberships left out", &sum.omitted),
+        accounts::report("team members who join only if already org members here", &sum.unchecked),
+    ];
+    for line in lines.into_iter().flatten() {
+        println!("{line}");
+    }
+}
+
 fn write(o: &Opts, name: &str, requests: &[Value]) -> Res<PathBuf> {
     let path = o.out.join(name);
     crate::apps::write_requests(&path, requests)?;
@@ -214,6 +224,7 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
             sum.gpg_keys,
             sum.members
         );
+        print_omitted(&sum);
         return Ok(());
     };
     let (reqs, sum) = accounts::owner_requests(&records, o.source, repo, &ids)?;
@@ -226,6 +237,7 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
         sum.grants,
         sum.legacy_rows
     );
+    print_omitted(&sum);
     let accounts = Map(every);
     let placed = (pack.len() > INLINE_MAX).then(|| o.out.join(format!("{}.pack", o.source.replace('/', "_"))));
     if placed.is_none() && !pack.is_empty() {

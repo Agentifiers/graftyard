@@ -61,7 +61,7 @@ Branch `m7-import`, all native, $0 (DECISIONS, "`import-accounts`"). The archive
 `cli/src/import/accounts.rs`, `a_whole_archive_s_accounts_teams_keys_and_legacy_rows_commit_in_file_order`: users
 `mona` (an email, an SSH key with a comment, a GPG key), `devon`, `pat`, and `Hubot`, who has an account here already
 and is mapped; org `octo` with mona an admin, devon and hubot members and pat pending; teams `core` (push on the
-repository, mona and devon) and `docs` (pull on another repository only); collaborator hubot with triage. Every request
+repository, mona, devon and pat) and `docs` (pull on another repository only); collaborator hubot with triage. Every request
 of every stage is decided by its chain's leader, with each `deps` chain read from the folds so far, and checked as a
 follower checks it.
 
@@ -71,6 +71,7 @@ follower checks it.
 | Accounts | each new login resolves, each owner has its placement and `Account` rows, each user's `Identity` was created at the archive's `created_at`, and the org has no `Identity` chain |
 | Keys and email | mona's email, lowercased (the malformed one skipped), her GPG key, and her SSH key's `Tokens` row and listed text, with the comment dropped |
 | Memberships | mona admin, devon and hubot members, pat (pending) not a member |
+| Omissions reported | stage 2 reports `octo: pat (pending member)` and stage 3 `Core: pat`, each counted; `Core`'s `ImportTeam` does not name pat |
 | Teams | `Core` with mona and devon and write on the repository; `Docs` with no grant on it |
 | Collaborator | hubot triage |
 | `legacy_id` | every account (mapped hubot too), both teams and the repository resolve to their ids here |

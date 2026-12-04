@@ -143,10 +143,48 @@ pub struct Summary {
     pub gpg_keys: usize,
     pub emails: usize,
     pub legacy_rows: usize,
+    /// Archive memberships the requests leave out.
+    pub omitted: Vec<Omitted>,
+    /// Team members the requests name who join only if they are already members of the org here: existing accounts in
+    /// a mapped org, whose membership the import does not change (`ImportTeam` leaves out a user who is not a member).
+    pub unchecked: Vec<Omitted>,
+}
+
+/// An archive membership, for the report: the org or team, the user's login, and why it is listed.
+#[derive(Debug, PartialEq)]
+pub struct Omitted {
+    pub group: String,
+    pub login: String,
+    pub why: String,
+}
+
+/// The report line for `rows`, which names each pair and counts them; `None` when there are none.
+pub fn report(title: &str, rows: &[Omitted]) -> Option<String> {
+    let pairs: Vec<String> = rows.iter().map(|o| format!("{}: {} ({})", o.group, o.login, o.why)).collect();
+    (!pairs.is_empty()).then(|| format!("{title} ({}): {}", pairs.len(), pairs.join(", ")))
+}
+
+fn omit(rows: &mut Vec<Omitted>, group: &str, user: Option<&str>, why: impl Into<String>) {
+    let login = user.map(|u| login_of(u).unwrap_or(u)).unwrap_or("(no user)");
+    rows.push(Omitted { group: group.into(), login: login.into(), why: why.into() });
 }
 
 const NOTE: &str = "Commit as the operator on `chain`, in this file's order: each command reads only what the ones \
                     before it committed.";
+
+/// Whether the accounts stage makes archive member record `m` a member of `org`, and with which role; else why not. A
+/// mapped org gains only users the import created, so an existing account's membership there is unchanged.
+fn membership(ids: &Ids<'_>, org: &Account<'_>, m: &Value) -> Result<(AccountId, OrgRole), String> {
+    let user = s(m, "user");
+    let uid = user.and_then(|u| ids.url(u)).ok_or("not a user of the archive")?;
+    let Some(role) = org_role(m) else {
+        return Err(s(m, "state").filter(|st| *st != "active").map_or("no role".into(), |st| format!("{st} member")));
+    };
+    if !ids.is_new(org.login.as_str()) && !user.and_then(login_of).is_some_and(|u| ids.is_new(u)) {
+        return Err("an existing account in a mapped org: its membership here is unchanged".into());
+    }
+    Ok((uid, role))
+}
 
 /// Every archive account's id: `claimed` (created by this import) or `known` (here before it).
 pub struct Ids<'a> {
@@ -250,13 +288,17 @@ pub fn accounts_requests(
         }
     }
     // Org memberships: every member of an org the import created; of a mapped org, only users the import created, so
-    // no existing member's role changes.
+    // no existing member's role changes. Every membership left out is in the report.
     for a in all.iter().filter(|a| a.kind == AccountKind::Org) {
         let org = ids.of(a.login.as_str()).expect("checked above");
         for m in list(a.record, "members") {
-            let (Some(user), Some(role)) = (s(m, "user"), org_role(m)) else { continue };
-            let new_user = login_of(user).is_some_and(|u| ids.is_new(u));
-            let Some(uid) = ids.url(user).filter(|_| ids.is_new(a.login.as_str()) || new_user) else { continue };
+            let (uid, role) = match membership(ids, a, m) {
+                Ok(j) => j,
+                Err(why) => {
+                    omit(&mut sum.omitted, a.login.as_str(), s(m, "user"), why);
+                    continue;
+                }
+            };
             let cmd = AuthzCmd { cred: OPS, op: AuthzOp::SetMember { user: UserId(uid), role: Some(role) } };
             out.push(request("authz", ChainId::Authz(org), &format!("SetMember ({})", a.login.as_str()), &cmd, NOTE));
             sum.members += 1;
@@ -305,8 +347,33 @@ pub fn owner_requests(records: &Records, source: &str, repo: RepoId, ids: &Ids<'
         }
         let url = s(t, "url").ok_or("a team record has no url")?;
         let name = s(t, "name").unwrap_or_else(|| url.rsplit('/').next().unwrap_or("team"));
-        let members: Vec<UserId> =
-            list(t, "members").filter_map(|m| s(m, "user").and_then(|u| ids.url(u))).map(UserId).collect();
+        // A team member must be an org member (GitHub's rule, and `ImportTeam` leaves anyone else out), so a member
+        // the accounts stage did not make one is left out here and named in the report.
+        let org = owner_login.expect("the owner org's teams");
+        let mut members = Vec::new();
+        for m in list(t, "members") {
+            let user = s(m, "user");
+            let login = user.and_then(login_of).unwrap_or_default();
+            let row = list(org.record, "members")
+                .find(|o| s(o, "user").and_then(login_of).is_some_and(|l| l.eq_ignore_ascii_case(login)));
+            let Some(uid) = user.and_then(|u| ids.url(u)) else {
+                omit(&mut sum.omitted, name, user, "not a user of the archive");
+                continue;
+            };
+            let Some(row) = row else {
+                omit(&mut sum.omitted, name, user, "not a member of the org in the archive");
+                continue;
+            };
+            match membership(ids, org, row) {
+                Ok(_) => {}
+                Err(why) if org_role(row).is_some() => omit(&mut sum.unchecked, name, user, why),
+                Err(why) => {
+                    omit(&mut sum.omitted, name, user, format!("not an org member here: {why}"));
+                    continue;
+                }
+            }
+            members.push(UserId(uid));
+        }
         let grants: Vec<(RepoId, RepoPermission)> = list(t, "permissions")
             .filter(|p| s(p, "repository").and_then(repo_of).as_deref() == Some(source))
             .filter_map(|p| permission(s(p, "access")?))
@@ -380,7 +447,7 @@ mod tests {
 
     /// Users `mona` (new, with an email, an SSH key and a GPG key), `devon` (new) and `hubot` (here already, as
     /// `Hubot`); org `octo` (new) with mona an admin, devon a member, hubot a member and a pending `pat`; teams `core`
-    /// (write on the repository, mona and devon) and `docs` (read on another repository only); and collaborator
+    /// (write on the repository, mona, devon and pat) and `docs` (read on another repository only); and collaborator
     /// `hubot` with triage.
     fn archive() -> Records {
         let mut a = Records::default();
@@ -417,7 +484,8 @@ mod tests {
             json!([
                 { "type": "team", "url": format!("https://{HOST}/orgs/octo/teams/core"), "organization": u("octo"),
                   "name": "Core", "permissions": [{ "repository": repo, "access": "push" }],
-                  "members": [{ "user": u("mona"), "role": "maintainer" }, { "user": u("devon"), "role": "member" }] },
+                  "members": [{ "user": u("mona"), "role": "maintainer" }, { "user": u("devon"), "role": "member" },
+                              { "user": u("pat"), "role": "member" }] },
                 { "type": "team", "url": format!("https://{HOST}/orgs/octo/teams/docs"), "organization": u("octo"),
                   "name": "Docs", "permissions": [{ "repository": format!("https://{HOST}/octo/other"), "access": "pull" }],
                   "members": [{ "user": u("devon"), "role": "member" }] },
@@ -561,6 +629,13 @@ mod tests {
         let outs = w.run(&reqs);
         assert_eq!((sum.created, sum.mapped, sum.emails, sum.ssh_keys, sum.gpg_keys), (4, 1, 1, 1, 1));
         assert_eq!(sum.members, 3, "the pending member is not one");
+        let left = |rows: &[Omitted]| rows.iter().map(|o| (o.group.clone(), o.login.clone())).collect::<Vec<_>>();
+        assert_eq!(left(&sum.omitted), [("octo".into(), "pat".into())], "the report names the pending member");
+        assert_eq!(
+            report("left out", &sum.omitted).as_deref(),
+            Some("left out (1): octo: pat (pending member)"),
+            "named and counted"
+        );
         let AuthzOut::Repo { repo, .. } = serde_json::from_value(outs.last().unwrap().clone()).unwrap() else {
             panic!("the create answers the repository")
         };
@@ -595,6 +670,12 @@ mod tests {
         let (reqs, sum) = owner_requests(&records, SRC, repo, &ids).unwrap();
         w.run(&reqs);
         assert_eq!((sum.teams, sum.grants, sum.legacy_rows), (2, 2, 8));
+        assert_eq!(left(&sum.omitted), [("Core".into(), "pat".into())], "the report names the team member left out");
+        assert!(sum.omitted[0].why.contains("pending member"), "{:?}", sum.omitted);
+        assert!(sum.unchecked.is_empty(), "every member of a new org is decided here");
+        let team_ops: Vec<&Value> = reqs.iter().filter(|r| r["op"] == "ImportTeam (Core)").collect();
+        let pat = serde_json::to_value(UserId(claimed["pat"])).unwrap();
+        assert!(!team_ops[0]["cmd"]["op"]["ImportTeam"]["members"].as_array().unwrap().contains(&pat), "not sent");
         let org = w.authz(octo).clone();
         let l = org.legacy();
         for (login, a) in [("mona", mona), ("devon", devon), ("Hubot", hubot), ("pat", claimed["pat"]), ("octo", octo)]
