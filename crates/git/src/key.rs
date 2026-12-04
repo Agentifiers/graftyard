@@ -112,6 +112,14 @@ impl R2Key {
     pub fn upload_prefix(network: NetworkId) -> String {
         format!("upload/{}/", network.0.0)
     }
+
+    /// The network's cached answers, each a function of the objects it names and rebuilt on a miss: the clone cache
+    /// (`CloneCache`, `CloneManifest`) and the archive cache (`ArchiveCache`). Not the composed-miss chain
+    /// (`Compose`), which its builder's container holds too and steps from.
+    pub fn answer_prefixes(network: NetworkId) -> [String; 2] {
+        let n = network.0.0;
+        [format!("clone/{n}/"), format!("archive-cache/{n}/")]
+    }
 }
 
 fn pad(i: Index) -> String {
