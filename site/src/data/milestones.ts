@@ -1,4 +1,4 @@
-// Every milestone in build/BUILD-PLAN.md, in the plan's order, with its state and the results that close it. The
+// Every milestone in build/BUILD-PLAN.md, with its state and the results that close it. The
 // Status page renders all of it; the home page's status section renders the strip and the milestones under way.
 // Sources: the plan's milestone status tables and work-package notes, tests/RESULTS.md, tests/am1/results/merge-p99.md,
 // narrow-reads-3.md (gates 17 to 19), tests/m4/results/m4-wp1-hosted.md, m4-wp2.md, m4-wp3.md, m4-wp5.md,
@@ -6,8 +6,10 @@
 // tests/am2/results/am2-wp1.md, am2-wp3.md, am2-wp4.md, tests/am3/results/lm3-gate.md, lm3-kill.md, lm3-kill-real.md,
 // lm3-inrepo.md, lf7.md, lf8.md, tests/m6/results/m6-wp2.md, bf53.md and bm6-lifeboat.md, tests/am4/results/am4-wp1.md,
 // am4-wp2.md and lf18.md, and tests/m7/results/m7-wp1-smoke.md, m7-wp9-bf80.md, m7-wp10-bf82.md, m7-wp11-bf83.md, m7-wp11-f264.md,
-// bf85.md and m7-wp3-bf66.md. The plan wins wherever this file is shorter or older.
-export const asOf = '3 December 2026';
+// bf85.md, m7-wp3-bf66.md, bf84-rerun.md, m7-wp6-bf65.md, m7-wp7-restore.md, m7-wp7-restore-time.md, bf86-caps.md,
+// m7-wp3-managed-row.md, m7-wp4-bf62.md, m7-wp5-bf64.md, f280-residency-hosted.md, tests/am3/results/fork-hosted-plan.md
+// and lf19.md. The plan wins wherever this file is shorter or older.
+export const asOf = '4 December 2026';
 const row = (id: string) => ` <span class="rid">${id}</span>`;
 
 export type State = 'done' | 'now' | 'next';
@@ -23,7 +25,8 @@ export interface Milestone {
 }
 export const label: Record<State, string> = { done: 'Closed', now: 'Under way', next: 'Planned' };
 
-export const milestones: Milestone[] = [
+// Written in the plan's order; `milestones` below regroups them for the strip and the Status page alike.
+const plan: Milestone[] = [
   {
     id: 'm0', code: 'M0', name: 'Measure the platform and the protocol', state: 'done', when: 'Closed 31 October',
     lead: 'Measured Cloudflare and the replication protocol on prototype code before any product code. Every number the design depends on was tested here, and no test hit its fail line.',
@@ -151,12 +154,14 @@ export const milestones: Milestone[] = [
         'Ceiling: 1,200 of 1,200 writes past a task\'s scope refused, with the App\'s shipped permissions and with widened ones' + row('L0-03'),
         'Agent CI: an agent\'s jobs start as a fork\'s would, and a job that reads secrets waits for a person\'s approval of its own head' + row('L0-04'),
         'Task rules with agents off and on, every create and cancel at the controller within 5 s; a pinned controller that held through a 10-minute release blackhole; 300 of 300 bad release entries refused; tokens scoped to the task' + row('L0-14, LF-7, LF-8, LF-9'),
+        'Forks: <code>gh repo fork</code> into the base\'s network with no pack copied, a stopped fork create finished, a pull request from another network refused, and a fork\'s pull request merged at its reviewed head while a later push was not' + row('BF-79'),
+        'Fork mode end to end: an assigned issue became a task in a workspace fork, with the lease on the base held by the agent and the draft pull request opened on the base from the fork' + row('LM-3 A3'),
+        'Assigning the agent through GraphQL, rotating its keys with no new script version, agent audit fields, a task with failing tests pushing nothing, per-org limits, and a third-party agent end to end' + row('LF-19'),
       ] },
       { title: 'Still to pass', items: [
-        'An assigned issue to a draft pull request, end to end in the repository. Every step up to the draft passed hosted',
-        'Fork mode, built in code. Its hosted run waits on base forks in their network' + row('BF-79'),
-        'The provenance row moves to Milestone 7\'s gate, where the vault restore it needs is built' + row('L0-10'),
-        'Assigning the agent through GraphQL, rotating its keys, agent audit fields, tests before each push, per-org limits, and third-party agents end to end' + row('LF-19'),
+        'The fork-mode session URL, read by a reviewer with no access to the fork. Built, not yet run hosted' + row('LF-10'),
+        'The workspace token\'s check while a fork is still forming. Built, not yet run hosted' + row('F319'),
+        'The provenance row moves to Milestone 7\'s gate, where the vault restore it needs is now built' + row('L0-10'),
       ] },
     ],
   },
@@ -191,10 +196,10 @@ export const milestones: Milestone[] = [
         'Code Mode behind the org switch: 0 of 600 approvals and merges served through it or a token scoped to it' + row('LF-18'),
         'The insights App with both keys in the install account and none in an agents account' + row('LF-11'),
         'Overlap verdicts on a seeded repository: a check run on the second agent\'s head 3.1 s after its push, before any pull request, agent and overlap labels, and the verdict on a path-filtered feed poll' + row('LM-4 A5'),
+        'Verdicts kept through a metadata child group split under load: the overlap check run reached the new head, and the verdict held' + row('LF-17'),
       ] },
       { title: 'Still to pass', items: [
         'Provenance on the commit read, the last clause of the session-log line' + row('LM-4 A6'),
-        'Verdicts kept through a metadata child group split, built in Milestone 7' + row('LF-17'),
       ] },
     ],
   },
@@ -202,8 +207,7 @@ export const milestones: Milestone[] = [
     id: 'm7', code: 'M7', name: 'Breadth and modes', state: 'now', when: 'Under way since 3 December',
     lead: 'Self-hosted installs and installs in the customer\'s own Cloudflare account, managed cell accounts, metadata child groups for very large repositories, a single-site evaluation mode, import from GHES, whole-install restore, and email.',
     groups: [
-      { title: 'Started early', items: ['Metadata child groups, built early for AM1\'s storage run' + row('M7-WP4')] },
-      { title: 'Passed on a hosted test install', items: [
+            { title: 'Passed on a hosted test install', items: [
         'A self-hosted install from Terraform with no vendor key, and after sealing it every deploy tool refused it' + row('M7-WP1'),
         'Email: notifications threaded within 2.4 s, 5 of 5 replies posted as comments, forged and unverified replies posted nothing, and mail held through a 10-minute sending outage arrived once each' + row('BF-80'),
         'Signup, verify and password reset links by email, each link good once' + row('BF-81'),
@@ -211,16 +215,27 @@ export const milestones: Milestone[] = [
         'Renovate opened its pull request through the git object API; raw file URLs; the CODEOWNERS, last-push and signed-commit merge rules with GPG and SSH keys' + row('BF-83'),
         'An admin console with audited site-admin access, and undelete of a repository, a user and an org with their history; a repository and a user still came back on day 89 and were refused on day 91' + row('BF-85'),
         'API rate limits held across 14 edge isolates on one key, each refusal a 403 with retry-after, for 20 ms at the median' + row('BF-66'),
+        'Operations: deleted objects unreadable with the clone cache included, a learner placed from traffic counts, SLO points queryable, pages and a bucket health probe' + row('BF-84'),
+        'Import from GHES: an archive imported with no webhook, run or notification fired, numbers, dates and authors kept, and every old id resolved' + row('BF-65'),
+        'Restore from the vault to a chosen cutoff: 1,601 chains byte for byte, and a token revoked after the cutoff refused. A whole restore of 4,106 chains took 49 minutes 34 seconds' + row('BM-7'),
+        'Per-tenant caps: a capped account held to its limits while another account\'s pushes stayed at their baseline' + row('BF-86'),
+        'Managed cell accounts behind a front: public rate limits with retry-after, each tenant\'s App key minting only for that tenant, and a tenant whose stored keys were lost signing again 13.1 s after new ones were drawn' + row('M7-WP3'),
+        'Metadata child groups under load: a split during 18,826 commands in 24 minutes, none refused with 503, no storage-full error, feed cursors kept and deliveries in order' + row('BF-62'),
       ] },
       { title: 'Still to pass', items: [
-        'Email rendering in Gmail, Outlook.com and iCloud' + row('BF-81'),
-        'S/MIME-signed commits' + row('BF-83'),
-        'Operations: object garbage collection, traffic metrics and SLOs, paging, learner placement, and a bucket health probe' + row('BF-84'),
-        'SAML, SCIM and LDAP, residency rules, per-tenant limits, deployment approvals and a container registry' + row('BF-86'),
-        'Metadata child groups under load, a single-site evaluation mode, and import from GHES' + row('BF-62, BF-64, BF-65'),
+        'The last line of the metadata split, the half that moves to the child group, and feed cursors kept through an idle restart' + row('BF-62'),
+        'Leaving single-site evaluation mode: the moves, writes and vendor refusal passed hosted; member registry rows still name the old site' + row('BF-64'),
+        'Residency: the rules held hosted; objects for a forked network still land in the wrong region\'s bucket' + row('BF-86'),
+        'SAML, SCIM and LDAP, deployment approvals and a container registry' + row('BF-86'),
+        'The second restore, from a lifeboat export, running on a hosted test install now' + row('BM-7'),
+        'S/MIME-signed commits, set aside for now' + row('BF-83'),
       ] },
       { title: 'Gate', items: ['A self-hosted install with no vendor key passes the gates of Milestones 1 to 6, and two restores into new accounts lose no entry up to their cutoff' + row('BM-7')] },
     ],
   },
 ];
+// Closed first, then under way, then to come, each group in build order (Array.prototype.sort is stable), so the strip's
+// segments and the Status page's sections always run in the same order.
+const rank: Record<State, number> = { done: 0, now: 1, next: 2 };
+export const milestones = [...plan].sort((a, b) => rank[a.state] - rank[b.state]);
 export const count = (s: State) => milestones.filter((m) => m.state === s).length;

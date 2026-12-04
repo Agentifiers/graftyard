@@ -1,15 +1,13 @@
 ---
-// Every milestone as one segment, closed ones first, then those under way, then those to come, each group in build
-// order: filled when closed, striped while under way, outlined when planned, with the counts under it. Each segment links to its milestone on the Status page (`base` is '' there).
+// Every milestone as one segment, in the order `milestones` gives (closed, under way, to come, each in build order), the
+// Status page's order: filled when closed, striped while under way, outlined when planned, with the counts under it. Each segment links to its milestone on the Status page (`base` is '' there).
 import { milestones, label, count, asOf } from '../data/milestones';
 
 interface Props { base?: string }
 const { base = '/status/' } = Astro.props;
-const rank = { done: 0, now: 1, next: 2 } as const;
-const grouped = [...milestones].sort((a, b) => rank[a.state] - rank[b.state]);
 ---
 <ol class="ms-strip" aria-label="Milestones: closed, under way, then to come">
-  {grouped.map((m) => <li class={`is-${m.state}`}><a href={`${base}#${m.id}`} aria-label={`${m.code}, ${label[m.state]}`}>{m.code}</a></li>)}
+  {milestones.map((m) => <li class={`is-${m.state}`}><a href={`${base}#${m.id}`} aria-label={`${m.code}, ${label[m.state]}`}>{m.code}</a></li>)}
 </ol>
 <p class="ms-key"><span><b>{count('done')}</b> closed</span><span><b>{count('now')}</b> under way</span><span><b>{count('next')}</b> to come</span><span>As of {asOf}</span></p>
 <style is:global>
