@@ -14229,3 +14229,20 @@ owner is alone.
 **Evidence.** `crates/git/tests/taskbox.rs`, `a_timed_out_pointer_read_re_arms_within_pointer_ttl_and_the_missed_pin_holds_inside_f191s_bound`: a box whose read at 12 s missed a pin made at 1 s takes its next alarm at 17 s, which reads the pin and holds the box 16 s after it, within 35 s. `tests/m0carried/plant433.py`: 3 of 3 caught, mutant 0 main's rule.
 
 **Flip.** If a front that keeps missing the deadline drives boxes to an alarm every 5 s in numbers that show in the controller's CPU or the front's load, back the retry off (5 s, then 10 s, then `HEARTBEAT`) while keeping the first retry within `POINTER_TTL`.
+
+### `site-crons`: the site's sweep and fold audit each run in their own Cron Trigger invocation, 2026-12-04
+
+**Status.** The lead's ruling on F295 (T-01a17bda, 2026-12-04), built at $0 under M7-WP12. No format version, R number or repository change.
+
+**Decision.** The site script has two Cron Triggers. `*/15 * * * *` runs the pack sweeper, with the bucket probe's restart and the export feed's kick. `7,22,37,52 * * * *` runs the fold audit. `scheduled` runs only the job its trigger's expression names (`cron_job`); an expression it does not know runs the sweep. `workers/site/deploy.mjs` and `graftyard sites` install both, and the evaluation pump, which has no Cron Triggers, sends the audit's expression every fifteenth minute.
+
+**Why.** On graft-m2b site a's one `*/15` invocation ran the sweep and then the fold audit, and both failed with "Too many API requests by single Worker invocation": twice during BF-84 while GC deleted, and twice on BF-84's rerun with GC off (`tests/m7/results/bf84-rerun.md`). The two jobs shared one invocation's subrequests, so neither log said which job spent them.
+
+**What it beat.** Charging both jobs against one `CronBudget` counted in R2 calls: it keeps them coupled, and a job near the limit would still show only as the other's failure. Raising the limit (`limits.subrequests`): it hides the growth instead of locating it.
+
+**Evidence.** `each_trigger_runs_one_job_and_both_deploy_paths_install_both` (`workers/site/src/lib.rs`), the pump's `each period runs one site job` test, `tests/m0carried/plant362.py` mutants 26 and 27 [measured, native]. Cloudflare allows 1,000 Cron Triggers per account on the Paid plan, and each scheduled invocation has its own subrequest limit [doc: https://developers.cloudflare.com/workers/platform/limits/]. Hosted proof rides the next graft-m2b row that turns GC on.
+
+**Activation.** A site day installs both triggers with the new handler. A version before it ignores the expression and runs both jobs on `*/15`, as before. Until a site day, an older version would also run both jobs on the audit's trigger, so the site day that installs the triggers must also ship the handler, which `deploy.mjs` does in one deploy.
+
+**Flip.** Either job alone failing with the subrequest error in its own invocation: then that job needs its own budget or a smaller pass.
+

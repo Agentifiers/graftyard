@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Pump } from "../pump.mjs";
 
-const { CRON_MS, RETRIES } = Pump;
+const { CRON_MS, RETRIES, CRON, AUDIT_CRON } = Pump;
 
 // Durable Object storage as workerd's `localDisk` keeps it: sorted keys, one alarm. `fresh()` is the same storage
 // after a restart.
@@ -34,9 +34,10 @@ class Storage {
 
 // The site: counts scheduled passes and answers each queue batch with `answer(messages)`.
 function site(answer = () => ({ outcome: "ok", ackAll: false, retryBatch: { retry: false }, explicitAcks: [], retryMessages: [] })) {
-  const s = { passes: 0, batches: [] };
-  s.scheduled = async () => {
+  const s = { passes: 0, crons: [], batches: [] };
+  s.scheduled = async ({ cron }) => {
     s.passes++;
+    s.crons.push(cron);
   };
   s.queue = async (_name, messages) => {
     s.batches.push(messages.map((m) => m.body));
@@ -139,4 +140,13 @@ test("a delayed message waits for its time", async () => {
   assert.equal(storage.alarm, t0 + 15_000, "the alarm is the message's time, before the next period");
   await at(t0 + 15_000, () => new Pump({ storage }, { SITE: s }).alarm());
   assert.deepEqual(s.batches, [[{ exportFeed: 1 }]]);
+});
+
+test("each period runs one site job: the sweep, and every fifteenth the fold audit alone (F295)", async () => {
+  const storage = new Storage();
+  const s = site();
+  for (let p = 1_500; p < 1_530; p++) await at(p * CRON_MS + 1_000, () => new Pump({ storage }, { SITE: s }).alarm());
+  assert.equal(s.passes, 30, "one pass a period");
+  assert.deepEqual(s.crons.map((c, i) => [1_500 + i, c]).filter(([, c]) => c === AUDIT_CRON), [[1_507, AUDIT_CRON], [1_522, AUDIT_CRON]]);
+  assert.equal(s.crons.filter((c) => c === CRON).length, 28, "every other period is the sweep");
 });

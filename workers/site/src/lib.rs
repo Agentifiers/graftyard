@@ -198,32 +198,62 @@ async fn ssh_active(env: &Env, ctx: &Context) -> Result<Response> {
     }
 }
 
-/// The site's Cron Trigger: the pack sweeper (`crate::sweep`), then the fold audit (`crate::fold_audit`). Reports go to the
-/// script's logs.
+/// The pack sweeper's Cron Trigger (`crate::sweep`), with the bucket probe's restart and the change feed's kick. Deletes
+/// wait 24 h (ORPHAN_AFTER), so a quarter-hour cadence only bounds how late a missing `Committed` marker or third-bucket
+/// copy is repaired [guess]. `crate::purge` counts on sweeps starting at quarter-hour boundaries.
+pub(crate) const SWEEP_CRON: &str = "*/15 * * * *";
+/// The fold audit's own Cron Trigger (`crate::fold_audit`), 7 minutes after each sweep's start so the two rarely run at
+/// once [guess].
+pub(crate) const AUDIT_CRON: &str = "7,22,37,52 * * * *";
+
+/// The one job a Cron Trigger invocation runs. F295: on graft-m2b site a's sweep and fold audit ran in one invocation
+/// and that invocation ran out of subrequests ("Too many API requests by single Worker invocation", both failing, at
+/// 08:08 and 08:21Z on 2026-12-04 with GC off), so each has its own trigger and its own invocation's subrequests, and a
+/// job near the limit shows in its own log line. Any other expression (an older version's trigger, a bed's
+/// `/__scheduled`) runs the sweep job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CronJob {
+    Sweep,
+    FoldAudit,
+}
+
+pub(crate) fn cron_job(cron: &str) -> CronJob {
+    match cron.trim() {
+        AUDIT_CRON => CronJob::FoldAudit,
+        SWEEP_CRON => CronJob::Sweep,
+        _ => CronJob::Sweep,
+    }
+}
+
+/// The site's Cron Triggers: one job per invocation (`cron_job`). Reports go to the script's logs.
 #[event(scheduled)]
-async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     graftyard_lookup::abort::install();
     if site_down(&env) {
         return;
     }
-    // The bucket readiness probe's object keeps its own alarm; a read starts it again if it ever stopped.
-    if let Ok(site) = SiteEnv::read(&env)
-        && let Ok(stub) = site.registry(&env, site.id, BUCKET_PROBE)
-        && let Err(e) = stub.fetch_with_str("https://registry/bucket_probe").await
-    {
-        console_error!("bucket probe: start failed: {e}");
+    match cron_job(&event.cron()) {
+        CronJob::Sweep => {
+            // The bucket readiness probe's object keeps its own alarm; a read starts it again if it ever stopped.
+            if let Ok(site) = SiteEnv::read(&env)
+                && let Ok(stub) = site.registry(&env, site.id, BUCKET_PROBE)
+                && let Err(e) = stub.fetch_with_str("https://registry/bucket_probe").await
+            {
+                console_error!("bucket probe: start failed: {e}");
+            }
+            match sweep::run(&env).await {
+                Ok(r) => console_log!("sweep {r}"),
+                Err(e) => console_error!("sweep failed: {e}"),
+            }
+            // The change feed's kick: a round, which keeps itself going every FEED_EVERY_MS through the queue. Only
+            // the site that binds the export bucket runs it.
+            export_feed::kick(&env).await;
+        }
+        CronJob::FoldAudit => match fold_audit::run(&env, None, false).await {
+            Ok(r) => console_log!("fold audit {r}"),
+            Err(e) => console_error!("fold audit failed: {e}"),
+        },
     }
-    match sweep::run(&env).await {
-        Ok(r) => console_log!("sweep {r}"),
-        Err(e) => console_error!("sweep failed: {e}"),
-    }
-    match fold_audit::run(&env, None, false).await {
-        Ok(r) => console_log!("fold audit {r}"),
-        Err(e) => console_error!("fold audit failed: {e}"),
-    }
-    // The change feed's kick: a round, which keeps itself going every FEED_EVERY_MS through the queue. Only the site
-    // that binds the export bucket runs it.
-    export_feed::kick(&env).await;
 }
 
 /// The site's queue: `PrSync` and `MergeQueue` batches its repository leaders sent again (`crate::prsync`,
@@ -249,6 +279,31 @@ pub(crate) const BUCKET_PROBE: &str = "bucket_probe";
 /// production deploy path, so no request path reaches it. BF-58 kills the site holding a `HookSequencer` with it.
 pub(crate) fn site_down(env: &Env) -> bool {
     env.var("GRAFTYARD_SITE_DOWN").is_ok_and(|v| v.to_string() == "1")
+}
+
+#[cfg(test)]
+mod crons {
+    use super::{AUDIT_CRON, CronJob, SWEEP_CRON, cron_job};
+
+    /// F295: an invocation runs one job. The two triggers each deploy path installs (`deploy.mjs`'s `SITE_CRONS`,
+    /// `graftyard sites`' `SITE_CRONS`) are the handler's two, one sweep and one fold audit, so no deploy leaves the
+    /// audit unscheduled or runs both in one invocation; an expression the handler does not know (an older version's
+    /// trigger, a bed's `/__scheduled`) is the sweep alone.
+    #[test]
+    fn each_trigger_runs_one_job_and_both_deploy_paths_install_both() {
+        assert_eq!(cron_job(SWEEP_CRON), CronJob::Sweep);
+        assert_eq!(cron_job(AUDIT_CRON), CronJob::FoldAudit);
+        assert_eq!(cron_job("*/5 * * * *"), CronJob::Sweep);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let want = format!("[\"{SWEEP_CRON}\", \"{AUDIT_CRON}\"]");
+        for (path, line) in
+            [("deploy.mjs", "const SITE_CRONS = "), ("../../cli/src/sites.rs", "const SITE_CRONS: [&str; 2] = ")]
+        {
+            let src = std::fs::read_to_string(root.join(path)).expect(path);
+            let got = src.lines().find_map(|l| l.strip_prefix(line)).unwrap_or_else(|| panic!("{path}: no {line}"));
+            assert_eq!(got.trim_end_matches(';'), want, "{path}");
+        }
+    }
 }
 
 thread_local! {
