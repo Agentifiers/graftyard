@@ -39,9 +39,9 @@ MUTANTS = [
     ('a gone chain is filled', SW,
      '    if !gone.is_empty() {\n        plan.actions.retain', '    if false {\n        plan.actions.retain', SWEEP),
     ('a gone chain whose lookup failed this run is filled', SW,
-     '        if (self.clock)() >= self.deadline {\n            return false;\n        }\n        self.inner.gone(chain).await\n',
-     '        if (self.clock)() >= self.deadline || self.dead.borrow().contains(&chain) {\n            return false;\n'
-     '        }\n        self.inner.gone(chain).await\n', SWEEP),
+     '        if (self.clock)() >= self.deadline || !self.meter.take(1) {\n            return false;\n        }\n        self.inner.gone(chain).await\n',
+     '        if (self.clock)() >= self.deadline || !self.meter.take(1) || self.dead.borrow().contains(&chain) {\n'
+     '            return false;\n        }\n        self.inner.gone(chain).await\n', SWEEP),
     # Main's retire: storage deleted, nothing kept, so the next `/join` builds the group again.
     ('a retire keeps no row', RT,
      '    if !reuse {\n', '    if reuse && !reuse {\n', BED),

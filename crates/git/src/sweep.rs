@@ -4,8 +4,9 @@
 //! `decide` is pure: it sees one network's listings in every bucket of its placement, the answers of the chains'
 //! `request` tables, and `now`, and returns the actions and alarms. Time enters only through `now`, compared with each
 //! object's R2 upload time and its `PackId` time, so a test shortens a day by passing a later `now`. `sweep` lists,
-//! asks the `RequestSource`, calls `decide`, and runs at most `budget` actions, so a cron run fits one invocation's
-//! subrequest limit and the next run continues.
+//! asks the `RequestSource`, calls `decide`, and runs at most `budget` actions; `sweep_all` also charges each R2 call
+//! and leader read to the run's `CronBudget::calls`, so a cron run fits one invocation's subrequest limit and the next
+//! run continues.
 //!
 //! Rules, per pack id:
 //! - A pack with a `Committed` marker in any bucket is never deleted. A bucket that holds the pack but lacks the marker
@@ -571,13 +572,85 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
     now: Timestamp,
     budget: usize,
 ) -> Result<SweepReport, StoreError> {
+    Ok(sweep_metered(network, buckets, requests, now, budget, &Meter::new(usize::MAX)).await?.0)
+}
+
+/// The subrequests one `sweep_all` run has made and may make (`CronBudget::calls`). Listings and reads a network's
+/// plan needs are charged as they are made; a `request` lookup, a GC read, a `gone` probe, an action and the
+/// `AnswersCut` record each take their calls first, and one that does not fit stops the run.
+struct Meter {
+    used: std::cell::Cell<usize>,
+    limit: usize,
+    /// `request` lookups refused for the budget.
+    unasked: std::cell::Cell<usize>,
+    stopped: std::cell::Cell<bool>,
+}
+
+impl Meter {
+    fn new(limit: usize) -> Meter {
+        Meter { used: 0.into(), limit, unasked: 0.into(), stopped: false.into() }
+    }
+
+    fn charge(&self, n: usize) {
+        self.used.set(self.used.get().saturating_add(n));
+    }
+
+    /// Takes `n` calls when they fit under the limit; otherwise stops the run and answers `false`.
+    fn take(&self, n: usize) -> bool {
+        let fits = self.used.get().saturating_add(n) <= self.limit;
+        if fits {
+            self.charge(n)
+        } else {
+            self.stopped.set(true)
+        }
+        fits
+    }
+}
+
+/// The fewest objects one R2 listing page returns, for charging a listing [guess]: R2 returns up to 1,000 a page but
+/// "may return less", and fewer with custom metadata (`https://developers.cloudflare.com/r2/api/workers/workers-api-reference/`).
+const LIST_PAGE_MIN: usize = 500;
+
+fn list_calls(objects: usize) -> usize {
+    1 + objects / LIST_PAGE_MIN
+}
+
+/// The most subrequests one action makes: a marker's create-only put and the HEAD after one that exists; an abort and
+/// its journal's delete; a fill's two copies (a read, a create-only put and a HEAD each) and its marker. Deletes go
+/// 1,000 keys to a call, so a delete costs a call only when it starts a site's next batch.
+fn action_calls(a: &Action, deletes: &mut BTreeMap<SiteId, usize>) -> usize {
+    match a {
+        Action::PutMarker { .. } | Action::Abort { .. } => 2,
+        Action::Fill { .. } => 8,
+        Action::Delete { site, .. } => {
+            let n = deletes.entry(*site).or_default();
+            *n += 1;
+            usize::from(*n % 1000 == 1)
+        }
+    }
+}
+
+/// `sweep` charging `meter`, and the number of planned actions it took.
+async fn sweep_metered<B: Bucket, R: RequestSource>(
+    network: NetworkId,
+    buckets: &[(SiteId, &B)],
+    requests: &R,
+    now: Timestamp,
+    budget: usize,
+    meter: &Meter,
+) -> Result<(SweepReport, usize), StoreError> {
+    let list = async |b: &B, prefix: String| -> Result<Vec<ObjectInfo>, StoreError> {
+        let l = b.list(&prefix).await?;
+        meter.charge(list_calls(l.len()));
+        Ok(l)
+    };
     let mut views = Vec::new();
     for (site, b) in buckets {
         views.push(BucketView {
             site: *site,
-            packs: b.list(&R2Key::pack_prefix(network)).await?,
-            markers: b.list(&R2Key::marker_prefix(network)).await?,
-            uploads: b.list(&R2Key::upload_prefix(network)).await?,
+            packs: list(b, R2Key::pack_prefix(network)).await?,
+            markers: list(b, R2Key::marker_prefix(network)).await?,
+            uploads: list(b, R2Key::upload_prefix(network)).await?,
         });
     }
     let lookups: BTreeMap<(ChainId, RequestId), Lookup> = stream::iter(lookups_needed(network, &views))
@@ -605,7 +678,10 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
     // purged at, so a purged cut is not listed again; a chain it does not cover is purged however late the sweep is.
     let record_key = R2Key::AnswersCut { network }.to_string();
     let mut purged: Option<BTreeMap<ChainId, Index>> = None;
-    for (_, b) in buckets {
+    // Read only for a network with a chain past an expiring run's cut, so any other costs no call.
+    let cutting = gc.values().any(|g| g.answers_cut(now).is_some());
+    for (_, b) in buckets.iter().filter(|_| cutting) {
+        meter.charge(1);
         let r: BTreeMap<ChainId, Index> =
             b.get(&record_key).await?.and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default();
         purged = Some(match purged {
@@ -624,7 +700,7 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
     if let Some(cut) = due.iter().map(|d| d.2).max() {
         for (site, b) in buckets {
             for prefix in R2Key::answer_prefixes(network) {
-                let stale = b.list(&prefix).await?.into_iter().filter(|o| o.uploaded < cut);
+                let stale = list(b, prefix).await?.into_iter().filter(|o| o.uploaded < cut);
                 plan.actions.extend(stale.map(|o| Action::Delete { site: *site, key: o.key }));
             }
         }
@@ -643,7 +719,13 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
     }
     let bucket = |s: SiteId| buckets.iter().find(|(x, _)| *x == s).map(|(_, b)| *b).expect("planned site");
     let mut report = SweepReport { plan: Plan::default(), done: 0, failed: Vec::new() };
-    let chosen: Vec<&Action> = plan.actions.iter().take(budget).collect();
+    // The plan's front, in its order, while each action's calls fit the run's: a run that stops here has marked and
+    // filled before it deletes, as one cut by `budget` has. A refused `gone` probe left the meter full, so no write
+    // for a chain it did not clear runs.
+    let mut batches = BTreeMap::new();
+    let chosen: Vec<&Action> =
+        plan.actions.iter().take(budget).take_while(|a| meter.take(action_calls(a, &mut batches))).collect();
+    let taken = chosen.len();
     // Phases in order: markers, then fills, then aborts, then deletes. Each phase runs concurrently and ends before
     // the next starts, so a run that dies midway has marked everything it was going to before deleting anything.
     for p in 0..3 {
@@ -691,8 +773,9 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
     // The record moves only once every delete of the cut ran and none failed: a run cut by its budget, or a failed
     // delete, leaves the chain uncovered, so the next run lists and deletes again.
     if !due.is_empty()
-        && plan.actions.len() <= budget
+        && plan.actions.len() <= taken
         && !report.failed.iter().any(|(a, _)| matches!(a, Action::Delete { .. }))
+        && meter.take(buckets.len())
     {
         purged.extend(due.iter().map(|d| (d.0, d.1)));
         let body = serde_json::to_vec(&purged).map_err(|e| StoreError(e.to_string()))?;
@@ -702,28 +785,33 @@ pub async fn sweep<B: Bucket, R: RequestSource>(
         }
     }
     report.plan = plan;
-    Ok(report)
+    Ok((report, taken))
 }
 
-/// One Cron Trigger run's limits. A Worker invocation has a subrequest cap, so a run sweeps at most `networks`
-/// networks and runs at most `actions` actions across them; the next run continues after `SweepAll::next`. Past
-/// `wall_ms` of the run's own clock it starts no network and asks no `request` row, so it returns, and its caller
-/// stores the cursor, inside the Cron Trigger's 15 minutes.
+/// One Cron Trigger run's limits. A run sweeps at most `networks` networks and runs at most `actions` actions across
+/// them; the next run continues after `SweepAll::next`. Past `wall_ms` of the run's own clock it starts no network and
+/// asks no `request` row, so it returns, and its caller stores the cursor, inside the Cron Trigger's 15 minutes. A
+/// Worker invocation has a subrequest cap, so a run also makes at most about `calls` R2 calls and leader reads: past
+/// it, it asks no lookup and takes no action, and the next run continues at the network it stopped in (F295).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CronBudget {
     pub networks: usize,
     pub actions: usize,
     pub wall_ms: u64,
+    pub calls: usize,
 }
 
 impl CronBudget {
-    /// A network costs three listings per bucket plus its lookups and actions, so 20 networks over 3 buckets (180
-    /// listings) and 600 actions stay under 1,000 subrequests with room for the lookups [guess, unmeasured]. SWEEP_WALL
-    /// is 8 of the Cron Trigger's 15 minutes [guess]: the network in flight at the wall still runs its actions (site a's
-    /// fills of 131296 took about 270 s), and the fold audit runs after the sweep in the same invocation. A run cancelled
-    /// at 15 minutes stored no cursor, so every later run died at the same network (`tests/am1/results/lm1-memory.md`,
-    /// "Site a's sweep wall").
-    pub const SITE_CRON: CronBudget = CronBudget { networks: 20, actions: 600, wall_ms: SWEEP_WALL };
+    /// SWEEP_WALL is 8 of the Cron Trigger's 15 minutes [guess]: the network in flight at the wall still runs its
+    /// actions (site a's fills of 131296 took about 270 s). A run cancelled at 15 minutes stored no cursor, so every
+    /// later run died at the same network (`tests/am1/results/lm1-memory.md`, "Site a's sweep wall"). `calls` is 6,000
+    /// of an invocation's 10,000 subrequests (`research/cloudflare.md`, Workers limits) [guess]: the rest covers the
+    /// site's own reads around the sweep (the network listing, up to 64 homes, the cursor, blob GC, the probe and the
+    /// export kick), lookups that post more than once, listing pages R2 cut short, and the `CONCURRENCY` lookups in
+    /// flight when the budget runs out. GC-on's site a planned 21,283 alarms over four networks in one run, each an
+    /// unmarked pack's lookup, and its run before failed with "Too many API requests by single Worker invocation"
+    /// (`tests/m7/results/gcon.md`).
+    pub const SITE_CRON: CronBudget = CronBudget { networks: 20, actions: 600, wall_ms: SWEEP_WALL, calls: 6_000 };
 }
 
 /// See `CronBudget::SITE_CRON`.
@@ -739,6 +827,9 @@ struct RunRows<'a, R, C> {
     clock: C,
     deadline: u64,
     dead: std::cell::RefCell<BTreeSet<ChainId>>,
+    /// The run's subrequests: past `CronBudget::calls` a lookup is refused as past the wall is, a GC read answers no
+    /// GC, and a `gone` probe answers not gone, with the meter full, so no write of the chain runs.
+    meter: Meter,
 }
 
 impl<R: RequestSource, C: Fn() -> u64> RequestSource for RunRows<'_, R, C> {
@@ -748,6 +839,10 @@ impl<R: RequestSource, C: Fn() -> u64> RequestSource for RunRows<'_, R, C> {
         }
         if (self.clock)() >= self.deadline {
             return Err(StoreError("the run's wall has passed".into()));
+        }
+        if !self.meter.take(1) {
+            self.meter.unasked.set(self.meter.unasked.get() + 1);
+            return Err(StoreError("the run's subrequest budget is spent".into()));
         }
         let r = self.inner.request(chain, id).await;
         if r.is_err() {
@@ -759,15 +854,15 @@ impl<R: RequestSource, C: Fn() -> u64> RequestSource for RunRows<'_, R, C> {
     /// Asked once per chain a network's plan writes for, even when its `request` lookup failed this run: a purged
     /// group's lookup fails that way, and it is the chain this check exists for. Past the run's wall: not gone.
     async fn gone(&self, chain: ChainId) -> bool {
-        if (self.clock)() >= self.deadline {
+        if (self.clock)() >= self.deadline || !self.meter.take(1) {
             return false;
         }
         self.inner.gone(chain).await
     }
 
-    /// Past the run's wall: no GC, so nothing of the chain is deleted this run.
+    /// Past the run's wall or its calls: no GC, so nothing of the chain is deleted this run.
     async fn gc(&self, chain: ChainId) -> Option<GcRead> {
-        if (self.clock)() >= self.deadline {
+        if (self.clock)() >= self.deadline || !self.meter.take(1) {
             return None;
         }
         self.inner.gc(chain).await
@@ -786,6 +881,10 @@ pub struct SweepAll {
     pub dead: Vec<ChainId>,
     /// The run stopped at `CronBudget::wall_ms`.
     pub walled: bool,
+    /// The calls the run charged (`CronBudget::calls`), which the site's sweep log reports.
+    pub calls: usize,
+    /// The run stopped at `CronBudget::calls`.
+    pub cut: bool,
 }
 
 /// The networks with anything under `pack/`, `committed/pack/`, or `upload/` in any of `buckets`, ascending.
@@ -818,8 +917,10 @@ pub async fn sweep_all<B: Bucket, R: RequestSource>(
     clock: impl Fn() -> u64,
 ) -> Result<SweepAll, StoreError> {
     let deadline = clock().saturating_add(budget.wall_ms);
-    let rows = RunRows { inner: requests, clock, deadline, dead: Default::default() };
+    let meter = Meter::new(budget.calls);
+    let rows = RunRows { inner: requests, clock, deadline, dead: Default::default(), meter };
     let mut out = sweep_networks(buckets, &rows, now, budget, from, mine).await?;
+    out.calls = rows.meter.used.get();
     out.dead = rows.dead.into_inner().into_iter().collect();
     Ok(out)
 }
@@ -832,11 +933,15 @@ async fn sweep_networks<B: Bucket, R: RequestSource, C: Fn() -> u64>(
     from: Option<NetworkId>,
     mine: impl Fn(NetworkId) -> bool,
 ) -> Result<SweepAll, StoreError> {
-    let all: Vec<NetworkId> = networks(buckets).await?.into_iter().filter(|n| mine(*n)).collect();
+    let meter = &rows.meter;
+    let found = networks(buckets).await?;
+    // Three delimited listings per bucket.
+    meter.charge(3 * buckets.len() * list_calls(found.len()));
+    let all: Vec<NetworkId> = found.into_iter().filter(|n| mine(*n)).collect();
     let start = from.map_or(0, |f| all.partition_point(|n| n.0.0 < f.0.0));
     let mut out = SweepAll::default();
     let mut actions = budget.actions;
-    for n in all.iter().skip(start) {
+    for (i, n) in all.iter().enumerate().skip(start) {
         if out.swept.len() + out.failed.len() >= budget.networks || actions == 0 {
             out.next = Some(*n);
             return Ok(out);
@@ -846,14 +951,28 @@ async fn sweep_networks<B: Bucket, R: RequestSource, C: Fn() -> u64>(
             out.walled = true;
             return Ok(out);
         }
-        match sweep(*n, buckets, rows, now, actions).await {
-            Ok(r) => {
-                let ran = r.done + r.failed.len();
-                // Cut by the budget, with planned actions left: the next run continues at this network. Failed
+        // Room for the network's three listings per bucket, each at least a call.
+        if !meter.take(0) || meter.used.get() + 3 * buckets.len() > meter.limit {
+            out.next = Some(*n);
+            out.cut = true;
+            return Ok(out);
+        }
+        let first = i == start;
+        let unasked = meter.unasked.get();
+        match sweep_metered(*n, buckets, rows, now, actions, meter).await {
+            Ok((r, taken)) => {
+                // Cut by a budget, with planned actions left: the next run continues at this network. Failed
                 // actions alone do not hold the cron on one network; the next full pass retries them.
-                let rest = ran >= actions && r.plan.actions.len() > ran;
-                actions = actions.saturating_sub(ran);
+                let rest = r.plan.actions.len() > taken;
+                actions = actions.saturating_sub(taken);
                 out.swept.push((*n, r));
+                if meter.stopped.get() {
+                    out.cut = true;
+                    // Lookups are not kept between runs, so a network whose lookups alone outrun a whole run would be
+                    // asked the same first ones on every run it starts: the next run starts after it instead.
+                    out.next = if first && meter.unasked.get() > unasked { all.get(i + 1).copied() } else { Some(*n) };
+                    return Ok(out);
+                }
                 if rest {
                     out.next = Some(*n);
                     return Ok(out);
@@ -1040,7 +1159,7 @@ mod tests {
         put(&b[2], NET2, one8, 3);
         put(&b[0], NET2, one8, 3);
         let buckets: Vec<(SiteId, &MemBucket)> = b.iter().enumerate().map(|(i, b)| (SiteId(i as u8), b)).collect();
-        let one = CronBudget { networks: 20, actions: 1, wall_ms: 0 };
+        let one = CronBudget { networks: 20, actions: 1, wall_ms: 0, calls: usize::MAX };
         let run = |single, from, budget| {
             block_on(refill_run(&buckets, SiteId(0), SiteId(3), Timestamp(T0 + H), single, from, budget)).unwrap()
         };
@@ -1631,7 +1750,7 @@ mod tests {
         assert_eq!(block_on(networks(&bed.buckets())).unwrap(), [3, 7, 8, 11, 42, 100].map(net));
         let rows = Rows::default();
         // Two networks per run, each exactly once, consecutive ids included: 3 7, 8 11, 42 100, then the end.
-        let b = CronBudget { networks: 2, actions: 100, wall_ms: SWEEP_WALL };
+        let b = CronBudget { networks: 2, actions: 100, wall_ms: SWEEP_WALL, calls: usize::MAX };
         let r1 = all(&bed, &rows, b, None);
         assert_eq!(r1.swept.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [net(3), net(7)]);
         assert_eq!(r1.next, Some(net(8)));
@@ -1655,13 +1774,71 @@ mod tests {
         orphan(&bed, 9, 6);
         let rows = Rows::default();
         // 15 deletes in network 8; 10 actions per run.
-        let r1 = all(&bed, &rows, CronBudget { networks: 10, actions: 10, wall_ms: SWEEP_WALL }, None);
+        let r1 =
+            all(&bed, &rows, CronBudget { networks: 10, actions: 10, wall_ms: SWEEP_WALL, calls: usize::MAX }, None);
         assert_eq!(r1.swept.len(), 1);
         assert_eq!(r1.swept[0].1.done, 10);
         assert_eq!(r1.next, Some(net(8)), "network 8 again next run");
-        let r2 = all(&bed, &rows, CronBudget { networks: 10, actions: 10, wall_ms: SWEEP_WALL }, r1.next);
+        let r2 =
+            all(&bed, &rows, CronBudget { networks: 10, actions: 10, wall_ms: SWEEP_WALL, calls: usize::MAX }, r1.next);
         assert_eq!(r2.swept.iter().map(|(n, s)| (*n, s.done)).collect::<Vec<_>>(), [(net(8), 5), (net(9), 3)]);
         assert_eq!(r2.next, None);
+    }
+
+    /// F295: on GC-on's site a one `*/15` sweep failed with "Too many API requests by single Worker invocation", and
+    /// the run after it planned 21,283 alarms over four networks (`tests/m7/results/gcon.md`). A run charges every R2
+    /// call and leader read to `CronBudget::calls`: past it, it asks no lookup and takes no action, reports `cut`, and
+    /// the next run resumes at the network it stopped in, so every orphan goes over the runs and no run passes its
+    /// calls. A network whose lookups alone outrun a whole run is left for the next pass, not retried at its start.
+    #[test]
+    fn a_run_stops_at_its_subrequest_budget_and_the_next_resumes_from_its_cursor() {
+        struct Counted(BTreeMap<RequestId, RequestRow>, std::cell::Cell<usize>);
+        impl RequestSource for Counted {
+            async fn request(&self, _chain: ChainId, id: RequestId) -> Result<Option<RequestRow>, StoreError> {
+                self.1.set(self.1.get() + 1);
+                Ok(self.0.get(&id).cloned())
+            }
+        }
+        let bed = Bed::new();
+        for k in 1..=40 {
+            orphan(&bed, 8, k);
+        }
+        for k in 41..=60 {
+            orphan(&bed, 9, k);
+        }
+        // The network listing 9 calls; network 8: 9 listings, 40 lookups, then 3 delete batches; network 9: 9, 20, 3.
+        // 71 calls fit network 8 (61), network 9's listings and one of its lookups, and none of its deletes.
+        let rows = Counted(BTreeMap::new(), 0.into());
+        let budget = CronBudget { networks: 20, actions: 600, wall_ms: SWEEP_WALL, calls: 71 };
+        let run =
+            |from| block_on(sweep_all(&bed.buckets(), &rows, Timestamp(T0), budget, from, |_| true, || T0)).unwrap();
+        let left = |n: i64| {
+            bed.b
+                .iter()
+                .map(|b| b.keys().iter().filter(|k| k.starts_with(&format!("pack/{n}/"))).count())
+                .sum::<usize>()
+        };
+        let r1 = run(None);
+        assert!(r1.cut && !r1.walled, "{r1:?}");
+        assert!(r1.calls <= budget.calls, "the run kept to its calls: {}", r1.calls);
+        assert_eq!(r1.next, Some(net(9)), "network 9 again next run");
+        assert_eq!((left(8), left(9)), (0, 60), "network 8 swept whole, network 9 untouched");
+        assert_eq!(rows.1.get(), 41, "one lookup of network 9 fit, and no action ran after it");
+        let r2 = run(r1.next);
+        assert!(!r2.cut && r2.next.is_none(), "{r2:?}");
+        assert_eq!(left(9), 0, "the next run resumed at network 9 and finished it");
+        // A network whose lookups alone pass a run's calls: the run deletes nothing of it, stays under its calls, and
+        // the next run starts after it rather than asking the same first lookups again.
+        for k in 1..=40 {
+            orphan(&bed, 8, k);
+        }
+        orphan(&bed, 9, 61);
+        let small = CronBudget { calls: 30, ..budget };
+        let r = block_on(sweep_all(&bed.buckets(), &rows, Timestamp(T0), small, None, |_| true, || T0)).unwrap();
+        assert!(r.cut && r.calls <= small.calls, "{r:?}");
+        assert_eq!((left(8), r.next), (120, Some(net(9))), "network 8 kept whole, and the next run starts after it");
+        let r = block_on(sweep_all(&bed.buckets(), &rows, Timestamp(T0), small, r.next, |_| true, || T0)).unwrap();
+        assert_eq!((left(9), r.next), (0, None));
     }
 
     #[test]
