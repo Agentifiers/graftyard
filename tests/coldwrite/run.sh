@@ -13,7 +13,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); root=$(cd "$here/../.." && pwd)
 P=${P:-8796}; W=${WRANGLER:-$root/tests/m0/node_modules/.bin/wrangler}; EDGES=${EDGES:-4}
-CALL_MS=${CALL_MS:-60,90,150}
+CALL_MS=${CALL_MS:-60,90,150}; PING_MS=${PING_MS:-0,0,0}
 [ -x "$W" ] || { echo "no wrangler at $W"; exit 1; }
 B=${B:-$(mktemp -d)}; cp "$here"/site.mjs "$here"/driver.mjs "$B/"
 if [ ! -f "$B/site/index.js" ]; then
@@ -25,9 +25,9 @@ if [ ! -f "$B/edge/index.js" ]; then
     || { tail -20 "$B/edge.log"; exit 1; }
 fi
 ln -sfn "$B/site" "$B/out"
-python3 - "$B" "$root" "$EDGES" "$CALL_MS" <<'PY'
+python3 - "$B" "$root" "$EDGES" "$CALL_MS" "$PING_MS" <<'PY'
 import json, sys
-b, root, edges, call_ms = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4].split(",")
+b, root, edges, call_ms, ping_ms = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4].split(","), sys.argv[5].split(",")
 sites = json.load(open(f"{root}/tests/m3/finish/sites4.json"))[:3]
 for s in sites:
     s["script"] = f"cw-site-{s['id']}"
@@ -46,7 +46,7 @@ for s in sites:
     json.dump({
         "name": s["script"], "main": f"{b}/site.mjs", "compatibility_date": "2026-10-01",
         "vars": {"SITE_ID": str(me), "GRAFTYARD_SITES": json.dumps(sites), "GRAFTYARD_GENESIS": json.dumps(genesis),
-                 "CALL_MS": call_ms[me]},
+                 "CALL_MS": call_ms[me], "PING_MS": ping_ms[me]},
         "durable_objects": {"bindings": [
             {"name": f"{n}_{t['id']}", "class_name": c, **({} if t["id"] == me else {"script_name": t["script"]})}
             for n, c in classes for t in sites]},

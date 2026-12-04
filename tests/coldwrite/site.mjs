@@ -2,8 +2,10 @@
 // Every call to a `Member` that is not member-to-member Raft waits the site's `CALL_MS` first, a stand-in for the
 // edge-to-member round trip to that site's region, and logs one `cwcall` line: when it arrived, how long it took, the
 // site, the object's name, the path, and the edge's `x-graft-sent-by`. So an edge request's member calls, and which of
-// them ran one after another, can be read from the log. `/mk?chain=C&record=R` joins a chain's three bootstrap members
-// under record R and campaigns until one leads, as `graftyard_lookup::create` would.
+// them ran one after another, can be read from the log. A member's `/ping` is held the site's `PING_MS` (0 unless
+// run.sh's PING_MS sets it), a stand-in for a peer's round trip to that region, so a join's `RTT_SAMPLES` measurement
+// costs what it does hosted (F215). `/mk?chain=C&record=R` joins a chain's three bootstrap members under record R and
+// campaigns until one leads, as `graftyard_lookup::create` would.
 import site, * as classes from "./out/index.js";
 
 export const { Registry, GitShard, HookSequencer, Inbox, LogRelay, RunnerBroker, SearchShard } = classes;
@@ -17,9 +19,11 @@ export class Member extends classes.Member {
     this.cwName = state.id.name ?? "?";
     this.cwSite = env.SITE_ID;
     this.cwMs = Number(env.CALL_MS ?? 0);
+    this.cwPing = Number(env.PING_MS ?? 0);
   }
   async fetch(req) {
     const path = new URL(req.url).pathname;
+    if (path === "/ping" && this.cwPing > 0) await sleep(this.cwPing);
     if (RAFT.has(path) || req.headers.get("x-cw-direct") === "1") return super.fetch(req);
     const t0 = Date.now();
     if (this.cwMs > 0) await sleep(this.cwMs);

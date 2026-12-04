@@ -397,6 +397,10 @@ fn near_next(
 }
 /// How long the daily near check's marker holds off another check: past PLACE_TRIES re-placements.
 const NEAR_CHECK_FOR: u64 = 600_000;
+/// How long a new group's placement waits for its bootstrap members' round trips, which they measure after their
+/// joins answered (`Routes::join`): RTT_SAMPLES pings to the farthest peer, about 4.5 s at an apac pair's 226 ms
+/// [measured, BF-81's rows], with room for a slow site [guess].
+const ROWS_WAIT: Duration = Duration::from_secs(30);
 
 #[durable_object(alarm)]
 pub struct Member {
@@ -582,7 +586,10 @@ impl DurableObject for Member {
             return self.restore(req).await;
         }
         if let (Method::Post, "/join") = (req.method(), url.path()) {
-            let join: Join = req.json().await?;
+            let body: Value = req.json().await?;
+            // `graftyard_lookup::create`'s bootstrap join: measure after answering (`Routes::join`, F215).
+            let after = body["background"].as_bool() == Some(true);
+            let join: Join = serde_json::from_value(body)?;
             if let Some(why) = crate::retire::refusal(crate::retire::at(&self.state.storage().sql())) {
                 return Response::from_json(&json!({ "refused": why })).map(|r| r.with_status(409));
             }
@@ -593,7 +600,7 @@ impl DurableObject for Member {
                 *self.hosts.borrow_mut() = Some(h);
             }
             let h = self.hosts.borrow().clone().expect("built above");
-            return each!(&h, x => Routes { host: x.clone() }.join(join).await);
+            return each!(&h, x => Routes { host: x.clone() }.join(join, after).await);
         }
         let Some(h) = self.hosts.borrow().as_ref().map(Hosted::clone) else {
             use crate::retire::Unjoined;
@@ -2985,8 +2992,11 @@ impl<F: Family> Routes<F> {
 
     /// Writes the registry row on this member's own site before anything else is stored, then measures the other
     /// voters. Joining again with the same identity measures again only if the last measurement is a day old. A
-    /// member that has joined builds its Raft core, which stores nothing until the group's first message.
-    async fn join(&self, join: Join) -> Result<Response> {
+    /// member that has joined builds its Raft core, which stores nothing until the group's first message. With
+    /// `after` (`graftyard_lookup::create`'s bootstrap join) it answers once joined and measures under `wait_until`,
+    /// so the group can lead while the pings run; its placement waits for the rows (`measured_rows`). Every other
+    /// join reads the rows it answers, and measures first.
+    async fn join(&self, join: Join, after: bool) -> Result<Response> {
         let env = &self.host.env;
         let site = SiteEnv::read(env)?;
         if join.me.site != site.id {
@@ -3066,14 +3076,65 @@ impl<F: Family> Routes<F> {
         };
         let measured = mine.len();
         if !(fresh && measured == peers.len()) {
-            // Every peer at once (F215): each still takes its own RTT_SAMPLES sequential pings and its own median, so
-            // a join costs the far peer's measurement, not the sum of both.
-            let medians = futures_util::future::join_all(peers.iter().map(|p| self.measure(&site, p))).await;
-            for (peer, median) in peers.iter().zip(medians) {
-                self.store_rtt(peer.site, median?, now)?;
+            if after {
+                if !self.host.measuring.replace(true) {
+                    let me = Routes { host: self.host.clone() };
+                    let chain = join.chain;
+                    self.host.state.wait_until(async move {
+                        if let Err(e) = me.measure_peers(&peers, now).await {
+                            console_error!("join of {chain}: round trips: {e}");
+                        }
+                        me.host.measuring.set(false);
+                    });
+                }
+            } else {
+                self.measure_peers(&peers, now).await?;
             }
         }
         joined(Response::from_json(&rtt_rows(&self.host.state, env)?), fresh)
+    }
+
+    /// Every peer at once (F215): each still takes its own RTT_SAMPLES sequential pings and its own median, so a
+    /// join costs the far peer's measurement, not the sum of both.
+    async fn measure_peers(&self, peers: &[MemberRef], now: u64) -> Result<()> {
+        let site = SiteEnv::read(&self.host.env)?;
+        let medians = futures_util::future::join_all(peers.iter().map(|p| self.measure(&site, p))).await;
+        for (peer, median) in peers.iter().zip(medians) {
+            self.store_rtt(peer.site, median?, now)?;
+        }
+        Ok(())
+    }
+
+    /// `from`'s `Rtt` rows (this member's for `None`) once it holds any, waiting up to ROWS_WAIT for a bootstrap
+    /// member that measures after its join answered (`Routes::join`) and stores all its rows at once; `None` if it
+    /// still holds none. A check over no rows finds no pair over the bound and would pass unmeasured. With `peers`
+    /// false (a one-voter group, which measures nothing) the rows are taken as they are.
+    async fn measured_rows(
+        &self,
+        site: &SiteEnv,
+        from: Option<&MemberRef>,
+        peers: bool,
+    ) -> Result<Option<Vec<(SiteId, Rtt)>>> {
+        let end = now_ms() + ROWS_WAIT.as_millis() as u64;
+        loop {
+            let rows: Vec<(SiteId, Rtt)> = match from {
+                None => rtt_rows(&self.host.state, &self.host.env)?,
+                Some(m) => {
+                    site.member(&self.host.env, m.site, &m.do_name)?
+                        .fetch_with_str("https://member/rtt")
+                        .await?
+                        .json()
+                        .await?
+                }
+            };
+            if !peers || !rows.is_empty() {
+                return Ok(Some(rows));
+            }
+            if now_ms() >= end {
+                return Ok(None);
+            }
+            Delay::from(Duration::from_millis(250)).await;
+        }
     }
 
     fn store_join(&self, join: &Join) -> Result<()> {
@@ -3114,7 +3175,7 @@ impl<F: Family> Routes<F> {
         }
         let now = now_ms();
         let rows = rtt_rows(&self.host.state, &self.host.env)?;
-        if !near_due(now, self.host.client_at.get(), &rows) {
+        if self.host.measuring.get() || !near_due(now, self.host.client_at.get(), &rows) {
             return Ok(());
         }
         // One check at a time: the alarm fires again while this one measures. The marker is read and written with no
@@ -3535,11 +3596,14 @@ impl<F: Family> Routes<F> {
         };
         let site = SiteEnv::read(&self.host.env)?;
         let home = p.home();
-        let rtt = if home == me {
-            rtt_rows(&self.host.state, &self.host.env)?
-        } else {
-            let h = p.voters().iter().find(|m| m.site == home).ok_or_else(|| err("no member on the home"))?;
-            site.member(&self.host.env, home, &h.do_name)?.fetch_with_str("https://member/rtt").await?.json().await?
+        let h = p.voters().iter().find(|m| m.site == home).ok_or_else(|| err("no member on the home"))?;
+        // The home's rows for the check, and this leader's own for a re-placement's `Placement::new` (`replace_on`).
+        let peers = p.voters().len() > 1;
+        let (Some(rtt), Some(_)) = (
+            self.measured_rows(&site, (home != me).then_some(h), peers).await?,
+            self.measured_rows(&site, None, peers).await?,
+        ) else {
+            return Ok(Err(json!({ "error": { "unmeasured": home.0 } })));
         };
         let checks = graftyard_types::PlacementChecks { sites: &site.sites, separate_accounts: false, rtt: &rtt, near };
         match checks.check_near(p.voters(), home) {

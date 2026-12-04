@@ -14061,3 +14061,27 @@ owner is alone.
 **Evidence.** `crates/release/src/tests/group/run.rs`, `r57_an_upload_takes_the_deployed_version_s_bindings_not_the_newest_upload_s`, extended with service bindings, fails without the fix. `tests/m0carried/plant428.py` mutants 3 to 5.
 
 **Flip.** If the versions API starts returning `props`, copy them as read and delete `BINDING_PROPS`. If another Worker checks `props` on a binding `graft-ops` uploads, add it to the list.
+
+### `join-after`: a new group's bootstrap members answer their joins before they measure, and its placement waits for the rows, 2026-12-04
+
+**Status.** M7-WP9, for F215, at $0, under the lead's ruling of 2026-12-04 (fix the creation's serial wait at its cause; measure from the joining object; keep `RTT_SAMPLES`). It amends "`signup-groups`" and "`fresh-repo`". No format version, R number, or row id was taken. The hosted timing waits for its own GO.
+
+**Decision.**
+- **Bootstrap joins answer first.** `graftyard_lookup::create` sends each bootstrap `/join` with `"background": true`. The member checks its source, claims, writes and checks its registry row, and stores its join as before, then answers and runs its peer measurement (every peer at once, `RTT_SAMPLES` sequential pings each, `measure_peers`) under `wait_until`. A flag in memory (`Host::measuring`) keeps a second join or the daily near check from starting another measurement while it runs. So `create` campaigns as soon as a majority has joined, not after the slowest member's 20 pings to its farthest peer.
+- **Placement waits for the rows.** `place_inner` reads the home's `Rtt` rows, and its own, through `measured_rows`, which waits up to `ROWS_WAIT` (30 s [guess]) for a member that holds none, and answers `{"error": {"unmeasured": home}}` without changing anything if they never come. A check over no rows finds no pair over the bound and would have passed a group no one measured. A one-voter group, which measures nothing, is not waited for.
+- **Every other join is unchanged.** A re-placement's try (`try_member`), a move's new member (`move_step`), learners, and `graftyard sites`' latency probe send no `background` and get the rows they check at once. A member built before this ignores the field and measures first; an edge built before it sends none.
+
+**Why.** F215's trace on BF-81: after `signup-groups`, the one serial cost left in a signup was the account's `Identity` and `Authz` creation, about 7 s from the registry claims to `/place`, and the `/join`s answered over 3.1 s, 2.5 s after the last claim [measured, `tests/m7/raw/bf81/f215-trace.txt`]. The joins' RTT measurement was most of that: a fresh bootstrap member pinged its farthest peer 20 times before answering, and `create` waited for all three answers before `/campaign`. Nothing in bootstrap reads the rows: the first config is `Placement::from_record`, a shape check, and the only reader on a new group is its leader's near check, which already ran after the create returned (`fresh-repo`).
+
+**What it beat.**
+- **`create` waiting for a majority of joins only.** It still waits for the second-slowest member's measurement, and the third join's answer is what tells `create` whether the group was bootstrapped here (`bootstrapped_here`).
+- **Precreating each account's `Identity` and `Authz` groups.** Account ids are taken at signup, so there is nothing to precreate before it without reserving ids, and idle groups per future account cost storage.
+- **The site's day-fresh RTT and fewer samples,** both ruled out in `signup-groups`.
+
+**Evidence.** `tests/invitebed` with each member's `/ping` held 100, 100 and 226 ms by site (coldwrite's new `PING_MS`, the BF-81 pairs' order of magnitude): the signup answered 201 in 17,492 ms on main aef44ad6 and 3,677 ms with this change. The bed precreates no `Names` shard, so both runs also create the signup's login and account shards; on main each of its three creations (the two shards, then `Identity` and `Authz` together) took about 5 s from its first refused read to its `/place` [measured, the bed's `cwcall` log], so with `Names` precreated main's signup would be about 7 s here [inference]. After the 201, each new group's leader started re-placing site 1 (its `voters_ready` reads, 5 s after `/place`), which it does only when the home's measured rows put site 1 over enam's 100 ms; no `unmeasured` answer was logged (the bed stopped before the tries ended). `tests/joinbed`'s create step (`/mk1`, pings held 60 ms): on main the joins answer after 1,309 ms and the group leads at 1,533 ms, so the step fails; with the change the joins answer within 37 ms and it leads at 271 ms, the three members still ping each peer 20 times after answering (120 pings), and the leader's near check reads the home's two measured rows. The hosted target stays a signup under 15 s [guess until timed].
+
+**Activation.** No `decide` changed. The field is ignored by members built before it, so an edge and a site may roll out in either order.
+
+**Flip.**
+- **A new group placed without rows.** If any placement log on a new group shows `unmeasured`, or a near check that read fewer rows than the group has other voters, bootstrap joins measure before answering again.
+- **Measurement killed with the request.** If hosted `wait_until` cuts the pings short often enough that `ROWS_WAIT` lapses on new groups, the member measures before answering again, or `create` waits for a majority.
