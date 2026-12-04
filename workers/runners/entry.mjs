@@ -24,6 +24,12 @@ export class RunnerBox extends DurableObject {
   async destroy() {
     return box.destroy(this);
   }
+  async report(s) {
+    return box.report(this, s);
+  }
+  async status() {
+    return box.status(this);
+  }
   sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
   }

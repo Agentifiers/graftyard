@@ -279,3 +279,21 @@ test("a destroy wins over a start in flight, and a runner this class never held 
   assert.deepEqual(w.state(), { state: "closed" }, "the start that was waiting does not mark itself launched");
   assert.equal(w.c, null);
 });
+
+test("the status object keeps the last pass and the newest vCPU stop, and starts nothing", { timeout: 20_000 }, async () => {
+  const sim = new Sim();
+  const o = new Obj(sim, new Account(sim), { runner: "img@sha256:1" });
+  const v = o.view();
+  assert.equal(await box.status(v), null, "no pass yet");
+  const stop = { at: 100, skipped: 3, used_vcpu: 28, account_vcpu: 40 };
+  await box.report(v, { at: 100, errors: 1, stop });
+  // The sweep after the webhook pass skipped nothing: the stop stays, the pass's own fields move on.
+  await box.report(v, { at: 400, errors: 0 });
+  assert.deepEqual(await box.status(v), { at: 400, errors: 0, stop });
+  const later = { at: 700, skipped: 1, used_vcpu: 30, account_vcpu: 40 };
+  await box.report(v, { at: 700, errors: 0, stop: later });
+  assert.deepEqual((await box.status(v)).stop, later, "a newer stop replaces the older");
+  await sim.until(60 * S);
+  assert.equal(o.starts.length, 0);
+  assert.equal(o.state(), undefined, "the status object holds no runner");
+});

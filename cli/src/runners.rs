@@ -117,7 +117,8 @@ fn check_image(image: &str) -> Res<()> {
     }
 }
 
-fn bindings(spec: &Spec, store: &str, webhook: Option<&str>) -> Vec<Value> {
+/// `webhook` and `status` are the secrets `init` writes; an upgrade passes neither and keeps both (`keep_bindings`).
+fn bindings(spec: &Spec, store: &str, webhook: Option<&str>, status: Option<&str>) -> Vec<Value> {
     let text = |n: &str, t: String| json!({ "type": "plain_text", "name": n, "text": t });
     let mut b = vec![
         text("GRAFTYARD_URL", spec.url.clone()),
@@ -129,6 +130,9 @@ fn bindings(spec: &Spec, store: &str, webhook: Option<&str>) -> Vec<Value> {
     b.push(json!({ "type": "durable_object_namespace", "name": BOX.1, "class_name": BOX.0 }));
     if let Some(w) = webhook {
         b.push(json!({ "type": "secret_text", "name": "WEBHOOK_SECRET", "text": w }));
+    }
+    if let Some(t) = status {
+        b.push(json!({ "type": "secret_text", "name": "STATUS_TOKEN", "text": t }));
     }
     b
 }
@@ -211,6 +215,9 @@ pub struct InitArgs<'a> {
     pub app_key: Option<&'a Path>,
     /// The App's webhook secret, as a file.
     pub webhook_secret: &'a Path,
+    /// The token the install's `graft-ops` reads `GET /status` with (`decisions/DECISIONS.md`, "`status-pull`"), as a
+    /// file, written only as the Worker's `STATUS_TOKEN` secret. `None` keeps the route closed: every read is a 404.
+    pub status_token: Option<&'a Path>,
 }
 
 pub fn init(a: InitArgs) -> Res<()> {
@@ -225,6 +232,10 @@ fn init_with(cf: &Cf, a: InitArgs) -> Res<()> {
     let read =
         |p: &Path| fs::read_to_string(p).map(|s| s.trim().to_string()).map_err(|e| format!("{}: {e}", p.display()));
     let webhook = read(a.webhook_secret)?;
+    let status = a.status_token.map(read).transpose()?;
+    if status.as_deref() == Some("") {
+        return Err("the status token file is empty".into());
+    }
     // Before anything is written: a key the App no longer lists would stop every runner start (R23 M3's r1).
     let key = match a.app_key {
         Some(p) => Some(
@@ -251,7 +262,7 @@ fn init_with(cf: &Cf, a: InitArgs) -> Res<()> {
         }
     }
     let tag = cf.scripts()?.into_iter().find(|(s, _)| *s == spec.script).map(|(_, t)| t);
-    let mut meta = metadata(&spec, bindings(&spec, &store, Some(&webhook)), a.image);
+    let mut meta = metadata(&spec, bindings(&spec, &store, Some(&webhook), status.as_deref()), a.image);
     let add_box = json!({ "new_sqlite_classes": [BOX.0] });
     let drop_sandboxes = json!({ "deleted_classes": SANDBOX_CLASSES });
     match tag.flatten().as_deref() {
@@ -427,7 +438,7 @@ fn upgrade_with(cf: &Cf, a: UpgradeArgs, now_s: u64) -> Res<()> {
                 }
             }
             let store = cf.store(STORE)?;
-            let mut meta = metadata(&spec, bindings(&spec, &store, None), a.image);
+            let mut meta = metadata(&spec, bindings(&spec, &store, None, None), a.image);
             meta["keep_bindings"] = json!(["secret_text"]);
             meta["annotations"] = json!({ "workers/tag": release, "workers/message": "graftyard runners upgrade" });
             let new = cf.upload_version(&spec.script, &meta, &bundle.modules())?;
@@ -471,6 +482,7 @@ mod tests {
         .unwrap();
         fs::write(d.join("app.pem"), "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n").unwrap();
         fs::write(d.join("hook"), "s3cret\n").unwrap();
+        fs::write(d.join("status"), "rst-9\n").unwrap();
         d
     }
 
@@ -540,6 +552,7 @@ mod tests {
             image: IMAGE,
             app_key: Some(leak(d.join("app.pem"))),
             webhook_secret: leak(d.join("hook")),
+            status_token: Some(leak(d.join("status"))),
         }
     }
 
@@ -656,6 +669,7 @@ mod tests {
         assert!(!upload.contains("RUNNER_BOX_ON") && !upload.contains("nodejs_compat"));
         assert!(upload.contains(r#""store_id":"st1""#));
         assert!(!upload.contains("BEGIN RSA"), "the App key goes only to Secrets Store");
+        assert!(upload.contains(r#"{"name":"STATUS_TOKEN","text":"rst-9","type":"secret_text"}"#), "{upload}");
         let sched: Value =
             serde_json::from_slice(&find("PUT", "/workers/scripts/graft-runners/schedules").unwrap()).unwrap();
         assert_eq!(sched, json!([{ "cron": "*/5 * * * *" }]));
@@ -744,6 +758,7 @@ mod tests {
             image: "registry.cloudflare.com/f076/graft-runners-runner:latest",
             app_key: Some(&d.join("app.pem")),
             webhook_secret: &d.join("hook"),
+            status_token: None,
         };
         assert!(init_with(&cf, args).unwrap_err().contains("by digest"));
     }
@@ -911,8 +926,10 @@ mod tests {
         assert!(!upload.contains("Sandbox") && !upload.contains("SANDBOX") && !upload.contains("RUNNER_BOX_ON"));
         // The API refuses a version whose bindings repeat a name (code 10053, R23's M1 check on 2026-11-19).
         let spec = Spec::read(&scratch().join("runners.json")).unwrap();
-        let names: Vec<String> =
-            bindings(&spec, "st1", Some("w")).iter().map(|b| b["name"].as_str().unwrap().to_string()).collect();
+        let names: Vec<String> = bindings(&spec, "st1", Some("w"), Some("s"))
+            .iter()
+            .map(|b| b["name"].as_str().unwrap().to_string())
+            .collect();
         let unique: std::collections::BTreeSet<&String> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "binding names repeat: {names:?}");
         let at = |p: &str| log.iter().position(|(m, x, _)| m == "POST" && x == p).unwrap();

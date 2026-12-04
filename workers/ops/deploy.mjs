@@ -44,7 +44,10 @@
 // read by the pager, and `"pager_dest": <secret name>` (`graftyard alerts init` writes `PAGER_DEST`); the executor file
 // also `"traffic": "<dataset>"`, the edge's `TRAFFIC` dataset that `place_learners` reads, and `"read_token": <secret
 // name>` for an install without `"slots"`. The trigger is then every minute: the pager runs each time and the
-// executor every `"exec_every_min"` (default 5) minutes, so one Cron Trigger serves both.
+// executor every `"exec_every_min"` (default 5) minutes, so one Cron Trigger serves both. With `"pages"`, the status
+// reads (`decisions/DECISIONS.md`, `status-pull`): `"vault_status": {"url": "<vault Worker URL>", "token": <secret
+// name>}` and `"runners_status": {...}` for `graft-runners`, bound as `VAULT_STATUS_URL` and `VAULT_STATUS_TOKEN`, and
+// `RUNNERS_STATUS_URL` and `RUNNERS_STATUS_TOKEN`; each token is the one `vault init` / `runners init` set.
 // Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. The secret itself is written by `wrangler secrets-store secret
 // create` with its value on stdin, never here.
 
@@ -95,6 +98,13 @@ function ops(f) {
   cfg.analytics_engine_datasets = [{ binding: "PAGES", dataset: f.pages }];
   cfg.vars.PAGES_DATASET = f.pages;
   if (f.pager_dest) cfg.secrets_store_secrets.push({ binding: "PAGER_DEST", store_id: storeId, secret_name: f.pager_dest });
+  for (const [key, name] of [["vault_status", "VAULT"], ["runners_status", "RUNNERS"]]) {
+    const st = f[key];
+    if (!st) continue;
+    if (!/^https:\/\//.test(st.url ?? "") || !st.token) throw new Error(`${key} takes an https url and a token secret name`);
+    cfg.vars[`${name}_STATUS_URL`] = st.url;
+    cfg.secrets_store_secrets.push({ binding: `${name}_STATUS_TOKEN`, store_id: storeId, secret_name: st.token });
+  }
 }
 if (executor) {
   refuseSealed(readFileSync(executor.anchor, "utf8"), "workers/ops/deploy.mjs");

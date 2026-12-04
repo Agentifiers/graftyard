@@ -44,6 +44,9 @@ pub const LOCK_DAYS: u64 = 35;
 /// The prefixes `graftyard vault init` locks for `LOCK_DAYS`. `state/` is not among them.
 pub const LOCKED: [&str; 4] = ["feed/", "entries/", "snapshot/", "pack/"];
 pub const STATE_KEY: &str = "state/vault";
+/// What each invocation last saw (`graftyard_release::status::VaultStatus`), overwritten by every invocation and read
+/// by `GET /status`: unlocked, as `STATE_KEY` is.
+pub const STATUS_KEY: &str = "state/status";
 /// The vault's Cron Trigger: a pass each minute, which polls the feed for about `POLL_FOR_MS` [guess].
 pub const PULL_CRON: &str = "* * * * *";
 /// How long one invocation keeps polling, and how often: a feed round lands about every 15 s (`export-period`), so the
@@ -932,7 +935,7 @@ mod tests {
         for k in &keys {
             assert_eq!(LOCKED.iter().filter(|l| k.starts_with(*l)).count(), 1, "{k}");
         }
-        assert!(!LOCKED.iter().any(|l| STATE_KEY.starts_with(l)));
+        assert!(!LOCKED.iter().any(|l| STATE_KEY.starts_with(l) || STATUS_KEY.starts_with(l)));
         assert_eq!(LOCK_DAYS * 86_400_000, restore_window_ms(), "the lock is the restore window");
     }
 }
