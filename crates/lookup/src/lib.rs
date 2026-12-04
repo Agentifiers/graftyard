@@ -2963,6 +2963,10 @@ pub async fn create(
         j["chain"] = json!(chain);
         j["me"] = json!(m);
         j["record"] = json!(record);
+        // The member answers once joined and measures its peers after, so the group leads without waiting on 20
+        // round trips to its farthest peer; the leader's placement waits for the rows instead (F215). A member built
+        // before it ignores the field and measures first.
+        j["background"] = json!(true);
         async move { post_join(b, m.site, &m.do_name, j.to_string().as_bytes()).await }
     });
     let answers = futures_util::future::join_all(joins).await;

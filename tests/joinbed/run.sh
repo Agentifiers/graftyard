@@ -3,7 +3,10 @@
 # scripts of the site's head build (`site.mjs`: each member's `/ping` held PING_MS and logged), placed as coldwrite's
 # are. It posts one `/join` to site 0's bootstrap member of a new chain, as `graftyard_lookup::create` does, and fails
 # unless the member measured both peers at once: RTT_SAMPLES pings to each, the two peers' pings overlapping in time,
-# and the join taking less than one and a half single-peer measurements (one after the other takes two).
+# and the join taking less than one and a half single-peer measurements (one after the other takes two). Then it creates
+# a second chain's group as `graftyard_lookup::create` does (`/mk1`, F215) and fails unless every bootstrap join answers
+# and the group leads before one peer's measurement could end, each member still measures both peers afterwards
+# (RTT_SAMPLES pings each), and the leader's near check reads the home's measured rows, never an empty set.
 #   bash tests/joinbed/run.sh            # build the site, serve, join, stop
 #   B=<dir> bash tests/joinbed/run.sh    # reuse a build already in <dir>/site
 # Needs worker-build and tests/m0's wrangler. Run from the repository root.
@@ -67,6 +70,26 @@ check(r.status === 200 && Array.isArray(r.body) && r.body.length === 2, `join an
 check(per[0].length === SAMPLES && per[1].length === SAMPLES, `pings: ${per[0].length} to site 1, ${per[1].length} to site 2`);
 check(overlap > 0, `the two peers' pings overlap by ${overlap} ms (site 1 ${span[0][0] - r.t0}..${span[0][1] - r.t0} ms, site 2 ${span[1][0] - r.t0}..${span[1][1] - r.t0} ms)`);
 check(r.ms < 1.5 * one, `join took ${r.ms} ms; one peer's ${SAMPLES} pings take at least ${one} ms, both in series at least ${2 * one}`);
+
+// A create: joins that answer before they measure, a leader at once, and a placement over measured rows.
+const chain2 = `names:${1100 + (Date.now() % 20)}`;
+const m = await (await fetch(`${F}/mk1?chain=${chain2}&record=${encodeURIComponent(JSON.stringify(record))}`)).json();
+const slow = Math.max(...m.joins.map((j) => j.ms));
+check(m.joins.every((j) => j.status === 200) && slow < one, `create's joins answered ${m.joins.map((j) => j.status)} within ${slow} ms, under one peer's ${one} ms`);
+check(m.role === "leader" && m.led < one, `the group led ${m.led} ms after the joins began (${m.role})`);
+check(m.place.status === 200 && m.place.body?.placing === true, `the background /place answered ${m.place.status} ${JSON.stringify(m.place.body)}`);
+let placed = null;
+for (let i = 0; i < 240 && !placed; i++) {
+  await new Promise((ok) => setTimeout(ok, 250));
+  placed = new RegExp(`placement of ${chain2}: (\\{.*\\})`).exec(readFileSync(LOG, "utf8"))?.[1] ?? null;
+}
+const pings2 = () => readFileSync(LOG, "utf8").split("\n").map((l) => /jbping (\d+) (\d+) (\S+)/.exec(l))
+  .filter((x) => x && x[3].startsWith(`${chain2}#1#`));
+let ping2 = pings2();
+for (let i = 0; i < 20 && ping2.length < 3 * 2 * SAMPLES; i++) { await new Promise((ok) => setTimeout(ok, 250)); ping2 = pings2(); }
+check(ping2.length === 3 * 2 * SAMPLES, `the three bootstrap members pinged their peers ${ping2.length} times after answering (${3 * 2 * SAMPLES} expected)`);
+const rtt = placed ? JSON.parse(placed).rtt : null;
+check(Array.isArray(rtt) && rtt.length === 2, `the leader's near check read the home's rows: ${placed}`);
 process.exit(bad ? 1 : 0);
 JS
 r=$?

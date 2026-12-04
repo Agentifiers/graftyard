@@ -1484,6 +1484,9 @@ pub struct Host<F: Family> {
     /// isolate. The daily near check runs only within DRAIN_IDLE_MS of it, so a cron, audit, sweep, or peer call never
     /// starts one.
     pub client_at: Cell<u64>,
+    /// While a bootstrap join's round trips run after its answer (`Routes::join`): the daily near check and a repeated
+    /// join leave them to it.
+    pub measuring: Cell<bool>,
     /// While this voter has leader-only work and hears no leader: when it first found so, and when it last acted
     /// (`keep_led`); (0, 0) otherwise.
     unheard: Cell<(u64, u64)>,
@@ -2296,6 +2299,7 @@ impl<F: Family> Host<F> {
             alarm_at: Cell::new(0),
             served_at: Cell::new(0),
             client_at: Cell::new(0),
+            measuring: Cell::new(false),
             unheard: Cell::new((0, 0)),
             fed: Cell::new(None),
             report_tries: Cell::new((0, 0)),
