@@ -116,7 +116,11 @@ async fn insights(c: &Ctx<'_>, who: Option<Principal>, owner: &str, repo: &str, 
         Ok(p) => p,
         Err(r) => return Ok(r),
     };
-    let rd = match crate::api::read(c, owner, repo, Some(&who)).await? {
+    // The verdict's reply renders from the put alone and `decide` checks the head on the leader's fold, so it reads the
+    // read gate's rows (`command-rows`), not the whole tiers: read whole at 433 MB, 300 of these answered 503 and no
+    // check run landed (F312). It names no account, so, as a lease command, it is served while the metadata tier loads.
+    let spec = graftyard_api::hosted::CommandSpec::default();
+    let rd = match crate::api::read_command(c, owner, repo, Some(&who), spec).await? {
         Ok(r) => r,
         Err(r) => return Ok(r),
     };

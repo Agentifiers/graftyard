@@ -30,9 +30,12 @@ use graftyard_wire::Body;
 /// The most rows one read returns [guess]. A repository with more is refused: a paged read would mix indexes, and
 /// `Repo` reads one index.
 pub const ROWS_MAX: usize = 50_000;
-/// The most row bytes one read builds before it stops as incomplete [guess, four times the 1.6 MB dumps of 500
-/// agents]. Counting rows alone, a 4 GB metadata tier of 1,800-byte comments was scanned to `ROWS_MAX`, about 90 MB,
-/// only to be refused, at about 302 s of CPU a read on its leader (`tests/am1/results/b0-30.md`, "Blocked on", 5).
+/// The most bytes one read's packed answer (`TierRows::packed`) holds before it stops as incomplete [guess, four times
+/// the 1.6 MB dumps of 500 agents]. Counting rows alone, a 4 GB metadata tier of 1,800-byte comments was scanned to
+/// `ROWS_MAX`, about 90 MB, only to be refused, at about 302 s of CPU a read on its leader (`tests/am1/results/b0-30.md`,
+/// "Blocked on", 5). Counted as the packed answer's bytes, not the rows' own: a blob byte is up to four characters of
+/// JSON, and 8 MiB of comment rows packed to 32.3 MB, twice a follower's whole `ANSWER_BYTES_MAX`, so one dump in flight
+/// shed every narrow read behind it (F310, `tests/m7/results/m7-wp4-bf62.md`, "Fourth run").
 pub const ROWS_BYTES_MAX: usize = 8 << 20;
 
 /// What a `TierRows::dump` may still take, shared by both tiers' dumps of one read.
@@ -52,13 +55,23 @@ impl Budget {
     }
 }
 
-fn val_bytes(v: &Val) -> usize {
-    match v {
-        Val::Null => 1,
-        Val::Int(_) => 8,
-        Val::Text(t) => t.len(),
-        Val::Blob(b) => b.len(),
+/// The bytes one row adds to a packed answer (`TierRows::packed`): its JSON, plus the escape each `"` and `\` takes
+/// inside the packed string. Counted through a writer, so no row is serialized into memory twice.
+fn packed_bytes(table: &str, key: &[Val], cols: &[Val]) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len() + b.iter().filter(|c| matches!(c, b'"' | b'\\')).count();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
+    let mut n = Count(0);
+    let _ = serde_json::to_writer(&mut n, &(table, key, cols));
+    // The comma between rows.
+    n.0 + 1
 }
 
 /// Both tiers of a repository at `index`, as the member's `{"q": {"rows": true}}` read answers. `meta` is `None` while
@@ -145,7 +158,7 @@ impl TierRows {
                     if !from.is_empty() && k == from {
                         continue;
                     }
-                    let bytes: usize = k.iter().chain(&cols).map(val_bytes).sum();
+                    let bytes = packed_bytes(def.name, &k, &cols);
                     if budget.rows == 0 || budget.bytes < bytes {
                         return (out, false);
                     }

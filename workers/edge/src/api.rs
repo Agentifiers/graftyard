@@ -2424,9 +2424,14 @@ fn graphql_decided(gq: &Gql<'_>) -> bool {
 
 /// Whether a REST write plans from no row of the tiers, so it reads the read gate's rows alone (`Rows::Command`): a
 /// check run, a commit status, and a label create. Each reply renders on the leader; it needs the metadata tier
-/// loaded, as its whole-tier read did, and the login picks for the status's creator.
+/// loaded, as its whole-tier read did, and the login picks for the status's creator. A git data API write
+/// (`POST git/{blobs,trees,commits,tags}`, `write_object`) plans and renders from the git cache's answer and the
+/// request's own path: read whole, each one streamed a 32 MB dump at 433 MB and answered 503 (F310).
 fn rest_command(method: &Method, tail: &[&str]) -> bool {
-    matches!((method, tail), (Method::Post, ["check-runs"] | ["statuses", _] | ["labels"]))
+    matches!(
+        (method, tail),
+        (Method::Post, ["check-runs"] | ["statuses", _] | ["labels"] | ["git", "blobs" | "trees" | "commits" | "tags"])
+    )
 }
 
 /// The pull request a REST merge (`PUT pulls/{n}/merge`) names; `None` for every other request.
@@ -4323,12 +4328,15 @@ mod tests {
     fn only_row_free_rest_writes_read_command_rows() {
         use worker::Method::{Delete, Get, Patch, Post, Put};
         let rest = |m: worker::Method, p: &str| super::rest_command(&m, &p.split('/').collect::<Vec<_>>());
-        for p in ["check-runs", "statuses/abc", "labels"] {
+        for p in ["check-runs", "statuses/abc", "labels", "git/blobs", "git/trees", "git/commits", "git/tags"] {
             assert!(rest(Post, p), "{p}");
         }
         for (m, p) in [
             (Get, "labels"),
             (Get, "check-runs"),
+            (Get, "git/trees/abc"),
+            (Post, "git/refs"),
+            (Patch, "git/refs/heads/x"),
             (Post, "issues/1/labels"),
             (Put, "issues/1/labels"),
             (Delete, "issues/1/labels/bug"),
