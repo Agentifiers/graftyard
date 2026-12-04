@@ -668,8 +668,9 @@ pub(crate) async fn directory(
     let mut named = {
         let core = h.core.borrow();
         let c = core.as_ref().ok_or("not joined")?;
-        let f = &c.m.group_fold().fold;
-        graftyard_api::hosted::accounts(&f.core, &f.meta)
+        // The tiers' kept index, not a scan of every naming table (F276: that scan ran a ~422 MB member out of
+        // Wasm memory once per hook delivery).
+        crate::family::named_accounts(&c.m.group_fold().fold)
     };
     named.insert(owner);
     let mut logins = BTreeMap::new();
