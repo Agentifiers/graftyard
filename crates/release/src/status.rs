@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 /// The header a status read carries: `Authorization: Bearer <STATUS_TOKEN>`.
 pub const AUTHORIZATION: &str = "authorization";
-/// A vault status whose newest feed object is this far behind pages [guess], as the vault's own log line alarms
-/// (`graftyard_vault::LAG_ALARM_MS`).
+/// A vault that trails the feed this far, with feed pages left unread, pages [guess], as the vault's own log line
+/// alarms (`graftyard_vault::LAG_ALARM_MS`).
 pub const VAULT_LAG_ALARM_MS: u64 = 5 * 60_000;
 /// A vault status older than this pages as stale: ten of its minute crons [guess].
 pub const VAULT_STALE_MS: u64 = 10 * 60_000;
@@ -34,11 +34,13 @@ pub fn token_ok(want: &str, header: Option<&str>) -> bool {
 pub struct VaultStatus {
     /// When the invocation ended, ms since the epoch.
     pub at: u64,
-    /// How far the newest stored feed object trails `at`, by its minute; `None` before the first. An invocation runs
-    /// passes until one finds nothing left, so this is the feed's own lag: a release that stops members reporting shows
-    /// here (`design/DESIGN.md`, Failure modes, event pipeline, bad-deploy). An install that commits nothing writes no
-    /// feed object, so it shows here too.
+    /// How far the newest stored feed object trails `at`, by its minute; `None` before the first. Kept for the
+    /// operator, never paged: an install that commits nothing writes no feed object, so this grows on an idle install.
     pub lag_ms: Option<u64>,
+    /// How far the vault trailed the feed in this invocation: the largest `lag_ms` of a pass that stopped at its page
+    /// bound with feed pages left unread; `None` when every pass read the feed to its end. This is what pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_ms: Option<u64>,
     /// Copies the install could no longer serve, and repository rows that did not decode, since the vault began, as
     /// the invocation's last pass that ran read them: 0 when its first pass failed (the error says why), which pages
     /// nothing new, since a total pages once.
@@ -84,8 +86,9 @@ fn alarm(key: impl Into<String>, line: String, repeat: bool) -> Alarm {
     Alarm { key: key.into(), line, repeat }
 }
 
-/// The vault's pages from one read at `now`: unread, stale, a feed lag past `VAULT_LAG_ALARM_MS`, a failed pass, and
-/// each new total of missed copies or undecodable rows. A healthy vault pages nothing.
+/// The vault's pages from one read at `now`: unread, stale, trailing the feed past `VAULT_LAG_ALARM_MS` with pages
+/// left unread, a failed pass, and each new total of missed copies or undecodable rows. A healthy or idle vault pages
+/// nothing; a vault that stops passing pages as stale.
 pub fn vault_alarms(read: Result<VaultStatus, String>, now: u64) -> Vec<Alarm> {
     let s = match read {
         Ok(s) => s,
@@ -100,11 +103,8 @@ pub fn vault_alarms(read: Result<VaultStatus, String>, now: u64) -> Vec<Alarm> {
         )];
     }
     let mut out = Vec::new();
-    if let Some(l) = s.lag_ms.filter(|l| *l > VAULT_LAG_ALARM_MS) {
-        let line = format!(
-            "PAGE graft-ops: the vault's newest feed object is {} s old: the feed stopped or the install is idle",
-            l / 1000
-        );
+    if let Some(l) = s.behind_ms.filter(|l| *l > VAULT_LAG_ALARM_MS) {
+        let line = format!("PAGE graft-ops: the vault trails the feed by {} s with feed pages left unread", l / 1000);
         out.push(alarm("vault lag", line, true));
     }
     if let Some(e) = &s.error {
@@ -171,7 +171,7 @@ mod tests {
     const NOW: u64 = 1_000_000_000;
 
     fn vault(at: u64) -> VaultStatus {
-        VaultStatus { at, lag_ms: Some(30_000), missed: 0, undecoded: 0, error: None }
+        VaultStatus { at, lag_ms: Some(30_000), behind_ms: None, missed: 0, undecoded: 0, error: None }
     }
 
     fn keys(a: &[Alarm]) -> Vec<&str> {
@@ -194,13 +194,27 @@ mod tests {
         assert_eq!(unread[0].line, "PAGE graft-ops: vault status unread: HTTP 401");
         assert_eq!(keys(&vault_alarms(Ok(vault(NOW - VAULT_STALE_MS - 1)), NOW)), ["vault stale"]);
         assert!(vault_alarms(Ok(vault(NOW - VAULT_STALE_MS)), NOW).is_empty(), "at the bound is not stale");
-        let lag = VaultStatus { lag_ms: Some(VAULT_LAG_ALARM_MS + 1), ..vault(NOW) };
-        assert_eq!(keys(&vault_alarms(Ok(lag), NOW)), ["vault lag"]);
-        let at_bound = VaultStatus { lag_ms: Some(VAULT_LAG_ALARM_MS), ..vault(NOW) };
+        let behind = VaultStatus { lag_ms: Some(40_000), behind_ms: Some(VAULT_LAG_ALARM_MS + 1), ..vault(NOW) };
+        assert_eq!(keys(&vault_alarms(Ok(behind), NOW)), ["vault lag"], "trailing the feed pages, however it ended");
+        let at_bound = VaultStatus { behind_ms: Some(VAULT_LAG_ALARM_MS), ..vault(NOW) };
         assert!(vault_alarms(Ok(at_bound), NOW).is_empty());
-        assert!(vault_alarms(Ok(VaultStatus { lag_ms: None, ..vault(NOW) }), NOW).is_empty(), "no feed object yet");
         let counts = VaultStatus { missed: 6, undecoded: 1, error: Some("401".into()), ..vault(NOW) };
         assert_eq!(keys(&vault_alarms(Ok(counts), NOW)), ["vault error", "vault missed 6", "vault undecoded 1"]);
+    }
+
+    /// An install that committed nothing for 30 minutes: its newest feed object is 30 minutes old, and the vault's
+    /// passes read the feed to its end every minute. Nothing pages, on any read, however long it stays idle.
+    #[test]
+    fn an_idle_install_pages_nothing() {
+        let mut paged = BTreeMap::new();
+        for minute in 0..120 {
+            let now = NOW + minute * 60_000;
+            let idle = VaultStatus { lag_ms: Some(30 * 60_000 + minute * 60_000), ..vault(now - 20_000) };
+            for a in vault_alarms(Ok(idle), now) {
+                assert!(!due(&mut paged, &a, now), "minute {minute} paged {}", a.line);
+            }
+        }
+        assert!(paged.is_empty());
     }
 
     #[test]

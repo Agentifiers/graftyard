@@ -160,7 +160,7 @@ print(f"status {label}: " + ("ok   " if ok else "FAIL ") + f"{good} wrong {wrong
 sys.exit(0 if ok else 1)
 PY
 }
-status pass1 's["missed"] == 1 and s["undecoded"] == 0 and "error" not in s and s["lag_ms"] is not None' || ok=0
+status pass1 's["missed"] == 1 and s["undecoded"] == 0 and "error" not in s and s["lag_ms"] is not None and "behind_ms" not in s' || ok=0
 # A later commit: the next round's object reaches the vault on its next pass.
 d=$(u "$F/_site/drive?chain=repo:900002"); sleep 5; u "$F/_sitecron?cron=*/15+*+*+*+*" >/dev/null; sleep 5
 r=$(u "$F/_cron"); echo "vault cron 2: $r"

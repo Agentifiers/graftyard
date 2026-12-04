@@ -324,7 +324,7 @@ impl Host for Live {
 /// Runs the invocation's passes and answers what the last one saw, for `STATUS_KEY`.
 async fn passes(live: &Live) -> VaultStatus {
     let start = Date::now().as_millis();
-    let mut seen = VaultStatus { at: 0, lag_ms: None, missed: 0, undecoded: 0, error: None };
+    let mut seen = VaultStatus { at: 0, lag_ms: None, behind_ms: None, missed: 0, undecoded: 0, error: None };
     loop {
         match crate::pass(live).await {
             Ok((r, st)) => {
@@ -335,6 +335,9 @@ async fn passes(live: &Live) -> VaultStatus {
                     console_log!("{line}");
                 }
                 (seen.lag_ms, seen.missed, seen.undecoded) = (r.lag_ms, st.missed, st.undecoded);
+                if r.feed_left {
+                    seen.behind_ms = seen.behind_ms.max(r.lag_ms);
+                }
                 if r.lost {
                     return seen;
                 }
