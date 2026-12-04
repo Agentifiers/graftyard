@@ -103,6 +103,9 @@ pub struct InitArgs<'a> {
     pub script: &'a str,
     pub edge: Option<&'a str>,
     pub days: u64,
+    /// A file holding the token the install's `graft-ops` reads `GET /status` with (`decisions/DECISIONS.md`,
+    /// "`status-pull`"), written only as the Worker's `STATUS_TOKEN` secret. `None` serves no status route.
+    pub status_token: Option<&'a Path>,
 }
 
 /// The 35-day lock on every export prefix. `state/` stays unlocked because the pull cursor overwrites it.
@@ -161,20 +164,46 @@ fn init_with(cf: &Cf, config: &Path, a: &InitArgs, at: Timestamp) -> Res<()> {
     cf.put_bucket_lock(a.bucket, &rules)?;
     println!("  {}: lock rules {} ({LOCK_DAYS} days on {})", a.bucket, rules.len(), LOCKED.join(", "));
 
+    let status = match a.status_token {
+        Some(p) => Some(
+            std::fs::read_to_string(p)
+                .map(|s| s.trim().to_string())
+                .ok()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("{}: not a status token", p.display()))?,
+        ),
+        None => None,
+    };
     let edge = a.edge.map(String::from).unwrap_or_else(|| format!("https://{}", install.zone));
+    let mut bindings = vec![
+        json!({ "type": "r2_bucket", "name": "VAULT", "bucket_name": a.bucket }),
+        json!({ "type": "plain_text", "name": "GRAFTYARD_URL", "text": edge.trim_end_matches('/') }),
+        json!({ "type": "secret_text", "name": "EXPORT_TOKEN", "text": text }),
+    ];
+    if let Some(t) = &status {
+        bindings.push(json!({ "type": "secret_text", "name": "STATUS_TOKEN", "text": t }));
+    }
     let meta = json!({
         "main_module": "entry.js",
         "compatibility_date": COMPAT_DATE,
-        "bindings": [
-            { "type": "r2_bucket", "name": "VAULT", "bucket_name": a.bucket },
-            { "type": "plain_text", "name": "GRAFTYARD_URL", "text": edge.trim_end_matches('/') },
-            { "type": "secret_text", "name": "EXPORT_TOKEN", "text": text },
-        ],
+        "bindings": bindings,
         "observability": { "enabled": true },
         "annotations": { "workers/tag": release, "workers/message": "graftyard vault init" },
     });
     cf.put_script(a.script, &meta, &modules(&artifact)?)?;
     cf.put_schedules(a.script, &[PULL_CRON])?;
+    if status.is_some() {
+        // The status route is the Worker's only one, and answers only the token's holder.
+        if !cf.workers_dev(a.script)? {
+            cf.set_workers_dev(a.script, true)?;
+        }
+        println!(
+            "  {}: GET /status at https://{}.{}.workers.dev; set it as graft-ops' VAULT_STATUS_URL",
+            a.script,
+            a.script,
+            cf.subdomain()?
+        );
+    }
     println!(
         "  {}: release {release} deployed, pull cron {PULL_CRON}, export token jti {} scope install holder {:?} exp {} \
          ({} days)",
@@ -391,6 +420,7 @@ mod tests {
             script: "graft-vault",
             edge,
             days,
+            status_token: None,
         }
     }
 
@@ -482,6 +512,7 @@ mod tests {
         assert_eq!(url["text"], json!("https://edge.example"));
         let export = bindings.iter().find(|b| b["name"] == json!("EXPORT_TOKEN")).unwrap();
         assert_eq!(export["type"], json!("secret_text"));
+        assert!(!bindings.iter().any(|b| b["name"] == json!("STATUS_TOKEN")), "no token, no status route");
         let verified = export_token::verify(export["text"].as_str().unwrap(), install, &public_key(&SEED), AT).unwrap();
         assert_eq!(verified.scope, Scope::Install);
         assert_eq!(&*verified.holder, "vault");
@@ -515,20 +546,27 @@ mod tests {
         let log = Log::default();
         let answer_log = log.clone();
         let answer_rules = json!([keep.clone(), old_pack]);
-        let (url, _rx) = serve(5, move |s| {
+        let (url, _rx) = serve(8, move |s| {
             let (m, p) = (s.line.split(' ').next().unwrap_or("").to_string(), path(s));
             answer_log.lock().unwrap().push((m.clone(), p.clone(), s.body.clone()));
             let ok = |r: Value| (200, json!({ "success": true, "result": r }).to_string());
             match (m.as_str(), p.as_str()) {
                 ("GET", "/r2/buckets/graft-vault") => ok(json!({ "location": "enam" })),
                 ("GET", "/r2/buckets/graft-vault/lock") => ok(json!({ "rules": answer_rules })),
+                ("GET", "/workers/scripts/graft-vault/subdomain") => ok(json!({ "enabled": false })),
+                ("GET", "/workers/subdomain") => ok(json!({ "subdomain": "acct" })),
                 ("PUT", "/r2/buckets/graft-vault/lock")
                 | ("PUT", "/workers/scripts/graft-vault")
-                | ("PUT", "/workers/scripts/graft-vault/schedules") => ok(json!({})),
+                | ("PUT", "/workers/scripts/graft-vault/schedules")
+                | ("POST", "/workers/scripts/graft-vault/subdomain") => ok(json!({})),
                 _ => panic!("unexpected request: {m} {p}"),
             }
         });
-        init_with(&Cf::with(&url, "v", "t"), &config, &init_args(&dir, &key, &release, None, 365), AT).unwrap();
+        // A rerun that adds the status route: the token goes up only as a secret, and workers.dev is turned on.
+        let token = dir.join("status.token");
+        std::fs::write(&token, "st-123\n").unwrap();
+        let args = InitArgs { status_token: Some(&token), ..init_args(&dir, &key, &release, None, 365) };
+        init_with(&Cf::with(&url, "v", "t"), &config, &args, AT).unwrap();
 
         let log = log.lock().unwrap();
         assert!(!log.iter().any(|(m, p, _)| m == "POST" && p == "/r2/buckets"));
@@ -544,6 +582,10 @@ mod tests {
         let meta = metadata(&upload.2);
         let url = meta["bindings"].as_array().unwrap().iter().find(|b| b["name"] == json!("GRAFTYARD_URL")).unwrap();
         assert_eq!(url["text"], json!("https://git.acme.example"));
+        let st = meta["bindings"].as_array().unwrap().iter().find(|b| b["name"] == json!("STATUS_TOKEN")).unwrap();
+        assert_eq!((&st["type"], &st["text"]), (&json!("secret_text"), &json!("st-123")));
+        let dev = log.iter().find(|(m, p, _)| m == "POST" && p == "/workers/scripts/graft-vault/subdomain").unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&dev.2).unwrap()["enabled"], json!(true));
         drop(log);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -12,7 +12,8 @@
 # Passes only if the vault's pass stores every `export/` object byte for byte under `feed/`, the leader-led chain's
 # cursor at its commit, the good pack with the entry's SHA-256, never the bad one (counted missed), and a later round's
 # object on its next pass; then, after `DELETE export/token` and READ_CACHE, a pass fails with the 401 named and stores
-# nothing new; and workerd logs no wasm trap. Exits 1 otherwise.
+# nothing new; the vault's `GET /status` answers only its token, with each invocation's totals and the 401 that stopped
+# the revoked pass (`decisions/DECISIONS.md`, `status-pull`); and workerd logs no wasm trap. Exits 1 otherwise.
 # Needs worker-build, tests/m0's wrangler, and openssl. PREBUILT=<dir> takes site/, edge/, and vault/ builds from
 # <dir> instead (each `worker-build --release --out-dir <dir>/<name>`, site and edge with test-faults). Run from the
 # repository root.
@@ -92,7 +93,7 @@ json.dump({"name": "vaultbed-front", "main": f"{b}/front.mjs", "compatibility_da
           open(f"{b}/front.json", "w"))
 PY
 # The token reaches the vault as its secret, as `graftyard vault init` writes it, and nowhere else.
-printf 'EXPORT_TOKEN=%s\n' "$(cat "$B/keys/export.token")" >"$B/vault/.dev.vars"
+printf 'EXPORT_TOKEN=%s\nSTATUS_TOKEN=vaultbed-status\n' "$(cat "$B/keys/export.token")" >"$B/vault/.dev.vars"
 printf 'BED_TOKEN=vaultbed-bed\n' >"$B/edge/.dev.vars"
 setsid "$W" dev --port $P -c "$B/front.json" -c "$B/edge/wrangler.json" -c "$B/vault/wrangler.json" -c "$B/site0.json" \
   -c "$B/site1.json" -c "$B/site2.json" --persist-to "$B/state" >"$B/dev.log" 2>&1 & DEV=$!
@@ -147,6 +148,19 @@ PY
 }
 r=$(u "$F/_cron"); echo "vault cron 1: $r"
 check pass1 || ok=0
+# The status graft-ops reads: only with the token, and the invocation's totals.
+status() { # $1: label; $2: the Python test of the parsed status.
+  python3 - "$1" "$2" "$(u "$F/_status?token=vaultbed-status")" "$(u "$F/_status?token=wrong")" "$(u "$F/_status")" <<'PY'
+import json, sys, time
+label, test, good, wrong, none = sys.argv[1], sys.argv[2], *(json.loads(a) for a in sys.argv[3:])
+s = json.loads(good["body"]) if good["status"] == 200 else {}
+ok = wrong["status"] == 404 and none["status"] == 404 and good["status"] == 200 and abs(time.time() * 1000 - s["at"]) < 120_000 \
+    and eval(test, {"s": s})
+print(f"status {label}: " + ("ok   " if ok else "FAIL ") + f"{good} wrong {wrong['status']} none {none['status']}")
+sys.exit(0 if ok else 1)
+PY
+}
+status pass1 's["missed"] == 1 and s["undecoded"] == 0 and "error" not in s and s["lag_ms"] is not None' || ok=0
 # A later commit: the next round's object reaches the vault on its next pass.
 d=$(u "$F/_site/drive?chain=repo:900002"); sleep 5; u "$F/_sitecron?cron=*/15+*+*+*+*" >/dev/null; sleep 5
 r=$(u "$F/_cron"); echo "vault cron 2: $r"
@@ -178,6 +192,7 @@ rv=$(u -o /dev/null -w '%{http_code}' -X DELETE -H "authorization: Bearer $(cat 
 d=$(u "$F/_site/drive?chain=repo:900003"); sleep 5; u "$F/_sitecron?cron=*/15+*+*+*+*" >/dev/null; sleep 6
 r=$(u "$F/_cron"); echo "vault cron 3: $r"
 grep -q "vault pass failed: .*401" "$B/dev.log" || { echo "FAIL: no pass refused with the 401 named"; ok=0; }
+status revoked '"401" in s.get("error", "")' || ok=0
 python3 - "$B/vault-rerun.json" "$(u "$F/_vault")" "$(u "$F/_export")" <<'PY' || ok=0
 import json, sys
 a, b, exp = json.load(open(sys.argv[1])), json.loads(sys.argv[2]), json.loads(sys.argv[3])

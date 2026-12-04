@@ -271,6 +271,7 @@ async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     // The pager first, so a slow executor run never holds a page back.
     if jobs.pager {
         crate::crons::pager(&env).await;
+        crate::crons::status(&env).await;
     }
     // The agents account's `graft-ops` reads the install over HTTPS (`GRAFTYARD_HOST`); the install's has no such
     // variable and reads its own members.

@@ -76,6 +76,8 @@ pub struct Report {
     pub full: u32,
     /// Starts skipped at `RUNNER_VCPU_STOP_PCT`.
     pub vcpu_stopped: u32,
+    /// The runner account's hosted vCPU after the pass, as the pass counts it.
+    pub used_vcpu: u32,
     pub errors: Vec<String>,
 }
 
@@ -143,6 +145,7 @@ pub async fn pass<H: Host>(h: &H) -> Report {
             }
         }
     }
+    report.used_vcpu = used;
     if report.vcpu_stopped > 0 {
         report.errors.push(format!(
             "{} starts skipped: the runner account is at {used} of {} vCPU, past RUNNER_VCPU_STOP_PCT",
@@ -247,7 +250,8 @@ mod tests {
         let d = HostedDemand { labels: vec![want("ubuntu-latest", 10)], stale: vec![r(1)], runners };
         let h = stub(d, Vec::new(), 40);
         let rep = futures_executor::block_on(pass(&h));
-        assert_eq!((rep.started, rep.vcpu_stopped), (5, 5), "{rep:?}");
+        // 20 registered, less the stale one's 2, plus 5 started: what the status page reports against 40.
+        assert_eq!((rep.started, rep.vcpu_stopped, rep.used_vcpu), (5, 5, 28), "{rep:?}");
         let d = HostedDemand { labels: vec![want("ubuntu-24.04-4core", 3)], stale: Vec::new(), runners: Vec::new() };
         let rep = futures_executor::block_on(pass(&stub(d, Vec::new(), 10)));
         assert_eq!((rep.started, rep.vcpu_stopped), (1, 2), "7 vCPU of 10 holds one 4-vCPU Sandbox");

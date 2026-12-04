@@ -19,6 +19,7 @@ pub mod ops;
 pub mod pager;
 pub mod restore;
 pub mod ring;
+pub mod status;
 pub mod traffic;
 mod types;
 pub mod view;

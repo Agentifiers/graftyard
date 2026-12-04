@@ -24,6 +24,10 @@ export const JOB_MS = 6 * 3_600_000;
 // The runner is PID 1: `exec` replaces the shell, so the runner's exit stops the container.
 export const ENTRYPOINT = ["/bin/sh", "-c", 'exec /home/runner/run.sh --jitconfig "$JIT"'];
 const KEY = "runner";
+// The one object that holds no runner: `graft-runners`' last pass, for `GET /status` (decisions/DECISIONS.md,
+// `status-pull`). It never starts a container.
+export const STATUS_OBJECT = "status";
+const STATUS = "status";
 const NO_INSTANCE = /no container instance/i;
 
 // Stores the start once: a second arm for the same runner changes nothing.
@@ -100,4 +104,18 @@ export async function destroy(o) {
 export async function close(o) {
   await o.ctx.storage.put(KEY, { state: "closed" });
   if (o.ctx.container.running) await o.ctx.container.destroy();
+}
+
+// `graft-runners`' pass report on the `STATUS_OBJECT` (`graftyard_release::status::RunnersStatus`). A pass that skipped
+// no start keeps the stop an earlier pass recorded, so a webhook pass's stop is not hidden by the sweep after it;
+// `graft-ops` stops paging on it once it is older than its window. One object, so two passes that end together write
+// in turn.
+export async function report(o, s) {
+  const prev = await o.ctx.storage.get(STATUS);
+  await o.ctx.storage.put(STATUS, s.stop || !prev?.stop ? s : { ...s, stop: prev.stop });
+}
+
+// The last report, or null before the first pass.
+export async function status(o) {
+  return (await o.ctx.storage.get(STATUS)) ?? null;
 }

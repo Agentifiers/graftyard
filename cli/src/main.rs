@@ -386,6 +386,10 @@ enum VaultCmd {
         /// The export token's life in days, at most 400.
         #[arg(long, default_value_t = 365)]
         days: u64,
+        /// A file holding the token the install's graft-ops reads the vault's GET /status with (its
+        /// VAULT_STATUS_TOKEN); written only as the Worker's STATUS_TOKEN secret. Without it, no status route.
+        #[arg(long)]
+        status_token_file: Option<PathBuf>,
     },
     /// Deploys a later release's vault Worker at 100%, keeping its bindings, under CLOUDFLARE_VAULT_API_TOKEN.
     Upgrade {
@@ -687,6 +691,10 @@ enum RunnersCmd {
         /// A file holding the App's webhook secret.
         #[arg(long)]
         webhook_secret: PathBuf,
+        /// A file holding the token the install's graft-ops reads graft-runners' GET /status with (its
+        /// RUNNERS_STATUS_TOKEN); written only as the Worker's STATUS_TOKEN secret. Without it, every read is a 404.
+        #[arg(long)]
+        status_token_file: Option<PathBuf>,
     },
     /// Deploys a signed release: 10% first, then 100% and the new image on a run a day later.
     Upgrade {
@@ -1227,7 +1235,8 @@ fn run(cli: Cli) -> Res<()> {
             )
         }
         Cmd::Vault {
-            cmd: VaultCmd::Init { account, key, release, release_key, bucket, region, script, edge, days },
+            cmd:
+                VaultCmd::Init { account, key, release, release_key, bucket, region, script, edge, days, status_token_file },
         } => check_side_account(config, &account, Side::Vault).and_then(|()| {
             vault::init(
                 config,
@@ -1240,6 +1249,7 @@ fn run(cli: Cli) -> Res<()> {
                     script: &script,
                     edge: edge.as_deref(),
                     days,
+                    status_token: status_token_file.as_deref(),
                 },
             )
         }),
@@ -1354,7 +1364,9 @@ fn run(cli: Cli) -> Res<()> {
             println!("{done:?}");
             Ok(())
         }
-        Cmd::Runners { cmd: RunnersCmd::Init { account, spec, bundle, image, app_key, webhook_secret } } => {
+        Cmd::Runners {
+            cmd: RunnersCmd::Init { account, spec, bundle, image, app_key, webhook_secret, status_token_file },
+        } => {
             check_side_account(config, &account, Side::Runner)?;
             runners::init(runners::InitArgs {
                 account: &account,
@@ -1363,6 +1375,7 @@ fn run(cli: Cli) -> Res<()> {
                 image: &image,
                 app_key: app_key.as_deref(),
                 webhook_secret: &webhook_secret,
+                status_token: status_token_file.as_deref(),
             })
         }
         Cmd::Runners { cmd: RunnersCmd::Upgrade { account, spec, bundle, image, record, sig, release_key } } => {

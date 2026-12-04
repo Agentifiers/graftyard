@@ -15,6 +15,10 @@
 //!   "`r23-runnerbox`"). Release M3 deleted the Sandbox SDK classes that ran runners before it ("`r23-m3`").
 //! - **Triggers.** `fetch` takes the App's `workflow_job` webhook (`X-Hub-Signature-256` under `WEBHOOK_SECRET`) and
 //!   runs a pass for that owner after answering 202; `scheduled` runs one over every owner on the 5-minute cron.
+//! - **Status.** Each pass reports to the `RunnerBox` named `status` (`box.mjs`, `report`), which holds no runner, and
+//!   `GET /status` with `Authorization: Bearer <STATUS_TOKEN>` answers its `RunnersStatus`, so the install's
+//!   `graft-ops` pages on a vCPU stop, an unreadable status, or a stale one (`decisions/DECISIONS.md`,
+//!   "`status-pull`"). Without the token the request is a 404.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -32,6 +36,15 @@ use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
 use crate::control::{self, Host, Instance, Registered};
+use graftyard_release::status::{self, RunnersStatus, VcpuStop};
+
+/// The `RunnerBox` that holds the last pass's report (`box.mjs`, `STATUS_OBJECT`).
+const STATUS_OBJECT: &str = "status";
+
+fn status_box(env: &Env) -> std::result::Result<JsValue, String> {
+    let ns = env.durable_object("RUNNER_BOX").map_err(|e| format!("RUNNER_BOX: {e}"))?;
+    Ok(ns.get_by_name(STATUS_OBJECT).map_err(|e| e.to_string())?.into_rpc::<JsValue>())
+}
 
 struct Live {
     env: Env,
@@ -277,6 +290,21 @@ async fn run(env: Env, only: Option<String>) {
         Err(e) => return console_error!("graft-runners: {e}"),
     };
     let r = control::pass(&live).await;
+    let at = Date::now().as_millis();
+    let stop = (r.vcpu_stopped > 0).then_some(VcpuStop {
+        at,
+        skipped: r.vcpu_stopped,
+        used_vcpu: r.used_vcpu,
+        account_vcpu: live.vcpu,
+    });
+    let seen = RunnersStatus { at, errors: r.errors.len() as u32, stop };
+    let report = async {
+        let v = to_js(&seen)?;
+        call_js(&status_box(&live.env)?, "report", &[v]).await
+    };
+    if let Err(e) = report.await {
+        console_error!("graft-runners: status not recorded: {e}");
+    }
     console_log!(
         "graft-runners pass: started {} destroyed {} kept_busy {} full {} vcpu_stopped {}",
         r.started,
@@ -298,8 +326,39 @@ fn signed(secret: &[u8], body: &[u8], header: &str) -> bool {
     got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
 }
 
+/// A JSON value as a JS object, through `JSON.parse`, for an RPC argument.
+fn to_js(v: &impl serde::Serialize) -> std::result::Result<JsValue, String> {
+    let text = serde_json::to_string(v).map_err(|e| e.to_string())?;
+    js_sys::JSON::parse(&text).map_err(|e| format!("{e:?}"))
+}
+
+/// `GET /status` with the status token: the `status` object's last report, as `RunnersStatus` JSON.
+async fn status_route(req: &Request, env: &Env) -> Result<Response> {
+    let want = env.secret("STATUS_TOKEN").map(|s| s.to_string()).unwrap_or_default();
+    if req.path() != "/status" || !status::token_ok(&want, req.headers().get(status::AUTHORIZATION)?.as_deref()) {
+        return Response::error("not found", 404);
+    }
+    let got = match status_box(env) {
+        Ok(stub) => call_js(&stub, "status", &[]).await,
+        Err(e) => Err(e),
+    };
+    match got {
+        Ok(v) if v.is_null() || v.is_undefined() => Response::error("no pass yet", 503),
+        Ok(v) => {
+            let text: String = js_sys::JSON::stringify(&v).map(String::from).unwrap_or_default();
+            let mut r = Response::ok(text)?;
+            r.headers_mut().set("content-type", "application/json")?;
+            Ok(r)
+        }
+        Err(e) => Response::error(e, 503),
+    }
+}
+
 #[event(fetch)]
 async fn fetch(mut req: Request, env: Env, ctx: Context) -> Result<Response> {
+    if req.method() == Method::Get {
+        return status_route(&req, &env).await;
+    }
     if req.method() != Method::Post {
         return Response::error("not found", 404);
     }

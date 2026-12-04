@@ -12,7 +12,11 @@
 //!   written on its etag.
 //! - **Triggers.** The `* * * * *` cron runs passes for up to `POLL_FOR_MS`, one every `POLL_EVERY_MS` while the last
 //!   found nothing left, back to back while it did. Each pass logs one line (`Report::line`), as an error when the
-//!   feed lags past `LAG_ALARM_MS` or a copy was missed. The Worker serves no route.
+//!   feed lags past `LAG_ALARM_MS` or a copy was missed.
+//! - **Status.** Each invocation ends by writing what it saw to the unlocked `STATUS_KEY`
+//!   (`graftyard_release::status::VaultStatus`), and `GET /status` with `Authorization: Bearer <STATUS_TOKEN>` answers
+//!   it, so the install's `graft-ops` pages on it through the install's pager (`decisions/DECISIONS.md`,
+//!   "`status-pull`"). It is the only route; every other request, and one without the token, is a 404.
 
 use futures_util::StreamExt;
 use graftyard_types::{ChainId, Digest, Index, NetworkId, Timestamp};
@@ -20,6 +24,7 @@ use worker::*;
 
 use crate::{Copied, Got, Held, Host, PART_BYTES, PackCheck, SnapPart, SnapshotReader, Taken, taken};
 use graftyard_git::pack::PackId;
+use graftyard_release::status::{self, VaultStatus};
 
 /// Every export request names this agent: the front refuses a request with none (`tests/m5/bf49/pull.py`).
 const AGENT: &str = "graftyard-vault";
@@ -316,14 +321,12 @@ impl Host for Live {
     }
 }
 
-async fn passes(env: &Env) {
-    let live = match Live::load(env) {
-        Ok(l) => l,
-        Err(e) => return console_error!("vault: {e}"),
-    };
+/// Runs the invocation's passes and answers what the last one saw, for `STATUS_KEY`.
+async fn passes(live: &Live) -> VaultStatus {
     let start = Date::now().as_millis();
+    let mut seen = VaultStatus { at: 0, lag_ms: None, missed: 0, undecoded: 0, error: None };
     loop {
-        match crate::pass(&live).await {
+        match crate::pass(live).await {
             Ok((r, st)) => {
                 let line = r.line(&st);
                 if r.lag_ms.is_some_and(|l| l > crate::LAG_ALARM_MS) || st.missed > 0 || st.undecoded > 0 {
@@ -331,17 +334,22 @@ async fn passes(env: &Env) {
                 } else {
                     console_log!("{line}");
                 }
+                (seen.lag_ms, seen.missed, seen.undecoded) = (r.lag_ms, st.missed, st.undecoded);
                 if r.lost {
-                    return;
+                    return seen;
                 }
                 if r.more {
                     continue;
                 }
             }
-            Err(e) => return console_error!("vault pass failed: {e}"),
+            Err(e) => {
+                console_error!("vault pass failed: {e}");
+                seen.error = Some(e);
+                return seen;
+            }
         }
         if Date::now().as_millis() + crate::POLL_EVERY_MS > start + crate::POLL_FOR_MS {
-            return;
+            return seen;
         }
         Delay::from(std::time::Duration::from_millis(crate::POLL_EVERY_MS)).await;
     }
@@ -349,5 +357,35 @@ async fn passes(env: &Env) {
 
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
-    passes(&env).await;
+    let live = match Live::load(&env) {
+        Ok(l) => l,
+        Err(e) => return console_error!("vault: {e}"),
+    };
+    let mut seen = passes(&live).await;
+    seen.at = Date::now().as_millis();
+    let body = serde_json::to_vec(&seen).unwrap_or_default();
+    if let Err(e) = live.bucket.put(crate::STATUS_KEY, body).execute().await {
+        console_error!("vault: {} not written: {e}", crate::STATUS_KEY);
+    }
+}
+
+/// `GET /status` with the status token: the last invocation's `VaultStatus`, as stored. Anything else is a 404, so the
+/// route says nothing to a caller without the token.
+#[event(fetch)]
+async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    let want = env.secret("STATUS_TOKEN").map(|s| s.to_string()).unwrap_or_default();
+    let auth = req.headers().get(status::AUTHORIZATION)?;
+    if req.method() != Method::Get || req.path() != "/status" || !status::token_ok(&want, auth.as_deref()) {
+        return Response::error("Not Found", 404);
+    }
+    let Some(o) = env.bucket("VAULT")?.get(crate::STATUS_KEY).execute().await? else {
+        return Response::error("no status yet", 503);
+    };
+    let body = match o.body() {
+        Some(b) => b.bytes().await?,
+        None => Vec::new(),
+    };
+    let mut r = Response::from_bytes(body)?;
+    r.headers_mut().set("content-type", "application/json")?;
+    Ok(r)
 }

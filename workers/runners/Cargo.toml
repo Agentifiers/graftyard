@@ -19,6 +19,7 @@ serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 graftyard-identity = { path = "../../crates/identity" }
+graftyard-release = { path = "../../crates/release" }
 # Signs the App JWT (RS256) with `HostedRunnersAppKey`, and reads each runner's key pair, which WebCrypto generates.
 # No default features, so it builds for wasm32; signing PKCS#1 v1.5 needs no randomness.
 rsa = { version = "0.9", default-features = false, features = ["sha2"] }

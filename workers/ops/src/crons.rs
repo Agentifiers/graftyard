@@ -18,6 +18,11 @@
 //!   2026-12-03]; usage lagged a start by under a minute in one observation. The page repeats at most once per
 //!   `VCPU_PAGE_EVERY_MS` per isolate. A failed read pages every run, which is how a read token without the permission
 //!   shows itself [unverified: the docs name no permission for the call].
+//! - **Vault and `graft-runners` status**, every minute (`decisions/DECISIONS.md`, "`status-pull`"): each Worker's
+//!   token-gated `GET /status` (`VAULT_STATUS_URL` with Secrets Store `VAULT_STATUS_TOKEN`, `RUNNERS_STATUS_URL` with
+//!   `RUNNERS_STATUS_TOKEN`), judged by `graftyard_release::status`: a read that fails, a status gone stale, the
+//!   vault's feed lag, a failed vault pass, a vCPU stop, and each new total of missed copies or undecodable rows page
+//!   through `PAGES`; a lasting cause repeats once an hour per isolate. Inert for a Worker whose URL is unset.
 //! - **Bucket location check**, daily: each non-spare site's bucket's `location`, read with the read token, against its
 //!   site's region (`crate::location_mismatch`). A mismatch or a failed read pages and changes nothing.
 //! - **`place_learners`**, daily: each group's peak read rate per region from the edge's `TRAFFIC_DATASET` points
@@ -30,7 +35,7 @@ use std::collections::BTreeMap;
 
 use graftyard_lookup::{Bindings, now_ms, view, within};
 use graftyard_release::pager::{self, Dest, PAGES_BINDING, Page};
-use graftyard_release::{SecretName, traffic};
+use graftyard_release::{SecretName, status, traffic};
 use graftyard_types::{LEARNER_AT, SiteTable};
 use serde_json::{Value, json};
 use worker::*;
@@ -51,6 +56,8 @@ thread_local! {
     static RECENT: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
     /// When this isolate last sent the account vCPU page.
     static VCPU_PAGED: RefCell<Option<u64>> = const { RefCell::new(None) };
+    /// When this isolate last sent each status page, by key (`status::due`).
+    static STATUS_PAGED: RefCell<BTreeMap<String, u64>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 fn opt_var(env: &Env, name: &str) -> Option<String> {
@@ -184,6 +191,48 @@ pub async fn vcpu(env: &Env) {
             }
         }
         Ok((None, seen)) => console_log!("graft-ops vcpu: {seen}"),
+    }
+}
+
+/// `GET <base>/status` with the bearer token in Secrets Store `binding`, as `T`.
+async fn read_status<T: serde::de::DeserializeOwned>(
+    env: &Env,
+    base: &str,
+    binding: &str,
+) -> std::result::Result<T, String> {
+    let token = secret(env, binding).await?;
+    let h = Headers::new();
+    h.set(status::AUTHORIZATION, &format!("Bearer {token}")).map_err(|e| e.to_string())?;
+    let mut init = RequestInit::new();
+    init.with_headers(h);
+    let url = format!("{}/status", base.trim_end_matches('/'));
+    let req = Request::new_with_init(&url, &init).map_err(|e| e.to_string())?;
+    let call = async {
+        let mut r = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
+        match r.status_code() {
+            200 => r.json::<T>().await.map_err(|e| format!("not a status: {e}")),
+            s => Err(format!("HTTP {s}")),
+        }
+    };
+    within(std::time::Duration::from_millis(CALL_MS), call).await.unwrap_or_else(|| Err("no answer".into()))
+}
+
+/// One status run: the vault's and `graft-runners`' pages, each Worker only while its URL is set.
+pub async fn status(env: &Env) {
+    let now = now_ms();
+    let mut alarms = Vec::new();
+    if let Some(base) = opt_var(env, "VAULT_STATUS_URL") {
+        alarms.extend(status::vault_alarms(read_status(env, &base, "VAULT_STATUS_TOKEN").await, now));
+    }
+    if let Some(base) = opt_var(env, "RUNNERS_STATUS_URL") {
+        alarms.extend(status::runners_alarms(read_status(env, &base, "RUNNERS_STATUS_TOKEN").await, now));
+    }
+    for a in alarms {
+        if STATUS_PAGED.with(|p| status::due(&mut p.borrow_mut(), &a, now)) {
+            graftyard_lookup::page(env, "graft-ops", &a.line);
+        } else {
+            console_log!("graft-ops status: {}; paged before", a.line);
+        }
     }
 }
 

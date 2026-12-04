@@ -8,6 +8,8 @@
 //   same for the install's export bucket.
 // - `GET /_dropstate`: deletes the vault's `state/vault`, so the next pass starts from no state and writes every object
 //   again; `GET /_meta?key=`: an object's size and `sha256` metadata.
+// - `GET /_status?token=T`: the vault's own `GET /status` with `Authorization: Bearer T`, as `graft-ops` reads it,
+//   answered as `{status, body}`.
 async function listed(bucket, prefix) {
   const out = [];
   let cursor;
@@ -39,6 +41,11 @@ export default {
       const t0 = Date.now();
       const r = await (url.pathname === "/_cron" ? env.VAULT : env.SITE).scheduled({ cron: q("cron") ?? "* * * * *" });
       return Response.json({ ms: Date.now() - t0, outcome: r?.outcome ?? null });
+    }
+    if (url.pathname === "/_status") {
+      const headers = q("token") ? { authorization: `Bearer ${q("token")}` } : {};
+      const r = await env.VAULT.fetch(new Request("https://vault/status", { headers }));
+      return Response.json({ status: r.status, body: await r.text() });
     }
     if (url.pathname === "/_dropstate") {
       await env.VAULTB.delete("state/vault");
