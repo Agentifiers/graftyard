@@ -1,0 +1,14 @@
+06:21:28 None placement of authz:65536: {"configIndex":5,"ms":6479,"old":"authz:65536#1#f1","over":{"boundMs":100,"ms":102,"site":1},"tried":[{"member":"authz:65536#2#f1","result":null,"rtt":[[0,78],[2,178]]}]}
+06:21:29 None placement of identity:65536: {"configIndex":10,"ms":7962,"old":"identity:65536#1#f1","over":{"boundMs":100,"ms":101,"site":1},"tried":[{"member":"identity:65536#2#f1","result":null,"rtt":[[0,99],[2,198]]}]}
+06:21:49 None placement of authz:131072: {"placed":false,"rtt":[[1,81],[2,290]]}
+06:22:01 None placement of identity:131072: {"configIndex":8,"ms":13125,"old":"identity:131072#1#f1","over":{"boundMs":100,"ms":111,"site":1},"tried":[{"member":"identity:131072#2#f1","result":"home SiteId(0)'s nearest voter, Site
+06:22:06 None placement of authz:196608: {"configIndex":5,"ms":7934,"old":"authz:196608#1#f1","over":{"boundMs":100,"ms":108,"site":1},"tried":[{"member":"authz:196608#2#f1","result":null,"rtt":[[0,97],[2,243]]}]}
+06:22:10 None placement of authz:262144: {"placed":false,"rtt":[[1,74],[2,273]]}
+06:22:10 None placement of identity:262144: {"placed":false,"rtt":[[1,97],[2,209]]}
+06:22:20 None placement of identity:327680: {"placed":false,"rtt":[[1,96],[2,215]]}
+06:22:21 None placement of authz:327680: {"placed":false,"rtt":[[1,93],[2,241]]}
+06:22:32 None placement of identity:393216: {"placed":false,"rtt":[[1,86],[2,214]]}
+06:22:39 None placement of authz:393216: {"configIndex":5,"ms":8103,"old":"authz:393216#1#f1","over":{"boundMs":100,"ms":103,"site":1},"tried":[{"member":"authz:393216#2#f1","result":null,"rtt":[[0,85],[2,242]]}]}
+06:22:41 None placement of identity:458752: {"placed":false,"rtt":[[1,89],[2,159]]}
+06:22:57 None placement of authz:458752: {"configIndex":5,"ms":13637,"old":"authz:458752#1#f1","over":{"boundMs":100,"ms":118,"site":1},"tried":[{"member":"authz:458752#2#f1","result":"home SiteId(0)'s nearest voter, SiteId(1), is
+06:22:59 None placement of identity:196608: {"configIndex":8,"ms":60273,"nearOver":107,"old":"identity:196608#1#f1","over":{"boundMs":100,"ms":108,"site":1},"tried":[{"member":"identity:196608#2#f1","result":"home SiteId(0)'s near
