@@ -119,15 +119,38 @@ pub struct SloRow {
     pub bad: u64,
 }
 
-/// One isolate's open minute of SLO counts: `add` counts a request and hands back the rows of the minute before once
-/// a request of a later minute arrives, which the edge streams after its reply.
+/// How long after a request the edge sends its isolate's unsent counts (F291). Under the 30 s `waitUntil` allows after
+/// the reply (`research/cloudflare.md`, Workers limits, Duration), so an isolate that gets no later request still sends
+/// its last minute.
+pub const SLO_FLUSH_MS: u64 = 20_000;
+
+/// One isolate's unsent SLO counts: `add` counts a request and hands back the rows of the minute before once a request
+/// of a later minute arrives, and `flush` hands back every unsent row. The edge streams both after its reply, and calls
+/// `flush` `SLO_FLUSH_MS` after each request `arm` answers true. A minute can reach the table in several rows per
+/// isolate; the SLO query sums them (`cli/src/alerts.rs`, `bad_minutes`).
 #[derive(Default, Debug)]
 pub struct SloMinute {
     minute: u64,
     rows: Vec<SloRow>,
+    next_arm: u64,
 }
 
 impl SloMinute {
+    /// Whether the request counted at `now_ms` schedules a flush: at most one per `SLO_FLUSH_MS`, which covers every
+    /// count before it runs. A flush that never ran (its `waitUntil` cut) is replaced by the next request's.
+    pub fn arm(&mut self, now_ms: u64) -> bool {
+        let due = now_ms >= self.next_arm;
+        if due {
+            self.next_arm = now_ms + SLO_FLUSH_MS;
+        }
+        due
+    }
+
+    /// Every unsent row; each count is handed out once.
+    pub fn flush(&mut self) -> Vec<SloRow> {
+        std::mem::take(&mut self.rows)
+    }
+
     pub fn add(&mut self, now_ms: u64, journey: &str, region: Option<Region>, bad: bool) -> Vec<SloRow> {
         let minute = now_ms - now_ms % 60_000;
         let done = if minute > self.minute {
@@ -212,6 +235,41 @@ mod tests {
         assert_eq!(placed.as_slice(), &[Region::Enam, Region::Weur, Region::Enam]);
         let (_, small) = got.iter().find(|(c, _)| c.to_string() == "authz:9").unwrap();
         assert!(graftyard_types::place_learners(small, &tri).unwrap().is_empty(), "under LEARNER_AT adds none");
+    }
+
+    /// F291, written first against main: an isolate that serves a burst and then gets no request sends every count, once,
+    /// when it runs `add` and the flushes `arm` schedules as the edge does. BF-84's SLO table held 11,732 of about 43k
+    /// reads in the 03:10 minute; on main this sent 0 of the 200.
+    #[test]
+    fn an_idle_isolate_sends_its_last_minute() {
+        fn run(times: impl Iterator<Item = u64>) -> (u64, u64) {
+            let mut m = SloMinute::default();
+            let (mut counted, mut sent, mut due) = (0, 0, Vec::new());
+            let total = |rows: Vec<SloRow>| rows.iter().map(|r| r.total).sum::<u64>();
+            for t in times {
+                // Flushes whose timer fired before this request run first.
+                while due.first().is_some_and(|&at| at <= t) {
+                    due.remove(0);
+                    sent += total(m.flush());
+                }
+                counted += 1;
+                sent += total(m.add(t, "read", Some(Region::Wnam), t % 7 == 0));
+                if m.arm(t) {
+                    due.push(t + SLO_FLUSH_MS);
+                }
+            }
+            // No further request: the pending timers fire, then nothing is left to send.
+            for _ in due {
+                sent += total(m.flush());
+            }
+            assert!(m.flush().is_empty());
+            (counted, sent)
+        }
+        let (counted, sent) = run((60_000..62_000).step_by(10));
+        assert_eq!(sent, counted, "{sent} of {counted} counted reads sent");
+        // A long run across minute ends and flush timers sends each count exactly once.
+        let (counted, sent) = run((59_000..185_000).step_by(37));
+        assert_eq!(sent, counted, "{sent} of {counted} counted reads sent");
     }
 
     #[test]

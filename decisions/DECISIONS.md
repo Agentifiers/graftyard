@@ -14262,3 +14262,21 @@ owner is alone.
 
 **Flip.** Either job alone failing with the subrequest error in its own invocation: then that job needs its own budget or a smaller pass.
 
+### `slo-flush`: each edge isolate sends its unsent SLO counts from a `waitUntil` timer 20 s after a request, 2026-12-04
+
+**Status.** The lead's order on F291 (T-01a17bda, 2026-12-04), built at $0 under M7-WP12 on branch `m7-f291`. No format version, R number or repository change. The hosted check rides M7-WP12's GC-on row on graft-m2b.
+
+**Decision.**
+- `SloMinute` keeps its rule that `add` hands back the minute before once a request of a later minute arrives, and gains `flush`, which hands back every unsent row and clears it, and `arm`, which answers true at most once per `SLO_FLUSH_MS` (20 s) per isolate.
+- On each counted request that `arm` answers true for, the edge's `traffic::count` adds one `ctx.wait_until` that waits `SLO_FLUSH_MS` and then sends `flush`'s rows to `SLO_STREAM`. 20 s is inside the 30 s `waitUntil` lasts after the reply (`research/cloudflare.md`, Workers limits, Duration). A timer that never ran is replaced by the next request's.
+- A minute can therefore reach the table in several rows per isolate. `graftyard slo query`'s `bad_minutes` already sums `bad` and `total` per journey and minute before its 5% rule, so no reader changes.
+
+**Why.** BF-84's SLO table held 11,732 of about 43k reads in a load minute (`tests/m7/results/bf84.md`). An isolate sent a finished minute only after the reply that opened its next one, so an isolate that went idle never sent its last minute: on main, the native test sent 0 of 200 counted reads and edgeboot's bound stream got 0 of 30.
+
+**What it beat.**
+- **SLO minutes counted from the Analytics Engine `TRAFFIC` points.** Analytics Engine keeps 3 months (`research/cloudflare.md`) and may sample its points at volume [unverified], while the Iceberg table is the SLO history `graftyard slo query` reads; the stream stays the source and Analytics Engine its cross-check [inference].
+- **A send on every request.** One stream call per request is a subrequest and a `waitUntil` per request; the 20 s timer sends at most three times a minute per isolate.
+
+**Evidence.** `crates/release/src/traffic.rs`, `an_idle_isolate_sends_its_last_minute`: a burst then idle sends 200 of 200, and a two-minute run across minute ends and timers sends each count once; `tests/m0carried/plant362.py` mutants 28 to 30 (a flush that sends nothing, one that sends twice, no timer) [measured, native]. `tests/edgeboot/run.sh` binds `SLO_STREAM` to a counting worker: 30 reads then 25 s idle deliver 30, in both builds, and 0 on main's edge [measured, local workerd].
+
+**Flip.** A hosted load minute whose Basin SQL total stays below Analytics Engine's by more than the isolates evicted inside 20 s explain, which would move SLO counting to the `TRAFFIC` points.

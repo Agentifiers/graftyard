@@ -8,8 +8,8 @@ packs and blobs, and a shard's rehydrate at an expiring `Collect`) run the sweep
 push guard, `walked`, and a rehydrate that keeps no cursor past an expiring run) run `gc_guard` and catch-up's. BF-84's
 fixes: F290's (the clone and archive caches built before an expiring run go with its packs) run the sweeper's test,
 and F289's (`place_learners` picks only regions the install has a site in) run its placement test. F295's (the site's
-sweep and fold audit each in its own Cron Trigger invocation) run the site's `crons` test. Run from the repository
-root:
+sweep and fold audit each in its own Cron Trigger invocation) run the site's `crons` test, and F291's (an idle isolate's
+last SLO minute is sent once) run its SLO test. Run from the repository root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -37,6 +37,7 @@ ANSWERS = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'an_expiring_r
 K = 'crates/git/src/key.rs'
 T = 'crates/types/src/placement.rs'
 LEARN = ['cargo', 'test', '-q', '-p', 'graftyard-types', '--lib', 'place_learners_chooses_only']
+SLO = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', 'an_idle_isolate_sends_its_last_minute']
 MUTANTS = [
     ("a window hook commits in an entry below its format", G,
      '            if format.is_none_or(|f| f < REPO_FORMAT_GC_GUARD) {', '            if format.is_none() {', GC),
@@ -115,6 +116,15 @@ MUTANTS = [
      '        AUDIT_CRON => CronJob::FoldAudit,', '        AUDIT_CRON => CronJob::Sweep,', CRONS),
     ("a deploy path installs only the sweep trigger", 'workers/site/deploy.mjs',
      'const SITE_CRONS = ["*/15 * * * *", "7,22,37,52 * * * *"];', 'const SITE_CRONS = ["*/15 * * * *"];', CRONS),
+    # F291 (BF-84): an idle isolate's last SLO minute is sent, once.
+    ("a flush leaves the open minute unsent", 'crates/release/src/traffic.rs',
+     '        std::mem::take(&mut self.rows)\n    }\n\n    pub fn add',
+     '        Vec::new()\n    }\n\n    pub fn add', SLO),
+    ("a flush sends counts it already sent", 'crates/release/src/traffic.rs',
+     '        std::mem::take(&mut self.rows)\n    }\n\n    pub fn add',
+     '        self.rows.clone()\n    }\n\n    pub fn add', SLO),
+    ("no flush is ever armed", 'crates/release/src/traffic.rs',
+     '        let due = now_ms >= self.next_arm;', '        let due = false;', SLO),
 ]
 
 if __name__ == '__main__':
