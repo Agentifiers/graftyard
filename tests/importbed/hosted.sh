@@ -34,7 +34,8 @@ deploy() {  # deploy <formats> <extra args...>: WP4's line from its files here, 
   local f=$1; shift
   local args; args=$(sed -e "s#[^ ]*/sites\.json#$H/sites.json#; s#[^ ]*/install\.toml#$H/install.toml#" \
     -e "s#\$(cat [^)]*formats\.txt)#$f#" "$H/deploy.cmd")
-  eval "node \"$root/tests/m1/integ/deploy-edge.mjs\" $args \"\$@\""
+  # EDGE_TREE: the checkout whose deploy-edge.mjs builds the edge (main's), else this one.
+  eval "node \"${EDGE_TREE:-$root}/tests/m1/integ/deploy-edge.mjs\" $args \"\$@\""
 }
 
 site() {  # site <extra args...>: WP4's site line from $SITE_TREE, whose workers/site/build is WP4's bundle
