@@ -7,12 +7,17 @@
 //!   moves only by what the copy holds after the import.
 //! - **Edge.** Each `Puller::pulls` tail, signed with the host's key, a page at a time; a page that does not start at
 //!   the copy's next index is refused, never stitched. The pulls go round the chains on a turn (`Puller::turn`),
-//!   `AT_ONCE` first pages at once, each chain pulled to its end before the turn passes it. Pages that carry rows count
-//!   against `PAGES_PER_PASS`, and answers with none (caught up, or any status) against `PROBES_PER_PASS`, so a stale
-//!   feed's round of thousands of caught-up chains is not held to the data budget (`decisions/DECISIONS.md`,
-//!   "`lifeboat-turns`").
+//!   `AT_ONCE` first pages at once. Pages that carry rows count against `PAGES_PER_PASS`, and answers with none (caught
+//!   up, or any status) against `PROBES_PER_PASS`, so a stale feed's round of thousands of caught-up chains is not held
+//!   to the data budget (`decisions/DECISIONS.md`, "`lifeboat-turns`").
+//! - **Owner share.** A chain with more than its first page waits in `Puller::cut`, and the pass's pages left go to
+//!   those chains' owners, the owner with the fewest page bytes this pass first, so an owner takes about 1/n of a
+//!   pass's page bytes while n owners still owe, and all of them alone. While chains wait, the turn takes at most
+//!   1/(n+1) of `PAGES_PER_PASS`, so it still finds other owners' rows (`decisions/DECISIONS.md`,
+//!   "`lifeboat-owner-share`").
 //! - **Packs.** Every stored pack a repository row names, from `packs/{id}?network=` and checked against the row's
-//!   `PackRef.checksum` before `graft-blob` keeps it (`Host::put_pack`), one network at a time on a turn. A pack the
+//!   `PackRef.checksum` before `graft-blob` keeps it (`Host::put_pack`), the owner with the fewest pack bytes this
+//!   pass first, and within an owner one network at a time on a turn. A pack the
 //!   install answers 404 sends one probe to its repository chain: a chain the edge answers 404 is gone, and its
 //!   network's owed packs are dropped. On a live chain the pack stays owed, and one unserved for
 //!   `UNSERVED_ALARM_MS` alarms (`unserved_alarm`).
@@ -33,10 +38,10 @@ use graftyard_git::export::{self, ExportObject};
 use graftyard_git::pack::PackId;
 use graftyard_git::repo::{REPO_FORMAT_V1, RepoEvent, stored_packs};
 use graftyard_raft::{EntryBody, LogEntry, codec};
-use graftyard_types::{ChainId, DbId, Digest, Index, NetworkId, RepoId};
+use graftyard_types::{AccountId, ChainId, DbId, Digest, Index, NetworkId, RepoId};
 use serde::{Deserialize, Serialize};
 
-use crate::puller::{Puller, REVIVED, Rows};
+use crate::puller::{Puller, REVIVED, Rows, TAIL_PAGE};
 
 /// Feed objects one pass takes at most [guess, as the vault's `PAGES_PER_PASS` pages of one object each].
 pub const OBJECTS_PER_PASS: usize = 100;
@@ -101,6 +106,9 @@ pub struct State {
     /// id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub networks: BTreeMap<RepoId, NetworkId>,
+    /// Each repository's owner, as its last import named it (`Imported::owner`), for the owner share.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub owners: BTreeMap<RepoId, AccountId>,
 }
 
 /// What an import answered: the last index the copy holds, and the halt if the copy stopped.
@@ -108,6 +116,8 @@ pub struct State {
 pub struct Imported {
     pub held: Index,
     pub halt: Option<String>,
+    /// A repository copy's owner, from the copy of its `Names` shard's `RepoOwner` row, if the host read one.
+    pub owner: Option<AccountId>,
 }
 
 /// An edge page: its rows' first index and the rows, or the status the edge answered.
@@ -174,6 +184,18 @@ pub fn network_of(networks: &BTreeMap<RepoId, NetworkId>, chain: ChainId) -> Opt
     match chain {
         ChainId::Repo(r) | ChainId::RepoMeta(r) => Some(networks.get(&r).copied().unwrap_or(NetworkId::of_root(r))),
         _ => None,
+    }
+}
+
+/// Whose share a chain's pages count against (`decisions/DECISIONS.md`, "`lifeboat-owner-share`"): a repository's
+/// owner as its copy last named it, a network's root's, an account chain's account. `None` is the install's system
+/// chains, and a repository whose owner no import has named yet: they share one owner's turn.
+pub fn owner_of(st: &State, chain: ChainId) -> Option<AccountId> {
+    match chain {
+        ChainId::Repo(r) | ChainId::RepoMeta(r) => st.owners.get(&r).copied(),
+        ChainId::Network(n) => st.owners.get(&n.root()).copied(),
+        ChainId::Authz(a) | ChainId::Identity(a) | ChainId::Actions(a, _) => Some(a),
+        ChainId::Tokens(_) | ChainId::Names(_) | ChainId::Ids | ChainId::Release => None,
     }
 }
 
@@ -256,6 +278,9 @@ pub fn rolled_off(st: &mut State) -> usize {
 /// Imports one chain's rows and moves the cursor by what the copy then holds.
 async fn take<H: Host>(h: &H, st: &mut State, r: &mut Report, rows: Rows) -> Result<(), String> {
     let got = h.import(rows.chain, &rows.rows).await?;
+    if let (Some(o), ChainId::Repo(repo) | ChainId::RepoMeta(repo)) = (got.owner, rows.chain) {
+        st.owners.insert(repo, o);
+    }
     let applied = (got.held.0 + 1).saturating_sub(rows.first.0) as usize;
     let rows_in = &rows.rows[..applied.min(rows.rows.len())];
     let owed = owed_by(st, rows.chain, rows_in);
@@ -274,6 +299,80 @@ async fn take<H: Host>(h: &H, st: &mut State, r: &mut Report, rows: Rows) -> Res
         *b = if *b == REVIVED { top } else { (*b).max(top) };
     }
     Ok(())
+}
+
+/// What one edge answer did to its chain: `More`, a full page with more past it; `Done`, the chain answered to its
+/// end (`true`: caught up, gone, or halted) or did not (`false`: any other status, or still behind).
+enum Step {
+    More,
+    Done(bool),
+}
+
+/// Takes one edge answer for `chain`, counting a page's bytes against its owner's share.
+#[allow(clippy::too_many_arguments)]
+async fn page<H: Host>(
+    h: &H,
+    st: &mut State,
+    r: &mut Report,
+    bytes: &mut BTreeMap<Option<AccountId>, u64>,
+    chain: ChainId,
+    recheck: bool,
+    got: Result<Page, String>,
+    now: u64,
+) -> Result<Step, String> {
+    match got {
+        Ok(Page::Rows { first, rows }) if !rows.is_empty() => {
+            r.pages += 1;
+            if !r.edge_chains.contains(&chain) {
+                r.edge_chains.push(chain);
+            }
+            st.puller.revive(chain);
+            let (n, b) = (rows.len() as u64, rows.iter().map(|x| x.len() as u64).sum::<u64>());
+            let rows = st.puller.take_page(chain, first, rows)?;
+            take(h, st, r, rows).await?;
+            // After the import, which names a repository's owner on its first rows.
+            *bytes.entry(owner_of(st, chain)).or_default() += b;
+            let behind = st.puller.behind.get(&chain).is_some_and(|b| *b != REVIVED);
+            if st.puller.halted.contains(&chain) || behind {
+                return Ok(Step::Done(st.puller.halted.contains(&chain)));
+            }
+            if n < TAIL_PAGE {
+                st.puller.caught_up(chain);
+                return Ok(Step::Done(true));
+            }
+            Ok(Step::More)
+        }
+        Ok(Page::Rows { .. }) => {
+            r.probes += 1;
+            st.puller.revive(chain);
+            st.puller.caught_up(chain);
+            Ok(Step::Done(true))
+        }
+        // No group: asked again only at its recheck.
+        Ok(Page::Status(404)) => {
+            r.probes += 1;
+            st.puller.gone(chain, now);
+            r.gone.push(chain);
+            Ok(Step::Done(true))
+        }
+        // A chain the edge cannot serve now (a 503 while its followers move, or one whose owner it cannot prove absent)
+        // is asked again next turn; a gone one stays gone, and is due again.
+        _ => {
+            r.probes += 1;
+            Ok(Step::Done(recheck))
+        }
+    }
+}
+
+/// The waiting chain the share serves next: of the owner with the fewest page bytes this pass (ties by owner), its
+/// first in key order.
+fn next_cut(st: &State, bytes: &BTreeMap<Option<AccountId>, u64>) -> Option<ChainId> {
+    st.puller
+        .cut
+        .iter()
+        .map(|c| (owner_of(st, *c), *c))
+        .min_by_key(|(o, c)| (bytes.get(o).copied().unwrap_or(0), *o, *c))
+        .map(|(_, c)| c)
 }
 
 pub async fn pass<H: Host>(h: &H, st: &mut State) -> Result<Report, String> {
@@ -331,61 +430,33 @@ pub async fn pass<H: Host>(h: &H, st: &mut State) -> Result<Report, String> {
     let pulls = st.puller.pulls(now);
     let last = pulls.iter().map(|p| p.chain).max();
     let mut edge_more = false;
-    'edge: for chunk in pulls.chunks(AT_ONCE) {
-        if r.pages >= PAGES_PER_PASS || r.probes >= PROBES_PER_PASS {
+    // The owner share (`decisions/DECISIONS.md`, "`lifeboat-owner-share`"): page bytes each owner took this pass. While
+    // n owners have chains waiting from an earlier pass, the turn stops once its pages pass 1/(n+1) of the budget,
+    // checked between chunks of `AT_ONCE` as the budgets always were.
+    let mut bytes: BTreeMap<Option<AccountId>, u64> = BTreeMap::new();
+    let waiting = st.puller.cut.iter().map(|c| owner_of(st, *c)).collect::<BTreeSet<_>>().len();
+    let turn_pages = if waiting == 0 { PAGES_PER_PASS } else { (PAGES_PER_PASS / (waiting + 1)).max(1) };
+    // A stale cycle that ended clean this pass while chains still wait: current as of its start if the share drains
+    // them this pass.
+    let mut ended: Option<u64> = None;
+    for chunk in pulls.chunks(AT_ONCE) {
+        if r.pages >= turn_pages || r.probes >= PROBES_PER_PASS {
             edge_more = true;
             break;
         }
         let firsts = futures_util::future::join_all(chunk.iter().map(|p| h.entries(p.chain, p.from, p.limit))).await;
         for (p, got) in chunk.iter().zip(firsts) {
-            let mut got = got;
             // A gone chain asked for its recheck holds no cycle back whatever it answers; rows bring it back.
             let recheck = st.puller.gone.contains(&p.chain);
-            // Each chain to its end before the turn passes it: a chain cut off by the budget is the next pass's first.
-            let clean = loop {
-                match got {
-                    Ok(Page::Rows { first, rows }) if !rows.is_empty() => {
-                        r.pages += 1;
-                        if !r.edge_chains.contains(&p.chain) {
-                            r.edge_chains.push(p.chain);
-                        }
-                        st.puller.revive(p.chain);
-                        let n = rows.len() as u64;
-                        let rows = st.puller.take_page(p.chain, first, rows)?;
-                        take(h, st, &mut r, rows).await?;
-                        let behind = st.puller.behind.get(&p.chain).is_some_and(|b| *b != REVIVED);
-                        if st.puller.halted.contains(&p.chain) || behind {
-                            break st.puller.halted.contains(&p.chain);
-                        }
-                        if n < p.limit {
-                            st.puller.caught_up(p.chain);
-                            break true;
-                        }
-                        if r.pages >= PAGES_PER_PASS {
-                            edge_more = true;
-                            break 'edge;
-                        }
-                        got = h.entries(p.chain, st.puller.next(p.chain), p.limit).await;
-                    }
-                    Ok(Page::Rows { .. }) => {
-                        r.probes += 1;
-                        st.puller.revive(p.chain);
-                        st.puller.caught_up(p.chain);
-                        break true;
-                    }
-                    // No group: asked again only at its recheck.
-                    Ok(Page::Status(404)) => {
-                        r.probes += 1;
-                        st.puller.gone(p.chain, now);
-                        r.gone.push(p.chain);
-                        break true;
-                    }
-                    // A chain the edge cannot serve now (a 503 while its followers move, or one whose owner it cannot
-                    // prove absent) is asked again next turn; a gone one stays gone, and is due again.
-                    _ => {
-                        r.probes += 1;
-                        break recheck;
-                    }
+            // A chain with more than its first page waits for the share below, and the turn passes it.
+            let clean = match page(h, st, &mut r, &mut bytes, p.chain, recheck, got, now).await? {
+                Step::More => {
+                    st.puller.cut.insert(p.chain);
+                    true
+                }
+                Step::Done(clean) => {
+                    st.puller.cut.remove(&p.chain);
+                    clean
                 }
             };
             st.puller.turn = Some(p.chain);
@@ -395,15 +466,44 @@ pub async fn pass<H: Host>(h: &H, st: &mut State) -> Result<Report, String> {
             if r.stale && Some(p.chain) == last {
                 let start = st.puller.cycle.unwrap_or(now);
                 if !st.puller.cycle_dirty && st.puller.behind.is_empty() && st.puller.halted.is_empty() {
-                    st.current_at = st.current_at.max(start);
+                    if st.puller.cut.is_empty() {
+                        st.current_at = st.current_at.max(start);
+                    } else {
+                        ended = Some(start);
+                    }
                 }
                 (st.puller.cycle, st.puller.cycle_dirty) = (Some(h.now()), false);
             }
         }
     }
-    // Packs, one network at a time round the turns.
+    // The share: each next page from the waiting chains of the owner with the fewest page bytes this pass, in the pages
+    // the turn left, and never fewer than it was held from, since a chunk's first pages may run past `turn_pages`.
+    let budget = r.pages.max(turn_pages) + PAGES_PER_PASS - turn_pages;
+    let mut drained = true;
+    while r.pages < budget {
+        let Some(chain) = next_cut(st, &bytes) else { break };
+        let recheck = st.puller.gone.contains(&chain);
+        let got = h.entries(chain, st.puller.next(chain), TAIL_PAGE).await;
+        if let Step::Done(clean) = page(h, st, &mut r, &mut bytes, chain, recheck, got, now).await? {
+            st.puller.cut.remove(&chain);
+            if !clean {
+                (drained, st.puller.cycle_dirty) = (false, true);
+            }
+        }
+    }
+    if let Some(start) = ended {
+        if drained && st.puller.cut.is_empty() && st.puller.behind.is_empty() && st.puller.halted.is_empty() {
+            st.current_at = st.current_at.max(start);
+        } else {
+            // Not drained: the next cycle counts from this one's start, so the copy is current as of it once a later
+            // cycle ends with every chain caught up. An earlier start never overstates.
+            st.puller.cycle = Some(start);
+        }
+    }
+    edge_more |= !st.puller.cut.is_empty();
+    // Packs, by the owner share, and one network at a time round the turns within an owner.
     let mut probed: BTreeMap<NetworkId, bool> = BTreeMap::new();
-    for p in in_turns(&st.owed, st.pack_turn, COPIES_PER_PASS) {
+    for p in shared(st, COPIES_PER_PASS) {
         if !st.owed.contains(&p) {
             continue;
         }
@@ -466,9 +566,33 @@ pub fn unserved_alarm(st: &State, now: u64) -> usize {
     st.unserved.values().filter(|t| now.saturating_sub(**t) >= UNSERVED_ALARM_MS).count()
 }
 
-/// The owed packs one pass tries: one per network, round and round, starting with the first network after `after`
-/// (where the last pass stopped), at most `n`, as the vault takes its copies (`in_turns` there). So packs the install
-/// no longer serves delay another network's by at most a turn each, not by their number.
+/// The owed packs one pass tries (`decisions/DECISIONS.md`, "`lifeboat-owner-share`"): each owner's in network turns
+/// (`in_turns`), the next always from the owner with the fewest pack bytes taken so far, ties by owner, so an owner
+/// takes about 1/n of a pass's pack bytes while n owners owe, and all of them alone. A network's owner is its root
+/// repository's.
+fn shared(st: &State, n: usize) -> Vec<Owed> {
+    let mut by: BTreeMap<Option<AccountId>, BTreeSet<Owed>> = BTreeMap::new();
+    for o in &st.owed {
+        by.entry(owner_of(st, ChainId::Repo(o.network.root()))).or_default().insert(*o);
+    }
+    let mut queues: Vec<(u64, Option<AccountId>, VecDeque<Owed>)> =
+        by.into_iter().map(|(k, s)| (0, k, in_turns(&s, st.pack_turn, n).into())).collect();
+    let mut out = Vec::new();
+    while out.len() < n {
+        let Some((b, _, q)) = queues.iter_mut().filter(|(_, _, q)| !q.is_empty()).min_by_key(|(b, k, _)| (*b, *k))
+        else {
+            break;
+        };
+        let o = q.pop_front().expect("not empty");
+        *b += o.bytes;
+        out.push(o);
+    }
+    out
+}
+
+/// The owed packs of one owner one pass tries: one per network, round and round, starting with the first network
+/// after `after` (where the last pass stopped), at most `n`, as the vault takes its copies (`in_turns` there). So packs
+/// the install no longer serves delay another network's by at most a turn each, not by their number.
 fn in_turns(owed: &BTreeSet<Owed>, after: Option<NetworkId>, n: usize) -> Vec<Owed> {
     let mut turns: BTreeMap<NetworkId, VecDeque<Owed>> = BTreeMap::new();
     for o in owed {

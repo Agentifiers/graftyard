@@ -71,6 +71,8 @@ struct Fake {
     feed_down: RefCell<bool>,
     /// The next import takes at most this many rows and halts on none.
     short: RefCell<Option<usize>>,
+    /// The owner each repository chain's import names (`Imported::owner`).
+    owners: RefCell<BTreeMap<ChainId, AccountId>>,
 }
 
 impl Fake {
@@ -136,11 +138,11 @@ impl Host for Fake {
         };
         for r in rows {
             if Some(c.len() as u64 + 1) == halt {
-                return Ok(Imported { held: Index(c.len() as u64), halt: Some("planted".into()) });
+                return Ok(Imported { held: Index(c.len() as u64), halt: Some("planted".into()), owner: None });
             }
             c.push(r.clone());
         }
-        Ok(Imported { held: Index(c.len() as u64), halt: None })
+        Ok(Imported { held: Index(c.len() as u64), halt: None, owner: self.owners.borrow().get(&chain).copied() })
     }
     async fn put_pack(&self, p: &Owed) -> Result<Copied, String> {
         let Some(b) = self.served.borrow().get(&p.id).cloned() else { return Ok(Copied::Status(404)) };
@@ -578,4 +580,127 @@ fn a_fork_s_packs_are_owed_under_its_network_from_its_genesis() {
     let mut st = State::default();
     assert_eq!(pass::owed_by(&mut st, REPO, &[repo_row(4)]), vec![owed(4, NetworkId::of_root(RepoId(DbId(7))))]);
     assert!(!String::from_utf8(st.encode()).unwrap().contains("networks"));
+}
+
+/// `lifeboat-owner-share`: with the feed stale, owner A's one long chain (80 full pages) and owners B's and C's short
+/// ones (3 pages each) share a pass's pages: B and C finish in the first pass, never more than one page behind A while
+/// they owe, and A alone takes the whole budget on the next. Before, the turn pulled A's chain to its end first, and
+/// its 40 pages a pass held B and C at nothing until A was done.
+#[test]
+fn a_long_chain_takes_a_share_of_the_pages_while_other_owners_owe() {
+    let h = Fake::default();
+    let mut st = State::default();
+    let (a, b, c) = (ChainId::Repo(RepoId(DbId(10))), ChainId::Repo(RepoId(DbId(20))), ChainId::Repo(RepoId(DbId(30))));
+    for (ch, o) in [(a, 1), (b, 2), (c, 3)] {
+        h.owners.borrow_mut().insert(ch, AccountId(DbId(o)));
+    }
+    *h.now.borrow_mut() = 1_000;
+    h.round(0, &[(a, 1, 1), (b, 1, 1), (c, 1, 1)]);
+    run(&h, &mut st);
+    let page = graftyard_lifeboat::puller::TAIL_PAGE;
+    h.commit(a, 80 * page + 1);
+    h.commit(b, 3 * page);
+    h.commit(c, 2 * page + page / 2);
+    let start = 1_000 + FEED_STALE_MS;
+    *h.now.borrow_mut() = start;
+    h.edge_calls.borrow_mut().clear();
+    let r = run(&h, &mut st);
+    assert_eq!(r.pages, pass::PAGES_PER_PASS, "{r:?}");
+    assert_eq!(st.puller.held.get(b), Index(3 * page), "B finished in the first pass");
+    assert_eq!(st.puller.held.get(c), Index(2 * page + page / 2), "C finished in the first pass");
+    // While B or C still owed, A took at most one page more than either.
+    let calls = h.edge_calls.borrow().clone();
+    let last_other = calls.iter().rposition(|(ch, _)| *ch != a).unwrap();
+    let n = |ch: ChainId| calls[..=last_other].iter().filter(|(x, _)| *x == ch).count();
+    assert!(n(a) <= n(b) + 1 && n(a) <= n(c) + 1, "A {} B {} C {}", n(a), n(b), n(c));
+    assert_eq!(st.current_at, 1_000, "A still owes: not current");
+
+    // Alone, A takes every page of the next pass.
+    *h.now.borrow_mut() = start + 1;
+    let before = st.puller.held.get(a);
+    let r = run(&h, &mut st);
+    assert_eq!(r.pages, pass::PAGES_PER_PASS, "{r:?}");
+    assert_eq!(st.puller.held.get(a).0 - before.0, pass::PAGES_PER_PASS as u64 * page);
+    // The pass that drains A makes the copy current as of the first stale cycle's start, which ended while A waited.
+    *h.now.borrow_mut() = start + 2;
+    run(&h, &mut st);
+    assert_eq!(st.puller.held.get(a), Index(80 * page + 1));
+    assert_eq!(st.current_at, start, "current as of the cycle the share drained, not this pass");
+    assert!(st.puller.cut.is_empty());
+    assert_eq!(State::decode(&st.encode()).unwrap(), st);
+}
+
+/// `lifeboat-owner-share` for packs: owner A owes one 1,000-byte pack on each of 50 networks, owner B thirty 4,000-byte
+/// packs on one. The pass's 40 copies go each to the owner with the fewer pack bytes so far (ties to the lower id):
+/// A, B, then four A's to each B, so A gets 32 copies and B 8, 32,000 bytes each. Shared by copies instead it would be
+/// 20 and 20, and by the network turns alone A's 50 networks would take every copy.
+#[test]
+fn owed_packs_are_shared_by_owner_bytes_not_by_network_count() {
+    let h = Fake::default();
+    let mut st = State::default();
+    *h.now.borrow_mut() = 1_000;
+    let (oa, ob) = (AccountId(DbId(1)), AccountId(DbId(2)));
+    let mut put = |net: i64, i: u128, len: usize, owner: AccountId| {
+        let bytes = vec![i as u8; len];
+        st.owed.insert(Owed {
+            network: NetworkId(DbId(net)),
+            id: PackId(Ulid(i)),
+            checksum: Digest(Sha256::digest(&bytes).into()),
+            bytes: len as u64,
+        });
+        st.owners.insert(RepoId(DbId(net)), owner);
+        h.served.borrow_mut().insert(PackId(Ulid(i)), bytes);
+    };
+    for n in 1..=50 {
+        put(n, n as u128, 1_000, oa);
+    }
+    for i in 0..30 {
+        put(100, 1_000 + i, 4_000, ob);
+    }
+    let r = run(&h, &mut st);
+    assert_eq!(r.packs, pass::COPIES_PER_PASS);
+    let kept = h.kept.borrow();
+    let of = |lo: u128, hi: u128| {
+        let v: Vec<usize> = kept.iter().filter(|(k, _)| (lo..hi).contains(&k.0.0)).map(|(_, v)| v.len()).collect();
+        (v.len(), v.iter().sum::<usize>())
+    };
+    assert_eq!(of(1, 51), (32, 32_000), "A's copies");
+    assert_eq!(of(1_000, 1_030), (8, 32_000), "B's copies");
+}
+
+/// `lifeboat-owner-share`: while owner A's long chain waits from an earlier pass, a stale turn over 200 other owners'
+/// moving chains stops once it passes half the page budget (one owner waiting: 1/(1+1)), checked after each chunk of
+/// `AT_ONCE`, and A's chain gets the 20 pages left. A turn that took the whole budget would leave A only its own turn
+/// page.
+#[test]
+fn a_waiting_owner_keeps_its_share_while_a_turn_finds_many_moving_chains() {
+    let h = Fake::default();
+    let mut st = State::default();
+    let page = graftyard_lifeboat::puller::TAIL_PAGE;
+    let a = ChainId::Repo(RepoId(DbId(5)));
+    h.owners.borrow_mut().insert(a, AccountId(DbId(1)));
+    let others: Vec<ChainId> = (0..200).map(|i| ChainId::Repo(RepoId(DbId(1_000 + i)))).collect();
+    for (i, c) in others.iter().enumerate() {
+        h.owners.borrow_mut().insert(*c, AccountId(DbId(100 + i as i64)));
+    }
+    *h.now.borrow_mut() = 1_000;
+    let mut all = vec![(a, 1, 1)];
+    all.extend(others.iter().map(|c| (*c, 1, 1)));
+    h.round(0, &all);
+    run(&h, &mut st);
+    // A's chain gets 100 pages; the feed stops. The first stale pass leaves A waiting.
+    h.commit(a, 100 * page + 1);
+    *h.now.borrow_mut() = 1_000 + FEED_STALE_MS;
+    run(&h, &mut st);
+    assert!(st.puller.cut.contains(&a), "A waits for the share");
+    // Every other chain moves by a few rows: one short page each.
+    for c in &others {
+        h.commit(*c, 3);
+    }
+    let before = st.puller.held.get(a).0;
+    *h.now.borrow_mut() = 1_000 + FEED_STALE_MS + 1;
+    let r = run(&h, &mut st);
+    let turn = pass::AT_ONCE as u64;
+    assert_eq!(r.pages as u64, turn + pass::PAGES_PER_PASS as u64 / 2, "one chunk of first pages, then the share");
+    assert!(st.puller.held.get(a).0 - before >= (pass::PAGES_PER_PASS as u64 / 2) * page, "A got its share");
 }
