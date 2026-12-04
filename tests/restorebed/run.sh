@@ -4,7 +4,8 @@
 # (workers/site, test-faults, `driver.mjs` in front) with a real trust anchor and no GRAFTYARD_GENESIS stand-in:
 #   1. The source: its `Release` group from a genesis its customer key signed, then `tokens:7`, `ids`, `tokens:0` and
 #      the `Names` shard of one repository, each written to before a cutoff and once after it (a `RevokeJti`, an id
-#      lease, a third verifying key, and the repository's owner changing). Each chain's committed rows go into a vault bucket on disk as the vault Worker
+#      lease, a third verifying key, and the repository's owner changing), and one account's `Identity` chain, whose
+#      SSH key removed after the cutoff must stay unlisted. Each chain's committed rows go into a vault bucket on disk as the vault Worker
 #      writes `entries/` pages (`drive.py source`). Beside them, two repository chains on that `Names` shard as the vault
 #      holds them (`workers/vault/examples/restorebed.rs`): one whose rows name a stored pack the vault holds, and one
 #      whose rows name one it holds and one it lacks, with their `RepoOwner` rows written before the cutoff.
@@ -23,7 +24,8 @@
 # the vault held sits in all three site buckets with its SHA-256 and a `Committed` marker naming its chain and row,
 # the repository whose pack is missing answers its writes `held` and is listed in the report while the other takes
 # writes, apply exits non-zero for the held chain, the `jti` revoked after the cutoff is revoked again, `tokens:0`'s
-# restored keys retire at the cutoff beside the new key apply drew, the edge refuses re-apply commands the manifest did
+# restored keys retire at the cutoff beside the new key apply drew, `GET /user/keys` lists the kept SSH key and not the
+# one removed after the cutoff, the edge refuses re-apply commands the manifest did
 # not sign, every chain but the held one answers `opened` and the rerun's re-apply commands joined their first rows, and
 # workerd logs no wasm trap (`drive.py check`). Exits 1 otherwise.
 #   bash tests/restorebed/run.sh                 # build, serve, drive, stop

@@ -135,6 +135,14 @@ nothing, because its `Tokens` row is gone, but GHES's list shows it. The fix is 
 once the `Tokens` row is gone, plus a restorebed case. It is not made on this branch: the lead decides whether it
 lands here or on its own branch.
 
+**Fixed at $0 on branch `f-restore-identity`** (2026-12-04, the lead's call; `decisions/DECISIONS.md`,
+"`restore-reapply-identity`"). `reapply` maps a restored `Identity` chain's `CredentialEvent::Removed` to
+`RemoveCredential`, `McpGrant { revoked: true }` to `RevokeMcpGrant`, and `SessionEvent::Ended` to `SignOut`, and
+`Identity` chains restore in the last class, after every `Tokens` chain, since `RemoveCredential` is refused while the
+`Tokens` row is live. A GPG key's, address's or second factor's removal and an SSO unlink take no operator command and
+stay unmapped. `tests/restorebed` now carries one account with a PAT and two SSH keys, the `late` key removed after
+the cutoff; on the destination `GET /user/keys` under the PAT lists `keep` alone. Not rerun hosted.
+
 ## Spend
 
 `tests/fanout/acctcost.py` from 08:26:18Z, the prefix `graft-m7r` on the install account; the vault account whole.
@@ -188,8 +196,8 @@ other threads included, was $5.17.
 
 ## What is left
 
-- **Finding 3** (`GET /user/keys` lists a key removed after the cutoff): the `Identity` re-apply mapping and its
-  restorebed case, on the lead's call.
+- **Finding 3** (`GET /user/keys` lists a key removed after the cutoff): fixed at $0 on `f-restore-identity`; the
+  hosted check rides the next restore pair.
 - **F306**: the precreate's cost, measured whole.
 - **F309**: a hosted SSH restore check, on a second Pro zone or in a planned graft-m3f SSH window.
 - **BM-7's restore time** from a pair with every shard precreated; this row's does not count.

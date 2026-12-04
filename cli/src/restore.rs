@@ -37,7 +37,8 @@ use serde_json::{Value, json};
 
 use graftyard_identity::stateless::SigningSecret;
 use graftyard_identity::{
-    AuthzCmd, AuthzEvent, AuthzOp, Ed25519Public, Kid, NamesEvent, TeamEvent, TokensCmd, TokensEvent, TokensOp,
+    AuthzCmd, AuthzEvent, AuthzOp, CredentialEvent, Ed25519Public, IdentityCmd, IdentityEvent, IdentityOp, Kid,
+    NamesEvent, SessionEvent, TeamEvent, TokensCmd, TokensEvent, TokensOp,
 };
 use graftyard_raft::{EntryBody, LogEntry};
 use graftyard_release::InstallId;
@@ -262,12 +263,13 @@ pub fn plan_cmd(src: &Source, cutoff: Timestamp, out: &Path) -> Res<()> {
 }
 
 /// The order chains are restored in: `Names` first, whose `RepoOwner` rows name each repository's owner, then every
-/// chain but the repositories, then the repositories, whose members check their owner (`design/DESIGN.md`, Shape,
-/// `bootstrap`).
+/// chain but `Identity` and the repositories, then those: the repositories' members check their owner
+/// (`design/DESIGN.md`, Shape, `bootstrap`), and an `Identity` chain's re-applied `RemoveCredential` is refused while
+/// the credential's `Tokens` row is live, so it follows that row's re-applied revocation.
 fn restore_order(c: &ChainId) -> u8 {
     match c {
         ChainId::Names(_) => 0,
-        ChainId::Repo(_) | ChainId::RepoMeta(_) | ChainId::Network(_) => 2,
+        ChainId::Repo(_) | ChainId::RepoMeta(_) | ChainId::Network(_) | ChainId::Identity(_) => 2,
         _ => 1,
     }
 }
@@ -329,9 +331,12 @@ fn bytes_of(cmds: &[String]) -> Vec<Vec<u8>> {
     cmds.iter().map(|c| c.as_bytes().to_vec()).collect()
 }
 
-/// Step 4's commands: for each `Tokens` and `Authz` chain the plan restores, the operator command for every
-/// revocation-class event in the rows past the cutoff, as JSON text in log order. A `LifeboatRevoked` row needs none: no `LifeboatAdd` is restored, so no lifeboat accepts any lifeboat token, and the
-/// main edge never does. A row past the cutoff that does not decode fails the restore, since it may hold a revocation.
+/// Step 4's commands: for each `Tokens`, `Authz` and `Identity` chain the plan restores, the operator command for
+/// every revocation-class event in the rows past the cutoff, as JSON text in log order. A `LifeboatRevoked` row needs none: no `LifeboatAdd` is restored, so no lifeboat accepts any lifeboat token, and the
+/// main edge never does. On `Identity`, a credential's removal from the list `GET /user/keys` and the token list read,
+/// an MCP grant's revocation, and a session's end; a GPG key's, address's or second factor's removal and an SSO unlink
+/// have no operator command and are not re-applied (`decisions/DECISIONS.md`, "`restore-reapply-identity`"). A row
+/// past the cutoff that does not decode fails the restore, since it may hold a revocation.
 pub fn reapply(p: &Plan) -> Res<BTreeMap<ChainId, Vec<String>>> {
     let mut out = BTreeMap::<ChainId, Vec<String>>::new();
     const OP: CredentialShard = CredentialShard::NONE;
@@ -373,6 +378,26 @@ pub fn reapply(p: &Plan) -> Res<BTreeMap<ChainId, Vec<String>>> {
                                 _ => return None,
                             };
                             Some(serde_json::to_string(&AuthzCmd { cred: OP, op }).expect("json"))
+                        })
+                        .collect()
+                }
+                ChainId::Identity(_) => {
+                    let e = graftyard_raft::codec::from_bytes::<LogEntry<IdentityEvent>>(row)
+                        .map_err(|e| format!("{c}: a row past the cutoff does not decode: {e}"))?;
+                    let EntryBody::Events(evs) = e.body else { continue };
+                    evs.iter()
+                        .filter_map(|ev| {
+                            let op = match ev {
+                                IdentityEvent::Credential(CredentialEvent::Removed { credential }) => {
+                                    IdentityOp::RemoveCredential { credential: *credential }
+                                }
+                                IdentityEvent::McpGrant { grant, revoked: true } => {
+                                    IdentityOp::RevokeMcpGrant { grant: grant.id }
+                                }
+                                IdentityEvent::Session(SessionEvent::Ended { id }) => IdentityOp::SignOut { id: *id },
+                                _ => return None,
+                            };
+                            Some(serde_json::to_string(&IdentityCmd { cred: OP, op }).expect("json"))
                         })
                         .collect()
                 }
@@ -965,8 +990,9 @@ mod tests {
     fn revocations_past_the_cutoff_are_reapplied_and_the_signing_key_rotates() {
         use graftyard_identity::stateless::SigningSecret;
         use graftyard_identity::{
-            AuthzEvent, Ed25519Public, Fingerprint, InstallationId, InstallationRow, Jti, Kid, ScopeSet, TeamEvent,
-            TeamId, TokenKind, TokensEvent, UserId, actions_row,
+            AuthzEvent, CredentialEvent, CredentialRef, Ed25519Public, Fingerprint, GrantId, IdentityEvent,
+            InstallationId, InstallationRow, Jti, Kid, McpGrant, OrgId, ScopeSet, SessionEvent, SignInMethod, SsoEvent,
+            TeamEvent, TeamId, TokenKind, TokensEvent, Url, UserId, WebSessionId, WriteScope, actions_row,
         };
         use graftyard_types::{AccountId, DbId, Ulid};
         use graftyard_vault::restore::{ChainPlan, Plan};
@@ -1047,6 +1073,46 @@ mod tests {
                 ],
             ),
         );
+        // identity:31 past the cutoff: an SSH key unlisted (after its `RemoveSshKey` on tokens:5), a grant revoked, a
+        // session ended; and what is not re-applied: a credential added, a grant moved a generation, a session
+        // started, a GPG key removed, an SSO unlink.
+        let id31 = ChainId::Identity(AccountId(DbId(31)));
+        let grant = |revoked| IdentityEvent::McpGrant {
+            grant: McpGrant {
+                id: GrantId(DbId(3)),
+                client: Url("https://client.example".into()),
+                redirect_hosts: Default::default(),
+                generation: 1,
+                write: WriteScope::Read,
+            },
+            revoked,
+        };
+        let (key6, sess) = (CredentialRef::SshKey(Fingerprint([6; 32])), WebSessionId(Ulid(55)));
+        let idr = |i, evs| ev::<IdentityEvent>(i, 200_000 + i, 0x14, evs);
+        p.chains.insert(
+            id31,
+            cp(
+                vec![row(1, 1)],
+                vec![
+                    idr(
+                        2,
+                        vec![IdentityEvent::Credential(CredentialEvent::Added { credential: key6, title: "k".into() })],
+                    ),
+                    idr(3, vec![IdentityEvent::Credential(CredentialEvent::Removed { credential: key6 })]),
+                    idr(4, vec![grant(false), grant(true)]),
+                    idr(
+                        5,
+                        vec![IdentityEvent::Session(SessionEvent::Started {
+                            id: sess,
+                            method: SignInMethod::Password,
+                        })],
+                    ),
+                    idr(6, vec![IdentityEvent::Session(SessionEvent::Ended { id: sess })]),
+                    idr(7, vec![IdentityEvent::Gpg(graftyard_identity::gpg::GpgEvent::Removed { key_id: 9 })]),
+                    idr(8, vec![IdentityEvent::Sso(SsoEvent::Unlinked { org: OrgId(AccountId(DbId(40))) })]),
+                ],
+            ),
+        );
         let again = reapply(&p).unwrap();
         let parsed = |c: ChainId| -> Vec<Value> {
             again[&c].iter().map(|s| serde_json::from_str::<Value>(s).unwrap()["op"].clone()).collect()
@@ -1070,6 +1136,17 @@ mod tests {
             ]
         );
         assert!(!again.contains_key(&t0), "nothing past the cutoff on tokens:0");
+        assert!(again[&id31].iter().all(|s| serde_json::from_str::<Value>(s).unwrap()["cred"] == op));
+        assert_eq!(
+            parsed(id31),
+            vec![
+                json!({ "RemoveCredential": { "credential": { "SshKey": ([6u8; 32]) } } }),
+                json!({ "RevokeMcpGrant": { "grant": 3 } }),
+                json!({ "SignOut": { "id": sess } }),
+            ]
+        );
+        // The unlisting commits only once the key's row is gone from tokens:5, which an earlier class restores.
+        assert!(restore_order(&t5) < restore_order(&id31));
 
         assert_eq!(next_kid(&p), Kid(4));
         let new = SigningSecret([9; 32]);
@@ -1085,11 +1162,11 @@ mod tests {
         let mut all = again.clone();
         all.insert(t0, rotation(&p, Timestamp(300), &new, Kid(4)).unwrap());
         let m = manifest(&p, InstallId(Ulid(42)), Timestamp(300), vec![], &all).unwrap();
-        for c in [t0, t5, org] {
+        for c in [t0, t5, org, id31] {
             assert!(m.reapplies(c, &bytes_of(&all[&c])), "{c}");
         }
         assert!(!m.reapplies(t5, &bytes_of(&again[&org])));
-        assert_eq!(m.reapply.len(), 3);
+        assert_eq!(m.reapply.len(), 4);
     }
 
     #[test]

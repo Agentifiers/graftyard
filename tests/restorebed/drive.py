@@ -6,7 +6,10 @@
       `tokens:7`, `ids` and `names:<repo's shard>` under the genesis's record, each led from site 0 and given writes:
       two `RevokeJti` rows, two `IdsCmd` leases, and two `RepoOwner` rows, then the `RepoOwner` rows of the two vault
       repositories on the same shard (`REPOS`), and `tokens:0`'s verifying keys 1 and 2. Then the cutoff, and after it
-      one more row on each: a `RevokeJti` (revocation-class), a lease, an owner change, and key 3. Each chain's committed rows, read from a follower's `/log_rows`, go into <dir>/vault as the vault Worker stores
+      one more row on each: a `RevokeJti` (revocation-class), a lease, an owner change, and key 3. Finding 3's account
+      (`USER`) has its `Account` and `Placement` rows on that `Names` shard, a PAT and two SSH keys on `tokens:7`, and
+      its `identity:<USER>` chain listing all three; after the cutoff its `late` key is removed on `tokens:7`, then
+      from the `Identity` list. Each chain's committed rows, read from a follower's `/log_rows`, go into <dir>/vault as the vault Worker stores
       them (`entries/<chain>/<from>-<to>`, framed, and an empty `state/vault`), and the cutoff, every row's SHA-256, the
       repositories and the time their rows are written into <dir>/source.json; `run.sh` writes those rows and packs
       (`workers/vault/examples/restorebed.rs`).
@@ -21,11 +24,13 @@
       in every site bucket with its SHA-256 and a `Committed` marker naming its chain and row; the missing one is in
       none; the repository that names it answers writes `held` and is the report's only held chain, and the other
       repository takes a write. Step 4: the `jti` revoked after the cutoff is revoked again; `tokens:0` holds keys 1
-      and 2 retired at the cutoff and the new key apply wrote, not the source's key 3; and the edge refuses re-apply
+      and 2 retired at the cutoff and the new key apply wrote, not the source's key 3; the late SSH key is gone from
+      `tokens:7` and from `GET /user/keys` under the PAT, which lists the kept one; and the edge refuses re-apply
       commands that are not the manifest's. Step 5: every chain but the held one answered `opened`, takes the write
       after its restore, and refuses a gated write no longer; a rerun's re-apply commands joined their first rows (the
       index after them is the one `gated` saw). Exits 1 on any failure.
 """
+import base64
 import hashlib
 import json
 import os
@@ -33,6 +38,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 
 A = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 OPERATOR = {"account": None, "key": None}
@@ -51,6 +57,47 @@ def names_chain(repo):
 
 
 CHAINS.append(names_chain(REPO))
+
+
+def account_shard(a):
+    h = hashlib.sha256(b"graftyard/names/account/" + a.to_bytes(8, "big", signed=True)).digest()
+    return int.from_bytes(h[:4], "big") % 1024
+
+
+def token_shard(digest):
+    return int.from_bytes(digest[:4], "big") % 3072
+
+
+# Finding 3's account (`crates/identity/src/identity.rs`): its `Account` and `Placement` rows on REPO's `Names` shard,
+# its PAT and both SSH keys on `tokens:7`, so `identity:<USER>` is the one chain this case adds. The `late` key is
+# removed after the cutoff, on `tokens:7` and then from the `Identity` list `GET /user/keys` reads.
+USER = next(a for a in range(7310001, 7330001) if f"names:{account_shard(a)}" == CHAINS[-1])
+IDENTITY = f"identity:{USER}"
+CHAINS.append(IDENTITY)
+
+
+def pat_on(shard):
+    """A `ghp_` PAT whose hash lands on `shard`, and the hash (`OpaqueToken`, as tests/m7/wp7/seed.mjs makes one)."""
+    a = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    while True:
+        secret = "".join(a[b % 62] for b in os.urandom(30))
+        h = hashlib.sha256(b"graftyard/token/" + secret.encode()).digest()
+        if token_shard(h) != shard:
+            continue
+        v, tail = zlib.crc32(secret.encode()), ""
+        for _ in range(6):
+            v, r = divmod(v, 62)
+            tail = a[r] + tail
+        return f"ghp_{secret}{tail}", list(h)
+
+
+def ssh_key_on(shard):
+    """An `ssh-ed25519` key text whose fingerprint's `fingerprint_shard` is `shard`, and the fingerprint."""
+    while True:
+        blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + os.urandom(32)
+        fp = hashlib.sha256(blob).digest()
+        if token_shard(hashlib.sha256(b"graftyard/fingerprint/" + fp).digest()) == shard:
+            return "ssh-ed25519 " + base64.b64encode(blob).decode(), list(fp)
 
 
 def ulid(v):
@@ -123,13 +170,42 @@ def cmds(chain, after_cutoff=False):
         return [{"cred": OPERATOR, "op": {"PutVerifyingKey": {"kid": kid, "key": KEYS[kid], "retired": None}}}]
     if chain.startswith("tokens:"):
         jti = jti_on(7)
-        if after_cutoff:
-            LATE["jti"] = jti
-        return [{"cred": OPERATOR, "op": {"RevokeJti": {"jti": jti, "exp": exp}}}]
+        if not after_cutoff:
+            return [{"cred": OPERATOR, "op": {"RevokeJti": {"jti": jti, "exp": exp}}}]
+        LATE["jti"] = jti
+        # Finding 3: the late SSH key's row goes first, then (on `IDENTITY`, a later chain) its listing.
+        return [{"cred": OPERATOR, "op": {"RevokeJti": {"jti": jti, "exp": exp}}},
+                {"cred": OPERATOR, "op": {"RemoveSshKey": {"fingerprint": SSH["late"][1]}}}]
     if chain == "ids":
         return [{"to": "repo:5"}]
+    if chain == IDENTITY:
+        if after_cutoff:
+            return [{"cred": OPERATOR, "op": {"RemoveCredential": {"credential": {"SshKey": SSH["late"][1]}}}}]
+        return [{"cred": OPERATOR, "op": {"CountsCursor": {"through": int(time.time() * 1000)}}}]
     # After the cutoff the repository changes owner on the same shard: the restore must read the first owner.
     return [{"cred": OPERATOR, "op": {"RepoOwner": {"repo": REPO, "owner": OWNER2 if after_cutoff else OWNER}}}]
+
+
+PAT = pat_on(7)
+SSH = {n: ssh_key_on(7) for n in ("keep", "late")}
+
+
+def setup(chain, rec):
+    """Finding 3's rows before each chain's own: `USER`'s PAT and SSH keys on `tokens:7`, its `Account` and `Placement`
+    on its `Names` shard (`rec`, the system record, so its `Identity` members join under it), and on `IDENTITY` the
+    account, the PAT, and both keys listed with their text, as `POST /user/keys` commits them."""
+    op = lambda o: {"cred": OPERATOR, "op": o}
+    if chain == "tokens:7":
+        return [op({"Store": {"hash": PAT[1], "kind": "Pat", "account": USER, "scopes": 1, "expires": None}})] + [
+            op({"AddSshKey": {"fingerprint": k[1], "account": USER, "repo": None}}) for k in SSH.values()]
+    if chain == CHAINS[-2]:
+        return [op({"PutAccount": {"id": USER, "suspended": False, "sessions_not_before": 0}}),
+                op({"InitPlacement": {"owner": USER, "record": rec}})]
+    if chain == IDENTITY:
+        return [op({"Create": {"login": "restorebed", "kind": "User", "created": int(time.time() * 1000)}}),
+                op({"AddCredential": {"credential": {"Token": {"hash": PAT[1], "kind": "Pat"}}, "title": "bed"}})] + [
+            op({"AddKey": {"fingerprint": k[1], "key": k[0], "title": n}}) for n, k in SSH.items()]
+    return []
 
 
 def source(bed, ghex, out):
@@ -158,6 +234,8 @@ def source(bed, ghex, out):
             if r["status"] != 200:
                 sys.exit(f"{chain} site {s} did not join: {r}")
         campaign(bed, chain)
+        for c in setup(chain, rec):
+            bed.commit(chain, 0, c)
         for _ in range(2):
             for c in cmds(chain):
                 bed.commit(chain, 0, c)
@@ -172,7 +250,8 @@ def source(bed, ghex, out):
         for c in cmds(chain, after_cutoff=True):
             bed.commit(chain, 0, c)
     time.sleep(3)
-    src = {"cutoff": cutoff, "chains": {}, "repos": REPOS, "repos_at": repos_at, "keys": KEYS, "late_jti": LATE["jti"]}
+    src = {"cutoff": cutoff, "chains": {}, "repos": REPOS, "repos_at": repos_at, "keys": KEYS, "late_jti": LATE["jti"],
+           "pat": PAT[0], "ssh": {n: k[0] for n, k in SSH.items()}}
     for chain in CHAINS:
         rows = bed.rows(chain, 1)
         src["chains"][chain] = [hashlib.sha256(r).hexdigest() for r in rows]
@@ -321,7 +400,7 @@ def write(bed, chain, lead, through):
     if chain == "ids":
         cmd = {"to": "repo:6"}
         r = bed.call(lead, f"{chain}#1#f{lead}", "/commit", {"rid": rid(), "cmd": cmd})
-    elif chain.startswith("tokens:") or chain.startswith("names:"):
+    elif chain.startswith("tokens:") or chain.startswith("names:") or chain == IDENTITY:
         r = bed.call(lead, f"{chain}#1#f{lead}", "/commit", {"rid": rid(), "cmd": cmds(chain)[0]})
     else:
         cmd = {"consumerCursor": {"consumer": "Notify", "through": through, "request": rid()}}
@@ -380,7 +459,7 @@ def opened(bed, out, rep, judge):
 def reapplied(bed, src, rep, judge):
     """Step 4: the revocation after the cutoff is back, and `tokens:0` signs with the new key alone."""
     cutoff = src["cutoff"]
-    for chain in ("tokens:7", "tokens:0"):
+    for chain in ("tokens:7", "tokens:0", IDENTITY):
         done = rep[chain]["answer"].get("reapplied") or []
         judge(len(done) == len(rep["reapply"].get(chain, [])) > 0 and all("ok" in d for d in done),
               f"{chain}: the edge committed its {len(done)} re-apply commands ({[list(d)[0] for d in done]})")
@@ -398,11 +477,33 @@ def reapplied(bed, src, rep, judge):
     new = bytes(r.get("key") or []).hex()
     judge(mk is not None and new == mk["public"] and r.get("retired") is None and r.get("key") != src["keys"]["3"],
           f"tokens:0: kid 3 is the key apply drew, live, not the source's kid 3 from after the cutoff")
+    # Finding 3: the SSH key removed after the cutoff is gone from `GET /user/keys` too, not only from `tokens:7`.
+    lead = bed.leader("tokens:7")
+    for name, k in src["ssh"].items():
+        fp = hashlib.sha256(base64.b64decode(k.split()[1])).hexdigest()
+        row = bed.read("tokens:7", lead, {"sshKey": fp})
+        judge((row.get("value", {}).get("sshKey") is None) == (name == "late"),
+              f"tokens:7: the {name} SSH key's row is {'gone' if name == 'late' else 'there'} ({row.get('value')})")
+    status, keys = get_json(f"{bed.base}/api/v3/user/keys", src["pat"])
+    listed = sorted(x.get("key") for x in keys) if status == 200 and isinstance(keys, list) else keys
+    judge(listed == [src["ssh"]["keep"]],
+          f"GET /user/keys lists the kept key and not the one removed after the cutoff ({status}, "
+          f"{[x[:24] for x in listed] if isinstance(listed, list) else listed})")
 
 
 def bucket(bed, site, prefix):
     q = urllib.parse.urlencode({"site": site, "prefix": prefix})
     return json.load(urllib.request.urlopen(f"{bed.base}/bucket?{q}", timeout=60))
+
+
+def get_json(url, pat):
+    req = urllib.request.Request(url, headers={"authorization": f"token {pat}", "accept": "application/vnd.github+json",
+                                               "user-agent": "graftyard-restorebed"})
+    try:
+        r = urllib.request.urlopen(req, timeout=120)
+        return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()[:300].decode(errors="replace")
 
 
 def post_status(url, body):
