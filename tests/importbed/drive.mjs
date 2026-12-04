@@ -243,9 +243,9 @@ check("no notification to the watcher, mentioned in imported #1, #4 and a commen
   { status: n0.status, threads: Array.isArray(n0.body) ? n0.body.map((t) => t.subject?.url) : n0.body });
 
 const is = await api("GET", `/repos/${SRC}/issues?state=all&per_page=100`, "m7yc");
-// An imported author with no account here is `None`, which REST renders as `"user": null` and GraphQL as `ghost`
-// (`decisions/OPEN-QUESTIONS.md`, F255); both count as ghost here.
-const login = (u) => u?.login ?? "ghost";
+// An imported author with no account here is `GHOST`, which REST renders as GHES's `ghost` user (F255); a `null` user
+// fails the check.
+const login = (u) => u?.login ?? null;
 const got = (Array.isArray(is.body) ? is.body : []).map((i) => ({ number: i.number, title: i.title, created_at: i.created_at,
   user: login(i.user), closed: i.state === "closed", pull: !!i.pull_request })).sort((a, b) => a.number - b.number);
 const want = expect.issues.map(({ number, title, created_at, user, closed, pull }) => ({ number, title, created_at, user, closed, pull }));

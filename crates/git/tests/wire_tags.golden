@@ -63,6 +63,7 @@ git::repo::RepoEvent 55 InsightVerdict 37000101010101010101010101010101010101010
 # AM3-WP6 (32.55): tag 56, the next after main's last when it merges.
 git::repo::RepoEvent 56 Audit 381a30303030303030303030303030303030303030303030303030310000000000
 git::repo::RepoEvent 57 Imported 391a30303030303030303030303030303030303030303030303030310000
+git::repo::RepoEvent 58 Attachment 3a020100016101610101010101010101010101010101010101010101010101010101010101010101010100
 git::issue_ops::IssueOp<git::blob::BlobRef> 0 OpenIssue 00016101610000
 git::issue_ops::IssueOp<git::blob::BlobRef> 1 OpenPr 01020000016101610001010101010101010101010101010101010101010101010101010101010101010101010101010101
 git::issue_ops::IssueOp<git::blob::BlobRef> 2 Close 0201
@@ -1042,6 +1043,8 @@ git::import::LegacyKind 5 Label 05
 git::import::LegacyKind 6 Milestone 06
 git::import::LegacyKind 7 Hook 07
 git::import::LegacyKind 8 Rule 08
+git::import::LegacyKind 9 Asset 09
+git::import::LegacyKind 10 Attachment 0a
 git::import::ImportErr 0 NotRead 00
 git::import::ImportErr 1 NotLive 01
 git::import::ImportErr 2 Gone 02

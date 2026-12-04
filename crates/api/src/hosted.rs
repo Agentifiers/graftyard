@@ -348,8 +348,13 @@ const NAMING: [(graftyard_types::Tier, &str); 11] = {
     ]
 };
 
-/// The account one row of a `NAMING` table names, from its key and columns. Each such row names at most one.
+/// The account one row of a `NAMING` table names, from its key and columns. Each such row names at most one. An
+/// import's `GHOST` (F255) is no account, so no login is read for it.
 fn row_account(table: &str, key: &[Val], cols: &[Val]) -> Option<AccountId> {
+    row_account_any(table, key, cols).filter(|a| *a != graftyard_git::import::GHOST)
+}
+
+fn row_account_any(table: &str, key: &[Val], cols: &[Val]) -> Option<AccountId> {
     use graftyard_git::issues::{PrState, PullHead, StatusUpdate};
     use graftyard_git::tiers::{AssetRow, CommentRow, IssueRow, LockRow, ReleaseRow, ReviewRow, Timed};
     fn rec<T: serde::de::DeserializeOwned>(cols: &[Val]) -> T {

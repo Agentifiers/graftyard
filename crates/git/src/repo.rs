@@ -538,6 +538,10 @@ pub enum RepoEvent {
     /// one step of an import (`crate::import`). Its items' events apply at their `created`, and no consumer that fires
     /// a hook, run or notice acts on it.
     Imported(crate::import::ImportBatch),
+    // F254, format `crate::import::REPO_FORMAT_IMPORT_BLOBS`: tag `crate::import::ATTACHMENT_TAG`.
+    /// Metadata. A file attached to an issue, a pull request, or a comment on one, which only an import's `Items` step
+    /// carries (`crate::import::Attachment`).
+    Attachment(crate::import::Attachment),
 }
 
 impl RepoEvent {
@@ -2428,6 +2432,8 @@ impl Record for RepoEvent {
             RepoEvent::Audit(a) => return tagged(out, 56, a),
             // M7-WP6.
             RepoEvent::Imported(b) => return tagged(out, crate::import::IMPORT_TAG, b),
+            // F254.
+            RepoEvent::Attachment(x) => return tagged(out, crate::import::ATTACHMENT_TAG, x),
         };
         e.u8(0);
         e.u128(push.0.0);

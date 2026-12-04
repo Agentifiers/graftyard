@@ -304,6 +304,10 @@ enum ImportCmd {
         /// JSON `{"login": account id}` of the answers to the claims stage's login claims.
         #[arg(long)]
         claimed: Option<PathBuf>,
+        /// This install's web host: an attachment link in an imported body is rewritten to its address here,
+        /// `https://<host>/<owner>/<repo>/files/<sha256>/<name>`. Without it, bodies keep the source's links.
+        #[arg(long)]
+        host: Option<String>,
         #[arg(long, default_value = "import")]
         out: PathBuf,
     },
@@ -1134,7 +1138,7 @@ fn run(cli: Cli) -> Res<()> {
                 },
             )
         }
-        Cmd::Import { cmd: ImportCmd::Ghes { archive, source, repo, plan, accounts, claimed, out } } => {
+        Cmd::Import { cmd: ImportCmd::Ghes { archive, source, repo, plan, accounts, claimed, host, out } } => {
             import::ghes(&import::Opts {
                 archive: &archive,
                 source: &source,
@@ -1142,6 +1146,7 @@ fn run(cli: Cli) -> Res<()> {
                 plan: import::parse_plan(&plan)?,
                 accounts: accounts.as_deref(),
                 claimed: claimed.as_deref(),
+                host: host.as_deref(),
                 config,
                 out: &out,
             })

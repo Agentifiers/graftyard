@@ -12,11 +12,34 @@ use crate::view::{Directory, Repo};
 /// GitHub's `simple-user` for an account, or `None` for a host bot with no account.
 pub fn simple_user(h: &Host, dir: &dyn Directory, id: Option<AccountId>) -> Value {
     let Some(id) = id else { return Value::Null };
+    // An imported record whose archive user has no account here (F255).
+    if id == graftyard_git::import::GHOST {
+        return ghost(h);
+    }
     if let Some(app) = graftyard_identity::AppId::of_bot(id) {
         return bot_user(h, dir, id, app);
     }
     let login = dir.login(id).unwrap_or_else(|| "ghost".into());
     account_json(h, id, &login, dir.is_org(id), dir.site_admin(id))
+}
+
+/// GHES's `ghost` user, which stands for a deleted user's records: an imported record's `GHOST` author (F255) and a
+/// webhook's host-bot sender. Its id and fields are github.com's [unverified: no GHES instance; F253].
+pub fn ghost(h: &Host) -> Value {
+    let (api, web) = (h.api(), h.web());
+    json!({
+        "login": "ghost", "id": 10137, "node_id": NodeId::top(NodeType::User, 10137).encode(),
+        "avatar_url": format!("{web}/identicons/ghost.png"), "gravatar_id": "",
+        "url": format!("{api}/users/ghost"), "html_url": format!("{web}/ghost"),
+        "followers_url": format!("{api}/users/ghost/followers"),
+        "following_url": format!("{api}/users/ghost/following{{/other_user}}"),
+        "gists_url": format!("{api}/users/ghost/gists{{/gist_id}}"),
+        "starred_url": format!("{api}/users/ghost/starred{{/owner}}{{/repo}}"),
+        "subscriptions_url": format!("{api}/users/ghost/subscriptions"),
+        "organizations_url": format!("{api}/users/ghost/orgs"), "repos_url": format!("{api}/users/ghost/repos"),
+        "events_url": format!("{api}/users/ghost/events{{/privacy}}"),
+        "received_events_url": format!("{api}/users/ghost/received_events"), "type": "User", "site_admin": false,
+    })
 }
 
 /// GitHub's `simple-user` for an account whose login, kind and site-admin role the caller already knows.

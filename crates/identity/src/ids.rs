@@ -251,6 +251,22 @@ mod tests {
         assert_eq!(c.peek(), DbId::pack(3, 42, 0));
     }
 
+    /// F255: an import's `GHOST` author is the id 0, so no cell's first lease, no block, and neither tier's half of a
+    /// block may hold it.
+    #[test]
+    fn no_block_holds_the_id_0() {
+        assert_eq!(IdBlock::whole(0, 0), None);
+        assert_eq!(IdBlock::new(DbId(0), 1), None);
+        for cell in [0u8, 1, 255] {
+            let s = IdsFold::new(cell);
+            let (_, b) = IdsCmd { to: ChainId::Ids }.decide(&s.scratch(), &[]).unwrap();
+            assert!(b.index_of(DbId(0)).is_none() && b.base().0 > 0, "cell {cell}'s first block {b:?}");
+        }
+        let mut c = IdCursor::default();
+        c.apply_block(IdBlock::whole(0, 1).unwrap());
+        assert_ne!(c.peek(), Some(DbId(0)));
+    }
+
     #[test]
     fn ids_group_leases_each_block_once_from_block_1() {
         let mut f = IdsFold::new(2);
