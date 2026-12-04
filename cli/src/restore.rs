@@ -59,6 +59,11 @@ const RESTORE_AT_ONCE: usize = 32;
 /// How long one restore call may take before it counts as failed: the edge's feed (60 s) and election (about 20 s)
 /// with room to spare.
 const RESTORE_CALL_FOR: std::time::Duration = std::time::Duration::from_secs(180);
+/// How long one S3 call to the vault or a site bucket may take, a pack's body included: without it, one GET of graft-m7t's
+/// `restore plan` hung for good on a connection R2 never answered (`tests/m7/results/m7-wp7-restore-time.md`).
+const S3_CALL_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+/// How many times a vault read is sent before it fails the command.
+const S3_TRIES: usize = 3;
 /// The most row bytes `restore apply` posts in one call (`decisions/DECISIONS.md`, "`restore-pages`"): a chain with more
 /// goes in pages. Hex doubles them on the wire, and the edge holds the body, its text and the rows at once, so a page
 /// stays well inside an isolate's 128 MB and the zone's 100 MB request body [inference from `research/cloudflare.md`].
@@ -141,22 +146,33 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Res<()> {
     Ok(())
 }
 
-/// A signed GET; `None` for a 404.
+/// A signed GET; `None` for a 404. A GET that fails in transport or times out (`S3_CALL_FOR`) is sent again, freshly
+/// signed, up to `S3_TRIES` times: it reads, so a retry changes nothing.
 fn call(s3: &S3, key: Option<&str>, query: &[(&str, &str)]) -> Res<Option<Vec<u8>>> {
-    let signed = s3.get(key, query, now().0);
-    let mut req = ureq::get(&signed.url);
-    for (k, v) in &signed.headers {
-        req = req.set(k, v);
-    }
     let what = key.unwrap_or("the bucket list");
-    match req.call() {
-        Ok(r) => {
-            let mut b = Vec::new();
-            std::io::Read::read_to_end(&mut r.into_reader(), &mut b).map_err(|e| format!("{what}: {e}"))?;
-            Ok(Some(b))
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let signed = s3.get(key, query, now().0);
+        let mut req = ureq::get(&signed.url).timeout(S3_CALL_FOR);
+        for (k, v) in &signed.headers {
+            req = req.set(k, v);
         }
-        Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(e) => Err(format!("{what}: {e}")),
+        let err = match req.call() {
+            Ok(r) => {
+                let mut b = Vec::new();
+                match std::io::Read::read_to_end(&mut r.into_reader(), &mut b) {
+                    Ok(_) => return Ok(Some(b)),
+                    Err(e) => e.to_string(),
+                }
+            }
+            Err(ureq::Error::Status(404, _)) => return Ok(None),
+            Err(e @ ureq::Error::Status(..)) => return Err(format!("{what}: {e}")),
+            Err(e) => e.to_string(),
+        };
+        if tries == S3_TRIES {
+            return Err(format!("{what}: {err} ({tries} tries)"));
+        }
     }
 }
 
@@ -582,7 +598,7 @@ impl Sites {
 fn send(signed: Signed, method: &str, body: Option<&[u8]>) -> Result<ureq::Response, Box<ureq::Error>> {
     // `identity`: ureq asks for gzip by default and drops `content-length` from a compressed answer, which `put_new`'s
     // `HEAD` reads.
-    let mut req = ureq::request(method, &signed.url).set("accept-encoding", "identity");
+    let mut req = ureq::request(method, &signed.url).timeout(S3_CALL_FOR).set("accept-encoding", "identity");
     for (k, v) in &signed.headers {
         req = req.set(k, v);
     }

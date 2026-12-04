@@ -14536,3 +14536,17 @@ Hosted on M7-WP12's GC-on rerun (`tests/m7/results/gcon2.md`): no sweep on any s
 **Activation.** None for history: only the new op refuses, and no entry before 0x12.23 holds one. The edge's rule starts when an edge day sets `MANAGED=on` (a cell's edge); the controller's when its deploy sets `TENANT_KEYS=on`.
 
 **Flip.** A hosted managed row whose `OrgSlots` storage loss or rename leaves a tenant without mints for longer than one `TASK_IDLE` (F245) moves the key to a sealed copy, or the object's name to the account id. A tenant that asks for its own Sandboxes and quota moves it to a per-tenant agents account.
+
+### `restore-s3-timeout`: every S3 call `restore` makes has a time limit, and a vault read is retried, 2026-12-04
+
+**Status.** Found and fixed on M7-WP7's restore-time row (graft-m7t, branch `m7-restore-time`; `tests/m7/results/m7-wp7-restore-time.md`, "`restore apply` by class"). No format version, R number or row id was taken.
+
+**Decision.** `cli/src/restore.rs`'s S3 calls, the vault reads of `restore plan` and `restore apply` and the site-bucket puts and heads of the pack copy, each time out after `S3_CALL_FOR` (300 s, a pack's body included). A vault read (`call`) that fails in transport or times out is signed again and resent, up to `S3_TRIES` (3) times; a status answer other than 404 fails at once, as before. The puts are not retried: `put_new` is create-only, and a rerun of apply already resumes from what each bucket holds.
+
+**Why.** One GET of the destination's `restore plan` held an open connection to R2 that never answered, and the command waited on it with no limit for 3 min 25 s until it was killed; the rerun read the same 68 objects in 22 s [measured]. ureq 2 sets no timeout by default, and only `restore apply`'s edge calls had one (`RESTORE_CALL_FOR`).
+
+**What it beat.** A shared `ureq::Agent` with a timeout for every S3 call: the same limit, but a reused connection is what hung here, and a fresh one per call costs nothing at the planner's few dozen reads. No retry, failing on the first timeout: the operator then reruns a command that reads everything again, for what a resent GET fixes.
+
+**Evidence.** The hosted hang above. Locally, against a socket that accepts and never answers, with `S3_CALL_FOR` at 2 s: `restore plan` failed after 3 tries in 6 s, "timed out reading response (3 tries)" [measured]. `cargo test -p graftyard` and clippy pass.
+
+**Flip.** A hosted pack whose copy takes longer than 300 s on a working connection: then the limit scales with the pack's bytes instead of being one figure.
