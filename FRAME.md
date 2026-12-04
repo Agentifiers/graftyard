@@ -511,3 +511,11 @@ These are outside what Graftyard builds. Each one names where the design says so
 
 - **M6 is closed.** Every M6 gate row passed hosted: BF-50 and BM-6 on graft-m6a (2026-11-27 to 12-01), BF-51, BF-52, BF-53 and B0-24d, and B0-24a on the Spectrum ingress, MET by the FRAME rule on d6 (graft-m3f, 2026-12-02 to 03): 99.951% of 28,675 sessions with kills apart (99.777% as written), 143 kills, and 9,535 of 9,535 acknowledged pushes in the log (`build/BUILD-PLAN.md`, Milestone 6, "State (2026-12-03)"; `tests/m6/results/m6-wp2.md`, "B0-24a d6").
 - **What stays open, not as gate lines:** F182, upload-pack answers that reached git with their bytes corrupted in 5 of d6b's sessions, all through site a's shard, each refused by git; it is a correctness item and comes first. Then F179 and F180, the SSH key-lookup budget and the 90 s stall, and the edge-refusal revisit (A50) the 2026-12-02 decision deferred until after M6. F165 and F168 passed on 12-01.
+
+### Operator decision, 2026-12-04, mail clients, Zero Trust and the vault account
+
+> "skip the three email inbox email check. I enabled Zero trust. I created a separate vault account i just need to give you a token for"
+
+- **BF-81 drops its mail-client half.** BF-81 no longer reads each template in Gmail, Outlook and Apple Mail. The templates' check is the Chromium render of both colour schemes (`web/emails/shots.sh`), and the rest of BF-81 (verification, reset, sign-in notice, invitation, plain-text links) stands. F213 is closed by this decision, not measured: how Gmail and Outlook for Windows render dark mode stays an [inference].
+- **Zero Trust is on in the test account.** F233's Access application on `/api/graftyard/v1/admin/*` can be built on its own GO. Access is free under 50 users (`research/cloudflare.md`).
+- **The vault has its own account.** It replaces the runner account as the vault account for test installs (the 2026-11-23 decision above). Its token is the project secret `CLOUDFLARE_VAULT_API_TOKEN`, and its account id is `CLOUDFLARE_VAULT_ACCOUNT_ID`. It is on Workers Paid. Its spend counts toward the account-wide limit, not toward `graft-m4a`. BM-7's self-hosted install uses it.
