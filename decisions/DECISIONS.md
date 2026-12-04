@@ -14309,3 +14309,26 @@ owner is alone.
 **Evidence.** `cli/src/restore.rs`, `revocations_past_the_cutoff_are_reapplied_and_the_signing_key_rotates`: an `Identity` chain's removal, revocation and sign-out become their commands in log order, an added credential, a grant moved a generation, a started session, a GPG removal and an SSO unlink become none, and `Identity` restores after `Tokens`; it fails with the mapping removed. `tests/restorebed`: an account with a PAT and two SSH keys, the `late` key removed after the cutoff on `tokens:7` and on its `Identity` chain; on the destination `GET /user/keys` under the PAT lists the kept key alone.
 
 **Flip.** An operator op for the GPG, address, factor or SSO removals joins the mapping and the test. If `RemoveCredential` stopped reading the `Tokens` row, the order would no longer matter.
+
+### `residency`: a resident org's fork of an outside network is detached into its own network; a transfer across a residency boundary is refused at its commit point, 2026-12-04
+
+**Status.** M7-WP14's residency half (`decisions/OPEN-QUESTIONS.md`, F280), the lead's plan of 2026-12-04 (T-01a17bda) with its ids: `Authz` 0x12.22 (`AuthzOp` 50 `ReserveTransferResident`, 51 `CreateDetachedFork`; `AuthzErr` 24 `Residency`), repository format 32.58 with `LifecycleOp` 4 `Detach` (32.57 and tag 58 are WP3's), plant437. A spec change: `design/SHARED.md`, "Multi-chain operations", Fork networks, said every fork joins its network, against Residency in "Public service concerns". In build.
+
+**Decision.**
+- **Residency of an owner** is its placement record's name: `Us2w`, `Eu2w` and `Apac2w` are their own residency domains (`PlacementName::residency`), and every other placement has none. A network's residency is its root repository owner's.
+- **Fork.** The edge forks as before unless the fork's owner is resident and the parent's network is not in that residency. Then it commits `CreateDetachedFork` (the fork's network is its own id), writes no `ForkAdded`, and the site copies the parent's objects at the cut into one pack stored in the fork owner's buckets and validated as a push's pack is. The fork chain's first touch is `Detach`: `Genesis` on its own network with `fork_of`, the first settings, `Created`, and the parent's branches and tags as one `Refs` carrying that pack. The chain keeps a `detached` row (parent, cut) for `fork: true` and `parent`, and no `fork` row, so nothing reads the parent's chain or packs again. A pull request whose head is a detached fork and whose base is outside the head's network answers 422 naming the residency rule. A fork of a resident network by anyone joins that network, as before.
+- **Transfer.** From 0x12.22 the edge commits `ReserveTransferResident { name, repo, from, network, network_owner }`. Its `decide` checks what `ReserveTransfer` checks, then refuses `Residency` when the repository is its network's root and the two owners' residencies differ while either is resident, or when the destination is resident and the network's residency is not the destination's. Its dependencies are `Names` reads of both owners' placement records and of the repository's and the network root's `RepoOwner` rows, which the op names so the leader reads each once. The edge maps `Residency` to a 422 that names the rule.
+- **Activation.** Every refusal is in a new op of a new format, so no committed entry holds one, and a follower's `verify` runs `check`, not `decide`. Replay tests commit the old ops and the new ones and verify every entry on a fresh follower.
+
+**Why.** `design/SHARED.md`, "Public service concerns", Residency, and its two "Known deviations" rows. Main moved a transferred network into or out of a residency (`finish::transfer`'s `Move`), and a resident org's fork joined an outside network, so its objects and refs stayed outside the domain (F280).
+
+**What it beat.**
+- **A residency time on `ReserveTransfer`.** It carries no network fields, so the refusal would need them anyway, and a time activation must be chosen against committed history; a new op is its own activation point.
+- **Detaching in `CreateFork`'s `decide`.** That `decide` cannot read the network root's owner; the edge reads it, and `NEEDS` holds the new formats, so an edge without them answers 503 instead of joining.
+- **A detached fork reading its parent's packs.** It would cross the boundary on every clone; the copy crosses it once, at the fork.
+
+**Evidence.** In build; each step's tests are named here when they land.
+
+**Flip.**
+- If GitHub's own residency (GHE.com data residency) is shown to let a fork join an outside network, or to allow such a transfer: then the fork joins and the transfer moves as before, and the two "Known deviations" rows go.
+- If the parent's objects at the cut are over what one validated pack can carry (the edge cap, 100 MB on Pro): then the copy goes in parts, as a promotion does.
