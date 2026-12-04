@@ -14148,3 +14148,20 @@ owner is alone.
 **Evidence.** `place_learners_chooses_only_regions_the_install_has_a_site_in` (BF-84's load places one learner in enam; summed rates; an error naming the rate and regions); `tests/m0carried/plant362.py` mutants 24 and 25 [measured, native]. The hosted rerun of BF-84's learner clause is owed.
 
 **Flip.** A hosted read p99 from a region served by its continent's site above the target a learner in that region meets, which would bring back measured round trips.
+
+### `pointer-rearm`: a `TaskBox` alarm whose pointer read timed out re-arms within `POINTER_TTL`, 2026-12-04
+
+**Status.** Code-only, on branch `f299-pointer-rearm` (F299, the lead's ruling (a)). Ships with the next agents half's controller; the next m4a slot proves it hosted.
+
+**Decision.** `graftyard_git::taskbox::next_alarm` names the delay to a live box's next alarm: `POINTER_TTL` (5 s) after an alarm that read `Pointer::Unread`, `HEARTBEAT` (30 s) after one that read a pointer or none. `TaskBox::heartbeat` arms it in place of a fixed `HEARTBEAT`. The error path and the box's other arms are unchanged.
+
+**Why.** LF-19 r2's c7: a box's alarm 11 s after the `ControllerPointer` committed read a `graft-agents-front` isolate that answered in 2,848 ms, past `POINTER_READ_MS` (2 s). `Pointer::Unread` changes no hold, so the box ran on N+1 for another full `HEARTBEAT` and held 42.2 s after the pin, over F191's bound of one `HEARTBEAT` plus `POINTER_TTL` (about 35 s) [measured, Workers Logs, `tests/am3/results/lf19.md`, "Run r2"].
+
+**What it beat.**
+- **The front answers a pointer call from the view it holds.** That can serve a pointer older than `POINTER_TTL`, which `Need::Wait` exists to refuse (agents-front's "a view POINTER_TTL old is refreshed before the request").
+- **A bound of two `HEARTBEAT`s.** It moves the bound to fit the bug.
+- **A longer `POINTER_READ_MS`.** A slower front still misses it, and each alarm already spends its read inside the object's event.
+
+**Evidence.** `crates/git/tests/taskbox.rs`, `a_timed_out_pointer_read_re_arms_within_pointer_ttl_and_the_missed_pin_holds_inside_f191s_bound`: a box whose read at 12 s missed a pin made at 1 s takes its next alarm at 17 s, which reads the pin and holds the box 16 s after it, within 35 s. `tests/m0carried/plant430.py`: 3 of 3 caught, mutant 0 main's rule.
+
+**Flip.** If a front that keeps missing the deadline drives boxes to an alarm every 5 s in numbers that show in the controller's CPU or the front's load, back the retry off (5 s, then 10 s, then `HEARTBEAT`) while keeping the first retry within `POINTER_TTL`.

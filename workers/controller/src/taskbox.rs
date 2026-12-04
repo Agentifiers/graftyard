@@ -575,6 +575,7 @@ impl TaskBox {
         let slot = asked && self.org_slot(SlotOp::Ask).await?;
         let Some(mut s) = self.load().await? else { return Ok(()) };
         let running = self.container()?.running();
+        let next = tb::next_alarm(&pointer);
         let input = Input::Alarm { running, version, pointer, slot };
         // The alarm that just started a Sandbox does not judge it: a container still coming up is no loss.
         let act =
@@ -598,7 +599,7 @@ impl TaskBox {
         // container still runs, so a Sandbox a start began as a cancel landed is stopped at the next alarm (F156).
         let unreported = self.load().await?.is_some_and(|s| s.b.unreported().is_some() || s.b.log_due());
         if !s.b.task.state.is_final() || unreported || self.container()?.running() {
-            self.arm(HEARTBEAT).await?;
+            self.arm(next).await?;
         }
         Ok(())
     }

@@ -721,6 +721,36 @@ fn a_cancel_inside_the_heartbeat_stops_the_box_at_the_cancels_alarm_not_a_heartb
     assert!(!arms(Some(2_999), 3_000, HEARTBEAT));
 }
 
+/// F299: an alarm whose pointer read timed out (`Pointer::Unread`) holds nothing, so its next alarm comes within
+/// `POINTER_TTL`, not a `HEARTBEAT` later, and a pin it missed still holds the box within one `HEARTBEAT` plus
+/// `POINTER_TTL` of reaching the front (F191). LF-19 r2's second box: its alarm 11 s after the pin read a front that
+/// answered past the read deadline, and the next one ran a full `HEARTBEAT` later, so it held at 42.2 s.
+#[test]
+fn a_timed_out_pointer_read_re_arms_within_pointer_ttl_and_the_missed_pin_holds_inside_f191s_bound() {
+    use graftyard_git::taskbox::next_alarm;
+    use graftyard_release::view::POINTER_TTL_MS;
+    let (beat, ttl) = (HEARTBEAT.as_millis() as u64, POINTER_TTL_MS);
+    let unread = Input::Alarm { running: true, version: "n1".into(), pointer: Pointer::Unread, slot: true };
+    let mut b = TaskBox::new(task());
+    b.start("n1", 0).unwrap();
+    // The pin to N reaches the front at 1,000. The alarm at 12,000 reads nothing in time: no hold, the Sandbox runs.
+    let pin_at = 1_000;
+    assert_eq!(b.on(unread.clone(), 12_000), Ok(Act::Renew));
+    assert_eq!(b.hold, None, "a timed-out read holds nothing");
+    // The handler re-arms the object's one alarm; inside it the runtime reads none armed.
+    let after = next_alarm(&Pointer::Unread);
+    assert!(arms(None, 12_000, after));
+    let next = 12_000 + after.as_millis() as u64;
+    assert!(next <= 12_000 + ttl, "the next alarm lands within POINTER_TTL of the timed-out read, at {next}");
+    // That alarm reads the pin and holds the box, inside one HEARTBEAT plus POINTER_TTL of the pin.
+    assert_eq!(b.on(pinned(true, "n1", "n"), next), Ok(Act::Stop));
+    assert_eq!(b.hold, Some(("n".into(), next)));
+    assert!(next - pin_at <= beat + ttl, "held {} ms after the pin", next - pin_at);
+    // A read that answered, with a pin or without one, keeps the HEARTBEAT.
+    assert_eq!(next_alarm(&Pointer::To("n".into())), HEARTBEAT);
+    assert_eq!(next_alarm(&Pointer::Clear), HEARTBEAT);
+}
+
 // ---- AM3-WP6: the test gate and the org's slots
 
 /// A receive-pack request whose first command asks for `caps`.
