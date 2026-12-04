@@ -59,6 +59,15 @@ pub fn file(bytes: Vec<u8>, oid: &str, binary: bool) -> Reply {
     guarded(Reply::bytes(200, ty, bytes)).with("etag", format!("\"{oid}\"")).with("cache-control", "max-age=300")
 }
 
+/// An imported attachment's bytes at `/<owner>/<repo>/files/<sha256>/<name>` (F254, `graftyard_git::migration::file_path`),
+/// with its uploaded content type under the same sandbox as a raw file, so an HTML or SVG upload is never run on the
+/// install's host. The SHA-256 is the strong ETag; the bytes never change under it.
+pub fn attachment(bytes: Vec<u8>, content_type: &str, oid: &str) -> Reply {
+    guarded(Reply::bytes(200, content_type, bytes))
+        .with("etag", format!("\"{oid}\""))
+        .with("cache-control", "max-age=300")
+}
+
 /// Every refusal: no repository, no ref, no file, or not the caller's to read, as raw.githubusercontent.com answers it.
 pub fn not_found() -> Reply {
     guarded(Reply::bytes(404, "text/plain; charset=utf-8", b"404: Not Found".to_vec()))

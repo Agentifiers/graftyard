@@ -46,25 +46,8 @@ fn sender(r: &Repo<'_>, who: Option<AccountId>) -> Value {
     match who {
         Some(a) => simple_user(r.host, r.dir, Some(a)),
         // A host bot (a consumer, a finisher): GitHub names `ghost` for an actor it no longer has [inference].
-        None => ghost(r),
+        None => crate::wire::ghost(r.host),
     }
-}
-
-fn ghost(r: &Repo<'_>) -> Value {
-    let (api, web) = (r.host.api(), r.host.web());
-    json!({
-        "login": "ghost", "id": 10137, "node_id": NodeId::top(NodeType::User, 10137).encode(),
-        "avatar_url": format!("{web}/identicons/ghost.png"), "gravatar_id": "",
-        "url": format!("{api}/users/ghost"), "html_url": format!("{web}/ghost"),
-        "followers_url": format!("{api}/users/ghost/followers"),
-        "following_url": format!("{api}/users/ghost/following{{/other_user}}"),
-        "gists_url": format!("{api}/users/ghost/gists{{/gist_id}}"),
-        "starred_url": format!("{api}/users/ghost/starred{{/owner}}{{/repo}}"),
-        "subscriptions_url": format!("{api}/users/ghost/subscriptions"),
-        "organizations_url": format!("{api}/users/ghost/orgs"), "repos_url": format!("{api}/users/ghost/repos"),
-        "events_url": format!("{api}/users/ghost/events{{/privacy}}"),
-        "received_events_url": format!("{api}/users/ghost/received_events"), "type": "User", "site_admin": false,
-    })
 }
 
 /// The top-level fields every repository event carries: `repository`, `sender`, and `organization` for an org.

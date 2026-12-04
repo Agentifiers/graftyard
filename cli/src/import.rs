@@ -15,23 +15,32 @@
 //!    (`graftyard_git::migration::plan`), one `RepoCmd::Import` each.
 //!
 //! The preflight (`design/DESIGN.md`, \"Review resolutions\", CF-ACT-12) refuses before anything is written when the
-//! pack is larger than the plan's request body limit (`graftyard_git::smart::Plan::body_limit`). A pack up to
-//! `INLINE_MAX` rides inline in its step; a larger one is written beside the requests for the driver to place, and its
-//! step names the file.
+//! pack, or any of the archive's files, is larger than the plan's request body limit
+//! (`graftyard_git::smart::Plan::body_limit`), or a file is larger than `BLOB_MAX`. A pack up to `INLINE_MAX` rides
+//! inline in its step; a larger one is written beside the requests for the driver to place, and its step names the
+//! file.
+//!
+//! Files (F254): each attachment, release asset and LFS object is written once as `blobs/<sha256>` beside the
+//! requests. Its step names the blob with its SHA-256 and size and no site, and lists the files in `blob_files`; the
+//! driver places each (`graftyard_git::blob::BlobStore::place`, test-faults `/_bed/blob` until R14's operator route),
+//! sets each `BlobRef`'s `sites` from the answer, and only then sends the step, which `decide` refuses with a blob that
+//! names no site.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use graftyard_git::blob::{BLOB_MAX, BlobRef};
 use graftyard_git::import::ImportCmd;
 use graftyard_git::migration::{self, Accounts, Git, Records};
 use graftyard_git::pack::INLINE_MAX;
 use graftyard_git::refs::{ObjectId, RefName};
 use graftyard_git::repo::{RepoCmd, RepoEvent};
 use graftyard_git::smart::Plan;
-use graftyard_types::{AccountId, ChainId, DbId, RepoId, RequestId, Ulid};
+use graftyard_types::{AccountId, ChainId, DbId, Digest, RepoId, RequestId, SiteSet, Ulid};
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
 use crate::config::{InstallToml, Res, now, random};
 
@@ -51,6 +60,8 @@ pub struct Opts<'a> {
     pub accounts: Option<&'a Path>,
     /// `{"login": account id}` for the ones stage 1's claims created.
     pub claimed: Option<&'a Path>,
+    /// This install's web host, which imported attachment links name (`migration::plan`).
+    pub host: Option<&'a str>,
     /// install.toml, whose default placement record a new account copies (stage 2).
     pub config: &'a Path,
     pub out: &'a Path,
@@ -77,6 +88,22 @@ pub fn preflight(pack_bytes: u64, plan: Plan) -> Res<()> {
     Ok(())
 }
 
+/// The plan preflight for one archive file: it is placed in one request, so it must fit the plan's body limit and
+/// `BLOB_MAX`, the largest blob the edge places without a multipart upload (F256).
+pub fn preflight_file(path: &str, bytes: u64, plan: Plan) -> Res<()> {
+    let limit = plan.body_limit().min(BLOB_MAX);
+    if bytes > limit {
+        return Err(format!(
+            "{path} is {bytes} bytes, over the {limit}-byte limit for one file on the {plan:?} plan: no multipart \
+             upload places a larger file yet (F256); remove it from the archive or import without it"
+        ));
+    }
+    Ok(())
+}
+
+/// One archive file: its path in the archive and its bytes.
+type Files = BTreeMap<String, Vec<u8>>;
+
 /// Accounts by lowercase login.
 struct Map(BTreeMap<String, AccountId>);
 
@@ -89,16 +116,28 @@ impl Accounts for Map {
     }
 }
 
-/// The archive's record files, and its repositories' bare git directories unpacked under `scratch`.
-fn read_archive(path: &Path, scratch: &Path) -> Res<Records> {
+/// The archive's record files, its files (`attachments/`, `release_assets/`, and LFS objects under
+/// `migration::lfs_dir`) with their bytes, and its repositories' bare git directories unpacked under `scratch`.
+fn read_archive(path: &Path, scratch: &Path, source: &str, plan: Plan) -> Res<(Records, Files)> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(f));
     let mut records = Records::default();
+    let mut files = Files::new();
+    let lfs = migration::lfs_dir(source);
     for entry in tar.entries().map_err(|e| format!("{}: {e}", path.display()))? {
         let mut entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
         let name = entry.path().map_err(|e| e.to_string())?.into_owned();
         let parts: Vec<_> = name.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
         let parts: Vec<&str> = parts.iter().map(String::as_str).filter(|p| *p != ".").collect();
+        let joined = parts.join("/");
+        let file = entry.header().entry_type().is_file();
+        if file && (matches!(parts.as_slice(), ["attachments" | "release_assets", _, ..]) || joined.starts_with(&lfs)) {
+            preflight_file(&joined, entry.size(), plan)?;
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body).map_err(|e| format!("{joined}: {e}"))?;
+            files.insert(joined, body);
+            continue;
+        }
         match parts.as_slice() {
             ["repositories", ..] => {
                 if !entry.unpack_in(scratch).map_err(|e| format!("{}: {e}", name.display()))? {
@@ -125,7 +164,18 @@ fn read_archive(path: &Path, scratch: &Path) -> Res<Records> {
             _ => {}
         }
     }
-    Ok(records)
+    Ok((records, files))
+}
+
+/// Each file as a step names it before the driver places it: its SHA-256 and size, and no site.
+fn unplaced(files: &Files) -> BTreeMap<String, BlobRef> {
+    files
+        .iter()
+        .map(|(p, b)| {
+            let oid = Digest(sha2::Sha256::digest(b).into());
+            (p.clone(), BlobRef { oid, bytes: b.len() as u64, sites: SiteSet::default() })
+        })
+        .collect()
 }
 
 fn git(dir: &Path, args: &[&str]) -> Res<Vec<u8>> {
@@ -153,7 +203,7 @@ fn bundle(dir: &Path) -> Res<(Git, Vec<u8>)> {
         refs.push((n, o));
     }
     let pack = if refs.is_empty() { Vec::new() } else { git(dir, &["pack-objects", "--all", "--stdout", "-q"])? };
-    Ok((Git { refs, pack: None }, pack))
+    Ok((Git { refs, pack: None, files: BTreeMap::new() }, pack))
 }
 
 fn logins(path: Option<&Path>) -> Res<accounts::Logins> {
@@ -189,7 +239,7 @@ fn write(o: &Opts, name: &str, requests: &[Value]) -> Res<PathBuf> {
 }
 
 fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: &Path) -> Res<()> {
-    let records = read_archive(o.archive, scratch)?;
+    let (records, files) = read_archive(o.archive, scratch, o.source, o.plan)?;
     let bare: PathBuf = scratch.join("repositories").join(format!("{}.git", o.source));
     let (mut git_data, pack) = if bare.is_dir() { bundle(&bare)? } else { (Git::default(), Vec::new()) };
     preflight(pack.len() as u64, o.plan)?;
@@ -243,8 +293,20 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
     if placed.is_none() && !pack.is_empty() {
         git_data.pack = Some(graftyard_git::PackRef::Inline(pack.clone()));
     }
+    git_data.files = unplaced(&files);
     let import = Ulid::new(now(), random());
-    let p = migration::plan(&records, o.source, repo, import, &accounts, git_data, ITEMS_PER_STEP)?;
+    let p = migration::plan(&records, o.source, repo, import, &accounts, git_data, o.host, ITEMS_PER_STEP)?;
+    // Each file a step names, once, as `blobs/<sha256>`.
+    let blob_dir = o.out.join("blobs");
+    let mut blob_bytes = 0u64;
+    for b in files.values() {
+        let at = blob_dir.join(Digest(sha2::Sha256::digest(b).into()).hex());
+        if !at.exists() {
+            std::fs::create_dir_all(&blob_dir).map_err(|e| format!("{}: {e}", blob_dir.display()))?;
+            std::fs::write(&at, b).map_err(|e| format!("{}: {e}", at.display()))?;
+            blob_bytes += b.len() as u64;
+        }
+    }
     if let Some(path) = &placed {
         std::fs::write(path, &pack).map_err(|e| format!("{}: {e}", path.display()))?;
     }
@@ -261,6 +323,12 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
                 "note": format!("import {import} step {} of {total} from {}", i + 1, o.source) });
             if let (true, Some(path)) = (git_step, &placed) {
                 r["pack_file"] = json!(path.file_name().unwrap().to_string_lossy());
+            }
+            let mut blobs: Vec<String> = batch_blobs(&r);
+            blobs.sort();
+            blobs.dedup();
+            if !blobs.is_empty() {
+                r["blob_files"] = json!(blobs.iter().map(|h| format!("blobs/{h}")).collect::<Vec<_>>());
             }
             r
         })
@@ -282,6 +350,19 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
         o.plan,
         o.plan.body_limit()
     );
+    if !files.is_empty() {
+        println!(
+            "{}: {} files ({} release assets, {} attachments, {} LFS objects; {blob_bytes} bytes); {} attachment links \
+             rewritten{}. Place each blob a step's blob_files names and set its BlobRef's sites before sending the step",
+            blob_dir.display(),
+            files.len(),
+            p.assets,
+            p.attachments,
+            p.lfs,
+            p.rewritten,
+            if o.host.is_some() { "" } else { " (no --host: bodies keep the source's links)" }
+        );
+    }
     if !p.ghosts.is_empty() {
         println!("imported as ghost (no account here): {}", p.ghosts.join(", "));
     }
@@ -289,6 +370,12 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
         println!("{}: over INLINE_MAX; place it and set the git step's pack before sending it", path.display());
     }
     Ok(())
+}
+
+/// The SHA-256s of the blobs a request's step names, in item order.
+fn batch_blobs(r: &Value) -> Vec<String> {
+    let Ok(RepoCmd::Import(c)) = serde_json::from_value::<RepoCmd>(r["cmd"].clone()) else { return Vec::new() };
+    c.batch.items.iter().filter_map(|i| graftyard_git::import::blob_of(&i.event)).map(|b| b.oid.hex()).collect()
 }
 
 #[cfg(test)]
@@ -332,9 +419,20 @@ mod tests {
         let users = json!([{ "type": "user", "url": "https://ghes.example.com/alice", "login": "alice" }]);
         add(&mut t, "./users_000001.json", users);
         let issue = json!([{ "type": "issue", "url": format!("{r}/issues/5"), "repository": r,
-            "user": "https://ghes.example.com/alice", "title": "five", "body": "see #5",
+            "user": "https://ghes.example.com/alice", "title": "five",
+            "body": "see #5 and ![a](https://ghes.example.com/storage/files/9)",
             "created_at": "2019-02-01T00:00:00Z" }]);
         add(&mut t, "./issues_000001.json", issue);
+        let att = json!([{ "type": "attachment", "url": "https://ghes.example.com/storage/files/9",
+            "issue": format!("{r}/issues/5"), "user": "https://ghes.example.com/alice", "asset_name": "a.png",
+            "asset_content_type": "image/png", "asset_url": "tarball://root/attachments/9/a.png",
+            "created_at": "2019-02-01T00:00:01Z" }]);
+        add(&mut t, "./attachments_000001.json", att);
+        let mut h = tar::Header::new_gnu();
+        h.set_size(5);
+        h.set_mode(0o644);
+        h.set_cksum();
+        t.append_data(&mut h, "attachments/9/a.png", b"apng!".as_slice()).unwrap();
         t.append_dir_all("repositories/octo/tool.git", &bare).unwrap();
         t.into_inner().unwrap().finish().unwrap();
         path
@@ -352,6 +450,7 @@ mod tests {
             plan: Plan::Pro,
             accounts: None,
             claimed: None,
+            host: Some("graftyard.test"),
             config: &dir.join("install.toml"),
             out: &out,
         };
@@ -403,8 +502,31 @@ mod tests {
         assert!(matches!(refs.1, Some(graftyard_git::PackRef::Inline(ref p)) if p.starts_with(b"PACK")));
         let issue = items.iter().find(|i| matches!(i.event, RepoEvent::IssueOpened { .. })).expect("the issue");
         assert_eq!((issue.legacy, issue.author), (5, Some(AccountId(DbId(41)))));
+        // F254: the attachment's bytes as `blobs/<sha256>`, its step names it with no site yet, and the issue's body
+        // links this install's address for it.
+        let sum = graftyard_types::Digest(sha2::Sha256::digest(b"apng!").into()).hex();
+        assert_eq!(std::fs::read(out.join("blobs").join(&sum)).unwrap(), b"apng!");
+        let with = v.iter().find(|r| r.get("blob_files").is_some()).expect("a step names the blob");
+        assert_eq!(with["blob_files"], json!([format!("blobs/{sum}")]));
+        let att = items.iter().find_map(|i| match &i.event {
+            RepoEvent::Attachment(a) => Some(a.clone()),
+            _ => None,
+        });
+        let att = att.expect("the attachment");
+        assert_eq!((att.blob.bytes, att.blob.sites.is_empty(), &*att.name), (5, true, "a.png"));
+        let RepoEvent::IssueOpened { capture, .. } = &issue.event else { unreachable!() };
+        assert_eq!(&*capture.body, format!("see #5 and ![a](https://graftyard.test/octo/tool/files/{sum}/a.png)"));
         assert!(!out.join("octo_tool.pack").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_preflight_refuses_a_file_over_the_blob_limit_and_takes_one_at_it() {
+        assert!(preflight_file("a", BLOB_MAX.min(100_000_000), Plan::Pro).is_ok());
+        let e = preflight_file("attachments/x/a.bin", 100_000_001, Plan::Pro).unwrap_err();
+        assert!(e.contains("attachments/x/a.bin") && e.contains("F256"), "{e}");
+        assert!(preflight_file("a", BLOB_MAX, Plan::Enterprise).is_ok());
+        assert!(preflight_file("a", BLOB_MAX + 1, Plan::Enterprise).is_err(), "BLOB_MAX holds on every plan");
     }
 
     #[test]

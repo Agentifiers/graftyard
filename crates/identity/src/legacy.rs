@@ -37,11 +37,17 @@ pub struct LegacyRow {
     pub id: DbId,
 }
 
-/// The owner's `legacy_id` rows, by kind and archive URL.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The owner's `legacy_id` rows, by kind and archive URL, then M7-WP3's tenant App keys (format 0x12.23,
+/// `crate::tenant`) as a trailing part, so a fold that never held one keeps M7-WP6's bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LegacyRows {
     pub ids: BTreeMap<(LegacyKind, Box<str>), DbId>,
+    pub more: crate::tenant::TenantKeys,
 }
+
+crate::compat::tail_serde!(LegacyRows {
+    ids: BTreeMap<(LegacyKind, Box<str>), DbId>,
+} more: crate::tenant::TenantKeys);
 
 impl LegacyRows {
     pub fn get(&self, kind: LegacyKind, url: &str) -> Option<DbId> {

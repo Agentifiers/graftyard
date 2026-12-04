@@ -936,6 +936,8 @@ impl Family for Repo {
             git::import::REPO_FORMAT_IMPORT,
             // M7-WP14 residency: a detached fork's first touch (`git::lifecycle`, `Detach`), which only the finisher sends.
             git::lifecycle::REPO_FORMAT_DETACH,
+            // F254: an import step that carries the archive's files (LFS objects, release assets, attachments).
+            git::import::REPO_FORMAT_IMPORT_BLOBS,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1527,7 +1529,8 @@ impl Family for Repo {
     }
     /// The committing leader marks the stored pack an ok push names, in each bucket its `sites` names, as
     /// `graftyard_git::mark_committed`, and the blob an ok asset upload or LFS `verify` names, as
-    /// `graftyard_git::blob::mark_blob`. A push whose every ref was refused marks nothing.
+    /// `graftyard_git::blob::mark_blob`, and each archive file an import step names (F254). A push whose every ref was
+    /// refused marks nothing.
     async fn after_ok(
         env: worker::Env,
         chain: ChainId,
@@ -1547,9 +1550,18 @@ impl Family for Repo {
             // The blob the member confirmed, whose sites are the buckets that hold it; the edge's names none for a
             // `verify`.
             (RepoCmd::Issue(c), RepoOut::Issue(_)) => match c.confirmed {
-                Some(d) => Err(d.blob()),
+                Some(d) => Err(vec![d.blob()]),
                 None => return 0,
             },
+            // F254: the archive files an import step named, which the driver placed before it sent the step.
+            (RepoCmd::Import(c), RepoOut::Import(o)) if o.changed => {
+                let blobs: Vec<_> =
+                    c.batch.items.iter().filter_map(|i| git::import::blob_of(&i.event).copied()).collect();
+                if blobs.is_empty() {
+                    return 0;
+                }
+                Err(blobs)
+            }
             _ => return 0,
         };
         let Ok(site) = crate::SiteEnv::read(&env) else { return 1 };
@@ -1571,7 +1583,13 @@ impl Family for Repo {
                 )
                 .await
             }
-            Err(b) => git::blob::mark_blob(&refs, repo, &b, chain, acked.index).await,
+            Err(blobs) => {
+                let mut failed = 0;
+                for b in &blobs {
+                    failed += git::blob::mark_blob(&refs, repo, b, chain, acked.index).await;
+                }
+                failed
+            }
         }
     }
     /// A `Promoted` names its pack too, so the sweeper repairs its marker as any other (`crate::archive`).
@@ -2116,6 +2134,8 @@ impl Family for Authz {
             // M7-WP14 residency: `ReserveTransferResident` and `CreateDetachedFork`, which the edge sends only once
             // `FormatsEnable` enabled it.
             id::AUTHZ_FORMAT_V22,
+            // M7-WP3's `SetTenantAppKey`, which only the operator sends, once `FormatsEnable` enabled it.
+            id::AUTHZ_FORMAT_V23,
         ]
     }
     /// A leader's alarm a minute after it applies entries runs the `Audit` consumer (`crate::audit`): a transfer's

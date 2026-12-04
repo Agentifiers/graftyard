@@ -118,6 +118,32 @@ function cli(...args) {
   return said;
 }
 
+// F254: each `blob_files` entry placed through `/_bed/blob` (`BlobStore::place`, test-faults until R14's operator
+// route), its answer kept in state, then every `BlobRef` in the step that names that SHA-256 and no site takes the
+// placed `sites`, as `graftyard import ghes` documents.
+const hex = (oid) => Buffer.from(oid).toString("hex");
+async function place(q) {
+  st.placed ??= {};
+  for (const f of q.blob_files ?? []) {
+    const sum = f.split("/").pop();
+    if (st.placed[sum]) continue;
+    const bytes = readFileSync(join(OUT, "import", f));
+    const r = await fetch(`${EDGE}/_bed/blob?repo=${st.repo}`, { method: "POST", headers: { "x-bed-token": BED },
+      body: bytes, signal: AbortSignal.timeout(120_000) });
+    const v = await r.json().catch(() => null);
+    if (!v?.blob || hex(v.blob.oid) !== sum) throw new Error(`place ${f}: ${r.status} ${JSON.stringify(v).slice(0, 300)}`);
+    st.placed[sum] = v.blob;
+    save();
+  }
+  const fill = (x) => {
+    if (Array.isArray(x)) return x.forEach(fill);
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x.oid) && "bytes" in x && x.sites === 0 && st.placed[hex(x.oid)]) x.sites = st.placed[hex(x.oid)].sites;
+    Object.values(x).forEach(fill);
+  };
+  fill(q.cmd);
+}
+
 // Commits a request file in order; `skip(q)` leaves a request out, `allowed(q)` names refusals it may answer.
 async function send(file, { skip = () => false, allowed = () => [] } = {}) {
   const reqs = JSON.parse(readFileSync(join(OUT, "import", file), "utf8"));
@@ -127,6 +153,7 @@ async function send(file, { skip = () => false, allowed = () => [] } = {}) {
     const key = `${file}#${i}`;
     if (skip(q)) { outs.push(null); continue; }
     if (st.sent[key]) { outs.push(st.sent[key]); continue; }
+    await place(q);
     const o = await commit(String(q.chain), q.cmd, ...allowed(q));
     const said = o.ok ? o.ok.out ?? "ok" : { refused: o.refused?.err };
     console.log(`${file} ${i + 1}/${reqs.length} ${q.op} on ${q.chain}: ${JSON.stringify(said).slice(0, 120)}`);
@@ -212,7 +239,9 @@ check("the stage's CreateRepoWith answers Taken for the repository created first
 console.log(`${SRC} = repo:${st.repo}`);
 
 // ---- 3. The owner's stage, the watcher, then the repository's import steps
-if (!existsSync(join(OUT, "import", "requests.json"))) console.log(cli(...C, "--repo", String(st.repo)));
+// The install's web host, which imported attachment links name: the edge's own, or the bed's `HOST` behind its front.
+const HOST = process.env.IMPORT_HOST ?? new URL(EDGE).host;
+if (!existsSync(join(OUT, "import", "requests.json"))) console.log(cli(...C, "--repo", String(st.repo), "--host", HOST));
 await send("owner.json");
 const watch = await api("PUT", `/repos/${SRC}/subscription`, "m7yw", { subscribed: true });
 check("m7yw (collaborator, read) watches the repository before the import", watch.status === 200, { status: watch.status });
@@ -243,9 +272,9 @@ check("no notification to the watcher, mentioned in imported #1, #4 and a commen
   { status: n0.status, threads: Array.isArray(n0.body) ? n0.body.map((t) => t.subject?.url) : n0.body });
 
 const is = await api("GET", `/repos/${SRC}/issues?state=all&per_page=100`, "m7yc");
-// An imported author with no account here is `None`, which REST renders as `"user": null` and GraphQL as `ghost`
-// (`decisions/OPEN-QUESTIONS.md`, F255); both count as ghost here.
-const login = (u) => u?.login ?? "ghost";
+// An imported author with no account here is `GHOST`, which REST renders as GHES's `ghost` user (F255); a `null` user
+// fails the check.
+const login = (u) => u?.login ?? null;
 const got = (Array.isArray(is.body) ? is.body : []).map((i) => ({ number: i.number, title: i.title, created_at: i.created_at,
   user: login(i.user), closed: i.state === "closed", pull: !!i.pull_request })).sort((a, b) => a.number - b.number);
 const want = expect.issues.map(({ number, title, created_at, user, closed, pull }) => ({ number, title, created_at, user, closed, pull }));
@@ -262,12 +291,59 @@ for (const n of [1, 3]) {
   for (const x of Array.isArray(c.body) ? c.body : []) cs.push({ created_at: x.created_at, body: x.body, user: login(x.user) });
 }
 cs.sort((a, b) => a.created_at.localeCompare(b.created_at));
-check("comments keep created_at, bodies and authors", JSON.stringify(cs) === JSON.stringify(expect.comments), { got: cs });
+const shot = expect.attachments.find((a) => a.name === "shot.png");
+const filesUrl = (a) => `https://${HOST}/${SRC}/files/${a.sha256}/${a.name}`;
+const wantCs = expect.comments.map((c) => ({ ...c, body: c.body.replace("{shot}", filesUrl(shot)) }));
+check("comments keep created_at, bodies (an attachment link rewritten to this install) and authors",
+  JSON.stringify(cs) === JSON.stringify(wantCs), { got: cs });
 const rel = await api("GET", `/repos/${SRC}/releases/tags/${expect.release.tag_name}`, "m7yc");
 const r0 = rel.status === 200 ? rel.body : null;
 check("the release keeps its tag, created_at and author", r0?.tag_name === expect.release.tag_name
   && r0?.created_at === expect.release.created_at && r0?.author?.login === expect.release.author,
   { status: rel.status, tag: r0?.tag_name, created_at: r0?.created_at, author: r0?.author?.login });
+
+// F254: every file comes back byte for byte, each through its own surface.
+const sha = (b) => createHash("sha256").update(b).digest("hex");
+const assets = expect.release.assets.map((w) =>
+  ({ name: w.name, id: (r0?.assets ?? []).find((x) => x.name === w.name)?.id, ok: false, want: w.sha256 }));
+for (const x of assets) {
+  if (x.id == null) continue;
+  const r = await fetch(`${EDGE}/api/v3/repos/${SRC}/releases/assets/${x.id}`, { headers: {
+    accept: "application/octet-stream", authorization: `token ${st.users.m7yc.token}`, "user-agent": "graftyard-importbed" } });
+  const b = Buffer.from(await r.arrayBuffer());
+  Object.assign(x, { status: r.status, ok: r.status === 200 && sha(b) === x.want });
+}
+check("the release's asset downloads byte for byte", assets.length > 0 && assets.every((a) => a.ok), { assets });
+const atts = [];
+for (const a of expect.attachments) {
+  const path = `/${SRC}/files/${a.sha256}/${a.name}`;
+  const r = await fetch(`${EDGE}${path}`, { headers: { authorization: `token ${st.users.m7yc.token}`, "user-agent": "graftyard-importbed" } });
+  const b = Buffer.from(await r.arrayBuffer());
+  const anon = await fetch(`${EDGE}${path}`, { headers: { "user-agent": "graftyard-importbed" } });
+  atts.push({ name: a.name, status: r.status, type: r.headers.get("content-type"), csp: !!r.headers.get("content-security-policy"),
+    same: sha(b) === a.sha256, anon: anon.status });
+}
+check("each attachment serves at /files/<sha256>/<name> byte for byte, its type sandboxed, 404 to an anonymous reader",
+  atts.every((x) => x.status === 200 && x.same && x.type === expect.attachments.find((a) => a.name === x.name).content_type
+    && x.csp && x.anon === 404), { atts });
+const lfsOut = [];
+for (const o of expect.lfs) {
+  const h = { accept: "application/vnd.git-lfs+json", "content-type": "application/vnd.git-lfs+json",
+    authorization: `token ${st.users.m7yc.token}`, "user-agent": "git-lfs/3.4.0" };
+  const b = await fetch(`${EDGE}/${SRC}.git/info/lfs/objects/batch`, { method: "POST", headers: h,
+    body: JSON.stringify({ operation: "download", transfers: ["basic"], objects: [o] }) });
+  const v = await b.json().catch(() => null);
+  const dl = v?.objects?.[0]?.actions?.download;
+  let got = null;
+  if (dl) {
+    const u = new URL(dl.href);
+    const r = await fetch(`${EDGE}${u.pathname}`, { headers: { ...dl.header, "user-agent": "git-lfs/3.4.0" } });
+    got = { status: r.status, same: sha(Buffer.from(await r.arrayBuffer())) === o.oid };
+  }
+  lfsOut.push({ oid: o.oid.slice(0, 12), batch: b.status, got });
+}
+check("the LFS object downloads through the batch API byte for byte", lfsOut.every((x) => x.got?.status === 200 && x.got.same),
+  { lfs: lfsOut });
 const refs = {};
 for (const [name, want] of Object.entries(expect.refs)) {
   const kind = name.startsWith("refs/tags/") ? "tags" : "heads";

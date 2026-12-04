@@ -37,5 +37,9 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", default-features = false }
 graftyard-git = { path = "../../crates/git" }
 graftyard-types.workspace = true
+# M7-WP3's tenant keys (`src/orgslots.rs`): an RSA-2048 key drawn in the org's `OrgSlots` from Web Crypto's
+# `getRandomValues`, kept as PKCS#8 DER in the object's storage, which signs the tenant's App JWTs.
+rsa = { version = "0.9", default-features = false, features = ["sha2"] }
 serde.workspace = true
+web-sys = { version = "0.3", features = ["Crypto"] }
 worker.workspace = true

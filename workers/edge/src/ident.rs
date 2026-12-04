@@ -323,6 +323,27 @@ pub async fn app_hook_config(c: &Ctx<'_>, req: &mut Request, method: Method) -> 
     Ok(Reply::json(200, graftyard_api::webhooks::app_hook_config(&set)))
 }
 
+/// M7-WP3's per-tenant App keys (`graftyard_identity::tenant`, `decisions/DECISIONS.md`, "`tenant-app-keys`"): under
+/// managed mode, the record whose keys a JWT for one of `owner`'s installations must verify against. The owner's
+/// tenant key for the App replaces the record's keys, and a `GraftyardRun` App's installation on an owner with none
+/// takes no JWT. Without `MANAGED=on` the record is unchanged, so BYOC and self-hosted installs answer as before.
+async fn for_owner(c: &Ctx<'_>, rec: AppRecord, owner: &AuthzFold) -> AppRecord {
+    if !crate::rate::managed(c.env) {
+        return rec;
+    }
+    let run = managed_run(c, rec.id).await;
+    graftyard_identity::tenant::installation_keys(&rec, owner.tenant_key(rec.id), run)
+}
+
+/// Whether the install is managed and `app` is one of its `GraftyardRun` Apps, whose JWTs verify only against a
+/// tenant's key.
+async fn managed_run(c: &Ctx<'_>, app: AppId) -> bool {
+    crate::rate::managed(c.env)
+        && crate::install_authz(c)
+            .await
+            .is_some_and(|i| i.agent_app(app).is_some_and(|a| a.kind == AgentKind::GraftyardRun))
+}
+
 /// `POST /app/installations/{id}/access_tokens` (BF-32): the App JWT verified against `AppRecord.keys`, the
 /// installation found through `NameKey::Installation` and read fresh on its owner's `Authz` chain, the request
 /// narrowed (`access_token_grant`), and the token minted by `graft-ops` over the `OPS` binding.
@@ -354,6 +375,7 @@ pub async fn access_tokens(c: &Ctx<'_>, req: &mut Request, id: &str) -> Result<R
         Ok(None) => return Ok(Reply::error(404, "Not Found", doc)),
         Err(e) => return Ok(crate::api::unavailable(&e)),
     };
+    let rec = for_owner(c, rec, &inst).await;
     let resolve = |n: &str| RepoName::parse(n).ok().and_then(|n| inst.resolve(&n.key())).map(|(r, _)| r);
     let mut grant = match stateless::access_token_grant(&jwt, &rec, id, &inst, &r, &resolve, now()) {
         Ok(g) => g,
@@ -398,6 +420,16 @@ async fn app_caller(
     req: &Request,
     doc: &str,
 ) -> Result<std::result::Result<(AccountId, AppRecord), Reply>> {
+    Ok(app_claimed(c, req, doc, true).await?.map(|(owner, rec, _)| (owner, rec)))
+}
+
+/// The App an App JWT names, with the record's owner and the JWT; verified against the record when `verify`.
+async fn app_claimed(
+    c: &Ctx<'_>,
+    req: &Request,
+    doc: &str,
+    verify: bool,
+) -> Result<std::result::Result<(AccountId, AppRecord, String), Reply>> {
     let Some(jwt) = crate::token_of(req)? else { return Ok(Err(Reply::error(401, "Requires authentication", doc))) };
     let jwt_401 =
         |e: &dyn std::fmt::Display| Reply::error(401, &format!("A JSON web token could not be decoded ({e})"), doc);
@@ -407,10 +439,10 @@ async fn app_caller(
         Ok(None) => return Ok(Err(jwt_401(&"no such App"))),
         Err(x) => return Ok(Err(x)),
     };
-    if let Err(e) = graftyard_identity::appauth::verify_app_jwt(&jwt, &rec, now()) {
+    if verify && let Err(e) = graftyard_identity::appauth::verify_app_jwt(&jwt, &rec, now()) {
         return Ok(Err(jwt_401(&e)));
     }
-    Ok(Ok((owner, rec)))
+    Ok(Ok((owner, rec, jwt)))
 }
 
 /// An account's `simple-user`, by its login row (`login_of`) and its fold's kind.
@@ -518,8 +550,14 @@ pub async fn app_installation(c: &Ctx<'_>, req: &Request, id: &str) -> Result<Re
 /// The App's live installation on `owner` whose selection reaches `repo`, or any of its installations there with no
 /// `repo`; 404 when there is none.
 async fn installation_of(c: &Ctx<'_>, req: &Request, owner: &str, repo: Option<&str>, doc: &str) -> Result<Reply> {
-    let (_, rec) = match app_caller(c, req, doc).await? {
-        Ok(x) => x,
+    // A managed `GraftyardRun` App's JWT verifies against the owner's tenant key once the owner is read, not the
+    // record's (`for_owner`); every other App's as before.
+    let tenant = match crate::token_of(req)?.as_deref().and_then(graftyard_identity::appauth::claimed_app) {
+        Some(app) => managed_run(c, app).await,
+        None => false,
+    };
+    let (_, rec, managed_jwt) = match app_claimed(c, req, doc, !tenant).await? {
+        Ok((owner, rec, jwt)) => (owner, rec, tenant.then_some(jwt)),
         Err(r) => return Ok(r),
     };
     let app = rec.id;
@@ -534,6 +572,13 @@ async fn installation_of(c: &Ctx<'_>, req: &Request, owner: &str, repo: Option<&
         Ok(None) => return Ok(not_found()),
         Err(e) => return Ok(crate::api::unavailable(&e)),
     };
+    // The tenant's JWT verifies against this owner's tenant key, as `access_tokens` checks it.
+    if let Some(jwt) = managed_jwt
+        && let Err(e) =
+            graftyard_identity::appauth::verify_app_jwt(&jwt, &for_owner(c, rec.clone(), &authz).await, now())
+    {
+        return Ok(Reply::error(401, &format!("A JSON web token could not be decoded ({e})"), doc));
+    }
     let repo_id = match repo {
         Some(repo) => match RepoName::parse(repo).ok().and_then(|n| authz.resolve(&n.key())) {
             Some((r, _)) => Some(r),

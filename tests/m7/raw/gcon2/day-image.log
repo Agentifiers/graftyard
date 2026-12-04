@@ -1,0 +1,47 @@
+2026-12-04T16:32:46Z
+b42de4a1
+DEPRECATED: The legacy builder is deprecated and will be removed in a future release.
+            Install the buildx component to build images with BuildKit:
+            https://docs.docker.com/go/buildx/
+
+sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755
+npm notice run npx
+npm notice run 'wrangler' containers push graft-m1-site-gitshard-git:gcon2
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProxy environment variables detected. We'll use your proxy for fetch requests.[0m
+
+
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+
+WARNING! Your credentials are stored unencrypted in '/root/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Login Succeeded
+The push refers to repository [registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git]
+dd5848b04324: Waiting
+19738ad58d13: Waiting
+710f3da1112f: Waiting
+585c96a776a8: Waiting
+dd5848b04324: Waiting
+19738ad58d13: Layer already exists
+710f3da1112f: Layer already exists
+585c96a776a8: Layer already exists
+97e867e4c499: Waiting
+dd5848b04324: Waiting
+97e867e4c499: Waiting
+dd5848b04324: Waiting
+97e867e4c499: Waiting
+97e867e4c499: Waiting
+dd5848b04324: Waiting
+dd5848b04324: Waiting
+97e867e4c499: Waiting
+97e867e4c499: Waiting
+97e867e4c499: Waiting
+97e867e4c499: Pushed
+dd5848b04324: Pushed
+gcon2: digest: sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755 size: 1411
+Pushed image: registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git:gcon2
+push exit 0
+registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:97b8df43d3674a73d3bed9744f26113ab04446d90a5a454f9d0d60427ef48755

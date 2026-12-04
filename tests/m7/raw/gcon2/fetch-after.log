@@ -1,0 +1,4 @@
+{"at":"2026-12-04T17:36:23.221Z","phase":"clone","ref":"oid 702065e2e1d0","ms":4283,"objects":0,"doomed_received":0,"err":"fatal: remote error: upload-pack: not our ref 702065e2e1d018fa56fbba054a0f323e9199c6f5"}
+{"at":"2026-12-04T17:36:24.564Z","phase":"clone","ref":"oid 086978c38ffe","ms":1284,"objects":0,"doomed_received":0,"err":"fatal: remote error: upload-pack: not our ref 086978c38ffea97ea75530b9be88bfbf311daf23"}
+{"at":"2026-12-04T17:36:25.869Z","phase":"clone","ref":"oid 98976d065777","ms":1230,"objects":0,"doomed_received":0,"err":"fatal: remote error: upload-pack: not our ref 98976d065777b45d5fd91c1202db85988bc58ffb"}
+{"at":"2026-12-04T17:36:27.043Z","phase":"clone","ref":"main","ms":1110,"objects":5,"doomed_received":0,"err":null}

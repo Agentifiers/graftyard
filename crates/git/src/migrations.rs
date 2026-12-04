@@ -12,9 +12,10 @@
 //!
 //! **Archive.** A `ghe-migrator` tar.gz (`archive`): `schema.json`, the owner's users, org and teams, each repository's
 //! records as `crate::migration::export` writes them (what `graftyard import ghes` reads back), its collaborators, and
-//! its git data as a bare repository with one pack and its `.idx` (`crate::pack_idx`). GHES deletes an archive after
-//! seven days [doc: GHES 3.22 REST, "Delete an organization migration archive"]; here the first read of its status
-//! after `ARCHIVE_MS` deletes it (F294).
+//! its git data as a bare repository with one pack and its `.idx` (`crate::pack_idx`), and its files (`export_files`,
+//! F254): attachments, release assets and LFS objects, each at the path its record's `asset_url` names. GHES deletes
+//! an archive after seven days [doc: GHES 3.22 REST, "Delete an organization migration archive"]; here the first read
+//! of its status after `ARCHIVE_MS` deletes it (F294).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -25,6 +26,7 @@ use graftyard_types::{AccountId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::blob::BlobRef;
 use crate::bucket::{Bucket, StoreError};
 use crate::issues::RepoSettings;
 use crate::migration::{Accounts, Records, SCHEMA_VERSION};
@@ -401,6 +403,29 @@ pub struct ExportRepo<'a> {
     pub collaborators: Vec<(String, RepoPermission)>,
     /// The refs and one pack that holds every object they reach.
     pub git: Option<GitData>,
+    /// Each file `export_files` names, by its archive path, with the bytes the blob store answered for its `BlobRef`.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// The files an export of `source` carries under `o` (F254), by archive path (`crate::migration::files`): an
+/// attachment unless `exclude_attachments` or `exclude_metadata`, a release asset unless `exclude_releases` or
+/// `exclude_metadata`, an LFS object unless `exclude_git_data`, since it sits in the repository's git directory; none
+/// with `org_metadata_only`.
+pub fn export_files(source: &str, meta: &dyn Read, o: &Options) -> BTreeMap<String, BlobRef> {
+    let mut f = crate::migration::files(source, meta);
+    f.retain(|p, _| {
+        if p.starts_with("attachments/") {
+            !o.exclude_attachments && !o.exclude_metadata
+        } else if p.starts_with("release_assets/") {
+            !o.exclude_releases && !o.exclude_metadata
+        } else {
+            !o.exclude_git_data
+        }
+    });
+    if o.org_metadata_only {
+        f.clear();
+    }
+    f
 }
 
 fn role_name(r: OrgRole) -> &'static str {
@@ -472,6 +497,10 @@ pub fn records(
         }
         if o.exclude_releases {
             rec.0.remove("releases");
+        }
+        // An attachment record without its file would not import again (`crate::migration::plan`).
+        if o.exclude_attachments {
+            rec.0.remove("attachments");
         }
         if let Some(repo) = rec.0.get_mut("repositories").and_then(|v| v.first_mut()) {
             repo["collaborators"] = r
@@ -568,6 +597,13 @@ pub fn archive(
                 let name = crate::pack_idx::pack_name(pack);
                 t.entry(&format!("{dir}/objects/pack/{name}.pack"), Some(pack))?;
                 t.entry(&format!("{dir}/objects/pack/{name}.idx"), Some(&idx))?;
+            }
+        }
+    }
+    if !o.org_metadata_only {
+        for r in repos {
+            for (path, bytes) in &r.files {
+                t.entry(path, Some(bytes))?;
             }
         }
     }

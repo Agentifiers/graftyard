@@ -243,6 +243,10 @@ pub fn notices(
                 if Some(a) == t.actor {
                     continue;
                 }
+                // An import's `GHOST` (F255) is no account, so no notice is owed to it.
+                if a == crate::import::GHOST {
+                    continue;
+                }
                 let w = watch::watcher(meta, a);
                 if w.is_some_and(|w| w.ignored) {
                     continue;

@@ -377,8 +377,8 @@ pub const CHILD_GROUP_AT: u64 = 8 << 30; pub const SPLIT_AT: u64 = 7 << 30;  // 
 pub const SLIM_ROWS: usize = 512;   // and at most SLIM_BYTES = 128 KiB of rows a `MetaSlim` [measured, smoke 2]
 pub enum SplitEntry { MetaSplit { child: ChainId }, MetaSeed { at: Index, key: R2Key }, MetaDropped { seed: Index },
                       MetaSlim }
-/// One import entry (SHARED, `rest:migrations`), an `Event` like `Split` (DECISIONS, "`import`"): `Begin` sets the
-/// `importing` row, `Finish` clears it, and each `event` applies with `created` and `author` (`None` is `ghost`).
+/// One import entry (SHARED, `rest:migrations`; DECISIONS, "`import`", "`import-files`"): `Begin` sets `importing`,
+/// `Finish` clears it, each `event` applies at `created` by `author` (`GHOST`, id 0, is GHES's `ghost` [unverified]).
 pub struct ImportBatch { pub import: Ulid, pub step: ImportStep /* Begin, Items, Finish */, pub items: Vec<ImportItem> }
 pub struct ImportItem { pub event: Event, pub legacy: i64, pub created: Timestamp, pub author: Option<AccountId>,
                         pub merged: Option<(ObjectId, Timestamp, Option<AccountId>)> }

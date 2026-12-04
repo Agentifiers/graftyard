@@ -1,0 +1,19 @@
+{"mint":"graft-m2b-bf84-read","ok":true,"errors":[]}
+{"mint":"graft-m2b-bf84-catalog","ok":true,"errors":[]}
+{"secret":"graft-m2b-bf84-read-token","ok":true,"errors":[]}
+{"secret":"graft-m2b-bf84-pager-dest","ok":true,"errors":[]}
+{"secret":"graft-m2b-bf84-executor-trip","ok":true,"errors":[]}
+  ]
+}
+Note: You will need a Cloudflare API token with 'Basin Catalog' permission to authenticate your client with this catalog.
+For more details, refer to: https://developers.cloudflare.com/r2/api/s3/tokens/
+├────────────┼────────┼────────────┼──────────┤
+│ bad        │ int64  │            │ Yes      │
+└────────────┴────────┴────────────┴──────────┘
+🌀 Creating sink 'graft_m2b_slo_sink'...
+[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mFailed to create sink 'graft_m2b_slo_sink': writing to existing Catalog tables is not yet supported [code: 1012][0m
+🪵  Logs were written to "~/.config/.wrangler/logs/wrangler-2026-12-04_16-32-02_522.log"
+🌀 Validating SQL...
+[31m✘ [41;31m[[41;97mERROR[41;31m][0m [1mSQL validation failed: Error during planning: table graft_m2b_slo_sink not found [code: 1014][0m
+🪵  Logs were written to "~/.config/.wrangler/logs/wrangler-2026-12-04_16-32-06_941.log"
+stream id: written

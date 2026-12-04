@@ -861,8 +861,10 @@ dependencies = [
  "graftyard-identity",
  "graftyard-release",
  "graftyard-types",
+ "rsa",
  "serde",
  "serde_json",
+ "web-sys",
  "worker",
 ]
 

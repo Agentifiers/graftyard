@@ -11,6 +11,16 @@
 //! `...#pullrequestreview-ID`, a review comment by `...#discussion_rID`, a release by `.../releases/tag/<tag>` with
 //! `#release-ID` [inference], a label by `.../labels/<name>`, a milestone by `.../milestones/N`. `legacy` is the
 //! number or id the URL ends with. This module reads parsed JSON; the CLI reads the tar.
+//!
+//! Files (F254, format 32.59). An attachment is a record of `attachments_NNNNNN.json` (`issue`, `pull_request` or
+//! `issue_comment`, `user`, `asset_name`, `asset_content_type`, `asset_url` `tarball://root/attachments/<uuid>/<name>`,
+//! `created_at`, and `url`, the address an imported body links it at) [inference: field names from published tools
+//! that read real archives, not from GitHub's documentation; F253]. A release asset is an entry of its release's
+//! `release_assets` (`id`, `name`, `label`, `content_type`, `asset_url` `tarball://root/release_assets/...`,
+//! `created_at`) [inference: "All releases data is migrated" is all GitHub documents]. LFS objects are Graftyard's
+//! extension: `ghe-migrator` does not migrate them [doc: GitHub, "About ghe-migrator"], so an archive holds them
+//! where `git lfs fetch --all` puts them in a bare repository, `repositories/<owner>/<repo>.git/lfs/objects/aa/bb/<oid>`,
+//! and the export writes the same.
 
 use std::collections::BTreeMap;
 
@@ -20,16 +30,21 @@ use graftyard_types::{AccountId, DbId, RepoId, Timestamp, Ulid};
 use serde_json::{Value, json};
 use smallvec::SmallVec;
 
+use crate::blob::BlobRef;
 use crate::hooks::{HookContentType, HookId, HookRecord};
-use crate::import::{ImportBatch, ImportItem, ImportMerged, ImportStep, LegacyKind};
+use crate::import::{Attachment, GHOST, ImportBatch, ImportItem, ImportMerged, ImportStep, LegacyKind};
 use crate::issues::{
-    BranchRule, CommentEvent, CommentId, CommentTarget, DiffSide, HeadSpec, IssueCapture, IssueChange, IssueNumber,
-    LabelEvent, LabelId, LabelName, LineAnchor, MilestoneEvent, PrCapture, PrState, Protection, ReleaseRecord,
-    RepoReleaseId, RepoSettings, RequiredChecks, RequiredReviews, ReviewEvent, ReviewId, ReviewState, Visibility,
+    AssetId, AssetRecord, BranchRule, CommentEvent, CommentId, CommentTarget, DiffSide, HeadSpec, IssueCapture,
+    IssueChange, IssueNumber, LabelEvent, LabelId, LabelName, LineAnchor, MilestoneEvent, PrCapture, PrState,
+    Protection, ReleaseRecord, RepoReleaseId, RepoSettings, RequiredChecks, RequiredReviews, ReviewEvent, ReviewId,
+    ReviewState, Visibility,
 };
 use crate::refs::{ObjectId, RefName, RefUpdate};
 use crate::repo::RepoEvent;
-use crate::tiers::{CommentRow, IssueRow, LabelRow, PullRow, ReleaseRow, ReviewRow, get_rec, n_key, pull_head};
+use crate::tiers::{
+    AssetRow, AttachmentRow, CommentRow, IssueRow, LabelRow, LfsRow, PullRow, ReleaseRow, ReviewRow, get_rec, n_key,
+    pull_head,
+};
 
 /// The archive `schema.json` this reader takes and the export writes [inference: published archives carry
 /// `{"version": "1.0.1"}`; no other version is documented].
@@ -68,11 +83,68 @@ pub trait Accounts {
 }
 
 /// A repository's git data from the archive's bundle: its branches and tags, and the pack that holds their objects,
-/// which the CLI places before it plans (inline up to `INLINE_MAX`).
+/// which the CLI places before it plans (inline up to `INLINE_MAX`); and the archive's files (attachments, release
+/// assets, LFS objects) by their path in the archive (`attachments/<uuid>/<name>`), each the blob its bytes are. A
+/// `BlobRef` whose `sites` is empty is one the driver places and fills in before it sends the step that names it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Git {
     pub refs: Vec<(RefName, ObjectId)>,
     pub pack: Option<crate::pack::PackRef>,
+    pub files: BTreeMap<String, BlobRef>,
+}
+
+/// The archive path an `asset_url` names: `tarball://root/attachments/x/a.png` is `attachments/x/a.png`.
+pub fn tarball_path(url: &str) -> Option<&str> {
+    url.strip_prefix("tarball://root/").filter(|p| !p.is_empty() && !p.split('/').any(|c| c == ".." || c.is_empty()))
+}
+
+/// Where an archive holds repository `source`'s LFS objects (Graftyard's extension; the module's "Files").
+pub fn lfs_dir(source: &str) -> String {
+    format!("repositories/{source}.git/lfs/objects/")
+}
+
+/// Where an export puts an attachment's bytes in the archive: under its SHA-256, so equal files are one entry.
+pub fn attachment_path(oid: &graftyard_types::Digest, name: &str) -> String {
+    format!("attachments/{}/{name}", oid.hex())
+}
+
+/// Where an export puts a release asset's bytes in the archive.
+pub fn release_asset_path(oid: &graftyard_types::Digest, name: &str) -> String {
+    format!("release_assets/{}/{name}", oid.hex())
+}
+
+/// Where an export puts an LFS object in the archive (`lfs_dir`), as git-lfs lays one out: `aa/bb/<oid>`.
+pub fn lfs_path(source: &str, oid: &graftyard_types::Digest) -> String {
+    let h = oid.hex();
+    format!("{}{}/{}/{h}", lfs_dir(source), &h[..2], &h[2..4])
+}
+
+/// Every file an export of the repository carries, by its archive path (`attachment_path`, `release_asset_path`,
+/// `lfs_path`): what the archive writer reads from the blob store and checks against each `BlobRef`.
+pub fn files(source: &str, meta: &(impl Read + ?Sized)) -> BTreeMap<String, BlobRef> {
+    let mut out = BTreeMap::new();
+    for (k, _) in meta.prefix("attachment", &[]) {
+        if let Some(a) = get_rec::<AttachmentRow>(meta, "attachment", &k) {
+            out.insert(attachment_path(&a.rec.blob.oid, &a.rec.name), a.rec.blob);
+        }
+    }
+    for (k, _) in meta.prefix("asset", &[]) {
+        if let Some(a) = get_rec::<AssetRow>(meta, "asset", &k) {
+            out.insert(release_asset_path(&a.rec.blob.oid, &a.rec.name), a.rec.blob);
+        }
+    }
+    for (k, _) in meta.prefix("lfs_object", &[]) {
+        if let Some(l) = get_rec::<LfsRow>(meta, "lfs_object", &k) {
+            out.insert(lfs_path(source, &l.blob.oid), l.blob);
+        }
+    }
+    out
+}
+
+/// The path an imported attachment is served at, which imported bodies link: GHES's own shape,
+/// `/<owner>/<repo>/files/<id>/<name>`, with the blob's SHA-256 for the id [inference: GHES's ids are its own].
+pub fn file_path(source: &str, oid: &graftyard_types::Digest, name: &str) -> String {
+    format!("/{source}/files/{}/{name}", oid.hex())
 }
 
 /// One repository's import, mapped and checked: its steps in order, and what the preflight reads.
@@ -88,7 +160,12 @@ pub struct Plan {
     pub reviews: usize,
     pub releases: usize,
     pub hooks: usize,
-    /// Logins the archive names that no account on this install has: their records import as `ghost`.
+    pub assets: usize,
+    pub attachments: usize,
+    pub lfs: usize,
+    /// Attachment links rewritten in imported bodies to this install's `file_path`.
+    pub rewritten: usize,
+    /// Logins the archive names that no account on this install has: their records import as `ghost` (`GHOST`).
     pub ghosts: Vec<String>,
 }
 
@@ -144,8 +221,6 @@ fn color(hex: &str) -> [u8; 3] {
     [b(0), b(2), b(4)]
 }
 
-/// Maps one repository of `records` (`source`, `owner/name`) to its import steps, `items` at most to a step.
-/// `import` names the import; `repo` is the repository's id on this install, which a pull request's head names.
 /// The repository record's settings. `owner`, `enterprise`, merge methods and retention are the chain's, which the
 /// import's `decide` keeps; the CLI's create sets the owner.
 pub fn settings(r: &Value) -> Result<RepoSettings, String> {
@@ -182,6 +257,11 @@ pub fn repository<'r>(records: &'r Records, source: &str) -> Result<&'r Value, S
         .ok_or_else(|| format!("the archive holds no repository {source}"))
 }
 
+/// Maps one repository of `records` (`source`, `owner/name`) to its import steps, `items_per_step` at most to a step.
+/// `import` names the import; `repo` is the repository's id on this install, which a pull request's head names.
+/// `host` is this install's web host: an attachment link in an imported body becomes its `file_path` there, and with
+/// `None` bodies keep the source's links. A login with no account here, and the login `ghost`, is `GHOST` (F255).
+#[allow(clippy::too_many_arguments)]
 pub fn plan(
     records: &Records,
     source: &str,
@@ -189,17 +269,55 @@ pub fn plan(
     import: Ulid,
     who: &dyn Accounts,
     git: Git,
+    host: Option<&str>,
     items_per_step: usize,
 ) -> Result<Plan, String> {
     let mine = |v: &Value| s(v, "repository").or(s(v, "url")).and_then(repo_of).as_deref() == Some(source);
     let mut ghosts: Vec<String> = Vec::new();
     let mut user = |v: &Value, k: &str| -> Option<AccountId> {
         let login = s(v, k).and_then(login_of)?;
-        let a = who.account(login);
-        if a.is_none() && !ghosts.iter().any(|g| g == login) {
+        let a = if login == "ghost" { None } else { who.account(login) };
+        if a.is_none() && login != "ghost" && !ghosts.iter().any(|g| g == login) {
             ghosts.push(login.to_owned());
         }
-        a
+        Some(a.unwrap_or(GHOST))
+    };
+    let file = |url: Option<&str>| -> Result<BlobRef, String> {
+        let url = url.ok_or("a file record has no asset_url")?;
+        let path = tarball_path(url).ok_or_else(|| format!("{url:?} is not a tarball://root/ path"))?;
+        git.files.get(path).copied().ok_or_else(|| format!("the archive names {path} but holds no such file"))
+    };
+    // Each attachment of this repository with the issue or comment it is on, and the link its body uses rewritten to
+    // this install's address for it.
+    let attached: Vec<&Value> = records
+        .of("attachments")
+        .iter()
+        .filter(|v| {
+            s(v, "issue").or(s(v, "pull_request")).or(s(v, "issue_comment")).and_then(repo_of).as_deref()
+                == Some(source)
+        })
+        .collect();
+    let mut links: Vec<(String, String)> = Vec::new();
+    if let Some(h) = host {
+        for v in &attached {
+            if let (Some(from), Some(name)) = (s(v, "url"), s(v, "asset_name")) {
+                links.push((
+                    from.to_owned(),
+                    format!("https://{h}{}", file_path(source, &file(s(v, "asset_url"))?.oid, name)),
+                ));
+            }
+        }
+    }
+    let mut rewritten = 0;
+    let mut body = |v: &Value| -> Box<str> {
+        let mut b = s(v, "body").unwrap_or_default().to_owned();
+        for (from, to) in &links {
+            if b.contains(from.as_str()) {
+                b = b.replace(from.as_str(), to);
+                rewritten += 1;
+            }
+        }
+        b.into()
     };
     let r = repository(records, source)?;
     let mut items: Vec<ImportItem> = Vec::new();
@@ -305,7 +423,7 @@ pub fn plan(
             id: DbId(n),
             author,
             title: s(v, "title").unwrap_or_default().into(),
-            body: s(v, "body").unwrap_or_default().into(),
+            body: body(v),
             labels: labels_of(v),
             assignees: SmallVec::new(),
         };
@@ -335,7 +453,7 @@ pub fn plan(
                 id: DbId(n),
                 author,
                 title: s(v, "title").unwrap_or_default().into(),
-                body: s(v, "body").unwrap_or_default().into(),
+                body: body(v),
                 labels: labels_of(v),
                 assignees: SmallVec::new(),
             },
@@ -354,7 +472,11 @@ pub fn plan(
         match (time(v, "merged_at")?, time(v, "closed_at")?) {
             (Some(at), _) => {
                 let commit = oid(s(v, "merge_commit_sha"))?;
-                let by = merger(records, url).and_then(|l| who.account(l)).or(author);
+                let by = match merger(records, url) {
+                    Some("ghost") => Some(GHOST),
+                    Some(l) => Some(who.account(l).unwrap_or(GHOST)),
+                    None => author,
+                };
                 it.merged = Some(ImportMerged { commit, at, by });
                 merged_n += 1;
             }
@@ -396,7 +518,7 @@ pub fn plan(
             reviewer: author,
             state,
             commit: oid(s(v, "head_sha").or(s(v, "commit_id")))?,
-            body: s(v, "body").unwrap_or_default().into(),
+            body: body(v),
         };
         rs.push((created, item(RepoEvent::Review(ev), id, created, author)));
         reviews += 1;
@@ -418,7 +540,7 @@ pub fn plan(
             id: CommentId(DbId(id)),
             on: CommentTarget::Issue(IssueNumber(n as u32)),
             author,
-            body: s(v, "body").unwrap_or_default().into(),
+            body: body(v),
             reply_to: None,
         };
         cs.push((created, item(RepoEvent::Comment(ev), id, created, author)));
@@ -445,7 +567,7 @@ pub fn plan(
             id: CommentId(DbId(id)),
             on: CommentTarget::Review { n: IssueNumber(n as u32), review, at },
             author,
-            body: s(v, "body").unwrap_or_default().into(),
+            body: body(v),
             reply_to,
         };
         cs.push((created, item(RepoEvent::Comment(ev), id, created, author)));
@@ -453,7 +575,29 @@ pub fn plan(
     }
     cs.sort_by_key(|(t, it)| (*t, it.legacy));
     items.extend(cs.into_iter().map(|(_, it)| it));
-    let mut releases = 0;
+    // Attachments after the comments they are on, by their place in the archive (their legacy id).
+    for (i, v) in attached.iter().enumerate() {
+        let on = s(v, "issue").or(s(v, "pull_request")).unwrap_or_default();
+        let comment = s(v, "issue_comment");
+        let n = url_id(on, "/issues/")
+            .or_else(|| url_id(on, "/pull/"))
+            .or_else(|| comment.and_then(|c| url_id(c, "/issues/").or_else(|| url_id(c, "/pull/"))))
+            .ok_or_else(|| format!("attachment {:?} is on no issue or pull request", s(v, "asset_name")))?;
+        let uploader = user(v, "user");
+        let a = Attachment {
+            id: DbId(i as i64 + 1),
+            n: IssueNumber(n as u32),
+            comment: comment.and_then(|c| url_id(c, "#issuecomment-")).map(|c| CommentId(DbId(c))),
+            name: s(v, "asset_name").ok_or("an attachment has no asset_name")?.into(),
+            content_type: s(v, "asset_content_type").unwrap_or("application/octet-stream").into(),
+            blob: file(s(v, "asset_url"))?,
+            uploader,
+        };
+        let created = time(v, "created_at")?.unwrap_or(repo_created);
+        items.push(item(RepoEvent::Attachment(a), i as i64 + 1, created, uploader));
+    }
+    let attachments = attached.len();
+    let (mut releases, mut assets) = (0, 0);
     for v in records.of("releases").iter().filter(|v| mine(v)) {
         let url = s(v, "url").unwrap_or_default();
         let tag = s(v, "tag_name").ok_or_else(|| format!("{url}: no tag_name"))?;
@@ -470,7 +614,7 @@ pub fn plan(
             tag,
             target: target.unwrap_or(ObjectId::ZERO),
             name: s(v, "name").unwrap_or_default().into(),
-            body: s(v, "body").unwrap_or_default().into(),
+            body: body(v),
             draft: v.get("draft").and_then(Value::as_bool).unwrap_or(false),
             prerelease: v.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
             latest: false,
@@ -479,6 +623,23 @@ pub fn plan(
         let ev = RepoEvent::Release { id: RepoReleaseId(DbId(id)), record: Some(record), tag: None, actor: author };
         items.push(item(ev, id, created, author));
         releases += 1;
+        for a in v.get("release_assets").and_then(Value::as_array).into_iter().flatten() {
+            assets += 1;
+            let legacy = a.get("id").and_then(Value::as_i64).unwrap_or(assets as i64);
+            let asset = AssetRecord {
+                name: s(a, "name").ok_or_else(|| format!("{url}: a release asset has no name"))?.into(),
+                label: s(a, "label").filter(|l| !l.is_empty()).map(Into::into),
+                content_type: s(a, "content_type").unwrap_or("application/octet-stream").into(),
+                blob: file(s(a, "asset_url"))?,
+            };
+            let ev = RepoEvent::ReleaseAsset {
+                release: RepoReleaseId(DbId(id)),
+                id: AssetId(DbId(legacy)),
+                asset: Some(asset),
+                actor: author,
+            };
+            items.push(item(ev, legacy, time(a, "created_at")?.unwrap_or(created), author));
+        }
     }
     for (i, v) in records.of("protected_branches").iter().filter(|v| mine(v)).enumerate() {
         let pattern = s(v, "name").or(s(v, "branch")).ok_or("a protected branch has no name")?;
@@ -521,6 +682,17 @@ pub fn plan(
         let rule = BranchRule { id: DbId(i as i64 + 1), pattern: pattern.into(), protection: Some(protection) };
         items.push(item(RepoEvent::Rule(rule), i as i64 + 1, time(v, "created_at")?.unwrap_or(repo_created), None));
     }
+    // The repository's LFS objects, by the oid each file's path names, which must be its bytes' SHA-256.
+    let lfs_prefix = lfs_dir(source);
+    let mut lfs = 0;
+    for (path, blob) in git.files.range(lfs_prefix.clone()..).take_while(|(p, _)| p.starts_with(&lfs_prefix)) {
+        let named = path.rsplit('/').next().and_then(graftyard_types::Digest::parse_hex);
+        if named != Some(blob.oid) {
+            return Err(format!("{path}: an LFS object's file name is not the SHA-256 of its bytes"));
+        }
+        items.push(item(RepoEvent::LfsObject { blob: *blob, actor: None }, 0, repo_created, None));
+        lfs += 1;
+    }
     let mut steps = vec![ImportBatch { import, step: ImportStep::Begin, items: Vec::new() }];
     // Settings and labels first, then the git step, so every pull request's head and merge commit is in the
     // repository before the pull request is.
@@ -550,6 +722,10 @@ pub fn plan(
         reviews,
         releases,
         hooks,
+        assets,
+        attachments,
+        lfs,
+        rewritten,
         ghosts,
     })
 }
@@ -619,7 +795,11 @@ pub fn export(
     who: &dyn Accounts,
 ) -> Records {
     let base = format!("https://{host}/{source}");
-    let user = |a: Option<AccountId>| a.and_then(|a| who.login(a)).map(|l| format!("https://{host}/{l}"));
+    // `GHOST` is GHES's `ghost` user, which `plan` reads back as `GHOST` (F255).
+    let user = |a: Option<AccountId>| {
+        a.and_then(|a| if a == GHOST { Some("ghost".to_owned()) } else { who.login(a) })
+            .map(|l| format!("https://{host}/{l}"))
+    };
     let iso = |t: Timestamp| graftyard_wire::iso(t);
     // Each record's own id back to its archive id: the `legacy_id` rows inverted.
     let mut back: BTreeMap<(i64, i64), i64> = BTreeMap::new();
@@ -709,7 +889,7 @@ pub fn export(
                     v["merged_at"] = json!(iso(at));
                     v["closed_at"] = json!(iso(at));
                     v["merge_commit_sha"] = json!(merge_commit.hex());
-                    let by = (by.0 != crate::import::GHOST).then_some(by.0);
+                    let by = Some(by.0);
                     push(
                         "issue_events",
                         json!({ "type": "issue_event", "url": url, "pull_request": url,
@@ -778,14 +958,40 @@ pub fn export(
         let Some(row) = get_rec::<ReleaseRow>(meta, "release", &k) else { continue };
         let Some(id) = crate::tiers::release_by_tag(meta, &row.rec.tag) else { continue };
         let tag = row.rec.tag.display().trim_start_matches("refs/tags/").to_owned();
-        push(
-            "releases",
-            json!({ "type": "release",
+        let assets: Vec<Value> = meta
+            .prefix("asset_by_release", &[crate::tiers::int(id.0.0)])
+            .into_iter()
+            .filter_map(|(k, _)| Some((k.get(1).cloned()?, get_rec::<AssetRow>(meta, "asset", &k[1..])?)))
+            .filter_map(|(k, a)| match k {
+                graftyard_fold::Val::Int(aid) => Some(json!({ "id": old(LegacyKind::Asset, DbId(aid)),
+                    "name": &*a.rec.name, "label": a.rec.label.as_deref(), "content_type": &*a.rec.content_type,
+                    "asset_url": format!("tarball://root/{}", release_asset_path(&a.rec.blob.oid, &a.rec.name)),
+                    "created_at": iso(a.created) })),
+                _ => None,
+            })
+            .collect();
+        let mut v = json!({ "type": "release",
             "url": format!("{base}/releases/tag/{tag}#release-{}", old(LegacyKind::Release, id.0)), "repository": base,
             "user": user(row.rec.author), "tag_name": tag, "target_commitish": row.rec.target.hex(),
             "name": &*row.rec.name, "body": &*row.rec.body, "draft": row.rec.draft, "prerelease": row.rec.prerelease,
-            "created_at": iso(row.created) }),
-        );
+            "created_at": iso(row.created) });
+        if !assets.is_empty() {
+            v["release_assets"] = Value::Array(assets);
+        }
+        push("releases", v);
+    }
+    for (k, _) in meta.prefix("attachment", &[]) {
+        let Some(a) = get_rec::<AttachmentRow>(meta, "attachment", &k) else { continue };
+        let x = &a.rec;
+        let target = format!("{base}/{}/{}", kind_path(x.n), x.n.0);
+        let key = if kind_path(x.n) == "pull" { "pull_request" } else { "issue" };
+        let mut v = json!({ "type": "attachment", "url": format!("https://{host}{}", file_path(source, &x.blob.oid, &x.name)),
+            key: target, "user": user(x.uploader), "asset_name": &*x.name, "asset_content_type": &*x.content_type,
+            "asset_url": format!("tarball://root/{}", attachment_path(&x.blob.oid, &x.name)), "created_at": iso(a.at) });
+        if let Some(c) = x.comment {
+            v["issue_comment"] = json!(format!("{target}#issuecomment-{}", old(LegacyKind::Comment, c.0)));
+        }
+        push("attachments", v);
     }
     for r in core.prefix("rule", &[]).into_iter().filter_map(|(k, _)| get_rec::<BranchRule>(core, "rule", &k)) {
         let Some(p) = r.protection else { continue };

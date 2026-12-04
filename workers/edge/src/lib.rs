@@ -5136,6 +5136,22 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
                 Err(e) => json!({ "placed": e }),
             })
         }
+        // F254: an import step's file (`graftyard import ghes`'s `blobs/<sha256>`, the body's bytes) placed through
+        // `BlobStore::place` in the repository's placement, home bucket first, answering its `BlobRef`, whose `sites`
+        // the driver copies into the step before it sends it. A real operator blob route waits on R14, as the
+        // import's own requests do.
+        "/_bed/blob" => {
+            let bytes = req.bytes().await?;
+            let raw = api::buckets(c, &repo)?;
+            let refs: Vec<(SiteId, &R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
+            let store =
+                graftyard_git::blob::BlobStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
+            let meta = ObjectMeta { chain, request: c.rid };
+            Response::from_json(&match store.place(repo.id, &bytes, None, meta).await {
+                Ok(d) => json!({ "blob": d.blob() }),
+                Err(e) => json!({ "placed": e.to_string() }),
+            })
+        }
         "/_bed/record" => {
             let b: serde_json::Value = req.json().await?;
             let body = json!({ "rid": graftyard_lookup::request_id().to_string(), "events": b["events"],
@@ -5687,6 +5703,16 @@ async fn serve(
         && req.method() == Method::Get
     {
         let r = api::session_page(&c, &req, owner, repo, id).await?;
+        return agents::respond(&c, r);
+    }
+    // An imported attachment (F254), only once 32.59 is enabled: before it, the path answers as it always did.
+    if let Some(graftyard_wire::Endpoint::Repo { owner, repo, rest }) = endpoint
+        && c.cfg.enabled.contains(&graftyard_git::import::REPO_FORMAT_IMPORT_BLOBS)
+        && matches!(req.method(), Method::Get | Method::Head)
+        && let Some((oid, file)) = rest.strip_prefix("files/").and_then(|r| r.split_once('/'))
+        && let Some(oid) = Digest::parse_hex(oid).filter(|_| !file.is_empty() && !file.contains('/'))
+    {
+        let r = api::attachment_file(&c, &req, owner, repo, oid, file).await?;
         return agents::respond(&c, r);
     }
     if let (Some(host), Some(e)) = (&host, endpoint)

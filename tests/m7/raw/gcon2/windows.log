@@ -1,0 +1,1 @@
+{"at":"2026-12-04T16:51:18.339Z","phase":"windows","windows":{"cruft_keep_ms":600000,"ref_log_keep_ms":600000,"consumed_keep_ms":600000,"every_ms":120000},"status":200,"answer":{"meta":{"admit":{"retryAfterS":1,"waitMs":250},"configIndex":217,"leader":0,"term":2},"recorded":230}}

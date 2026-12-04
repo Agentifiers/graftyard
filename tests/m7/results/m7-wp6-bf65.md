@@ -222,3 +222,21 @@ accounts and `m7yo/tool` (one queued run, no runner) left for it.
 with a control that fired on the same install; numbers, `created_at` and authors preserved; the `rest:migrations`
 export and import round trip. Open: F255 (REST `"user": null` for a ghost author), F254 (LFS objects, release assets
 and attachments), F253 (no real `ghe-migrator` export checked).
+
+## F254 piece 1 and F255 (2026-12-04, $0, branch `m7-f254-import`)
+
+Native: `cargo test -p graftyard-git --test import` passes with the synthetic archive extended by one release asset, one LFS object and two attachments (one on mallory's comment, so `GHOST`), carried in 32.59 steps; the comment's body links `https://<host>/octo/tool/files/<sha256>/shot.png`, blob GC keeps all four, and `attachments` and `release_assets` round trip through export and re-import. `cargo test -p graftyard-api --test surfaces ghost`: a `GHOST` author renders GHES's `ghost` over REST and GraphQL, and a `None` author stays REST `null`. Plants 438 to 442: 5 of 5 caught.
+
+Bed: `tests/importbed/run.sh` in local workerd, with 32.59 added to `formats.txt` and the driver now requiring REST's `ghost` for m7yz (it accepted `null` before F255): 22 of 22 checks pass, and m7yz's issue renders `ghost`. The bed's archive carries no files yet; placing and serving them are pieces 2 and 3.
+
+## F254 pieces 2 to 4 (2026-12-04, $0, branch `m7-f254-blobs`)
+
+Native: `cargo test -p graftyard-git --test import` passes. `a_rest_export_archive_unpacks_checks_and_imports_again` now finds all four files at the paths their records name, byte for byte, and checks each exclude flag: `exclude_attachments` drops the attachment records and their files, `exclude_releases` drops assets, `exclude_metadata` drops both, `exclude_git_data` drops the LFS object, and `org_metadata_only` drops every file. A mutant that writes no file bytes fails that test, and so does one where `exclude_attachments` keeps the files.
+
+Bed: `tests/importbed/run.sh` in local workerd. The archive now carries an image attached to #1's comment, whose body links it, a log attached to #4 by `m7yz`, the release's asset `tool.tgz` and one LFS object. The driver places each `blob_files` entry through `/_bed/blob` before its step. 25 of 25 checks pass:
+- the comment's body links `https://mb.example/m7yo/tool/files/<sha256>/shot.png`;
+- the asset downloads byte for byte with `Accept: application/octet-stream`;
+- each attachment serves at `/files/<sha256>/<name>` byte for byte, with its own content type and raw's CSP, and an anonymous reader of the private repository gets 404;
+- the LFS object downloads through the batch API byte for byte;
+- the REST export's re-import reads `m7yo/tool: 3 issues, 17 records the same, 4 files`, each file's bytes matching the SHA-256 its path names.
+
