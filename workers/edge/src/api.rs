@@ -194,12 +194,47 @@ pub(crate) async fn front_count(
     let who = crate::authenticate_only(c, req).await.ok().flatten();
     let _ = crate::rate::count(c, who.as_ref(), req).await;
     let (refused, limits) = (c.rate.borrow().refusal(), c.rate.borrow().limits());
-    let Some(no) = refused else { return Ok(Ok(limits.headers(r.name()))) };
+    // A content-creating write also counts against the caller's content windows here, a new account's reduced ones
+    // read from its `Identity` chain in its cell over the ring (`rate::content`), so the cell's edge, which runs
+    // with limits off, never counts them and a caller has one window across cells ("`front-content`").
+    let no = match refused {
+        Some(no) => no,
+        None if front_content(req, e).await? => match crate::rate::content(c, false).await {
+            Some(no) => no,
+            None => return Ok(Ok(limits.headers(r.name()))),
+        },
+        None => return Ok(Ok(limits.headers(r.name()))),
+    };
     let (ua, ver) = (req.headers().get("user-agent")?, req.headers().get("x-github-api-version")?);
     let i = Incoming { user_agent: ua.as_deref(), api_version: ver.as_deref(), accept: None, if_none_match: None };
     let s = e.map_or(Surface::Rest, |e| surface(&e));
     let version = graftyard_wire::serve(&i, s).unwrap_or(graftyard_wire::ApiVersion::V2022_11_28);
     Ok(Err(frame(&i, no, s, &Meta { rid: c.rid, version, rate: limits })?))
+}
+
+/// Whether a request the front sends to a cell is a content-creating write (`graftyard_wire::rate::content_rest` and
+/// `content_graphql`), as the cell's `commit_issue` would count it. A GraphQL body is read from a copy, so the cell
+/// still gets the client's stream.
+async fn front_content(req: &Request, e: Option<Endpoint<'_>>) -> Result<bool> {
+    let method = req.method();
+    match e {
+        Some(Endpoint::Rest(p)) => Ok(graftyard_wire::rate::content_rest(method.as_ref(), p)),
+        Some(Endpoint::Graphql) if method == Method::Post => {
+            let body: Value = req.clone()?.json().await.unwrap_or(Value::Null);
+            let q = match crate::ui::persisted(&body) {
+                Ok(Some(text)) => text,
+                Ok(None) => body["query"].as_str().unwrap_or("").to_owned(),
+                Err(_) => return Ok(false),
+            };
+            let op = body["operationName"].as_str().map(str::to_owned);
+            let Ok(gq) = Gql::parse(&q, body["variables"].as_object().cloned(), op) else { return Ok(false) };
+            Ok(gq.is_mutation().unwrap_or(false)
+                && gq.roots().is_ok_and(|roots| {
+                    roots.iter().any(|(f, a)| graftyard_wire::rate::content_graphql(f, a.get("input")))
+                }))
+        }
+        _ => Ok(false),
+    }
 }
 
 /// One request to a surface this module serves.

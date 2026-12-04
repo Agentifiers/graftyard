@@ -18,6 +18,9 @@
 //! - **Content limits.** An issue-family write counts against `content_minute` (80) and `content_hour` (500), and a
 //!   spent window answers GitHub's secondary rate limit. `graftyard-insights` writes and agent-gate approvals are
 //!   exempt from them only; `core` still counts.
+//!   On a managed front the same `content` runs in `api::front_count`, for the writes `graftyard_wire::rate`'s route
+//!   table names, before the request goes to its cell, whose edge counts nothing (`decisions/DECISIONS.md`,
+//!   "`front-content`").
 //! - **Push caps.** With the edge's `PUSH_CAPS` set, a push asks its repository owner's and its network's
 //!   `RateCounter` once each before any byte is read (`POST /push`, F298): the counter checks the `push_bytes` minute,
 //!   takes the push lease, and reserves the push's `Content-Length`, or the rest of the minute's budget when git sent

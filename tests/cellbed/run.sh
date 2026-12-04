@@ -115,11 +115,14 @@ def site(i, acct, link):
             "jurisdiction": None, "bucket": f"{acct}-packs-{i}", "release": None, "link": link, "spare": False}
 binding = {"binding": {"member_class": "Member"}}
 https = lambda i, host: {"https": {"ring_host": host, "key": pubs[i]}}
-# Each front site's ring host is its own process's port; a cell site's is never called here (nothing on the front
-# calls a cell's members in this bed), so it names a closed port.
+# Each front site's ring host is its own process's port. A cell's three sites share its process's port: the front
+# reads a new account's `Identity` chain in its cell over the ring ("`front-content`"), and the cell's entry sends a
+# ring call to the site of the member slot its object name ends in (`#f<slot>`), each chain here being on the cell's
+# three sites in order.
 front_host = {i: f"127.0.0.1:{port + 1 + n}" for n, i in enumerate(accounts["front"])}
+cell_port = {"cell1": port + 10, "cell2": port + 20}
 front_table = [site(i, "front", binding) for i in accounts["front"]] + [
-    site(i, a, https(i, "127.0.0.1:9")) for a in ("cell1", "cell2") for i in accounts[a]]
+    site(i, a, https(i, f"127.0.0.1:{cell_port[a]}")) for a in ("cell1", "cell2") for i in accounts[a]]
 cell_table = {a: [site(i, a, binding) for i in accounts[a]] + [site(i, "front", https(i, front_host[i])) for i in accounts["front"]]
               for a in ("cell1", "cell2")}
 tri = lambda ids: {"name": "Tri", "sites": ids, "home": ids[0], "generation": 1, "moving_from": None, "at": 1}
@@ -172,7 +175,8 @@ open(f"{b}/front.mjs", "w").write(
 json.dump({"name": "front-zone", "main": f"{b}/front.mjs", "compatibility_date": "2026-10-01",
            "services": [{"binding": "EDGE", "service": "front-edge"}]}, open(f"{b}/w-front-zone.json", "w"))
 front_edge = edge_cfg("front-edge", "front", front_table, front_genesis,
-                      {"GRAFTYARD_CELL": "0", "GRAFTYARD_CELLS": json.dumps(cells), "RATE_LIMITS": "on"}, 0)
+                      {"GRAFTYARD_CELL": "0", "GRAFTYARD_CELLS": json.dumps(cells), "RATE_LIMITS": "on",
+                       "MANAGED": "on"}, 0)
 # The front's `RateCounter` (`workers/edge/src/rate.rs`, `RATE_<first site>`) is the site build's class in a script of
 # the front edge's own process: local workerd hands an object of this class called from another process no `id.name`,
 # which it keys its windows by, and a hosted front edge and its first site share an account.
@@ -184,15 +188,19 @@ json.dump({"name": "front-rate", "main": f"{b}/rate.mjs", "compatibility_date": 
            "migrations": [{"tag": "v1", "new_sqlite_classes": ["RateCounter"]}]}, open(f"{b}/w-front-rate.json", "w"))
 for i in accounts["front"]:
     json.dump(site_cfg(i, "front", front_table, front_genesis, 0), open(f"{b}/w-front-site-{i}.json", "w"))
-# Each cell: its entry (`/mk` to its first site script, the rest to its edge, unchanged), its edge, its sites.
+# Each cell: its entry (`/mk` to its first site script, a ring call to the site of its object's slot, the rest to its
+# edge, unchanged), its edge, its sites.
 open(f"{b}/cell.mjs", "w").write(
-    "export default { async fetch(req, env) { return ['/mk', '/call'].includes(new URL(req.url).pathname)"
-    " ? env.SITE.fetch(req)"
-    " : env.EDGE.fetch(req); } };\n")
+    "export default { async fetch(req, env) { const p = new URL(req.url).pathname;"
+    " if (p.startsWith('/_graftyard/ring/')) {"
+    " const slot = /%23f(\\d+)/.exec(p) ?? /#f(\\d+)/.exec(decodeURIComponent(p));"
+    " return env[`SITE_${slot ? slot[1] : 0}`].fetch(req); }"
+    " return ['/mk', '/call'].includes(p) ? env.SITE_0.fetch(req) : env.EDGE.fetch(req); } };\n")
 for n, a in ((1, "cell1"), (2, "cell2")):
     first = accounts[a][0]
     json.dump({"name": f"{a}-entry", "main": f"{b}/cell.mjs", "compatibility_date": "2026-10-01",
-               "services": [{"binding": "SITE", "service": f"{a}-site-{first}"}, {"binding": "EDGE", "service": f"{a}-edge"}]},
+               "services": [{"binding": f"SITE_{k}", "service": f"{a}-site-{t}"} for k, t in enumerate(accounts[a])]
+               + [{"binding": "EDGE", "service": f"{a}-edge"}]},
               open(f"{b}/w-{a}-entry.json", "w"))
     json.dump(edge_cfg(f"{a}-edge", a, cell_table[a], cell_genesis[a], {"GRAFTYARD_CELL": str(n)}, first),
               open(f"{b}/w-{a}-edge.json", "w"))

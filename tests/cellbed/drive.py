@@ -201,6 +201,72 @@ for n, o in owners.items():
     check(f"cell {n}'s owner reads the other cell's user by login", s == 200 and v.get("login") == owners[3 - n]["login"],
           f"{s} {str(v)[:120]}")
 
+# The content limits on the front ("`front-content`"): a new account's 20 a minute (`NEW_CONTENT_MINUTE`) count once
+# across both cells. carol, created now, has her `Identity` chain in cell 1 and write access to alice's repository in
+# cell 1 and bob's in cell 2; her 22 labels in one minute, alternating cells, answer 201 to the 20th and 429 from the
+# 21st, with `Retry-After`. alice (two days old) writes 22 the same way and none is refused. Each cell's edge runs with
+# rate limits off, so these 429s are the front's own: neither cell's log shows a refused label.
+DAY = 86_400_000
+carol = {"id": 7000003, "login": "carol", "sites": [8, 9, 10]}
+carol["token"], carol["hash"], carol["shard"] = token()
+for ch in sorted({f"names:{account_shard(carol['id'])}", f"names:{login_shard('carol')}", f"tokens:{carol['shard']}"}
+                 - chains):
+    mk(FRONT_SITE0, ch, FRONT_SITES)
+a = carol["id"]
+commit(FRONT, f"names:{account_shard(a)}", {"PutAccount": {"id": a, "suspended": False, "sessions_not_before": 0}})
+commit(FRONT, f"names:{account_shard(a)}", {"InitPlacement": {"owner": a, "record": tri(carol["sites"])}}, "RecordExists")
+commit(FRONT, f"names:{login_shard('carol')}", {"ClaimLogin": {"login": "carol", "kind": "User", "account": a}})
+commit(FRONT, f"names:{account_shard(a)}", {"SetAccountLogin": {"account": a, "login": "carol"}})
+commit(FRONT, f"tokens:{carol['shard']}", {"Store": {"hash": carol["hash"], "kind": "Pat", "account": a, "scopes": 1,
+                                                    "expires": None}})
+now_ms = int(time.time() * 1000)
+for who, created in ((carol, now_ms), (owners[1], now_ms - 2 * DAY)):
+    commit(f"http://{CELL[1]['host']}", f"identity:{who['id']}",
+           {"Create": {"login": who["login"], "kind": "User", "created": created}}, "AlreadyCreated")
+for n, o in owners.items():
+    commit(f"http://{CELL[n]['host']}", f"authz:{o['id']}",
+           {"SetGrant": {"repo": o["repo_id"], "user": a, "permission": "Write"}})
+commit(f"http://{CELL[2]['host']}", f"authz:{owners[2]['id']}",
+       {"SetGrant": {"repo": owners[2]["repo_id"], "user": owners[1]["id"], "permission": "Write"}})
+
+
+def fresh_window(who):
+    """Waits for the caller's content-minute window to begin (`graftyard_wire::rate::window_start`, by the counter's
+    name), so a burst runs in one window."""
+    name = f"rate:user:{who['id']}".encode()
+    off = int.from_bytes(hashlib.sha256(name).digest()[:8], "big") % 60
+    now = time.time()
+    time.sleep((off - now) % 60 + 0.5)
+
+
+def burst(who, tag):
+    """22 label creates in one content minute, alternating the two cells' repositories, each its own name."""
+    fresh_window(who)
+    out = []
+    for k in range(22):
+        o = owners[1 + k % 2]
+        s, v, h = api(who, f"/api/v3/repos/{o['login']}/{o['repo']}/labels", "POST",
+                      {"name": f"{tag}-{k}-{secrets.token_hex(3)}", "color": "ededed"})
+        out.append((1 + k % 2, s, {x.lower(): y for x, y in h.items()}))
+    return out
+
+
+refused_before = {m: log_lines(m).count("labels 429") for m in (1, 2)}
+got = burst(carol, "carol")
+codes = [s for _, s, _ in got]
+print(f"carol's 22 labels across both cells: {codes}")
+check("a new account's labels across two cells: 201 to the 20th, 429 from the 21st",
+      codes == [201] * 20 + [429, 429], str(codes))
+check("both cells took carol's labels before the limit", {n for n, s, _ in got[:20] if s == 201} == {1, 2})
+check("the 429 carries retry-after", all(int(h.get("retry-after", 0)) > 0 for _, s, h in got if s == 429),
+      str([h.get("retry-after") for _, s, h in got if s == 429]))
+check("no cell refused a label itself: every 429 is the front's",
+      all(log_lines(m).count("labels 429") == refused_before[m] for m in (1, 2)),
+      str({m: log_lines(m).count("labels 429") for m in (1, 2)}))
+got = burst(owners[1], "alice")
+codes = [s for _, s, _ in got]
+check("a two-day-old account's 22 labels across two cells all answer 201", codes == [201] * 22, str(codes))
+
 # The front serves its own routes: `/meta` reaches no cell.
 c1, c2 = log_lines(1).count("/api/v3/meta"), log_lines(2).count("/api/v3/meta")
 s, v, _ = call(f"{FRONT}/api/v3/meta")
