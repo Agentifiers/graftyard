@@ -436,3 +436,140 @@ accounts and repositories, and migration objects in the buckets.
 | 09:54:20Z to 10:09:20Z, idle meter | No `graft-m7w4-` Worker or Durable Object invocation and no container usage row for an application not listed (GraphQL `workersInvocationsAdaptive`, `durableObjectsInvocationsAdaptiveGroups`, `containersUsageAdaptiveGroups`; `tests/m7/raw/bf62r3/idle.json`); no `graft-m7w4` container application listed; the prefix read $0 over the window |
 
 The third run's figure stays $1.48. The three runs together: $4.73 of three $10 stops.
+
+## Fourth run (2026-12-04, main `c329dfa6`): F276 fixed hosted; BF-62 fails on F310
+
+**Result: FAIL on BF-62's "no metadata write gets 503", from a new cause, F310.** F276's scan fix holds hosted, and
+the split ran to its slim end under load for the first time. Under the split's load, 28,910 of 43,258 answers
+(66.8%) were 503, almost all "the repository's tier rows did not answer; retry (repo:196608: every member asked shed
+the read: overloaded)": the followers shed narrow reads on `ANSWER_BYTES_MAX` while whole-tier dumps of about 32 MB
+held it. The lead's ruling: a FAIL on that line, not a 90% pass. $2.67 at handover to M7-WP6.
+
+### Steps (fourth run)
+
+| Step | Time (UTC) | Result |
+| --- | --- | --- |
+| Builds from `c329dfa6` | 10:46 to 10:58 | CLI; site with `test-faults`; image `graft-m7w4-gitshard:c329dfa6`, the same digest as the third run's |
+| Row start | 10:46:16 | $0 on `graft-m7w4-` |
+| `init`, `sites add` a, b, c | 10:58 to 11:03 | Site c's first try was refused at the latency probe's `join` with workers.dev's 1104 "Script not found" and rolled back cleanly; the retry passed. rtt 0 -> 1 93 ms, 0 -> 2 274 ms |
+| `apps init`, site day, genesis, edge, `install --genesis` | 11:03 to 11:10 | Same flags and 70-format list as the third run; genesis `11d13b97…` at `Release` index 3; precreate loop stopped |
+| Apps, tools edge, hook sink, mint key, `graft-m7w4-ops`, edge with `--ops` | 11:07 to 11:11 | App 65536 and 131072; `PutVerifyingKey` ok |
+| Seed, agent heads `pre1`, F275 probe `small` | 11:11 to 11:16 | Every route 200 or 201 |
+| Comment seed, F276 poll (`f276.mjs`, 5 s) | 11:16:12 to 11:17:21 | 140,000 rows; 422,010,880, 421,957,632 and 421,957,632 bytes; digests equal (`tests/m7/raw/bf62r4/seedrows.json`) |
+| Three writes; F275 probe `seeded` | 11:18 | Comments 201 (3.8, 0.9, 0.8 s); every route of `seeded` 200 or 201 on the ~422 MB tier |
+| `before` | 11:19:21 | 100 of 100 bodies; feed 200 with a cursor; clusters PRs #1 and #2 `overlap:1`, #3 none, `/overlaps` both; `sqliteFull` 0 on all three |
+| `split` | 11:19:28 to 11:47:16 | `splitAt` 421,281,216 on each member, `force` on the leader; seed and `MetaSplit` at 11:19:30; slim from 11:20:37, done at 11:47:06 (27.6 min) |
+| `after` | 11:50 to 11:53 | Below |
+| F307 (`f307.mjs`) and F310's route map (`f310.mjs`) | 11:56 to 12:06 | Below |
+| Handover to M7-WP6 | 12:12:49 | $2.67 |
+
+The supervised service that ran `row.mjs split` restarted it after it exited at its slim end, so nine more
+`split` lines (each a `splitAt` and `force` on a split already done, 64 comments, no new split) ran from 11:47:19 to
+11:49:44 before it was stopped. `tests/m7/raw/bf62r4/bf62.jsonl` keeps the row's lines and drops those nine.
+
+### F276 on the fourth run
+
+Site a led term 2 from the seed to the handover, through the seed, `before`, the split and `after`: no leader change
+and no reset of its instance (`heapPeak` never fell in 245 polls), at most 66.8 MiB of Wasm memory
+(`tests/m7/raw/bf62r4/poll.jsonl`). The third run's leader was terminated 187 times under three writes. The
+followers did reset, under the split's load; that is F310, below.
+
+### Split line (fourth run)
+
+`row.mjs split` sent 30,581 commands in 27.8 min (18.3 a second against the 300 asked: `IN_FLIGHT` 64 at 3 to 8 s an
+answer); the load ran to the slim end, under the $9 stop (`tests/m7/raw/bf62r4/bf62.jsonl`, the `summary` line):
+
+| Kind | 2xx | 503 | Other |
+| --- | --- | --- | --- |
+| comment | 7,591 | 13,890 | 9 no answer |
+| ref | 2,527 | 3,483 | 1 no answer |
+| commit (tree, commit, ref update) | 0 | 6,006 | 5 no answer |
+| pr | 796 | 3,793 | 1,422 422 (head branch not created: its commit 503'd) |
+| release | 1,342 | 1,708 | |
+| issue | 70 | 30 | |
+| merge | 187 | | 391 409 (base moved); 7 no answer |
+
+By message: 28,431 "every member asked shed the read: overloaded", 245 "too large for this edge's tier read", 197 "a
+member's tier rows did not parse: overloaded", 34 "the leader answered no member's read index", 3 others.
+
+### `after` (fourth run)
+
+| Line | Result |
+| --- | --- |
+| 100 seeded bodies by key | 100 of 100 equal |
+| Feed cursor from `before` | **410** "The cursor is older than the activity feed keeps": the split's load committed more than `FEED_RING`'s 10,000 entries after it (the group stood at about 7,400 applied entries a member, and the feed keeps the last 10,000 events), so the cursor aged out by design; a fresh poll answered 200 with a cursor |
+| Hook deliveries | `pairs.json` held 0 pairs: `row.mjs` keeps a pair only when the issue's open and its first comment both answered. From the sink's own log: 70 issues opened under the split, 52 with a comment delivered, every one of them after the open, 0 out of order; 9,477 deliveries, 9,477 distinct GUIDs, no sequence gap |
+| Clusters | Unchanged: PRs #1 and #2 `overlap:1`, #3 none; `/overlaps` the same two refs |
+| LF-17 | The `after-slim` head on `graftyard/a1/work` (`c19cbb24…`) became PR #1's head; `/overlaps` for a1 answered a2 `conflict` at its `pre1` head. No `graftyard/overlap` check run on the new head within 180 s, nor at 12:00 (`check-runs` 200, empty); the `pre1` heads have both check runs |
+| `sqliteFull` | 0, 0, 0 |
+| Split state | Slim done on all three members (table 5, `last` empty); 433.8, 431.7 and 431.7 MB |
+
+### F310: whole-tier reads crowd narrow reads out of a follower's answer budget
+
+The 503s are follower sheds on `ANSWER_BYTES_MAX` (16 MB of distinct answer bytes streaming at once,
+`workers/site/src/member.rs`). At 11:31 (`/stats`): site b's follower had shed 3,200 reads on `answerBytes` and site
+c's 1,474, both 0 on every other gate, while their `readsBy` showed `rows:index:f` (a packed whole-tier dump, by
+read-index) 627 and 236 times beside `rows.access:index:f` 3,395 and 1,295. Each follower's cached dump of the 433 MB
+repository is 32,286,673 bytes (`memSplit.fold.caches.dumps`): a dump is not cut at `ROWS_BYTES_MAX` on the member,
+only on the edge (`TierRows::dump`'s `Budget::READ` stops at 8 MiB of row bytes, and its packing makes 32 MB of it).
+So one dump streaming to one edge puts a follower at twice `ANSWER_BYTES_MAX`, and every other read is shed until it
+finishes; the edge then answers 503 "too large" or "did not parse" for the dump itself (245 and 197 answers).
+
+The same dumps reset the followers: 48 and 47 new instances on sites b and c in the 22 minutes of load (a fall in
+`heapPeak`), at 146 to 215 MiB of Wasm memory with 32.2 MB of answers in flight ("mem high" lines), and 11 and 6 of
+those were "graftyard member storage write failed" aborts in Workers Logs; Durable Object invocations on b and c show
+224 and 149 `internalError` (`durableObjectsInvocationsAdaptiveGroups`, 11:19 to 11:48). Site a, which serves no
+read-index dump as leader (`tier-off-leader`), never reset.
+
+**Which routes read whole tiers** (`tests/m7/wp4/f310.mjs`, after the load, one request at a time, 3 each; `whole` is
+how many of the 3 moved a voter's `rows` count; `tests/m7/raw/bf62r4/f310.jsonl`):
+
+| Route | Answers | Whole-tier reads |
+| --- | --- | --- |
+| `POST git/trees` | 503, 503, 503 | 3 of 3 (2 to 3 dumps each) |
+| `POST git/commits` | 503, 503, 503 | 3 of 3 (4 to 5 each: its tree, then itself) |
+| `PATCH git/refs/{ref}` | 200, 200, 200 | 3 of 3 |
+| `POST pulls` | 201, 201, 201 | 2 of 3 |
+| `POST releases` | 201, 201, 201 | 2 of 3 |
+| `POST issues/{n}/comments`, `POST issues`, `POST git/refs`, `GET issues/{n}` | 200 or 201 | 1 of 3 each |
+| `GET git/ref/{ref}` | 200, 200, 200 | 0 of 3 |
+
+The git data API's writes (`POST git/blobs|trees|commits|tags`, format 32.44) are not in `narrow::rest_write_serves`,
+so `rest_repo` reads them with `Rows::All`; their reply renders from the git cache's answer and the repository view
+(`git_objects::written`), and the commit goes through `commit_objects` as a `Push`. `PATCH git/refs/{ref}` is in
+`rest_write_serves` but `agents::write_ref` reads again through `validate` and the agent rows. The single dumps on
+comments, issues and releases are the edge's other reads of the request (an `issues/{n}` read through the leader is
+`rows.api`; a 1-in-3 dump on a route the member answers narrowly comes from a second reader in the same request,
+`read_logins` or the agent's push context) [inference: the map counts reads per member, not per caller]. In the
+split's mix, about 20% of commands were the git data API's tree, commit and ref update and 10% PR creates
+(`row.mjs`), so most dumps came from those [inference from the mix and the map].
+
+### F307 on the fourth run
+
+`f307.mjs`, three rounds of `/abort` on the leader (site a), 2 s, then three comments (`tests/m7/raw/bf62r4/f307.jsonl`):
+
+| Round | Leader after 2 s | Comments (status, ms) |
+| --- | --- | --- |
+| 0, 12:03:26 | none in 30 s | 201 2,391; 503 7,911; 201 2,352 |
+| 1, 12:04:45 | none in 30 s | 201 4,827; 201 3,068; 201 2,203 |
+| 2, 12:05:59 | none in 30 s | 201 4,405; 201 961; 201 901 |
+
+Every round left the group leaderless until the first write arrived (F302: the reset leader comes back a follower and
+no voter campaigns), so each first comment's time includes that election as well as the new instance's index build.
+Against the warm comment before the reset (0.8 to 0.9 s), a first write after a reset cost 2.4 to 4.8 s and the
+second 1.0 to 7.9 s. The election and the cold build are not split in this measurement [unverified]: F307's hosted
+number is at most 2.4 to 4.8 s for the first write, against 4.9 s in the bed.
+
+### Spend (fourth run)
+
+`PREFIX=graft-m7w4- tests/fanout/acctcost.py 2026-12-04T10:46:16Z` (`tests/m7/raw/bf62r4/spend.jsonl`):
+
+| Read | `graft-m7w4-` |
+| --- | --- |
+| 10:46:16Z, start | $0 |
+| 11:16:11Z, before the seed | $0.05 |
+| 11:24:33Z, split | $1.50 |
+| 11:47:16Z, slim end | about $2.40 |
+| 12:12:48Z, handover to M7-WP6 | **$2.67** |
+
+M7-WP6 counts its $2 stop from $2.67. Teardown: below, once M7-WP6 hands the install back.
