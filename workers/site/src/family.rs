@@ -680,6 +680,20 @@ fn repo_read(fold: &git::repo::RepoFold, q: &Value) -> Value {
     if let Some(keys) = q.get("rows").and_then(|r| r.get("child")) {
         return crate::split::child_rows(fold, keys);
     }
+    // Test installs: an import's metadata `legacy_id` rows (M7-WP6) as `[kind, legacy, id]`, the kind by its position
+    // in `graftyard_git::import::LegacyKind`, which BF-65's bed resolves against the API.
+    #[cfg(feature = "test-faults")]
+    if q.get("legacy").is_some() {
+        return crate::split::with_filled(fold, |m| {
+            let rows = m.prefix("legacy_id", &[]).into_iter().filter_map(|(k, _)| match k.as_slice() {
+                [graftyard_fold::Val::Int(kind), graftyard_fold::Val::Int(l)] => {
+                    git::tiers::get_rec::<DbId>(m, "legacy_id", &k).map(|id| json!([kind, l, id.0]))
+                }
+                _ => None,
+            });
+            Value::Array(rows.collect())
+        });
+    }
     // Test installs: metadata rows by key, as a reply reads them (b030-split's smoke).
     #[cfg(feature = "test-faults")]
     if let Some(keys) = q.get("rows").and_then(|r| r.get("keys")) {
@@ -2187,6 +2201,12 @@ impl Family for Authz {
     /// opened kind, the name count, and the id cursor.
     fn read_json(f: &id::AuthzFold, q: &Value) -> Value {
         use id::AuthzRead;
+        // Test installs: `{"legacy": true}` reads an import's `legacy_id` rows (M7-WP6) as `{kind, url, id}`, which
+        // BF-65's bed resolves against the API.
+        #[cfg(feature = "test-faults")]
+        if q.get("legacy").is_some() {
+            return f.legacy().ids.iter().map(|((k, url), id)| json!({ "kind": k, "url": url, "id": id.0 })).collect();
+        }
         let app = q.get("app").and_then(Value::as_i64).map(|a| {
             f.app(id::AppId(DbId(a))).map(|r| {
                 json!({ "slug": r.slug.as_str(), "callbacks": r.callbacks.iter().map(|u| &*u.0).collect::<Vec<_>>(),

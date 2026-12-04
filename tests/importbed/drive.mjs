@@ -352,6 +352,63 @@ for (const [name, want] of Object.entries(expect.refs)) {
 }
 check("the bundle's branches and tag are the archive's", Object.values(refs).every((v) => v === "same"), { refs });
 
+// `legacy_id` resolves every id (BF-65's Pass column): the repository's metadata rows and the owner's `Authz` rows,
+// read through `/_bed/identity` (test-faults), are exactly the archive's ids (`expect.legacy`, from the archive's own
+// records), and each new id is the one a client reads for that record, or its row where no reply carries an id.
+const KINDS = ["Issue", "Comment", "ReviewComment", "Review", "Release", "Label", "Milestone", "Hook", "Rule", "Asset", "Attachment"];
+const bedRead = async (chain, q) => {
+  const r = await fetch(`${EDGE}/_bed/identity`, { method: "POST", headers: { "x-bed-token": BED },
+    body: JSON.stringify({ chain, read: q }), signal: AbortSignal.timeout(120_000) });
+  return (await r.json().catch(() => null))?.value;
+};
+const repoRows = (await bedRead(`repo:${st.repo}`, { legacy: true })) ?? [];
+const ownerRows = (await bedRead(`authz:${claimed.m7yo}`, { legacy: true })) ?? [];
+const ids = new Map(repoRows.map(([k, l, id]) => [`${KINDS[k]} ${l}`, id]));
+const same = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+const unresolved = [];
+const resolves = (key, id, ok) => ok || unresolved.push({ key, id });
+for (const [kind, legacy, n] of expect.legacy.repo) {
+  const id = ids.get(`${kind} ${legacy}`);
+  const key = `${kind} ${legacy}`;
+  if (id == null) { unresolved.push({ key, id: null }); continue; }
+  const get = async (path) => (await api("GET", `/repos/${SRC}${path}`, "m7yc")).body;
+  const find = async (path) => { const b = await get(path); return Array.isArray(b) ? b.find((x) => x.id === id) : null; };
+  if (kind === "Issue") resolves(key, id, (await get(`/issues/${legacy}`))?.id === id);
+  if (kind === "Comment") resolves(key, id, String((await get(`/issues/comments/${id}`))?.issue_url).endsWith(`/issues/${n}`));
+  if (kind === "ReviewComment") resolves(key, id, (await find(`/pulls/${n}/comments`)) != null);
+  if (kind === "Review") resolves(key, id, (await find(`/pulls/${n}/reviews`)) != null);
+  if (kind === "Release") resolves(key, id, (await get(`/releases/${id}`))?.tag_name === expect.release.tag_name);
+  if (kind === "Asset") resolves(key, id, (await get(`/releases/assets/${id}`))?.name === expect.release.assets[0].name);
+  if (kind === "Label") resolves(key, id, (await get("/labels/bug"))?.id === id);
+  if (kind === "Milestone") resolves(key, id, (await get(`/milestones/${legacy}`))?.id === id);
+  if (kind === "Hook") resolves(key, id, (await find("/hooks"))?.config?.url === HOOK);
+  // No REST reply carries a rule's id: the protection it holds is there.
+  if (kind === "Rule") resolves(key, id, (await api("GET", `/repos/${SRC}/branches/main/protection`, "m7yc")).status === 200);
+  // An attachment's id is in its metadata row's key only, with its file's SHA-256 (`attachment`, by `oid, id`).
+  if (kind === "Attachment") {
+    const oid = [...Buffer.from(expect.attachments[legacy - 1].sha256, "hex")];
+    const v = await bedRead(`repo:${st.repo}`, { rows: { keys: [["attachment", [{ Blob: oid }, { Int: id }]]] } });
+    resolves(key, id, Array.isArray(v) && v[0]?.[2] != null);
+  }
+}
+const owner = new Map(ownerRows.map((r) => [`${r.kind} ${r.url}`, r.id]));
+for (const [kind, url] of expect.legacy.authz) {
+  const id = owner.get(`${kind} ${url}`);
+  const key = `${kind} ${url}`;
+  const path = new URL(url).pathname;
+  if (kind === "Account") {
+    const l = path.slice(1);
+    resolves(key, id, (await api("GET", l === "m7yo" ? "/orgs/m7yo" : `/users/${l}`, "m7yc")).body?.id === id);
+  }
+  if (kind === "Team") resolves(key, id, (await api("GET", `/orgs/m7yo/teams/${path.split("/").pop()}`, "m7yc")).body?.id === id);
+  if (kind === "Repo") resolves(key, id, id === st.repo);
+}
+check("legacy_id: the rows are exactly the archive's ids, and each resolves to the record a client reads",
+  same(repoRows.map(([k, l]) => `${KINDS[k]} ${l}`), expect.legacy.repo.map(([k, l]) => `${k} ${l}`))
+  && same(ownerRows.map((r) => `${r.kind} ${r.url}`), expect.legacy.authz.map(([k, u]) => `${k} ${u}`))
+  && unresolved.length === 0,
+  { repo_rows: repoRows.length, owner_rows: ownerRows.length, unresolved });
+
 // Controls: the same consumers fire on a user's write after the import.
 const ctl = await api("POST", `/repos/${SRC}/issues/7/comments`, "m7yc", { body: "control after the import, @m7yw" });
 check("control: m7yc comments on #7 mentioning @m7yw", ctl.status === 201, { status: ctl.status });
@@ -446,6 +503,88 @@ if (list.status === 404) {
     check("round trip: the export re-imports to the same records", r.status === 0, { archive: a.status, download: dl.status, bytes: dl.bytes.length, said });
     rmSync(work, { recursive: true, force: true });
   }
+  await octokitRun(start.status === 201 ? start.body.id : null);
+}
+
+// `rest:migrations`' Octokit contract run (`design/SHARED.md`, "Surfaces, tiers, and oracles"): unmodified
+// `@octokit/rest` (`tests/m0/wp15`) calls every org route and `/user`'s list under both API versions, with
+// `octokit.paginate` over the org's list one per page, and each reply is checked against the pinned `ghes-3.22.json`
+// by `crates/api/gh/validate.py` where `/tmp/ghes` holds it (`crates/api/gh/README.md`). Not Schemathesis: the cases
+// are this export's own calls, each operation's documented statuses.
+async function octokitRun(first) {
+  const { Octokit } = await import(join(ROOT, "tests/m0/wp15/node_modules/@octokit/rest/dist-src/index.js"));
+  const replies = join(OUT, "replies");
+  mkdirSync(replies, { recursive: true });
+  let kept = 0;
+  // Each reply by its operation's path: a template as Octokit's methods send it, or a page `paginate` followed, by URL.
+  const opPath = (url) => url.includes("{") ? url : new URL(url, "http://x").pathname.replace(/^\/api\/v3/, "")
+    .replace(/^\/orgs\/[^/]+\//, "/orgs/{org}/").replace(/\/migrations\/\d+/, "/migrations/{migration_id}")
+    .replace(/\/repos\/[^/]+\/lock$/, "/repos/{repo_name}/lock");
+  const keep = (opts, status, data, headers) => {
+    const path = opPath(opts.url);
+    writeFileSync(join(replies, `octokit-${String(++kept).padStart(2, "0")}.rest.json`), JSON.stringify({
+      method: opts.method, path, status, body: data === "" || data === undefined ? null : data, location: headers?.location }));
+  };
+  const mk = (version) => {
+    const o = new Octokit({ baseUrl: `${EDGE}/api/v3`, auth: st.users.m7yc.token, userAgent: "graftyard-importbed octokit",
+      headers: { "x-github-api-version": version },
+      // A `link` header names the install's host, which on a bed is only reachable through its front (as the 302 is).
+      request: { redirect: "manual", fetch: (u, o) => fetch(String(u).replace(`https://${HOST}`, EDGE), o) },
+      log: { debug() {}, info() {}, warn() {}, error() {} } });
+    o.hook.after("request", (r, opts) => keep(opts, r.status, r.data, r.headers));
+    o.hook.error("request", (e, opts) => { keep(opts, e.status, e.response?.data, e.response?.headers); throw e; });
+    return o;
+  };
+  const tryCall = async (p) => { try { const r = await p; return { status: r.status, data: r.data, headers: r.headers }; }
+    catch (e) { return { status: e.status ?? 0, data: e.response?.data, headers: e.response?.headers ?? {} }; } };
+  for (const version of ["2022-11-28", "2026-03-10"]) {
+    const o = mk(version), m = o.rest.migrations, org = "m7yo";
+    const s = await tryCall(m.startForOrg({ org, repositories: [SRC], exclude_attachments: true }));
+    let v = null;
+    for (let i = 0; i < 150 && s.status === 201; i++) {
+      v = (await tryCall(m.getStatusForOrg({ org, migration_id: s.data.id }))).data;
+      if (v?.state === "exported" || v?.state === "failed") break;
+      await sleep(2000);
+    }
+    const id = s.data?.id;
+    const all = await o.paginate(m.listForOrg, { org, per_page: 1 }).catch((e) => `error ${e.status}`);
+    const listed = Array.isArray(all) ? all.map((x) => x.id) : all;
+    const repos = await tryCall(m.listReposForOrg({ org, migration_id: id }));
+    const arch = await tryCall(m.downloadArchiveForOrg({ org, migration_id: id }));
+    const loc = arch.headers?.location ?? "";
+    // The archive itself: no token, through the bed's front; `exclude_attachments` leaves its attachments out.
+    const dl = await api("GET", `${EDGE}/${loc.split("://")[1]?.split("/").slice(1).join("/")}`, null, undefined, true);
+    const work = mkdtempSync(join(tmpdir(), "importbed-ok-"));
+    writeFileSync(join(work, "a.tar.gz"), dl.bytes);
+    const names = spawnSync("tar", ["-tzf", join(work, "a.tar.gz")], { encoding: "utf8" }).stdout.split("\n");
+    rmSync(work, { recursive: true, force: true });
+    const unlock = await tryCall(m.unlockRepoForOrg({ org, migration_id: id, repo_name: "tool" }));
+    const lock = await tryCall(m.startForOrg({ org, repositories: [SRC], lock_repositories: true }));
+    const del = await tryCall(m.deleteArchiveForOrg({ org, migration_id: id }));
+    const gone = await tryCall(m.downloadArchiveForOrg({ org, migration_id: id }));
+    const mine = await tryCall(m.listForAuthenticatedUser({ per_page: 100 }));
+    const facts = { start: s.status, state: v?.state, listed, first, repos: repos.status, archive: arch.status,
+      download: dl.status, git: names.some((n) => n.startsWith(`repositories/${SRC}.git/`)),
+      attachments: names.filter((n) => n.startsWith("attachments/")).length, unlock: unlock.status, lock: lock.status,
+      lock_field: lock.data?.errors?.[0]?.field, delete: del.status, gone: gone.status, user_list: mine.status };
+    check(`octokit ${version}: start, status, paginate, repositories, archive, unlock, lock 422, delete, /user list`,
+      s.status === 201 && s.data.state === "pending" && v?.state === "exported"
+      && Array.isArray(all) && listed.includes(id) && (first == null || listed.includes(first))
+      && listed.length === new Set(listed).size
+      && repos.status === 200 && repos.data.map((r) => r.full_name).join() === SRC
+      && arch.status === 302 && loc.includes("/_services/migration/") && dl.status === 200 && facts.git
+      && facts.attachments === 0 && unlock.status === 204 && lock.status === 422 && facts.lock_field === "lock_repositories"
+      && del.status === 204 && gone.status === 404 && mine.status === 200 && Array.isArray(mine.data), facts);
+  }
+  const py = "/tmp/ghes/.venv/bin/python", spec = "/tmp/ghes/ghes-3.22.json", sdl = "/tmp/ghes/schema.docs-enterprise.graphql";
+  if (![py, spec, sdl].every(existsSync)) {
+    console.log(`octokit: ${kept} replies kept in ${replies}; /tmp/ghes lacks the pinned descriptions, so not validated`);
+    return;
+  }
+  const val = spawnSync(py, [join(ROOT, "crates/api/gh/validate.py"), spec, sdl, replies], { encoding: "utf8" });
+  const said = (val.stdout + val.stderr).trim().split("\n");
+  check("octokit: every reply is valid against ghes-3.22.json", val.status === 0 && kept > 0,
+    { kept, said: said.slice(-6) });
 }
 
 st.checked = new Date().toISOString();

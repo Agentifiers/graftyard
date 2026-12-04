@@ -23,7 +23,7 @@ use graftyard_git::migrations::{self as mig, ExportOwner, ExportRepo, ExportTeam
 use graftyard_git::refs::{ObjectId, RefName};
 use graftyard_identity::{AccountKind, Actor, AuthzFold, AuthzRead, Principal, UserId};
 use graftyard_types::{AccountId, Timestamp};
-use graftyard_wire::{Host, Page, Reply};
+use graftyard_wire::{Host, Reply};
 use serde_json::Value;
 use worker::*;
 
@@ -116,17 +116,15 @@ pub async fn route(c: &Ctx<'_>, req: &mut Request, segs: &[&str], query: &str) -
             start(c, &host, &bucket, &owner, &who, me, &body, now).await
         }
         (Method::Get, ["orgs", _, "migrations"] | ["user", "migrations"]) => {
-            let page = Page::parse(query);
             match mig::list(&bucket, owner.id, now).await {
                 Ok(all) => {
                     let me_json = owner_json(c, &owner);
-                    let got: Vec<Value> = all
+                    let all: Vec<Value> = all
                         .iter()
-                        .skip(page.skip())
-                        .take(page.per_page)
                         .map(|s| wire::migration(&host, s, owner.org.as_deref(), me_json.clone(), exclude_repos))
                         .collect();
-                    Reply::json(200, Value::Array(got))
+                    let url = format!("{}/{}", host.api(), segs.join("/"));
+                    wire::page(&url, query, &all)
                 }
                 Err(e) => crate::api::unavailable(&e.0),
             }
@@ -163,9 +161,8 @@ async fn one(
             Reply::json(200, wire::migration(host, &s, owner.org.as_deref(), owner_json(c, owner), exclude_repos))
         }
         (Method::Get, ["repositories"]) => {
-            let page = Page::parse(query);
-            let got: Vec<Value> = s.repositories.iter().skip(page.skip()).take(page.per_page).cloned().collect();
-            Reply::json(200, Value::Array(got))
+            let url = format!("{}{}/repositories", host.api(), wire::path(owner.org.as_deref(), s.id));
+            wire::page(&url, query, &s.repositories)
         }
         // GHES answers 404 for an archive that is not ready or was deleted [inference: the description documents only
         // 302 and 404].
