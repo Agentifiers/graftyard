@@ -192,6 +192,7 @@ const LOST: &str = "CREATE TABLE IF NOT EXISTS shard_lost (k INTEGER PRIMARY KEY
 
 impl DurableObject for SearchShard {
     fn new(state: State, env: Env) -> Self {
+        graftyard_lookup::abort::install();
         let sql = state.storage().sql();
         for s in search::DDL.iter().chain([META, LOST].iter()) {
             sql.exec(s, None).expect("search schema");

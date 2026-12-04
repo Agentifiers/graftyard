@@ -26,4 +26,4 @@ echo "after: refs $(refs), roles $(roles)"
 new=$(tail -n +$((L + 1)) "$LOG")
 printf '%s\n' "$new" >"${OUT:-/dev/null}"
 count() { printf '%s\n' "$new" | grep -c "$1"; }
-echo "out of bounds $(count 'memory access out of bounds'), unreachable $(count 'RuntimeError: unreachable'), previous instance $(count 'previous WASM instance'), stale object $(count 'stale object'), new instances $(count 'F276 new instance'), refused $(count 'this call of the old one is refused'), Reinitializing $(count 'Reinitializing')"
+echo "out of bounds $(count 'memory access out of bounds'), unreachable $(count 'RuntimeError: unreachable'), previous instance $(count 'previous WASM instance'), null function $(count 'null function'), stale object $(count 'stale object'), new instances $(count 'F276 new instance'), refused $(count 'this call of the old one is refused'), Reinitializing $(count 'Reinitializing'), module terminated $(count 'Module terminated'), 5xx $(count ' 50[0-9] ')"

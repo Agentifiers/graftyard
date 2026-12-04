@@ -74,6 +74,7 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS core (k INTEGER PRIMARY KEY CHE
 
 impl DurableObject for Inbox {
     fn new(state: State, env: Env) -> Self {
+        graftyard_lookup::abort::install();
         state.storage().sql().exec(SCHEMA, None).expect("inbox schema");
         Inbox { state, env, inbox: RefCell::default() }
     }

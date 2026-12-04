@@ -901,6 +901,7 @@ const SCHEMA: [&str; 5] = [
 
 impl DurableObject for HookSequencer {
     fn new(state: State, env: Env) -> Self {
+        graftyard_lookup::abort::install();
         // A lane keeps nothing (`lane_post`).
         if !state.id().name().is_some_and(|n| n.starts_with(LANE_PREFIX)) {
             let sql = state.storage().sql();

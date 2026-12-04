@@ -149,6 +149,7 @@ impl SiteEnv {
 /// signed ring calls (`ring`). Anything else is refused.
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    graftyard_lookup::abort::install();
     if site_down(&env) {
         return Response::error("site down", 503);
     }
@@ -201,6 +202,7 @@ async fn ssh_active(env: &Env, ctx: &Context) -> Result<Response> {
 /// script's logs.
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    graftyard_lookup::abort::install();
     if site_down(&env) {
         return;
     }
@@ -229,6 +231,7 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
 /// (`crate::export_feed`); every other is a `PrSync` batch.
 #[event(queue)]
 async fn queue(batch: MessageBatch<serde_json::Value>, env: Env, _ctx: Context) -> Result<()> {
+    graftyard_lookup::abort::install();
     if site_down(&env) {
         batch.retry_all();
         return Ok(());

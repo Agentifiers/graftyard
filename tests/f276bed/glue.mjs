@@ -17,8 +17,10 @@ const rep = (a, b) => {
   if (!s.includes(a)) throw new Error(`glue changed: ${a.slice(0, 60)}`);
   s = s.replace(a, b);
 };
-rep("function s(r){throw r instanceof WebAssembly.Exception&&r.is(X)?r.getArg(X,0):(ne()[Y]=1,je(),r)}",
-  "function s(r){if(!(r instanceof WebAssembly.Exception&&r.is(X)))console.log(\"F276 terminated by\",String(r&&r.stack||r).split(\"\\n\").slice(0,3).join(\" | \"));throw r instanceof WebAssembly.Exception&&r.is(X)?r.getArg(X,0):(ne()[Y]=1,je(),r)}");
+// The minifier's names change with the build, so `s` and `o` are found by their bodies.
+const sRe = /function s\(r\)\{throw r instanceof WebAssembly\.Exception&&r\.is\((\w+)\)/;
+if (!sRe.test(s)) throw new Error("glue changed: s");
+s = s.replace(sRe, (m) => m.replace("{throw", "{console.log(\"F276 terminated by\",String(r&&r.stack||r).split(\"\\n\").slice(0,3).join(\" | \"));throw"));
 rep("function G(){c++,", "function G(){console.log(\"F276 new instance\",c+1,new Error().stack.split(\"\\n\").slice(2,4).join(\" |\"));c++,");
 if (process.env.INJECT) {
   // INJECT=setTimeout: a `catch` import whose error `Delay::poll` unwraps (a logged panic). INJECT=getTime: an import
@@ -28,11 +30,25 @@ if (process.env.INJECT) {
   if (!st.test(s)) throw new Error(`glue changed: ${name}`);
   s = s.replace(st, (m) => m.replace("{return", `{if(globalThis.__f276_throw>0){globalThis.__f276_throw--;throw new Error("F276 injected: ${name} threw inside wasm")}return`));
 }
+// HANDLER=log|crit: what the abort handler does instead of `schedule_reinit`, as the site's own handler would.
+// log: nothing more, so the instance stays terminated. crit: also sets the shim's `criticalError`, so its proxy makes the
+// new instance at the next object entry (`_e`) and rebuilds every object there, never inside a call.
+if (process.env.HANDLER) {
+  const crit = process.env.HANDLER === "crit" ? "globalThis.__worker_init_state.criticalError=true;" : "";
+  s = s.replace(/__wbg___wbindgen_reinit_[0-9a-f]{16}:function\(\)\{K=!0\}/, (m) => {
+    if (!m) throw new Error("glue changed: reinit");
+    return m.replace("{K=!0}", `{console.error("F276 handler: instance terminated");${crit}}`);
+  });
+  if (!s.includes("F276 handler")) throw new Error("glue changed: reinit");
+}
 if (process.env.FIX) {
   const refuse = "throw new Error(\"F276: the Wasm instance was reset; this call of the old one is refused\")";
-  rep("if(te||je(),K){G();return}throw new Error(\"Module terminated\")}else K&&G()}",
-    `if(te||je(),K){G();${refuse}}throw new Error("Module terminated")}else if(K){G();${refuse}}}`);
-  rep("i=ee.exports,i.__wbindgen_start()}", "i=ee.exports,i.__wbindgen_start(),typeof I<\"u\"&&I&&I.instanceId++}");
+  const oRe = /if\((\w+)\|\|(\w+)\(\),K\)\{G\(\);return\}throw new Error\("Module terminated"\)\}else K&&G\(\)\}/;
+  if (!oRe.test(s)) throw new Error("glue changed: o");
+  s = s.replace(oRe, (_, te, je) => `if(${te}||${je}(),K){G();${refuse}}throw new Error("Module terminated")}else if(K){G();${refuse}}}`);
+  const gRe = /(\w+)=new WebAssembly\.Instance\((\w+),(\w+)\(\)\),i=\1\.exports,i\.__wbindgen_start\(\)\}/;
+  if (!gRe.test(s)) throw new Error("glue changed: G");
+  s = s.replace(gRe, (m) => m.slice(0, -1) + ",globalThis.__worker_init_state.instanceId++}");
 }
 writeFileSync(`${dir}/index.js`, s);
 console.log(`glue rewritten${process.env.INJECT ? " +inject" : ""}${process.env.FIX ? " +fix" : ""}`);

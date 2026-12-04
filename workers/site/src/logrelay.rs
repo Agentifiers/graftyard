@@ -64,6 +64,7 @@ impl LogRelay {
 
 impl DurableObject for LogRelay {
     fn new(state: State, env: Env) -> Self {
+        graftyard_lookup::abort::install();
         LogRelay { state, env, relay: RefCell::new(None) }
     }
 

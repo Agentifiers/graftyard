@@ -17,4 +17,6 @@ graftyard-raft = { path = "../raft" }
 graftyard-release = { path = "../release" }
 graftyard-types.workspace = true
 serde_json.workspace = true
+# F276's abort handler (`abort`): `wasm_bindgen::handler` and one inline JS import.
+wasm-bindgen = "0.2"
 worker.workspace = true
