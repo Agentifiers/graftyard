@@ -30,7 +30,9 @@ const [cmd, out, name, sink, sinkTokFile, pushesArg] = process.argv.slice(2);
 const API = `${EDGE}/api/v3`;
 const ORG = 7100001;
 // The vendor App's installation on m3org: after the agents rows' 7190003 to 7190005 and graftyard-insights' 7190006.
-const INST = 7190007;
+// VENDOR_INST overrides it for a rerun: an Uninstall leaves the id's `Names` route naming the old App, so a new App
+// needs an id no route names yet.
+const INST = Number(process.env.VENDOR_INST ?? 7190007);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = { vendor: "claude", host: HOST, at: new Date().toISOString(), steps: [] };
 const step = (n, ok, detail = null) => {

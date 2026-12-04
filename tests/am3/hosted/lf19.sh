@@ -135,6 +135,7 @@ state)
 site)
   { [ -s "$O/cost.start" ] || { cost >"$O/cost.start"; date -u +%s >"$O/cost.from"; }
     stopped && { echo "not run: past the stop"; exit 3; }
+    live_guard $SITES   # F297: the live vars below come from the deployed version
     grep -q "build exit 0" "${SITE_BUILD_LOG:?}" || { echo "the site build did not finish"; exit 1; }
     live=$(plain graft-m4a-site-a)
     VARS=()
@@ -161,6 +162,7 @@ site)
   } 2>&1 | log ;;
 edge)
   { stopped && { echo "not run: past the stop"; exit 3; }
+    live_guard graft-m4a-edge   # F297: the live vars below come from the deployed version
     [ -d "${WEB:?WEB, the web build}" ] || { echo "no web build at $WEB"; exit 1; }
     ADD=32.55,18.21,32.52
     python3 tests/m4/wp3/readers.py check m4a $ADD || { echo "not run: a site does not read a format this day adds (F167)"; exit 3; }
@@ -196,6 +198,13 @@ agents)
       runner "$G" --config "$W/install.toml" agents rotate --app "${app%%:*}" --app-id "${app##*:}" \
         --account "$CLOUDFLARE_RUNNER_ACCOUNT_ID" --out "$K/agents" 2>&1 | grep -v "^ *$" | cut -c1-160; echo "rotate ${app%%:*} exit ${PIPESTATUS[0]}"
     done
+    # PUTAPPS=1 (r2, after a row left both Apps' slots at 1): commit both rotate PutApps now, so each record lists the B
+    # key the scripts sign with from the start. The PutApp clears graftyard-agent's webhook; `hook` below sets it again.
+    if [ -n "${PUTAPPS:-}" ]; then
+      for appn in graftyard-agent graftyard-workspace; do
+        node -e "import('./tests/am1/hosted/lib.mjs').then(async ({must}) => { const [r] = JSON.parse(require('fs').readFileSync('$K/agents/agents-rotate-$appn.request.json')); const o = await must(r.chain, r.cmd); console.log('PutApp ($appn) on ' + r.chain + ': ' + JSON.stringify(o?.ok ? 'ok' : o)); })"
+      done
+    fi
     TB_EXTRA=$(tb_extra) kr taskbox >/dev/null 2>&1; echo "taskbox exit $?"
     jq -c '{slots, org_concurrency, harness}' "$K/taskbox.json"
     day controller >/dev/null 2>&1; echo "controller exit $?"
