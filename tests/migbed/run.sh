@@ -5,6 +5,7 @@
 # `GRAFTYARD_MIGRATIONS=1`, its `BUCKET_<n>` local R2 buckets. `seed.mjs` makes org `m7x`, its admin `m7xa`, member
 # `m7xm` and outside user `m7xo` with PATs, and repositories `m7x/one`, `m7x/two` and `m7xa/own` with git history.
 # `driver.py` is the hosted row's driver, run here against the bed (its docstring lists the checks).
+# importbed: FORMATS=<list>->edge FORMATS_ENABLED;SITE_VARS=<json>+vars;DRIVER=<cmd> <front> <bed dir>;no seed/driver
 #   bash tests/migbed/run.sh                 # build, serve, seed, drive, stop
 #   B=<dir> bash tests/migbed/run.sh         # reuse builds in <dir>/{site,edge}
 # Needs worker-build, go, git, python3, cargo (the driver's re-import test) and tests/m0's wrangler. Run from the repository root.
@@ -29,7 +30,7 @@ for s in 0 1 2; do
   pids+=($!)
 done
 python3 - "$B" "$root" "$SP" <<'PY'
-import json, sys
+import json, os, sys
 b, root, sp = sys.argv[1], sys.argv[2], int(sys.argv[3])
 sites = json.load(open(f"{root}/tests/m3/finish/sites4.json"))[:3]
 for s in sites:
@@ -40,7 +41,7 @@ classes = [("MEMBER", "Member"), ("REGISTRY", "Registry"), ("SHARD", "GitShard")
            ("SEARCH", "SearchShard"), ("INBOX", "Inbox"), ("LOGRELAY", "LogRelay"), ("BROKER", "RunnerBroker"),
            ("RATE", "RateCounter")]
 buckets = [{"binding": f"BUCKET_{t['id']}", "bucket_name": t["bucket"]} for t in sites]
-formats = "32.1,32.4,32.5,32.6,32.7,32.9,16.2,17.2,18.2,20.1,32.10,18.4,32.8,32.12,32.14,18.3,17.6,32.13,20.2,18.12,20.9,32.29"
+formats = os.environ.get("FORMATS") or "32.1,32.4,32.5,32.6,32.7,32.9,16.2,17.2,18.2,20.1,32.10,18.4,32.8,32.12,32.14,18.3,17.6,32.13,20.2,18.12,20.9,32.29"
 json.dump({"name": "mb-front", "main": f"{b}/front.mjs", "compatibility_date": "2026-10-01",
            "services": [{"binding": "SITE0", "service": "mb-site-0"}, {"binding": "EDGE", "service": "mb-edge"}]},
           open(f"{b}/w-front.json", "w"))
@@ -49,7 +50,7 @@ for s in sites:
     json.dump({
         "name": s["script"], "main": f"{b}/site.mjs", "compatibility_date": "2026-10-01",
         "vars": {"SITE_ID": str(me), "GRAFTYARD_SITES": json.dumps(sites), "GRAFTYARD_GENESIS": json.dumps(genesis),
-                 "SHARD_URL": f"http://127.0.0.1:{sp + me}"},
+                 "SHARD_URL": f"http://127.0.0.1:{sp + me}", **json.loads(os.environ.get("SITE_VARS") or "{}")},
         "durable_objects": {"bindings": [
             {"name": f"{n}_{t['id']}", "class_name": c, **({} if t["id"] == me else {"script_name": t["script"]})}
             for n, c in classes for t in sites]},
@@ -76,8 +77,13 @@ for _ in $(seq 120); do grep -q "Ready on" "$B/dev.log" && break; sleep 1; done
 grep -q "Ready on" "$B/dev.log" || { tail -30 "$B/dev.log"; exit 1; }
 echo "bed up on $P in $B"
 F=http://127.0.0.1:$P
-node "$here/seed.mjs" "$F" "$B/bed.token" "$B" --mk || { tail -30 "$B/dev.log"; exit 1; }
-[ -n "${KEEP:-}" ] && { echo "KEEP: dev pid $DEV, shard servers ${pids[*]}"; exit 0; }
-python3 "$here/driver.py" "$F" "$B"; ok=$?
+if [ -n "${DRIVER:-}" ]; then
+  eval "$DRIVER \"\$F\" \"\$B\""; ok=$?
+else
+  node "$here/seed.mjs" "$F" "$B/bed.token" "$B" --mk || { tail -30 "$B/dev.log"; exit 1; }
+  [ -n "${KEEP:-}" ] && { echo "KEEP: dev pid $DEV, shard servers ${pids[*]}"; exit 0; }
+  python3 "$here/driver.py" "$F" "$B"; ok=$?
+fi
 if grep -qE "memory access out of bounds|RuntimeError: unreachable" "$B/dev.log"; then echo "FAIL: wasm trap in workerd's log"; ok=1; fi
+[ -n "${DRIVER:-}" ] && [ -n "${KEEP:-}" ] && { echo "KEEP: dev pid $DEV, shard servers ${pids[*]}"; exit $ok; }
 exit $ok

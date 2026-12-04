@@ -142,3 +142,38 @@ $0.08 for the row, which shares the install's meter with BF-62's idle members. A
 | 421 | a run that died stays `pending` or `exporting` |
 | 422 | `lock_repositories: true` is taken |
 | 423 | deleting an archive marks the status but leaves the object |
+
+## BF-65 end to end in local workerd (2026-12-04)
+
+Branch `m7-import-hosted`, $0. `tests/importbed/run.sh` serves migbed's bed (three site scripts of the site's own build
+and one edge, all test-faults; the edge with `GRAFTYARD_MIGRATIONS=1` and `tests/importbed/formats.txt`, which adds
+32.56, 18.20, 20.8 and 20.5; the sites with `GRAFTYARD_ACTIVITY=1`) and runs `tests/importbed/drive.mjs`: `graftyard
+import ghes` of `tests/importbed/archive.py`'s synthetic archive under m7y names, each stage's request file committed in
+order through `/_bed/identity` as the operator, then BF-65's checks through the API. `/_bed/identity` now commits a
+repository chain's command under its `RepoOwner`'s record, as it already read one; before, a `repo:` command without
+`read` went to the system record (`workers/edge/src/lib.rs`).
+
+Mapped users `m7yc` and `m7yw` exist first with PATs. The claims stage creates `m7ya`, `m7yb` and org `m7yo`; the
+accounts stage commits up to the repository's create; `m7yo/tool` is created through REST as `m7yc`, so its
+`RepoOwner` and first settings commit in band, and the stage's `CreateRepoWith` answers `Taken` as the CLI documents.
+Then the owner's stage (team `core`, collaborator `m7yw`, seven `legacy_id` rows), `m7yw` watches, and the five import
+steps on `repo:262144`. **20 of 20** (`run3.log`):
+
+| Check | Result |
+| --- | --- |
+| Claims | one account each for `m7ya`, `m7yb`, `m7yo`; none for mapped `m7yc`, `m7yw` |
+| Steps | 5 of 5 commit: Begin, 3 items (settings, label, hook), the git step, 14 items, Finish |
+| Hook | listed with its four events and no secret; **no delivery** from the import |
+| Runs | none (`.github/workflows/ci.yml` is on `main`; neither PR nor push trigger is set on this bed or on graft-m7w4, so the skip itself is the native test's) |
+| Notifications | **none** to `m7yw`, who watches and is mentioned in imported #1, #4 and a comment |
+| Numbers, `created_at`, authors, states | 1, 3, 4, 7 as the archive has them; #4 by `m7yz`, who has no account, is ghost (F255: REST renders `"user": null`) |
+| Merged #3 | `merged: true`, the archive's merge commit and `merged_at` |
+| Comments, release | `created_at`, bodies and authors as the archive; release `v1.0` with its `created_at` and author `m7ya` |
+| Refs | `main`, `fix`, `idea` and `v1.0` at the archive's objects |
+| Controls | a comment by `m7yc` on #7 mentioning `@m7yw`: one `issue_comment` delivery and one `mention` notification; the next issue is #8 |
+| Round trip | REST export of `m7yo/tool` (`exported`; the first start answered 503, a leader shedding its read just after the import, and the retry 201), downloaded, `a_downloaded_rest_export_imports_to_the_same_records`: 3 issues, 15 records the same |
+
+The round trip found a bug that the in-memory test did not cover: `migration::export` named a protected branch by the
+rule's new id, not its archive id, so a re-import's `protected_branches` differed. It now maps back through `legacy_id`
+like every other record, and `an_import_exports_the_archive_it_came_from` compares `protected_branches` too (it failed
+before the fix).

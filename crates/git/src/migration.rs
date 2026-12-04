@@ -792,7 +792,7 @@ pub fn export(
         push(
             "protected_branches",
             json!({ "type": "protected_branch", "name": &*r.pattern,
-            "url": format!("{base}/protected_branches/{}", r.id.0), "repository": base,
+            "url": format!("{base}/protected_branches/{}", old(LegacyKind::Rule, r.id)), "repository": base,
             "admin_enforced": p.enforce_admins, "required_linear_history": p.linear_history,
             "allow_force_pushes": p.force_pushes, "allow_deletions": p.deletions,
             "required_status_checks": p.checks.as_ref().map(|c| c.checks.iter().map(|(n, _)| &**n).collect::<Vec<_>>()).unwrap_or_default(),
