@@ -1010,10 +1010,10 @@ async fn authz(c: &Ctx<'_>, repo: &Repo) -> Option<AuthzFold> {
     crate::authz_read(c, repo.owner, &repo.record).await.ok().flatten()
 }
 
-/// The placement's buckets, home site first.
+/// The placement's content buckets (its Full sites', never a Witness's: F317), home site first.
 fn buckets(c: &Ctx<'_>, repo: &Repo) -> Result<Vec<(SiteId, R2)>> {
     let mut out: Vec<(SiteId, R2)> =
-        crate::buckets(c.env, c.sites)?.into_iter().filter(|(s, _)| repo.record.sites.contains(s)).collect();
+        crate::buckets(c.env, c.sites)?.into_iter().filter(|(s, _)| repo.record.content_sites().contains(s)).collect();
     out.sort_by_key(|(s, _)| *s != repo.record.home);
     Ok(out)
 }

@@ -418,7 +418,7 @@ async fn round(
         _ => {
             // While the home site failed lately, the probe starts at the record's next site.
             let first = if home_down {
-                record.sites.iter().copied().find(|s| *s != record.home).unwrap_or(record.home)
+                record.content_sites().iter().copied().find(|s| *s != record.home).unwrap_or(record.home)
             } else {
                 record.home
             };
@@ -609,7 +609,8 @@ async fn send(
     req: &RecordReq,
 ) -> std::result::Result<(SiteId, RecordRes), String> {
     let body = codec::to_bytes(req);
-    let order: Vec<SiteId> = std::iter::once(site).chain(record.sites.iter().copied().filter(|s| *s != site)).collect();
+    let order: Vec<SiteId> =
+        std::iter::once(site).chain(record.content_sites().iter().copied().filter(|s| *s != site)).collect();
     let mut last = String::new();
     for s in order {
         match crate::host::within(STORE_FOR, call(&h.env, owner, s, &body)).await {

@@ -452,7 +452,7 @@ pub fn clone_cache_buckets(network: NetworkId, home: SiteId, sites: &[SiteId], h
 /// three, main took the install's and put monorepo 1048606's chain in bucket d, a site with no shard of the group, and
 /// none on b or c (`decisions/DECISIONS.md`, "`chain-record`").
 pub fn chain_buckets(network: NetworkId, record: &graftyard_types::PlacementRecord) -> Vec<SiteId> {
-    let [a, b] = warm_sites(network, record.home, &record.sites);
+    let [a, b] = warm_sites(network, record.home, &record.content_sites());
     if a == b { vec![a] } else { vec![a, b] }
 }
 

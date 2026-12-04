@@ -1429,7 +1429,7 @@ fn placement_failing(c: &Ctx<'_>) -> bool {
 /// while they span two regions, else all of them (`graftyard_git::probe::usable`).
 fn placement_for(c: &Ctx<'_>, repo: &Repo) -> (bool, Vec<SiteId>) {
     let red = red_buckets(c);
-    let sites: Vec<SiteId> = repo.record.sites.to_vec();
+    let sites: Vec<SiteId> = repo.record.content_sites().to_vec();
     let copies = Copies::of(&repo.record);
     (
         graftyard_git::probe::failing(c.sites, &sites, red, copies),
@@ -3418,7 +3418,7 @@ fn validate_sites(record: &PlacementRecord, network: NetworkId, pinned: Option<S
     if let Some(s) = pinned {
         return vec![s];
     }
-    let [_, warm] = graftyard_git::warm_sites(network, record.home, &record.sites);
+    let [_, warm] = graftyard_git::warm_sites(network, record.home, &record.content_sites());
     let mut others: Vec<_> = record
         .sites
         .iter()
@@ -3960,7 +3960,7 @@ pub(crate) async fn commit_objects(
 ) -> std::result::Result<std::result::Result<PushOutcome, CommitFail>, String> {
     let raw = buckets(c.env, c.sites).map_err(|e| e.to_string())?;
     let refs: Vec<(SiteId, &R2)> =
-        raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+        raw.iter().filter(|(s, _)| repo.record.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
     let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
     let stage = Stage {
         network: repo.network(),
@@ -4018,7 +4018,7 @@ pub(crate) async fn push_init(
     let tips = vec![init.commit.hex()];
     let raw = buckets(c.env, c.sites).map_err(|e| e.to_string())?;
     let refs: Vec<(SiteId, &R2)> =
-        raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+        raw.iter().filter(|(s, _)| repo.record.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
     let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
     let stage = Stage {
         network: repo.network(),
@@ -4508,7 +4508,7 @@ async fn bed_archive(c: &Ctx<'_>, repo: &Repo, from: u64, to: u64) -> Result<ser
     )?;
     let raw = buckets(c.env, c.sites)?;
     let refs: Vec<(SiteId, &R2)> =
-        raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+        raw.iter().filter(|(s, _)| repo.record.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
     let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
     let place = graftyard_git::Place {
         network: net,
@@ -4616,7 +4616,7 @@ async fn bed_place_bytes(
     let raw = buckets(c.env, c.sites)?;
     let refs: Vec<(SiteId, &R2)> = raw
         .iter()
-        .filter(|(s, _)| repo.record.sites.contains(s) && (!fail || *s == repo.record.home))
+        .filter(|(s, _)| repo.record.content_sites().contains(s) && (!fail || *s == repo.record.home))
         .map(|(s, b)| (*s, b))
         .collect();
     let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
@@ -5146,7 +5146,7 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
             if let Some(at) = v["recorded"].as_u64() {
                 let raw = buckets(c.env, c.sites)?;
                 let refs: Vec<(SiteId, &R2)> =
-                    raw.iter().filter(|(s, _)| repo.record.sites.contains(s)).map(|(s, b)| (*s, b)).collect();
+                    raw.iter().filter(|(s, _)| repo.record.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
                 let events: Vec<graftyard_git::repo::RepoEvent> = serde_json::from_value(b["events"].clone())?;
                 for p in graftyard_git::repo::stored_packs(&events) {
                     let pack = graftyard_git::PackRef::Stored {

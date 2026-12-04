@@ -20,20 +20,22 @@ ENV = dict(os.environ, CARGO_TARGET_DIR=os.environ.get('CARGO_TARGET_DIR', os.pa
            PATH=os.path.expanduser('~/.cargo/bin') + ':' + os.environ['PATH'], CARGO_INCREMENTAL='0')
 
 TAIL = '\n    if a == b { vec![a] } else { vec![a, b] }'
-RULE = '    let [a, b] = warm_sites(network, record.home, &record.sites);' + TAIL
+RULE = '    let [a, b] = warm_sites(network, record.home, &record.content_sites());' + TAIL
 # graft-m1's install: four sites, a to d.
 INSTALL = '[SiteId(0), SiteId(1), SiteId(2), SiteId(3)]'
 MUTANTS = [
     ("main's rule: the install's sites, not the record's", SHARD, RULE,
      f'    let [a, b] = warm_sites(network, record.home, &{INSTALL});' + TAIL),
     ("the record's sites, but the install's when the record names fewer than it", SHARD, RULE,
-     f'    let s: &[SiteId] = if record.sites.len() < 4 {{ &{INSTALL} }} else {{ &record.sites }};\n'
+     f'    let c = record.content_sites();\n'
+     f'    let s: &[SiteId] = if record.sites.len() < 4 {{ &{INSTALL} }} else {{ &c }};\n'
      '    let [a, b] = warm_sites(network, record.home, s);' + TAIL),
     ("the record's first site stands for its home", SHARD, RULE,
-     '    let [a, b] = warm_sites(network, record.sites[0], &record.sites);' + TAIL),
+     '    let [a, b] = warm_sites(network, record.sites[0], &record.content_sites());' + TAIL),
     ("the record's home and its next site in record order, with no rendezvous", SHARD, RULE,
      '    let _ = network;\n'
-     '    let (a, b) = (record.home, *record.sites.iter().find(|s| **s != record.home).unwrap_or(&record.home));' + TAIL),
+     '    let c = record.content_sites();\n'
+     '    let (a, b) = (record.home, *c.iter().find(|s| **s != record.home).unwrap_or(&record.home));' + TAIL),
 ]
 
 

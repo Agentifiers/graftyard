@@ -313,9 +313,9 @@ pub async fn route(h: &std::rc::Rc<crate::host::Host<crate::family::Identity>>, 
     Ok(v)
 }
 
-/// The home site, then the record's next site: where an account's snapshots go.
+/// The home site, then the record's next content site: where an account's snapshots go (never a Witness, F317).
 fn sites(record: &PlacementRecord) -> Vec<SiteId> {
     let mut v = vec![record.home];
-    v.extend(record.sites.iter().copied().find(|s| *s != record.home));
+    v.extend(record.content_sites().iter().copied().find(|s| *s != record.home));
     v
 }

@@ -102,7 +102,7 @@ fn size(h: &Rc<Host<Repo>>) -> Result<Value> {
 fn sites(h: &Rc<Host<Repo>>) -> Result<Vec<SiteId>> {
     let core = h.core.borrow();
     let c = core.as_ref().ok_or_else(|| err("not joined"))?;
-    Ok(c.join.record.sites.iter().take(2).copied().collect())
+    Ok(c.join.record.content_sites().iter().take(2).copied().collect())
 }
 
 async fn get(h: &Rc<Host<Repo>>, s: SiteId, key: &str) -> Result<Vec<u8>> {

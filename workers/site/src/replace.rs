@@ -94,9 +94,19 @@ pub async fn refill(env: &Env, body: Value) -> Result<Value> {
     let from = body["from"].as_i64().map(|n| graftyard_types::NetworkId(graftyard_types::DbId(n)));
     let single = body["single"].as_bool().unwrap_or(false);
     let now = graftyard_types::Timestamp(now_ms());
-    let r = graftyard_git::refill_run(&buckets, lost, spare, now, single, from, graftyard_git::CronBudget::SITE_CRON)
-        .await
-        .map_err(|e| Error::RustError(e.0))?;
+    let rows = crate::sweep::rows(env);
+    let r = graftyard_git::refill_run(
+        &buckets,
+        &rows,
+        lost,
+        spare,
+        now,
+        single,
+        from,
+        graftyard_git::CronBudget::SITE_CRON,
+    )
+    .await
+    .map_err(|e| Error::RustError(e.0))?;
     Ok(json!({
         "done": r.done,
         "single": r.single,

@@ -120,7 +120,7 @@ struct Grant {
 impl Grant {
     fn of(c: &crate::host::Core<Repo>) -> Result<Grant> {
         let ChainId::Repo(repo) = c.join.chain else { return Err("not a repository chain".into()) };
-        let sites: Vec<SiteId> = c.join.record.sites.iter().copied().collect();
+        let sites: Vec<SiteId> = c.join.record.content_sites().to_vec();
         let fold = &c.m.group_fold().fold;
         let net = git::tiers::network(&*fold.core, repo);
         Ok(Grant {

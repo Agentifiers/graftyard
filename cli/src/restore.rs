@@ -280,6 +280,38 @@ fn restore_order(c: &ChainId) -> u8 {
     }
 }
 
+/// Each owner's last placement record in the plan's `Names` rows, in row order.
+pub fn placements(p: &Plan) -> BTreeMap<AccountId, graftyard_types::PlacementRecord> {
+    let mut out = BTreeMap::new();
+    for (c, cp) in &p.chains {
+        if !matches!(c, ChainId::Names(_)) {
+            continue;
+        }
+        for row in &cp.rows {
+            let Ok(e) = graftyard_raft::codec::from_bytes::<LogEntry<NamesEvent>>(row) else { continue };
+            let EntryBody::Events(evs) = e.body else { continue };
+            for ev in evs {
+                if let NamesEvent::Placement { owner, record } = ev {
+                    out.insert(owner, record);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The site buckets a chain's packs may go to: its owner record's content sites (F317: never a `*2w` record's
+/// Witness), or every bucket when the plan names no record for its owner.
+fn content_sites(p: &Plan, chain: ChainId) -> Option<graftyard_types::SiteSet> {
+    let repo = match chain {
+        ChainId::Repo(r) | ChainId::RepoMeta(r) => r,
+        ChainId::Network(n) => n.root(),
+        _ => return None,
+    };
+    let owner = owners(p).get(&repo).copied()?;
+    placements(p).get(&owner).map(|r| graftyard_types::SiteSet::of(r.content_sites()))
+}
+
 /// Each repository's owner, from the plan's `Names` rows (`RepoOwner` and `ForkOwner`).
 pub fn owners(p: &Plan) -> BTreeMap<RepoId, AccountId> {
     let mut out = BTreeMap::new();
@@ -590,7 +622,15 @@ fn put_new(s3: &S3, key: &str, body: &[u8], meta: &[(String, String)]) -> PutOut
 /// pack is not in two regions. A vault that does not answer fails the whole apply instead, so a rerun copies it.
 /// `rolled`: a roll among the restored rows consumed the pack, so its produced pack serves it, and a source without it
 /// (a lifeboat never pulls one, `graftyard_lifeboat::pass::rolled_off`) holds no chain: `Ok(false)`, nothing copied.
-fn copy_pack(src: &Source, dst: &Sites, chain: ChainId, n: &PackNeed, rolled: bool) -> Res<Result<bool, String>> {
+/// `content`: the sites whose buckets may take it (`content_sites`), `None` for all of them.
+fn copy_pack(
+    src: &Source,
+    dst: &Sites,
+    chain: ChainId,
+    n: &PackNeed,
+    rolled: bool,
+    content: Option<graftyard_types::SiteSet>,
+) -> Res<Result<bool, String>> {
     let key = R2Key::Pack { network: n.network, id: n.id }.to_string();
     let Some(body) = src.get(&key)? else {
         return Ok(if rolled { Ok(false) } else { Err(format!("{key} is not in the vault")) });
@@ -598,8 +638,12 @@ fn copy_pack(src: &Source, dst: &Sites, chain: ChainId, n: &PackNeed, rolled: bo
     if body.len() as u64 != n.bytes || Digest(Sha256::digest(&body).into()) != n.checksum {
         return Ok(Err(format!("{key} in the vault is not the bytes the row's PackRef names")));
     }
-    let results: Vec<(SiteId, Region, PutOutcome)> =
-        dst.buckets.iter().map(|(s, r, b)| (*s, *r, put_new(&dst.of(b), &key, &body, &[]))).collect();
+    let results: Vec<(SiteId, Region, PutOutcome)> = dst
+        .buckets
+        .iter()
+        .filter(|(s, ..)| content.is_none_or(|c| c.contains(*s)))
+        .map(|(s, r, b)| (*s, *r, put_new(&dst.of(b), &key, &body, &[])))
+        .collect();
     let sites = match durable_sites(&results, Copies::TwoRegions) {
         Ok(sites) => sites,
         Err(e) => {
@@ -626,8 +670,9 @@ fn copy_pack(src: &Source, dst: &Sites, chain: ChainId, n: &PackNeed, rolled: bo
 pub fn copy_packs(p: &Plan, src: &Source, dst: &Sites) -> Res<(BTreeMap<ChainId, Vec<String>>, usize)> {
     let (mut held, mut copied) = (BTreeMap::new(), 0);
     for (c, cp) in &p.chains {
+        let content = content_sites(p, *c);
         for n in &cp.packs {
-            match copy_pack(src, dst, *c, n, cp.rolled.contains(&n.id))? {
+            match copy_pack(src, dst, *c, n, cp.rolled.contains(&n.id), content)? {
                 Ok(true) => copied += 1,
                 Ok(false) => {}
                 Err(why) => held.entry(*c).or_insert_with(Vec::new).push(why),
@@ -1486,10 +1531,47 @@ mod tests {
         let (url, seen) = serve(3, |s| (if s.line.contains("/b2/") { 500 } else { 200 }, String::new()));
         let mut one = sites(&url);
         one.buckets[1].1 = Region::Enam;
-        let (held, copied) = copy_packs(&p1, &Source::Dir(vault), &one).unwrap();
+        let (held, copied) = copy_packs(&p1, &Source::Dir(vault.clone()), &one).unwrap();
         assert_eq!((copied, held[&ok].len()), (0, 1));
         assert!(held[&ok][0].contains("in 1 regions"), "{:?}", held[&ok]);
         assert_eq!((0..3).filter_map(|_| seen.recv().ok()).filter(|r| r.line.contains("committed/")).count(), 0);
+        // F317: an `Eu2w` owner on [1, 0, 2] (site 2 its Witness), named by the plan's `Names` rows: the pack and its
+        // marker go to buckets 1 and 0 only, never to the Witness site's bucket 2.
+        use graftyard_raft::{Format, Term, TierSet, codec};
+        let owner = AccountId(DbId(5));
+        let eu = graftyard_types::PlacementRecord {
+            name: graftyard_types::PlacementName::Eu2w,
+            sites: [SiteId(1), SiteId(0), SiteId(2)].into_iter().collect(),
+            home: SiteId(1),
+            generation: 1,
+            moving_from: None,
+            at: Timestamp(1),
+        };
+        let names_row = codec::to_bytes(&LogEntry::<NamesEvent> {
+            term: Term(1),
+            index: Index(1),
+            prev: Digest([0; 32]),
+            format: Format { family: 0x10, version: 4 },
+            tiers: TierSet::CORE,
+            at: Timestamp(60_000),
+            requests: Default::default(),
+            extend: None,
+            body: EntryBody::Events(
+                [NamesEvent::Placement { owner, record: eu }, NamesEvent::RepoOwner { repo: RepoId(DbId(77)), owner }]
+                    .into_iter()
+                    .collect(),
+            ),
+        });
+        let mut p2 = Plan::default();
+        p2.chains.insert(ok, cp(vec![a.clone()]));
+        p2.chains
+            .insert(ChainId::Names(graftyard_types::NameShard(3)), ChainPlan { rows: vec![names_row], ..cp(vec![]) });
+        let (url, seen) = serve(4, |_| (200, String::new()));
+        let (held, copied) = copy_packs(&p2, &Source::Dir(vault), &sites(&url)).unwrap();
+        assert_eq!((copied, held.len()), (1, 0), "{held:?}");
+        let lines: Vec<String> = (0..4).map(|_| seen.recv().unwrap().line).collect();
+        assert!(lines.iter().all(|l| !l.contains("/b2/")), "the Witness site's bucket took nothing: {lines:?}");
+        assert_eq!(lines.iter().filter(|l| l.contains("/b0/") || l.contains("/b1/")).count(), 4, "{lines:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

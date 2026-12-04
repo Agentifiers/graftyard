@@ -249,11 +249,11 @@ impl SiteHost<'_> {
         Some(git::tiers::network(&*c.m.group_fold().fold.core, repo))
     }
 
-    /// The record's sites' buckets.
+    /// The record's content sites' buckets (`PlacementRecord::content_sites`: never a Witness's, F317).
     fn buckets(&self) -> std::result::Result<Vec<(SiteId, git::host::R2)>, String> {
         let (_, record) = self.chain()?;
         record
-            .sites
+            .content_sites()
             .iter()
             .map(|s| Ok((*s, git::host::R2(self.h.env.bucket(&format!("BUCKET_{}", s.0)).map_err(|e| e.to_string())?))))
             .collect()
@@ -648,8 +648,9 @@ async fn promote(env: &Env, p: &Promote) -> std::result::Result<Option<PackRef>,
     let ChainId::Repo(to_repo) = to_chain else { return Err("not a repository chain".into()) };
     let to_network =
         if p.into.is_some() { NetworkId::of_root(to_repo) } else { p.network.unwrap_or(NetworkId::of_root(repo)) };
+    // Only the record's content sites: a `*2w` owner's Witness bucket takes no pack (F317).
     let raw: Vec<(SiteId, git::host::R2)> = to_record
-        .sites
+        .content_sites()
         .iter()
         .map(|s| Ok((*s, git::host::R2(env.bucket(&format!("BUCKET_{}", s.0)).map_err(|e| e.to_string())?))))
         .collect::<std::result::Result<_, String>>()?;
