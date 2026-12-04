@@ -7,7 +7,7 @@
 //! - **Who.** An org's routes are its admins' (404 for anyone else, as GHES hides an org's migrations); `/user`'s are the
 //!   token's user's own. A start names repositories the owner owns and the caller administers; any other is 404.
 //! - **Store.** Each export is one status object and its archive under `migration/<owner>/<id>/` in the owner's home
-//!   bucket, through the R2 binding (`artifacts::home_bucket`). No chain holds a migration, and nothing here calls the
+//!   bucket, through the R2 binding (`home_bucket`). No chain holds a migration, and nothing here calls the
 //!   Cloudflare API.
 //! - **Run.** The start answers 201 `pending` and exports after the reply (`waitUntil`): `exporting`, each repository's
 //!   tiers and its whole history from the git cache shard, the archive, then `exported`, or `failed` (any read after
@@ -22,7 +22,7 @@ use graftyard_git::host::R2;
 use graftyard_git::migrations::{self as mig, ExportOwner, ExportRepo, ExportTeam, Refused, Status};
 use graftyard_git::refs::{ObjectId, RefName};
 use graftyard_identity::{AccountKind, Actor, AuthzFold, AuthzRead, Principal, UserId};
-use graftyard_types::{AccountId, ChainId, Timestamp};
+use graftyard_types::{AccountId, Timestamp};
 use graftyard_wire::{Host, Page, Reply};
 use serde_json::Value;
 use worker::*;
@@ -46,6 +46,17 @@ pub fn ours(m: &Method, segs: &[&str]) -> bool {
             | (Method::Get | Method::Post, ["user", "migrations"])
             | (Method::Get, ["user", "migrations", _, "archive" | "repositories"])
     )
+}
+
+/// The owner's home bucket: its `Placement` record's home site's `BUCKET_<n>`, as an Actions shard's
+/// (`artifacts::home_bucket`), without an Actions chain.
+async fn home_bucket(c: &Ctx<'_>, owner: AccountId) -> std::result::Result<Bucket, String> {
+    #[cfg(feature = "test-faults")]
+    if c.env.var("GRAFTYARD_BED_TWIRP").is_ok_and(|v| v.to_string() == "1") {
+        return c.env.bucket("BED_ARTIFACTS").map_err(|e| e.to_string());
+    }
+    let record = crate::placement(c, owner).await?.ok_or("the owner has no Placement row")?;
+    c.env.bucket(&format!("BUCKET_{}", record.home.0)).map_err(|e| e.to_string())
 }
 
 /// The owner a route names, once the caller may act for it.
@@ -81,7 +92,7 @@ pub async fn route(c: &Ctx<'_>, req: &mut Request, segs: &[&str], query: &str) -
             }
         }
     };
-    let bucket = match crate::artifacts::home_bucket(c, ChainId::Authz(owner.id)).await {
+    let bucket = match home_bucket(c, owner.id).await {
         Ok(b) => R2(b),
         Err(e) => return Ok(crate::api::unavailable(&e)),
     };
@@ -275,14 +286,22 @@ fn run_after(c: &Ctx<'_>, owner: &Owner, who: &Principal, id: i64) {
         let ctx = Context::new(js);
         let bg = Ctx::background(&env, &ctx, &cfg, &sites, anchor, 0, fields, false);
         let o = Owner { id: owner_id, login, org, authz };
-        let bucket = match crate::artifacts::home_bucket(&bg, ChainId::Authz(o.id)).await {
+        let bucket = match home_bucket(&bg, o.id).await {
             Ok(b) => R2(b),
             Err(e) => return console_error!("migration {id}: the bucket: {e}"),
         };
         let Ok(Some(s)) = mig::begin(&bucket, o.id, id, crate::now()).await else { return };
         let archive = Box::pin(export(&bg, &o, &who, &s)).await;
-        if let Err(e) = mig::finish(&bucket, o.id, id, archive, crate::now).await {
-            console_error!("migration {id}: {}", e.0);
+        let (ran_ms, why) = (crate::now().0 - s.created_at.0, archive.as_ref().err().cloned());
+        match mig::finish(&bucket, o.id, id, archive, crate::now).await {
+            // One line per run: how long it took and how it ended, F293's measured figure.
+            Ok(Some(f)) => console_log!(
+                "migration {id}: {} after {ran_ms} ms{}",
+                f.state.name(),
+                why.map(|w| format!(": {w}")).unwrap_or_default()
+            ),
+            Ok(None) => {}
+            Err(e) => console_error!("migration {id}: {}", e.0),
         }
     });
 }
@@ -305,6 +324,7 @@ async fn export(c: &Ctx<'_>, o: &Owner, who: &Principal, s: &Status) -> std::res
     for (_, rd) in &reads {
         logins.extend(rd.dir.logins.clone());
     }
+    logins.insert(o.id.0.0, o.login.clone());
     let mut want: std::collections::BTreeSet<AccountId> = o.authz.members.keys().map(|u| u.0).collect();
     for (_, u) in o.authz.grants.keys() {
         want.insert(u.0);
@@ -364,7 +384,9 @@ async fn export(c: &Ctx<'_>, o: &Owner, who: &Principal, s: &Status) -> std::res
             })
             .collect(),
     };
-    let users: Vec<String> = logins.values().filter(|l| !l.eq_ignore_ascii_case(&o.login)).cloned().collect();
+    // An org is its own record; a user export's owner is one of its users.
+    let users: Vec<String> =
+        logins.values().filter(|l| o.org.is_none() || !l.eq_ignore_ascii_case(&o.login)).cloned().collect();
     let who_map = Logins(logins.clone());
     mig::archive(&c.cfg.host, &owner, &repos, &users, &who_map, &s.options)
 }
@@ -423,7 +445,7 @@ pub async fn download(c: &Ctx<'_>, req: &Request, rest: &str) -> Result<Response
     let [o, i, nonce] = parts.as_slice() else { return gone() };
     let (Ok(o), Ok(i)) = (o.parse::<i64>(), i.parse::<i64>()) else { return gone() };
     let owner = AccountId(graftyard_types::DbId(o));
-    let bucket = match crate::artifacts::home_bucket(c, ChainId::Authz(owner)).await {
+    let bucket = match home_bucket(c, owner).await {
         Ok(b) => b,
         Err(_) => return Response::error("Service Unavailable", 503),
     };

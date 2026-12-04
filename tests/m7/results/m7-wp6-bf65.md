@@ -107,7 +107,13 @@ behind the edge's `GRAFTYARD_MIGRATIONS`, each export a status object and its ar
 | Replies | `crates/api/tests/surfaces.rs`, `migrations_replies_are_ghes_s`: 15 replies (201, 200, list, repositories, 302 with `location`, 204s, the lock's 422 and an invalid body's 422, under an org and under `/user`), each valid against `ghes-3.22.json` by `crates/api/gh/validate.py` |
 | Off | `tests/edgeboot/run.sh`, both builds: all 11 routes and the archive download answer 404 with `GRAFTYARD_MIGRATIONS` unset, no 500 or trap |
 
-Not hosted: the export's run time and memory against `waitUntil` (F293).
+| Served (`tests/migbed`) | the edge's and the site's own builds in local workerd with local shard servers and buckets, `GRAFTYARD_MIGRATIONS=1`: 34 of 34 (2026-12-04). The org export of `m7x/one` and `m7x/two` and the user export of `m7xa/own` export in 0.1 to 0.5 s, download through the 302 with no token, unpack, pass `git fsck --strict --no-dangling` with every ref at the object `git ls-remote` reads, and import again to the same records (`a_downloaded_rest_export_imports_to_the_same_records`). The org member and the outsider get 404 on the org's list, start and export, and the outsider on m7xa's export. `m7x/big` (40 MiB of random bytes) fails in 1.7 s, `the repository's pack is over the export's 33554432 bytes (F293)`; `m7x/mid` (24 MiB) exports in 3.3 s, a 25,179,209-byte archive. No wasm trap |
+
+The bed found two bugs the type checks did not: every route answered 503 on a real install, because the owner's bucket
+was read through `artifacts::home_bucket`, which takes an Actions chain only (it now reads the owner's `Placement`
+record), and a user export left its owner out of `users`, so the user's own records imported as `ghost`.
+
+Not hosted yet: the export's run time and memory against `waitUntil` on Cloudflare (F293).
 
 `tests/m0carried/plant421.py`, plants 421 to 423, each caught:
 
