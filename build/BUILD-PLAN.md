@@ -2259,6 +2259,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **F295 built (2026-12-04, branch `m7-f295`, $0), the lead's ruling.** The site's sweep and fold audit each run in their own Cron Trigger invocation (`*/15` and `7,22,37,52`), so neither spends the other's subrequests (`decisions/DECISIONS.md`, "`site-crons`"). Hosted proof rides the next graft-m2b row that turns GC on.
 
+**F291 fixed in code (2026-12-04, branch `m7-f291`, $0), the lead's order.** Each edge isolate now also sends its unsent SLO counts from a `waitUntil` timer 20 s after a request, so an idle isolate's last minute reaches `SLO_STREAM` (`decisions/DECISIONS.md`, "`slo-flush`"). On main the native test sent 0 of 200 reads and edgeboot's bound stream got 0 of 30; now all, each once. `tests/m0carried/plant362.py` mutants 28 to 30. Left: the GC-on row on graft-m2b ($2 stop), which carries F295's and F291's hosted checks and F290's force-pushed-tip compose case.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

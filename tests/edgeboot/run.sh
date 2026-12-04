@@ -40,6 +40,18 @@ open(f"{b}/front.js", "w").write(
 json.dump({"name": "edgeboot-front", "main": f"{b}/front.js", "compatibility_date": "2026-10-01",
            "services": [{"binding": "EDGE", "service": "edgeboot"}]}, open(f"{b}/front.json", "w"))
 open(f"{b}/.dev.vars", "w").write("BED_TOKEN=edgeboot-bed\n")
+# F291's check (below): the edge with `SLO_STREAM` bound to a worker whose `send` logs the running sum of the counts
+# it got, as a Basin Pipelines stream binding takes rows.
+w = json.load(open(f"{b}/wrangler.json"))
+w["name"] = "edgeboot-slo-edge"
+w["services"] = [{"binding": "SLO_STREAM", "service": "edgeboot-slo"}]
+json.dump(w, open(f"{b}/slo-edge.json", "w"))
+open(f"{b}/slo.js", "w").write(
+    "import { WorkerEntrypoint } from 'cloudflare:workers';\nlet sum = 0;\n"
+    "export default class extends WorkerEntrypoint { async fetch() { return new Response(String(sum)); }"
+    " async send(rows) { for (const r of rows) sum += r.total; console.log(`slo counts sent ${sum}`); } }\n")
+json.dump({"name": "edgeboot-slo", "main": f"{b}/slo.js", "compatibility_date": "2026-10-01"},
+          open(f"{b}/slo.json", "w"))
 PY
 "$W" dev --port $P -c "$B/wrangler.json" >"$B/dev.log" 2>&1 & DEV=$!
 trap 'kill $DEV 2>/dev/null; wait $DEV 2>/dev/null; rm -rf "$B"' EXIT
@@ -239,4 +251,19 @@ if [ -z "${PRODUCT:-}" ]; then
   { [ "$codes" = " 200 200 200" ] && [ "$term" = 1 ] && [ "$reinit" = 1 ] && ! grep -q 'Module terminated' "$B/dev.log"; } \
     || { echo "  FAIL: a terminated instance must be replaced at the next entry"; ok=0; }
 fi
+# F291: an isolate that gets no later request still sends its last counts. 30 reads, then none: within
+# `SLO_FLUSH_MS` (20 s) and the `waitUntil` that waits it out, the stream must have got all 30, once each. Before F291
+# the open minute went only with the reply that opened the next, so an idle isolate sent nothing.
+SP=$((P + 2))
+"$W" dev --port $SP -c "$B/slo-edge.json" -c "$B/slo.json" >"$B/slo.log" 2>&1 & SLO=$!
+trap 'kill $DEV ${FRONT:-} $SLO 2>/dev/null; wait $DEV ${FRONT:-} $SLO 2>/dev/null; rm -rf "$B"' EXIT
+for _ in $(seq 90); do grep -q "Ready on" "$B/slo.log" && break; sleep 1; done
+codes=$(for _ in $(seq 30); do
+  curl -s -m 30 -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$SP/_services/token/.well-known/openid-configuration"
+done | sort | uniq -c | tr -s ' \n' ' ')
+sleep 25
+got=$(grep -o 'slo counts sent [0-9]*' "$B/slo.log" | tail -1 | tr -dc 0-9)
+echo "slo stream: 30 reads ($codes), then idle 25 s: ${got:-0} counts sent"
+[ "${got:-0}" = 30 ] || { echo "  FAIL: an idle isolate must send each count once"; ok=0; }
+[ "$(grep -c 'out of bounds\|RuntimeError' "$B/slo.log")" = 0 ] || { echo "  FAIL: trap with SLO_STREAM bound"; ok=0; }
 [ $ok = 1 ] && echo PASS || { echo FAIL; exit 1; }

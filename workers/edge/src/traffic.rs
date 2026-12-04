@@ -2,8 +2,9 @@
 //! Engine and Basin Pipelines). Each client request writes one point to the `TRAFFIC` binding: the repository chain it
 //! resolved, the client's region, its journey, and whether it failed, which `graft-ops`'s daily `place_learners` and
 //! the operator's SLO queries read. Each isolate also sums its requests per minute, journey and region, and sends the
-//! finished minute to the `SLO_STREAM` Basin Pipelines stream after the reply that opened the next one, so SLO history
-//! lands in an Iceberg table that Basin SQL queries (`graftyard slo query`). A script without either binding writes
+//! finished minute to the `SLO_STREAM` Basin Pipelines stream after the reply that opened the next one, and whatever is
+//! still unsent from a `waitUntil` timer `SLO_FLUSH_MS` after a request (F291), so an idle isolate's last minute lands
+//! too. SLO history lands in an Iceberg table that Basin SQL queries (`graftyard slo query`). A script without either binding writes
 //! nothing; a failed write is logged and never fails the request. No Cloudflare API call: both are binding calls.
 
 use std::cell::RefCell;
@@ -51,14 +52,32 @@ pub(crate) fn count(
     if !has_stream(env) {
         return;
     }
-    let done = MINUTE.with(|m| m.borrow_mut().add(graftyard_lookup::now_ms(), journey, region, bad));
+    let now = graftyard_lookup::now_ms();
+    let (done, arm) = MINUTE.with(|m| {
+        let mut m = m.borrow_mut();
+        (m.add(now, journey, region, bad), m.arm(now))
+    });
     if !done.is_empty() {
         let env = env.clone();
+        ctx.wait_until(async move { stream(&env, done).await });
+    }
+    // F291: an isolate that gets no later request still sends its last counts, `SLO_FLUSH_MS` after this one.
+    if arm {
+        let env = env.clone();
         ctx.wait_until(async move {
-            if let Err(e) = send(&env, &done).await {
-                console_error!("slo stream: {} rows not sent: {e}", done.len());
-            }
+            Delay::from(std::time::Duration::from_millis(traffic::SLO_FLUSH_MS)).await;
+            let rows = MINUTE.with(|m| m.borrow_mut().flush());
+            stream(&env, rows).await;
         });
+    }
+}
+
+async fn stream(env: &Env, rows: Vec<SloRow>) {
+    if rows.is_empty() {
+        return;
+    }
+    if let Err(e) = send(env, &rows).await {
+        console_error!("slo stream: {} rows not sent: {e}", rows.len());
     }
 }
 
