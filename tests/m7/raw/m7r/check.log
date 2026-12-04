@@ -1,0 +1,15 @@
+2026-12-04T10:43:51.481Z PASS m7ra keep PAT: GET /user 200 login m7ra id 7310001
+2026-12-04T10:43:52.555Z PASS m7rb keep PAT: GET /user 200 login m7rb id 7310002
+2026-12-04T10:43:53.333Z PASS m7ra late PAT (revoked after the cutoff): GET /user 401
+2026-12-04T10:43:54.416Z PASS m7rb late PAT (never revoked): GET /user 200
+2026-12-04T10:43:56.754Z PASS GET /orgs/m7rorg: 200 id 7310010
+2026-12-04T10:43:58.074Z PASS m7ra's membership in m7rorg: 200 admin
+2026-12-04T10:43:58.851Z FAIL m7ra's SSH keys: 200 [45501977206941, 179698527540964]: keep 45501977206941 listed, late 179698527540964 not
+2026-12-04T10:44:02.442Z PASS GET /repos/m7ra/own: 200 id 65536
+2026-12-04T10:44:07.964Z PASS m7ra/own main over HTTPS: 20f291eeb0f621e3e829bb16c3d3c125f25b823b (set A's 20f291eeb0f621e3e829bb16c3d3c125f25b823b)
+2026-12-04T10:44:12.087Z PASS GET /repos/m7rorg/orgrepo: 200 id 131072
+2026-12-04T10:44:17.044Z PASS m7rorg/orgrepo main over HTTPS: f21d3527978b5a07b2ee562ef250a9f10565e112 (set A's f21d3527978b5a07b2ee562ef250a9f10565e112)
+2026-12-04T10:44:17.841Z PASS m7ra/after (created after the cutoff): 404
+2026-12-04T10:44:20.263Z PASS m7ra/own clone, fsck --strict clean: files [README.md, a1.txt, a2.txt]
+2026-12-04T10:44:23.375Z PASS m7ra/own takes a push after the restore: main b7ed093903beb0e069a37dac563ac791f5528744 (pushed b7ed093903beb0e069a37dac563ac791f5528744)
+1 checks failed

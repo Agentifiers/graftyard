@@ -1,0 +1,3 @@
+installed: the Release group committed genesis 0984d9ec321a04c2505d95b9087385372f7b4ae99132f06c904bb001138397ea at index 3
+Terminated                 timeout 3600 $G --config install.toml install --genesis genesis.signed --edge $SRC
+install exit 143

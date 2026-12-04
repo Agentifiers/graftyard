@@ -1,0 +1,2 @@
+installed: the Release group committed genesis 37e042e8521f0cf84eea4ff5f16cf5e3bc200a89558d503197dd4de5f5674816 at index 3
+a restore genesis: run `graftyard restore apply`, which creates the shards the source lacks

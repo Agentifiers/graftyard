@@ -1,0 +1,7 @@
+{"lock_clear": 200, "errors": []}
+{"emptied": 32, "refused": [], "left": 0}
+{"bucket_delete": 200, "errors": []}
+{"script":"graft-m7r-vault","deleted":true,"errors":[]}
+{"vault_bucket_left":[]}
+{"vault_script_left":[]}
+{"vault_token_deleted":true}

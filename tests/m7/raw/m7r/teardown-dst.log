@@ -1,0 +1,27 @@
+git#0#net:65536 200
+{"torn_down": 2, "codes": {"200": 2}}
+sweep: no shard container running
+{"consumer_deleted":true}
+{"consumer_deleted":true}
+{"consumer_deleted":true}
+{"script":"graft-m7r-dst-edge","deleted":true,"errors":[]}
+{"script":"graft-m7r-dst-site-a","deleted":true,"errors":[]}
+{"script":"graft-m7r-dst-site-b","deleted":true,"errors":[]}
+{"script":"graft-m7r-dst-site-c","deleted":true,"errors":[]}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+{"container_app_deleted":true}
+graft-m7r-dst-site-a-packs: {"emptied": 13, "refused": [], "left": 0}
+graft-m7r-dst-site-a-packs: {"bucket_delete": 200, "errors": []}
+graft-m7r-dst-site-b-packs: {"emptied": 7, "refused": [], "left": 0}
+graft-m7r-dst-site-b-packs: {"bucket_delete": 200, "errors": []}
+graft-m7r-dst-site-c-packs: {"emptied": 9, "refused": [], "left": 0}
+graft-m7r-dst-site-c-packs: {"bucket_delete": 200, "errors": []}
+{"queue_deleted":true}
+{"queue_deleted":true}
+{"queue_deleted":true}
+read-back graft-m7r-dst: scripts [] containers [] buckets [] queues []
+{"site_token_deleted":true}

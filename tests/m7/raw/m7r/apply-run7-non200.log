@@ -1,0 +1,10 @@
+copied 2 packs into the site buckets; 0 chains held read-only
+tokens:1003: 503 index 4 leader null opened null
+tokens:1067: 503 index 4 leader null opened null
+graftyard: 2 of 3410 chains are not restored and open yet; restore-apply.json lists them, run apply again
+
+real	11m29.006s
+user	1m2.189s
+sys	0m12.117s
+apply exit 1
+6818 chains answered 200
