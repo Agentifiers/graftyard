@@ -1008,3 +1008,45 @@ So F299's re-arm from the read is hosted in three cases and failed in none. `tes
 no network) checks the pairing, the bound and slack, the long-alarm case, only Unread reads judged, both exclusions,
 and both rows' totals; pairing by the alarm that holds the read (the old reader), dropping the error exclusion, or no
 slack each fail it. The hold under a slow answer with a pin set is still not hosted.
+
+## What is left on this list after F319 ($0, 2026-12-04)
+
+The lead asked what is left on this list that needs no row. Each line's state, read from the rows above:
+
+| Line | State | Left |
+| --- | --- | --- |
+| BF-79 a | **PASS** (fh2) | Nothing |
+| BF-79 b | **PASS** (fb2, 10 of 10 cells and F282's two clauses) | Nothing |
+| BF-79 c | **PASS** (fh1) | Nothing |
+| BF-79 d | **PASS** (fh3) | Nothing |
+| F200 refusal | **PASS** (fh1) | F200 stays open as a known gap, the lead's ruling |
+| B0-36 fork | **PASS** (fh2) | Nothing |
+| L0-12 Graftyard-run | **PASS** (fh2, run 2) | Nothing |
+| A3 fork | **PASS, every clause** (fh5, fh6, fh7) | F319 and F299's pinned hold, below |
+| A3 in-repo control | **PASS** (fh1, fh3) | Nothing |
+| LF-9 fork | **PASS on its counts** (fh1, run 2), but not on the rule | Needs a row; the driver is fixed now, below |
+
+**LF-9 fork, why it is not settled.** fh1 ran before F203 was fixed, so none of its fork pushes reached the token rule.
+Of the 100 `graftyard-agent` pushes to the fork, 56 were refused "agent admission full, retry after 1s" and 44 were F203's
+refusal. The counts were met, but no push showed the rule that refuses it, and the line has not run since. The row also
+left out the plan's fourth case: a `graftyard_task` mint for a repository that is neither the base nor its fork.
+`fork.mjs lf9` now covers both:
+
+- A push refused on admission is sent again after its `retry-after`, up to 5 times.
+- Each refusal is recorded with git's HTTP status when git names one.
+- 100 `graftyard-workspace` mints name `<base>-other`, a repository in the base's org.
+
+The token rule is checked natively. `crates/git/tests/fork_mode.rs`, `a_task_token_may_name_the_fork_for_the_workspace_app_only`,
+refuses `graftyard-agent` on the fork and a third repository for both Apps. The line needs one hosted run, about $0.05 to $0.20 by this plan's Cost table,
+and it fits on the next fork row.
+
+**Open, each needing a row:**
+- F319: no Sandbox starts before the workspace token's 201.
+- F299: the hold under a slow answer with a pin set.
+- LF-9 fork: the rerun above.
+
+Nothing else on the list can move at $0.
+
+The LM-3 gate ledger (`lm3-gate.md`, clause 2) and DECISIONS "`fork-mode-hosted`" still said fork-mode A3 was not
+built or not hosted. Both now cite fh5 to fh7. OPEN-QUESTIONS F202 and F273 now cite their hosted rows (fh3, fb2, and
+fh5 to fh7).

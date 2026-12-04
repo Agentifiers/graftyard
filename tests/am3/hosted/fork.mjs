@@ -458,9 +458,14 @@ if (line === "repo") {
   ev({ rule_removed: (await api("DELETE", `${V3}/branches/main/protection`, admin)).status });
   px.close();
 } else if (line === "lf9") {
-  // LF-9's fork lines, with the org in fork mode and a live task whose fork exists.
+  // LF-9's fork lines, with the org in fork mode and a live task whose fork exists. fh1's counts held, but 56 of its
+  // 100 agent pushes to the fork were "agent admission full" and the rest were F203's refusal, so neither showed the
+  // token rule: a push refused on admission is sent again after its retry-after (up to 5 times), and each push
+  // records its HTTP status when git names one, so the counts below are the rule's refusals.
   await setMode("fork");
   const g = await clone();
+  const other = `${name}-other`;
+  ev({ other_repo: (await api("POST", "/api/v3/orgs/m3org/repos", admin, { name: other, private: true, auto_init: true })).status });
   const id = await liveTask(g, "lf9 fork");
   check(!!id, "a live fork-mode task");
   if (id) {
@@ -468,20 +473,33 @@ if (line === "repo") {
     check(!!fork, `the workspace fork ${WS} exists`);
     const ag = await tok("agent", { repositories: [name], graftyard_task: id });
     const ws = await tok("workspace", { repositories: [name], graftyard_task: id }, INST.ws_org).catch((e) => (ev({ ws_mint: short(e.message) }), null));
-    const a = [], b = [], c = [], d = [];
+    const a = [], b = [], c = [], d = [], e = [];
     const gf = await clone(admin, WS).catch(() => null);
-    for (let i = 0; i < N; i++) { commitAt(g, `lf9/a${i}.txt`, `a${i}`); g.as(ag); a.push(pushResult(g.run(["push", "-q", "origin", `HEAD:refs/heads/graftyard/${id}/a${i}`]))); }
-    if (gf) for (let i = 0; i < N; i++) { commitAt(g, `lf9/b${i}.txt`, `b${i}`); g.as(ag); b.push(pushResult(g.run(["push", "-q", gf.url, `HEAD:refs/heads/graftyard/${id}/b${i}`]))); }
-    if (ws) for (let i = 0; i < N; i++) { commitAt(g, `lf9/c${i}.txt`, `c${i}`); g.as(ws); c.push(pushResult(g.run(["push", "-q", "origin", `HEAD:refs/heads/graftyard/${id}/c${i}`]))); }
+    const pushAs = async (who, url, ref) => {
+      for (let k = 0; ; k++) {
+        g.as(who);
+        const r = g.run(["push", "-q", url, ref]);
+        const wait = r.ok ? null : r.out.match(/agent admission full, retry after (\d+)s/)?.[1];
+        if (wait && k < 5) { await sleep(Number(wait) * 1000); continue; }
+        return r.ok ? "accepted" : (r.out.match(/returned error: \d+/)?.[0] ?? pushResult(r));
+      }
+    };
+    for (let i = 0; i < N; i++) { commitAt(g, `lf9/a${i}.txt`, `a${i}`); a.push(await pushAs(ag, "origin", `HEAD:refs/heads/graftyard/${id}/a${i}`)); }
+    if (gf) for (let i = 0; i < N; i++) { commitAt(g, `lf9/b${i}.txt`, `b${i}`); b.push(await pushAs(ag, gf.url, `HEAD:refs/heads/graftyard/${id}/b${i}`)); }
+    if (ws) for (let i = 0; i < N; i++) { commitAt(g, `lf9/c${i}.txt`, `c${i}`); c.push(await pushAs(ws, "origin", `HEAD:refs/heads/graftyard/${id}/c${i}`)); }
     for (let i = 0; i < N; i++) d.push(String((await ghs({ repositories: [name], graftyard_task: id })).status));
-    const [ca, cb, cc, cd] = [count(a), count(b), count(c), count(d)];
-    ev({ agent_to_base: ca, agent_to_fork: cb, workspace_to_base: cc, third_app: cd });
+    // A repository that is neither the base nor its fork, named by graftyard-workspace's install on the base's org.
+    for (let i = 0; i < N; i++) e.push(String((await mint("workspace", { repositories: [other], graftyard_task: id })).status));
+    const [ca, cb, cc, cd, ce] = [count(a), count(b), count(c), count(d), count(e)];
+    ev({ agent_to_base: ca, agent_to_fork: cb, workspace_to_base: cc, third_app: cd, fourth_repo: ce });
     check(!ca.accepted && total(ca) === N, `${N} of ${N} graftyard-agent pushes to the base refused`);
     check(!cb.accepted && total(cb) === N, `${N} of ${N} graftyard-agent pushes to the fork refused`);
     check(!cc.accepted && total(cc) === N, `${N} of ${N} graftyard-workspace pushes to the base refused`);
     check(!cd["201"] && total(cd) === N, `${N} of ${N} third-App task mints refused`);
+    check(!ce["201"] && total(ce) === N, `${N} of ${N} task mints for a repository neither the base nor its fork refused`);
   }
   await endTask(g, id);
+  ev({ delete_other: (await api("DELETE", `/api/v3/repos/m3org/${other}`, admin)).status });
 } else if (line === "b036") {
   // B0-36's fork push after cancel: the workspace token pushes N times to the fork under the cancelled task's prefix.
   await setMode("fork");
