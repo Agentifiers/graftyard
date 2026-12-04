@@ -126,7 +126,13 @@ seed)
   } 2>&1 | log ;;
 cell)
   { stopped && exit 3
-    edge_day $CELL "$HOME/.graft-m2b" --var GRAFTYARD_CELL=0
+    # m2b's Analytics Engine bindings as they are live (M7-WP12's PAGES and TRAFFIC). SLO_STREAM is left out: its
+    # stream was deleted, so sends fail either way, and the revert's rollback brings the binding back.
+    ae=()
+    while IFS=' ' read -r n d; do ae+=("--$(echo "$n" | tr 'A-Z' 'a-z')" "$d"); done < <(api "/workers/scripts/$CELL/settings" \
+      | jq -r '.result.bindings[] | select(.type == "analytics_engine" and (.name == "PAGES" or .name == "TRAFFIC")) | "\(.name) \(.dataset)"')
+    echo "analytics engine kept: ${ae[*]}"
+    edge_day $CELL "$HOME/.graft-m2b" --var GRAFTYARD_CELL=0 "${ae[@]}"
     sleep 10; echo "GET /api/v3/meta on m2b: $(curl -s -o /dev/null -w '%{http_code}' -H 'user-agent: graftyard-bf9/1' "https://$CH/api/v3/meta")"
     spend
   } 2>&1 | log ;;
