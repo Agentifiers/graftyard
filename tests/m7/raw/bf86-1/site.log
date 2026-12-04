@@ -1,0 +1,20 @@
+2026-12-04T05:07:54Z
+26341f12
+graft-m2b today $1.15; the row $0.03 since $1.12 (stop $1)
+before {"script":"graft-m2b-site-a","created_on":"2026-12-04T03:53:29.202022Z","versions":["71515c18-9017-4a9b-bab7-b966ea80114c 100"]} tag v7
+before {"script":"graft-m2b-site-b","created_on":"2026-12-04T03:53:38.128687Z","versions":["86b40d89-c47d-42d2-9d3b-973c5524bee3 100"]} tag v7
+before {"script":"graft-m2b-site-c","created_on":"2026-12-04T03:53:46.289303Z","versions":["edca94ea-5893-4703-b0f4-dc43c137b4a3 100"]} tag v7
+vars: --var GRAFTYARD_AUDIT=1 --var SHARD_INSTANCE=standard-4
+image: registry.cloudflare.com/<install-account>/graft-m1-site-gitshard-git@sha256:e0dac143b189...
+deploy exit 0
+Current Version ID: 3f50524f-3e64-4482-b892-c9228556bde6
+Current Version ID: 5d81b943-3d90-4455-bc47-b0c530757cd0
+Current Version ID: 80bb2ee1-c5cb-4687-b68b-4774b89fb173
+Current Version ID: 36f7c53a-e649-4570-9a5e-8984c56b2b2a
+Current Version ID: 70e9e0e7-15ea-40c2-8a36-90fee62aacab
+Current Version ID: 087bd4dc-343d-42b0-ade3-80137507c36b
+after {"script":"graft-m2b-site-a","created_on":"2026-12-04T05:08:44.5299Z","versions":["36f7c53a-e649-4570-9a5e-8984c56b2b2a 100"]} tag v7 {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"0"}
+after {"script":"graft-m2b-site-b","created_on":"2026-12-04T05:08:54.461446Z","versions":["70e9e0e7-15ea-40c2-8a36-90fee62aacab 100"]} tag v7 {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"1"}
+after {"script":"graft-m2b-site-c","created_on":"2026-12-04T05:09:04.660091Z","versions":["087bd4dc-343d-42b0-ade3-80137507c36b 100"]} tag v7 {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"2"}
+GET /api/v3/meta on m2b: 200
+graft-m2b today $1.17; the row $0.05 since $1.12 (stop $1)

@@ -1,0 +1,20 @@
+2026-12-04T05:09:37Z
+26341f12
+live_guard: graft-m2b-edge: /settings and the deployed version ce30b589 disagree on bindings: {"settings_only":["GRAFTYARD_CELL"],"deployed_only":["SLO_STREAM"]}
+graft-m2b today $1.17; the row $0.05 since $1.12 (stop $1)
+live_settings: WARNING (F297) graft-m2b-edge: /settings disagrees with the deployed version ce30b589: {"settings_only":["GRAFTYARD_CELL"],"deployed_only":["SLO_STREAM"]}; reading the deployed version
+kept as live: FORMATS_ENABLED LOGINS 
+jq: invalid JSON text passed to --argjson
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs at https://jqlang.org
+analytics engine kept: --pages graft_m2b_pages --traffic graft_m2b_traffic
+PUSH_CAPS={"bf86capa":{"bytes":2097152,"pushes":3}}
+before {"script":"graft-m2b-edge","created_on":"2026-12-04T04:23:26.667289Z","versions":["ce30b589-3d56-4921-9b4f-aa360a1e6a6d 100"]}
+deploy exit 0
+Current Version ID: 36976aca-ce1f-4bcf-8868-9e9e7351fe2f
+plain-text diff:
+>   "PUSH_CAPS": "{\"bf86capa\":{\"bytes\":2097152,\"pushes\":3}}",
+binding names added or dropped: {"added":["PUSH_CAPS"],"dropped":["SLO_STREAM"]}
+after {"script":"graft-m2b-edge","created_on":"2026-12-04T05:14:39.155907Z","versions":["36976aca-ce1f-4bcf-8868-9e9e7351fe2f 100"]}
+GET /api/v3/meta on m2b: 200
+graft-m2b today $1.24; the row $0.12 since $1.12 (stop $1)

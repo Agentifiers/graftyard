@@ -1,0 +1,118 @@
+2026-12-04T05:15:12Z
+26341f12
+graft-m2b today $1.24; the row $0.12 since $1.12 (stop $1)
+{"round": 0, "kind": "base", "b_pushes": 17, "b_failed": 0, "b_p50": 3680.789217003621, "b_p99": 4834.303953000926, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 0, "kind": "onex", "b_pushes": 18, "b_failed": 0, "b_p50": 3442.6725519952015, "b_p99": 3917.3875309934374, "a_offered": 4194304, "a_admitted": 2097152, "a_pushes": 8, "a_refused": 4, "a_refusals_named": 4, "a_admitted_windows": [2097152], "a_admitted_per_min": 2097152, "a_refused_bytes": 0, "a_refused_pushes": 4}
+{"round": 0, "kind": "capped", "b_pushes": 17, "b_failed": 0, "b_p50": 3455.4235659888946, "b_p99": 6664.427765994333, "a_offered": 21495808, "a_admitted": 9437184, "a_pushes": 41, "a_refused": 23, "a_refusals_named": 23, "a_admitted_windows": [8912896, 524288], "a_admitted_per_min": 8912896, "a_refused_bytes": 12, "a_refused_pushes": 11}
+{"round": 1, "kind": "base", "b_pushes": 17, "b_failed": 0, "b_p50": 3496.1073550075525, "b_p99": 4309.115852011018, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 1, "kind": "onex", "b_pushes": 18, "b_failed": 0, "b_p50": 3350.868335997802, "b_p99": 4422.890460002236, "a_offered": 4194304, "a_admitted": 2097152, "a_pushes": 8, "a_refused": 4, "a_refusals_named": 4, "a_admitted_windows": [2097152], "a_admitted_per_min": 2097152, "a_refused_bytes": 0, "a_refused_pushes": 4}
+{"round": 1, "kind": "capped", "b_pushes": 16, "b_failed": 0, "b_p50": 3494.55764600134, "b_p99": 7713.973443998839, "a_offered": 22020096, "a_admitted": 9437184, "a_pushes": 42, "a_refused": 24, "a_refusals_named": 24, "a_admitted_windows": [5242880, 4194304], "a_admitted_per_min": 5242880, "a_refused_bytes": 5, "a_refused_pushes": 19}
+{"round": 2, "kind": "base", "b_pushes": 18, "b_failed": 0, "b_p50": 3603.551410000364, "b_p99": 5284.385186998406, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 2, "kind": "onex", "b_pushes": 18, "b_failed": 0, "b_p50": 3590.1072499982547, "b_p99": 4311.609953001607, "a_offered": 4194304, "a_admitted": 1572864, "a_pushes": 8, "a_refused": 5, "a_refusals_named": 5, "a_admitted_windows": [1572864], "a_admitted_per_min": 1572864, "a_refused_bytes": 0, "a_refused_pushes": 5}
+{"round": 2, "kind": "capped", "b_pushes": 16, "b_failed": 0, "b_p50": 3619.818450999446, "b_p99": 7769.448916005786, "a_offered": 20971520, "a_admitted": 4194304, "a_pushes": 40, "a_refused": 32, "a_refusals_named": 32, "a_admitted_windows": [4194304], "a_admitted_per_min": 4194304, "a_refused_bytes": 25, "a_refused_pushes": 7}
+{"round": 3, "kind": "base", "b_pushes": 18, "b_failed": 0, "b_p50": 3572.530639503384, "b_p99": 4049.6130770043237, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 3, "kind": "onex", "b_pushes": 18, "b_failed": 0, "b_p50": 3448.677593500179, "b_p99": 5136.391606996767, "a_offered": 4194304, "a_admitted": 1572864, "a_pushes": 8, "a_refused": 5, "a_refusals_named": 5, "a_admitted_windows": [1572864], "a_admitted_per_min": 1572864, "a_refused_bytes": 0, "a_refused_pushes": 5}
+{"round": 3, "kind": "capped", "b_pushes": 16, "b_failed": 0, "b_p50": 3647.560382494703, "b_p99": 5555.266921001021, "a_offered": 20971520, "a_admitted": 6815744, "a_pushes": 40, "a_refused": 27, "a_refusals_named": 27, "a_admitted_windows": [3670016, 3145728], "a_admitted_per_min": 3670016, "a_refused_bytes": 14, "a_refused_pushes": 13}
+{"round": 4, "kind": "base", "b_pushes": 19, "b_failed": 0, "b_p50": 3321.9970339996507, "b_p99": 3932.7608150051674, "a_offered": 0, "a_admitted": 0, "a_pushes": 0, "a_refused": 0, "a_refusals_named": 0, "a_admitted_windows": [], "a_admitted_per_min": 0, "a_refused_bytes": 0, "a_refused_pushes": 0}
+{"round": 4, "kind": "onex", "b_pushes": 18, "b_failed": 0, "b_p50": 3444.6880889954627, "b_p99": 4371.08435499249, "a_offered": 4194304, "a_admitted": 1572864, "a_pushes": 8, "a_refused": 5, "a_refusals_named": 5, "a_admitted_windows": [1572864], "a_admitted_per_min": 1572864, "a_refused_bytes": 0, "a_refused_pushes": 5}
+{"round": 4, "kind": "capped", "b_pushes": 16, "b_failed": 0, "b_p50": 3739.293364495097, "b_p99": 7310.717985004885, "a_offered": 20447232, "a_admitted": 6291456, "a_pushes": 39, "a_refused": 27, "a_refusals_named": 26, "a_admitted_windows": [1572864, 4718592], "a_admitted_per_min": 4718592, "a_refused_bytes": 18, "a_refused_pushes": 8}
+{
+ "cap_bytes": 2097152,
+ "colos": [
+  "LAX"
+ ],
+ "cap_pushes": 3,
+ "bound_per_min": 3670016,
+ "pushes": {
+  "base": 89,
+  "onex": 90,
+  "capped": 81
+ },
+ "p50": {
+  "base": 3497,
+  "onex": 3469.0,
+  "capped": 3556
+ },
+ "p99": {
+  "base": 5284,
+  "onex": 5136,
+  "capped": 7769
+ },
+ "round_p99": {
+  "base": [
+   4834,
+   4309,
+   5284,
+   4050,
+   3933
+  ],
+  "onex": [
+   3917,
+   4423,
+   4312,
+   5136,
+   4371
+  ],
+  "capped": [
+   6664,
+   7714,
+   7769,
+   5555,
+   7311
+  ]
+ },
+ "capped_offered_per_min": [
+  21495808.0,
+  22020096.0,
+  20971520.0,
+  20971520.0,
+  20447232.0
+ ],
+ "capped_admitted_windows": [
+  [
+   8912896,
+   524288
+  ],
+  [
+   5242880,
+   4194304
+  ],
+  [
+   4194304
+  ],
+  [
+   3670016,
+   3145728
+  ],
+  [
+   1572864,
+   4718592
+  ]
+ ],
+ "capped_admitted_per_min": [
+  8912896,
+  5242880,
+  4194304,
+  3670016,
+  4718592
+ ],
+ "control_admitted_per_round": [],
+ "refused_by": {
+  "bytes": 74,
+  "pushes": 81
+ },
+ "b_failed": 0,
+ "a_refused": 133,
+ "a_refusals_named": 132,
+ "refusal_sample": "unt bf86capa already has 3 pushes in flight, its cap.        \nremote: Pushed by bf86capa. Retry once one of them finishes.        \nTo https://graft-m2b-edge.<sub>.workers.dev/bf86capa/r.git\n ! [remote rejected] HEAD -> a4-810361951 (push cap: account bf86capa at 3 pushes in flight)\nerror: failed to push some refs to 'https://graft-m2b-edge.<sub>.workers.dev/bf86capa/r.git'\n",
+ "b_errors": [],
+ "capped_over_base": 1.4702876608629827,
+ "fails": [
+  "capa admitted past the bound 3670016 a minute: [8912896, 5242880, 4194304, 3670016, 4718592]",
+  "1 capa refusals did not name the cap and capa",
+  "capb's push p99 under capped load is past 120% of base"
+ ]
+}
+FAIL: capa admitted past the bound 3670016 a minute: [8912896, 5242880, 4194304, 3670016, 4718592]; 1 capa refusals did not name the cap and capa; capb's push p99 under capped load is past 120% of base
+driver exit 1
+graft-m2b today $1.67; the row $0.55 since $1.12 (stop $1)

@@ -29,6 +29,15 @@ CLIENTS = int(os.environ.get("CLIENTS", "8"))
 # admitted its cap and refused the rest for free, the floor this one-process bed can reach.
 KINDS = os.environ.get("KINDS", "base,onex,capped,control").split(",")
 EDGES = 4
+# HOSTED=1: one install's own edge for every push (no `/e<N>/` front), so capped and onex rounds both go to the capped
+# edge, and capb's p99 is judged against base, BF-86's own line (`tests/m7/bf86/row.sh`, which also probes Unset).
+HOSTED = os.environ.get("HOSTED") == "1"
+if HOSTED:
+    # Pushes carry no isolate header, so the bound counts one isolate per colo seen (`cf-ray`, from git's curl trace
+    # without data), set once the rounds ran: the tightest bound the row can read, so a pass under it passes for any
+    # larger isolate count.
+    EDGES = 1
+COLOS = set()
 PUSH_FLUSH_BYTES = 1 << 20
 seed = json.load(open(f"{B}/seed.json"))
 # capa's byte window: 60 s aligned to an offset hashed from its counter's name (`crates/wire/src/rate.rs`,
@@ -53,6 +62,11 @@ def askpass(login):
     return a
 
 
+def url_of(login, edge):
+    path = f"{seed[login].get('login', login)}/{seed[login]['repo']}.git"
+    return f"{F}/{path}" if HOSTED else f"{F}/e{edge}/{path}"
+
+
 class Client:
     """One working clone of a login's repository, pushing a new random file on its own branch each time."""
 
@@ -65,7 +79,7 @@ class Client:
                         # did wait and retry with 0, its documented "off", and failed at once with 1 [measured].
                         GIT_HTTP_MAX_RETRIES="1")
         self.git("init", "-q", "-b", branch)
-        self.url = f"{F}/e{edge}/{login}/{seed[login]['repo']}.git"
+        self.url = url_of(login, edge)
         self.n = 0
 
     def git(self, *a, check=True):
@@ -77,10 +91,19 @@ class Client:
             f.write(random.randbytes(kib * 1024))
         self.git("add", "-A")
         self.git("commit", "-qm", f"{self.n}")
-        url = self.url if edge is None else f"{F}/e{edge}/{self.login}/{seed[self.login]['repo']}.git"
+        url = self.url if edge is None else url_of(self.login, edge)
         t0, start = time.monotonic(), time.time()
+        if HOSTED:
+            self.env["GIT_TRACE_CURL"], self.env["GIT_TRACE_CURL_NO_DATA"] = os.path.join(self.dir, ".trace"), "1"
         r = self.git("-c", "http.postBuffer=524288000", "push", "-q", url, f"HEAD:refs/heads/{self.branch}", "--force",
                      check=False)
+        if HOSTED:
+            t = os.path.join(self.dir, ".trace")
+            if os.path.exists(t):
+                for line in open(t, errors="replace"):
+                    if "cf-ray:" in line.lower():
+                        COLOS.add(line.strip().rsplit("-", 1)[-1])
+                os.remove(t)
         ms = (time.monotonic() - t0) * 1000
         if r.returncode != 0:
             self.git("reset", "-q", "--hard", "HEAD~1", check=False)
@@ -144,8 +167,11 @@ for r in range(ROUNDS):
                "b_at": [(round(x["at"], 3), round(x["ms"])) for x in b],
                "a_at": [(round(x["at"], 3), round(x["ms"]), x["ok"]) for x in a]}
         refused = [x["err"] for x in a if not x["ok"]]
-        row["a_refusals_named"] = sum(("push cap" in e or "Push refused" in e) and "capa" in e for e in refused)
+        capa = seed["capa"].get("login", "capa")
+        row["a_refusals_named"] = sum(("push cap" in e or "Push refused" in e) and capa in e for e in refused)
         row["a_refusal_sample"] = next(iter(refused), "")[-400:]
+        # Every refusal that names no cap, whole: BF-86's hosted row lost its one such text to the sample (F298).
+        row["a_unnamed"] = [e[-1500:] for e in refused if not (("push cap" in e or "Push refused" in e) and capa in e)]
         # Admitted bytes per capa window, by when each push began (the edge checks the window at its start). Only a
         # capped round's pushes count against the window (edge 4 has no cap, and base has no capa), so a window the
         # round covers in part holds at most what the whole window would.
@@ -158,15 +184,17 @@ for r in range(ROUNDS):
         row["a_refused_bytes"] = sum("a minute" in x["err"] for x in a if not x["ok"])
         row["a_refused_pushes"] = sum("in flight" in x["err"] for x in a if not x["ok"])
         rounds.append(row)
-        bulky = ("a_refusal_sample", "b_errors", "b_ms", "b_at", "a_at")
+        bulky = ("a_refusal_sample", "a_unnamed", "b_errors", "b_ms", "b_at", "a_at")
         print(json.dumps({k: v for k, v in row.items() if k not in bulky}), flush=True)
 
 # A round holds about 60 capb pushes, so its own p99 is its slowest push; the p99 the pass line reads pools every
 # round of a kind (about 300 pushes at ROUNDS=5).
 pooled = {k: [m for x in rounds if x["kind"] == k for m in x["b_ms"]] for k in KINDS}
+if HOSTED:
+    EDGES = max(1, len(COLOS))
 bound = CAP + EDGES * (PUSH_FLUSH_BYTES + A_KIB * 1024)
 summary = {
-    "cap_bytes": CAP, "cap_pushes": CAP_PUSHES, "bound_per_min": bound,
+    "cap_bytes": CAP, "colos": sorted(COLOS), "cap_pushes": CAP_PUSHES, "bound_per_min": bound,
     "pushes": {k: len(v) for k, v in pooled.items()},
     "p50": {k: statistics.median(v) if v else None for k, v in pooled.items()},
     "p99": {k: p99(v) for k, v in pooled.items()},
@@ -199,7 +227,11 @@ if summary["a_refusals_named"] != summary["a_refused"]:
 # capa's admitted pushes alone (onex) slow capb past it [measured: README]; the bed judges what the cap controls, capb's
 # p99 within 20% of onex's, and prints the ratio to base for the hosted row.
 summary["capped_over_base"] = summary["p99"]["capped"] / summary["p99"]["base"] if summary["p99"].get("base") else None
-if summary["p99"].get("onex") and summary["p99"]["capped"] > 1.2 * summary["p99"]["onex"]:
+if HOSTED:
+    # The hosted row judges BF-86's own line (caps-plan.md): capb's p99 over every capped round within 20% of base.
+    if summary["capped_over_base"] is None or summary["capped_over_base"] > 1.2:
+        fails.append("capb's push p99 under capped load is past 120% of base")
+elif summary["p99"].get("onex") and summary["p99"]["capped"] > 1.2 * summary["p99"]["onex"]:
     fails.append("capb's push p99 under capped load is past 120% of onex")
 summary["fails"] = fails
 json.dump({"rounds": rounds, "summary": summary}, open(f"{B}/capbed.json", "w"), indent=1)
