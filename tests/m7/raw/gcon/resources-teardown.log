@@ -1,0 +1,12 @@
+✨ Successfully deleted pipeline 'graft_m2b_slo_pipe' with id '<id>'.
+✨ Successfully deleted sink 'graft_m2b_slo_sink' with id '<id>'.
+✨ Successfully deleted stream 'graft_m2b_slo' with id '<id>'.
+Successfully disabled Basin Catalog on bucket 'graft-m2b-slo'.
+{"bucket": "graft-m2b-slo", "objects_deleted": 157}
+Deleted bucket graft-m2b-slo.
+{"delete":"graft-m2b-bf84-read-token","ok":true}
+{"delete":"graft-m2b-bf84-pager-dest","ok":true}
+{"delete":"graft-m2b-bf84-executor-trip","ok":true}
+{"revoke":"graft-m2b-bf84-read","ok":true}
+{"revoke":"graft-m2b-bf84-catalog","ok":true}
+{"webhook_bin_delete": 204}

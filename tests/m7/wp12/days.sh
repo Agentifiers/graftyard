@@ -22,7 +22,9 @@ IMAGE_TXT=$REPO/tests/m7/raw/bf84/image.txt
 W=$HOME/.graft-m2b
 B="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
 api() { curl -s -m 120 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$B$1" "${@:2}"; }
-CK=$(api /workers/scripts/graft-m2b-edge/settings | jq -r '.result.bindings[] | select(.name == "GRAFTYARD_CUSTOMER_KEY") | .text' | cut -c1-8)
+# Every live var from the deployed version, not `/settings`, which a rollback leaves behind (F297, `tests/fanout/live.sh`).
+source "$REPO/tests/fanout/live.sh"
+CK=$(live_settings graft-m2b-edge 2>/dev/null | jq -r '.result.bindings[] | select(.name == "GRAFTYARD_CUSTOMER_KEY") | .text' | cut -c1-8)
 STORE=$(api /secrets_store/stores | jq -r '.result[] | select(.name | startswith("graft-ops-01m6")) | .id')
 scrub() { sed -E -e "s/$CLOUDFLARE_ACCOUNT_ID/<install-account>/g" -e "s/$CF_WORKERS_SUBDOMAIN/<sub>/g" -e "s#$HOME/#~/#g" \
   -e "s/${STORE:-x^}/<store>/g" -e "s/${CK:-x^}[0-9a-f]*(\.\.\.)?/<customer-key>/g"; }
@@ -30,7 +32,7 @@ N=$(ls "$O" | grep -c "^day-$PH" || true)
 L="$O/day-$PH$( [ "$N" -gt 0 ] && echo "-$((N + 1))" ).log"
 log() { { date -u +%FT%TZ; git -C "$REPO" rev-parse --short HEAD; cat; } | scrub >"$L"; cat "$L"; }
 deployment() { api "/workers/scripts/$1/deployments" | jq -c --arg n "$1" '.result.deployments[0] | {script: $n, created_on, versions: [.versions[]? | "\(.version_id[0:8]) \(.percentage)"]}'; }
-plain() { api "/workers/scripts/$1/settings" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
+plain() { live_settings "$1" | jq -c '[.result.bindings[] | select(.type == "plain_text") | {(.name): .text}] | add'; }
 SITES="graft-m2b-site-a graft-m2b-site-b graft-m2b-site-c"
 export PATH=$HOME/.cargo/bin:$PATH CARGO_INCREMENTAL=0
 spend() { python3 "$REPO/tests/fanout/m2bcost.py" 2026-12-04T00:00:00Z "$(date -u +%FT%TZ)" | jq -c '{usd, containers_usd, do_requests}'; }
@@ -80,7 +82,7 @@ edge)
     grep -E "Current Version|rror" "$O/edge-deploy.raw" | tail -4
     plain graft-m2b-edge | jq -S 'del(.GRAFTYARD_SITES, .GRAFTYARD_CUSTOMER_KEY)' >"$O/edge-after.json"
     echo "plain-text diff (only FORMATS_ENABLED may change):"; diff "$O/edge-before.json" "$O/edge-after.json" | grep '^[<>]' | cut -c1-200
-    echo "bindings: $(api /workers/scripts/graft-m2b-edge/settings | jq -c '[.result.bindings[] | select(.type | test("analytics|pipelines")) | {name, type}]')"
+    echo "bindings: $(live_settings graft-m2b-edge | jq -c '[.result.bindings[] | select(.type | test("analytics|pipelines")) | {name, type}]')"
     echo "after $(deployment graft-m2b-edge)"
     (cd "$REPO" && python3 tests/fanout/edgever.py "$O/edge-deploy.raw" graft-m2b-edge); echo "edgever exit $?"
     for f in edge-deploy.raw edge-before.json edge-after.json; do scrub <"$O/$f" >"$O/$f.tmp" && mv "$O/$f.tmp" "$O/$f"; done

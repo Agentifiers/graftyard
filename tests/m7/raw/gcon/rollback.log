@@ -1,0 +1,6 @@
+rollback graft-m2b-ops to c53e4459
+╰  SUCCESS  Worker Version c53e4459-2d82-47e3-bbf6-ceae7f759321 has been deployed to 100% of traffic.
+Current Version ID: c53e4459-2d82-47e3-bbf6-ceae7f759321
+rollback graft-m2b-edge to ce30b589
+╰  SUCCESS  Worker Version ce30b589-3d56-4921-9b4f-aa360a1e6a6d has been deployed to 100% of traffic.
+Current Version ID: ce30b589-3d56-4921-9b4f-aa360a1e6a6d

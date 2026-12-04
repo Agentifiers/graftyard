@@ -1,0 +1,53 @@
+[INFO]: 🎯  Checking for the Wasm target...
+[INFO]: 🌀  Compiling to Wasm...
+   Compiling graftyard-release v0.1.0 (~/workspace/repo/crates/release)
+   Compiling graftyard-lookup v0.1.0 (~/workspace/repo/crates/lookup)
+   Compiling graftyard-identity v0.1.0 (~/workspace/repo/crates/identity)
+   Compiling graftyard-ops v0.1.0 (~/workspace/repo/workers/ops)
+    Finished `release` profile [optimized] target(s) in 27.87s
+[INFO]: Optimizing wasm binaries with `wasm-opt`...
+[INFO]: ✨  Done in 34.36s
+[INFO]: 📦   Your wasm pkg is ready to publish at ~/workspace/repo/workers/ops/build/.tmp.
+
+  index.js  28.9kb
+
+⚡ Done in 7ms
+npm notice run npx
+npm notice run 'wrangler' deploy -c graft-m2b-ops.jsonc
+[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProxy environment variables detected. We'll use your proxy for fetch requests.[0m
+
+
+
+ ⛅️ wrangler 4.153.0 (update available 4.171.0)
+───────────────────────────────────────────────
+Total Upload: 2371.99 KiB / gzip: 779.17 KiB
+Worker Startup Time: 3 ms
+Your Worker has access to the following bindings:
+Binding                                                                                         Resource                      
+env.MEMBER_0 (Member, defined in graft-m2b-site-a)                                              Durable Object                
+env.REGISTRY_0 (Registry, defined in graft-m2b-site-a)                                          Durable Object                
+env.MEMBER_1 (Member, defined in graft-m2b-site-b)                                              Durable Object                
+env.REGISTRY_1 (Registry, defined in graft-m2b-site-b)                                          Durable Object                
+env.MEMBER_2 (Member, defined in graft-m2b-site-c)                                              Durable Object                
+env.REGISTRY_2 (Registry, defined in graft-m2b-site-c)                                          Durable Object                
+env.MINT_WRAP_KEY (<store>/graft-m2b-mint-wrap-key)                    Secrets Store Secret          
+env.DEPLOY_TOKEN (<store>/graft-m2b-bf84-read-token)                   Secrets Store Secret          
+env.EXECUTOR_KEY (<store>/graft-m2b-bf84-executor-trip)                Secrets Store Secret          
+env.READ_TOKEN (<store>/graft-m2b-bf84-read-token)                     Secrets Store Secret          
+env.PAGER_DEST (<store>/graft-m2b-bf84-pager-dest)                     Secrets Store Secret          
+env.PAGES (graft_m2b_pages)                                                                     Analytics Engine Dataset      
+env.VERSION                                                                                     Worker Version Metadata       
+env.GRAFTYARD_SITES ("[{"id":0,"script":"graft-m2b-site-a",...")                                Environment Variable          
+env.GRAFTYARD_INSTALL ("01M6MNQWC88HGQ669NCJTJ4JA2")                                            Environment Variable          
+env.GRAFTYARD_CUSTOMER_KEY ("<customer-key>")                         Environment Variable          
+env.CF_ACCOUNT ("<install-account>")                                             Environment Variable          
+env.OPS_SCRIPTS ("{"site/0":"graft-m2b-site-a","site/1"...")                                    Environment Variable          
+env.OPS_DAILY_EVERY_MIN ("5")                                                                   Environment Variable          
+env.TRAFFIC_DATASET ("graft_m2b_traffic")                                                       Environment Variable          
+env.PAGES_DATASET ("graft_m2b_pages")                                                           Environment Variable          
+env.OPS_EXEC_EVERY_MIN ("1440")                                                                 Environment Variable          
+
+Uploaded graft-m2b-ops (2.80 sec)
+Deployed graft-m2b-ops triggers (0.55 sec)
+  schedule: * * * * *
+Current Version ID: 886dfaa2-3082-4a78-9fd5-9eae836ee471

@@ -2267,6 +2267,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **F291 fixed in code (2026-12-04, branch `m7-f291`, $0), the lead's order.** Each edge isolate now also sends its unsent SLO counts from a `waitUntil` timer 20 s after a request, so an idle isolate's last minute reaches `SLO_STREAM` (`decisions/DECISIONS.md`, "`slo-flush`"). On main the native test sent 0 of 200 reads and edgeboot's bound stream got 0 of 30; now all, each once. `tests/m0carried/plant362.py` mutants 28 to 30. Left: the GC-on row on graft-m2b ($2 stop), which carries F295's and F291's hosted checks and F290's force-pushed-tip compose case.
 
+**GC-on row (2026-12-04, graft-m2b, main `c329dfa6`, $0.31 of a $2 stop, the lead's GO)** (`tests/m7/results/gcon.md`). F291 passes hosted: the SLO table's read minutes match Analytics Engine's within 2%. The read token's Workers Containers Read clears F279's 403. GC deleted every doomed pack, and the pinned shards answer `not our ref`. Not met: site a's sweep alone hit the subrequest limit once (F295 stays open). `compose/` kept the part of a tip that was force-pushed away. The network's sweep came after `answers_cut`'s window, so the clone entries built before the cut stayed and still served expired objects. `graftyard slo query --since` emits `to_unix_timestamp`, which Basin SQL refuses. Left: the lead's rulings on a new F row for the two cache findings and one for `bad_minutes`.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

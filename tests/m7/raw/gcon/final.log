@@ -1,0 +1,11 @@
+tokens: []
+secrets: []
+bucket: {"exists":false}
+streams: []
+{"script":"graft-m2b-site-b","created_on":"2026-12-04T12:41:41.417795Z","versions":["fbe9a7ca 100"]} {"FORMATS_ENABLED":null,"GRAFTYARD_GC":null,"GRAFTYARD_GC_EXPIRE":null,"GRAFTYARD_ROLLUP":null,"PAGES_DATASET":null,"TRAFFIC_DATASET":null,"OPS_DAILY_EVERY_MIN
+{"script":"graft-m2b-site-c","created_on":"2026-12-04T12:41:49.483151Z","versions":["f4bbcb65 100"]} {"FORMATS_ENABLED":null,"GRAFTYARD_GC":null,"GRAFTYARD_GC_EXPIRE":null,"GRAFTYARD_ROLLUP":null,"PAGES_DATASET":null,"TRAFFIC_DATASET":null,"OPS_DAILY_EVERY_MIN
+{"script":"graft-m2b-edge","created_on":"2026-12-04T12:40:35.115618Z","versions":["ce30b589 100"]} {"FORMATS_ENABLED":"32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,32.18,18.3,18.11,32.17,32.45,32.46,18.18,32.53","GRAFTYAR
+live_settings: WARNING (F297) graft-m2b-ops: /settings disagrees with the deployed version c53e4459: {"settings_only":["CF_ACCOUNT","DEPLOY_TOKEN","EXECUTOR_KEY","GRAFTYARD_CUSTOMER_KEY","GRAFTYARD_INSTALL","GRAFTYARD_SITES","MEMBER_0","MEMBER_1","MEMBER_2","O
+{"script":"graft-m2b-ops","created_on":"2026-12-04T12:40:32.657703Z","versions":["c53e4459 100"]} {"FORMATS_ENABLED":null,"GRAFTYARD_GC":null,"GRAFTYARD_GC_EXPIRE":null,"GRAFTYARD_ROLLUP":null,"PAGES_DATASET":null,"TRAFFIC_DATASET":null,"OPS_DAILY_EVERY_MIN":n
+ops schedules: []
+spend {"usd":0.31,"containers_usd":0.18}
