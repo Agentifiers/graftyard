@@ -23,10 +23,15 @@ use crate::{SiteEnv, now_ms};
 /// The `Registry` object that holds this site's sweep cursor.
 const CURSOR: &str = "sweep";
 
-struct Rows<'a> {
+pub(crate) struct Rows<'a> {
     env: &'a Env,
     /// Each chain's owner record, read once per run: a network's packs all name its repository's chain.
     records: std::cell::RefCell<BTreeMap<ChainId, graftyard_types::PlacementRecord>>,
+}
+
+/// The sweeper's reads of `request` rows and owner records, for one run.
+pub(crate) fn rows(env: &Env) -> Rows<'_> {
+    Rows { env, records: Default::default() }
 }
 
 impl Rows<'_> {
@@ -58,6 +63,19 @@ impl RequestSource for Rows<'_> {
         let probe = json!({ "q": { "probe": true } });
         matches!(crate::lookup::call(self.env, chain, &record, "/read", &probe).await,
             Err(e) if graftyard_lookup::is_no_group(&e))
+    }
+
+    /// The network's owner record, from the first of `chains` whose record reads: its content sites are the buckets
+    /// a fill may write (F317). A chain whose owner cannot be read is skipped; none read is an error, so nothing fills.
+    async fn owner_record(&self, chains: &[ChainId]) -> Result<Option<graftyard_types::PlacementRecord>, StoreError> {
+        let mut last = StoreError("no repository chain names the network".into());
+        for c in chains {
+            match self.record(*c).await {
+                Ok(r) => return Ok(Some(r)),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
     }
 
     /// The leader's `ranges` read, whose `gc` names the chain's kept runs (`graftyard_git::gc::read`). Any failure, or

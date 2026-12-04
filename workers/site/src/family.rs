@@ -1445,16 +1445,15 @@ impl Family for Repo {
     }
     /// An issue command that names a blob: the `DurableBlob` again, from a HEAD of every bucket of the placement
     /// (`BlobStore::confirm`), so `decide` refuses it unless two buckets in two regions hold the bytes (BF-25), or on
-    /// `Solo` the one bucket.
+    /// `Solo` the one bucket. Only its Full sites' buckets count: a Witness's holds no content (F317).
     async fn admit(env: &worker::Env, chain: ChainId, record: &graftyard_types::PlacementRecord, cmd: &mut Self::C) {
         let (git::repo::RepoCmd::Issue(c), ChainId::Repo(repo)) = (cmd, chain) else { return };
         let Some(b) = c.op.blob().copied() else { return };
         let Ok(site) = crate::SiteEnv::read(env) else { return };
-        let buckets: Vec<(graftyard_types::SiteId, git::host::R2)> = site
-            .sites
-            .0
+        let content = record.content_sites();
+        let buckets: Vec<(graftyard_types::SiteId, git::host::R2)> = content
             .iter()
-            .filter_map(|s| env.bucket(&format!("BUCKET_{}", s.id.0)).ok().map(|b| (s.id, git::host::R2(b))))
+            .filter_map(|s| env.bucket(&format!("BUCKET_{}", s.0)).ok().map(|b| (*s, git::host::R2(b))))
             .collect();
         let refs: Vec<(graftyard_types::SiteId, &git::host::R2)> = buckets.iter().map(|(s, b)| (*s, b)).collect();
         let store = git::blob::BlobStore { sites: &site.sites, buckets: &refs, copies: git::Copies::of(record) };

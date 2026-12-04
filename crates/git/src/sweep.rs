@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::{StreamExt, stream};
 
-use graftyard_types::{ChainId, Index, NetworkId, RequestId, SiteId, Timestamp};
+use graftyard_types::{ChainId, Index, NetworkId, PlacementRecord, RequestId, SiteId, SiteSet, Timestamp};
 
 use crate::bucket::{Bucket, ObjectInfo, StoreError};
 use crate::gc::GcRead;
@@ -69,6 +69,13 @@ pub trait RequestSource {
     /// first `Collect`, or when the read failed: then nothing of the chain is deleted this run.
     async fn gc(&self, _chain: ChainId) -> Option<GcRead> {
         None
+    }
+    /// The owner record of the network whose packs `chains` name (its root's chain first): its
+    /// `PlacementRecord::content_sites` are the buckets that hold them. A `*2w` record's Witness holds no content, so
+    /// its bucket is never filled (F317). `Ok(None)`: no record, every bucket listed counts. `Err`: unknown this run,
+    /// which then fills nothing and deletes no replaced pack of the network.
+    async fn owner_record(&self, _chains: &[ChainId]) -> Result<Option<PlacementRecord>, StoreError> {
+        Ok(None)
     }
 }
 
@@ -236,25 +243,30 @@ pub fn marked_chains(network: NetworkId, views: &[BucketView]) -> BTreeSet<Chain
     index(network, views).markers.values().flat_map(|ms| ms.values().flatten().map(|m| m.chain)).collect()
 }
 
-/// `gc` holds the GC of each chain whose committed packs a run may have replaced (`RequestSource::gc`).
+/// `gc` holds the GC of each chain whose committed packs a run may have replaced (`RequestSource::gc`). `content`: the
+/// sites whose buckets hold the network's packs (`RequestSource::owner_record`), `None` for every bucket in `views`.
+/// Only those are filled, and only those must hold a kept pack before a replaced one goes.
 pub fn decide(
     network: NetworkId,
     views: &[BucketView],
     lookups: &BTreeMap<(ChainId, RequestId), Lookup>,
     gc: &BTreeMap<ChainId, GcRead>,
     now: Timestamp,
+    content: Option<SiteSet>,
 ) -> Plan {
     let ix = index(network, views);
     let mut plan = Plan::default();
+    let content = |s: SiteId| content.is_none_or(|c| c.contains(s));
     // A replaced pack goes only while every pack its chain keeps is marked and held, at its marker's size, in every
-    // bucket of the placement: a rehydrate loads those in its place, and a fill still due would be their only copy
-    // left once one bucket is lost.
+    // content bucket of the placement: a rehydrate loads those in its place, and a fill still due would be their only
+    // copy left once one bucket is lost.
     let ready = |g: &GcRead| {
         g.keep.iter().filter_map(PackRef::stored_id).all(|id| {
             let Some(m) = ix.markers.get(&id).and_then(|ms| ms.values().flatten().next()) else { return false };
             let held = ix.held.get(&id);
             views
                 .iter()
+                .filter(|v| content(v.site))
                 .all(|v| held.and_then(|h| h.get(&v.site)).and_then(|h| h.pack).is_some_and(|o| o.size == m.bytes))
         })
     };
@@ -290,7 +302,7 @@ pub fn decide(
         }
         match marker {
             Some(_) if replaced => gc_delete(&mut plan, network, id, held, ix.markers.get(&id).unwrap()),
-            Some(body) => committed(&mut plan, id, body, held, ix.markers.get(&id).unwrap(), &sites),
+            Some(body) => committed(&mut plan, id, body, held, ix.markers.get(&id).unwrap(), &sites, &content),
             None => uncommitted(&mut plan, id, held, lookups, now),
         }
     }
@@ -343,7 +355,8 @@ fn gc_delete(
 /// of every network that `spare` lacks, copied from a surviving bucket, never from `lost`, whose views are dropped.
 /// Packs held in one surviving bucket alone come first across all networks, since a second loss would take them; then
 /// the rest, network by network. Each pack is copied once per network, not once per group. Only fills to `spare`: the
-/// cron's own sweep marks, deletes and aborts as before.
+/// cron's own sweep marks, deletes and aborts as before. A network whose owner record holds no content on `lost` (a
+/// `*2w` record with its Witness there, F317) is not filled: pass only the networks the spare stands in for.
 pub fn refill(networks: &[(NetworkId, Vec<BucketView>)], lost: SiteId, spare: SiteId, now: Timestamp) -> Fills {
     let (mut single, rest) = refill_parts(networks, lost, spare, now);
     single.extend(rest);
@@ -371,7 +384,7 @@ pub fn refill_parts(
             let key = R2Key::Pack { network: *network, id }.to_string();
             views.iter().filter(|v| v.site != spare && v.packs.iter().any(|o| o.key == key)).count()
         };
-        for a in decide(*network, &views, &BTreeMap::new(), &BTreeMap::new(), now).actions {
+        for a in decide(*network, &views, &BTreeMap::new(), &BTreeMap::new(), now, None).actions {
             if let Action::Fill { to, id, .. } = &a
                 && *to == spare
             {
@@ -385,9 +398,14 @@ pub fn refill_parts(
 /// One call of `ReplaceMember`'s refill (`workers/workflows`, through the site's `/refill` route): the networks of
 /// `buckets` from `from` in id order, listed and filled into `spare` by `refill_parts` until `budget` runs out, the
 /// single-copy half only when `single`. `next` is where the next call starts, `None` once every network was done. The
-/// caller runs the single half over every network first, then the whole.
-pub async fn refill_run<B: Bucket>(
+/// caller runs the single half over every network first, then the whole. Only a network whose owner record
+/// (`RequestSource::owner_record`) holds content on `lost` or on `spare` is filled: a `*2w` network whose Witness was on the
+/// lost site keeps its packs on its Full sites alone (F317). A network whose record cannot be read is reported failed
+/// and filled by a later call.
+#[allow(clippy::too_many_arguments)]
+pub async fn refill_run<B: Bucket, R: RequestSource>(
     buckets: &[(SiteId, &B)],
+    records: &R,
     lost: SiteId,
     spare: SiteId,
     now: Timestamp,
@@ -414,6 +432,15 @@ pub async fn refill_run<B: Bucket>(
                 markers: b.list(&R2Key::marker_prefix(*n)).await?,
                 uploads: Vec::new(),
             });
+        }
+        let chains: Vec<ChainId> = std::iter::once(ChainId::Repo(n.root())).chain(marked_chains(*n, &views)).collect();
+        match records.owner_record(&chains).await {
+            Ok(Some(r)) if !r.content_sites().iter().any(|s| *s == lost || *s == spare) => continue,
+            Ok(_) => {}
+            Err(StoreError(e)) => {
+                out.failed.push((*n, format!("the owner record: {e}")));
+                continue;
+            }
         }
         let (mut fills, rest) = refill_parts(&[(*n, views)], lost, spare, now);
         out.single += fills.len();
@@ -475,6 +502,7 @@ fn committed(
     held: &BTreeMap<SiteId, Held<'_>>,
     marked: &BTreeMap<SiteId, Option<Marker>>,
     sites: &[SiteId],
+    content: &impl Fn(SiteId) -> bool,
 ) {
     let Some(m) = body else { return };
     // A copy counts when its size matches the marker, and its SHA-256 too where R2 reports one.
@@ -486,8 +514,11 @@ fn committed(
     };
     for site in sites {
         match held.get(site).and_then(|h| h.pack) {
-            // The fill puts the marker after the bytes.
-            None => plan.actions.push(Action::Fill { to: *site, from: source, id, marker: m.clone() }),
+            // The fill puts the marker after the bytes, and only into a content site's bucket (F317).
+            None if content(*site) => {
+                plan.actions.push(Action::Fill { to: *site, from: source, id, marker: m.clone() })
+            }
+            None => {}
             Some(_) if !held.get(site).is_some_and(good) => plan.alarms.push(Alarm::BadCopy { site: *site, id }),
             Some(_) if !marked.contains_key(site) => {
                 plan.actions.push(Action::PutMarker { site: *site, id, marker: m.clone() })
@@ -671,7 +702,22 @@ async fn sweep_metered<B: Bucket, R: RequestSource>(
             gc.insert(chain, g);
         }
     }
-    let mut plan = decide(network, &views, &lookups, &gc, now);
+    // The network's content sites, asked only when the plan would fill or a GC read could delete: a `*2w` network's
+    // Witness bucket takes no copy (F317). Unknown this run: no fill, and no replaced pack or derived answer goes.
+    let fills = |p: &Plan| p.actions.iter().any(|a| matches!(a, Action::Fill { .. }));
+    let mut content = None;
+    if !gc.is_empty() || fills(&decide(network, &views, &lookups, &gc, now, None)) {
+        let chains: Vec<ChainId> =
+            std::iter::once(ChainId::Repo(network.root())).chain(marked_chains(network, &views)).collect();
+        match requests.owner_record(&chains).await {
+            Ok(r) => content = r.map(|r| SiteSet::of(r.content_sites())),
+            Err(_) => {
+                gc.clear();
+                content = Some(SiteSet::EMPTY);
+            }
+        }
+    }
+    let mut plan = decide(network, &views, &lookups, &gc, now, content);
     // F290, F313: once an expiring `Collect`'s replaced packs are due, every derived answer built before then goes
     // with them, so no clone, archive or composed miss serves an object the run expired (`GcRead::answers_cut`). The
     // network's `AnswersCut` record, read from every bucket and taken at its lowest, names the run each chain was
@@ -867,6 +913,14 @@ impl<R: RequestSource, C: Fn() -> u64> RequestSource for RunRows<'_, R, C> {
         }
         self.inner.gc(chain).await
     }
+
+    /// Past the run's wall or its calls: unknown, so the network is not filled this run.
+    async fn owner_record(&self, chains: &[ChainId]) -> Result<Option<PlacementRecord>, StoreError> {
+        if (self.clock)() >= self.deadline || !self.meter.take(1) {
+            return Err(StoreError("the run's wall or subrequest budget has passed".into()));
+        }
+        self.inner.owner_record(chains).await
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1040,7 +1094,7 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Rows(BTreeMap<RequestId, RequestRow>, bool, BTreeSet<ChainId>, Option<GcRead>);
+    struct Rows(BTreeMap<RequestId, RequestRow>, bool, BTreeSet<ChainId>, Option<GcRead>, Option<PlacementRecord>);
 
     impl RequestSource for Rows {
         async fn request(&self, _chain: ChainId, id: RequestId) -> Result<Option<RequestRow>, StoreError> {
@@ -1055,6 +1109,63 @@ mod tests {
         async fn gc(&self, _chain: ChainId) -> Option<GcRead> {
             self.3.clone()
         }
+        async fn owner_record(&self, _chains: &[ChainId]) -> Result<Option<PlacementRecord>, StoreError> {
+            Ok(self.4.clone())
+        }
+    }
+
+    /// An `Eu2w` record on sites [1, 0, 2], home 1. Its kinds are Full, Full, Witness in record order, so site 2 is the
+    /// Witness.
+    fn eu2w() -> PlacementRecord {
+        PlacementRecord {
+            name: graftyard_types::PlacementName::Eu2w,
+            sites: [SiteId(1), SiteId(0), SiteId(2)].into_iter().collect(),
+            home: SiteId(1),
+            generation: 1,
+            moving_from: None,
+            at: Timestamp(1),
+        }
+    }
+
+    /// F317: a `*2w` owner's committed pack held in one Full bucket is filled into the other Full bucket and never into
+    /// the Witness site's, whose bucket takes none of the owner's bytes; a `Tri` owner's is filled into both others.
+    #[test]
+    fn a_witness_sites_bucket_is_never_filled() {
+        let bed = Bed::new();
+        let id = pid(2, T0);
+        put_pack(&bed.b[1], id, 2, rid(2), T0);
+        put_mark(&bed.b[1], id, &marker(2, 40));
+        let rows = Rows { 4: Some(eu2w()), ..Rows::default() };
+        let r = bed.run(&rows, T0 + 100 * H);
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+        assert!(bed.has(0, &pack_key(id)) && bed.has(0, &mark_key(id)), "the other Full site is filled");
+        assert!(!bed.has(2, &pack_key(id)) && !bed.has(2, &mark_key(id)), "the Witness site's bucket is not");
+        assert!(bed.run(&rows, T0 + 101 * H).plan.actions.is_empty(), "and no later run fills it");
+        // An owner record that cannot be read this run: nothing is filled.
+        let other = Bed::new();
+        put_pack(&other.b[1], id, 2, rid(2), T0);
+        put_mark(&other.b[1], id, &marker(2, 40));
+        struct Unread;
+        impl RequestSource for Unread {
+            async fn request(&self, _c: ChainId, _id: RequestId) -> Result<Option<RequestRow>, StoreError> {
+                Ok(None)
+            }
+            async fn owner_record(&self, _c: &[ChainId]) -> Result<Option<PlacementRecord>, StoreError> {
+                Err(StoreError("Names did not answer".into()))
+            }
+        }
+        let r = block_on(sweep(NET, &other.buckets(), &Unread, Timestamp(T0 + 100 * H), usize::MAX)).unwrap();
+        assert!(r.plan.actions.iter().all(|a| !matches!(a, Action::Fill { .. })), "{:?}", r.plan.actions);
+        // A `Tri` owner: both other buckets.
+        let tri = Rows {
+            4: Some(PlacementRecord { name: graftyard_types::PlacementName::Tri, ..eu2w() }),
+            ..Rows::default()
+        };
+        let third = Bed::new();
+        put_pack(&third.b[1], id, 2, rid(2), T0);
+        put_mark(&third.b[1], id, &marker(2, 40));
+        third.run(&tri, T0 + 100 * H);
+        assert!(third.has(0, &pack_key(id)) && third.has(2, &pack_key(id)));
     }
 
     struct Bed {
@@ -1161,7 +1272,17 @@ mod tests {
         let buckets: Vec<(SiteId, &MemBucket)> = b.iter().enumerate().map(|(i, b)| (SiteId(i as u8), b)).collect();
         let one = CronBudget { networks: 20, actions: 1, wall_ms: 0, calls: usize::MAX };
         let run = |single, from, budget| {
-            block_on(refill_run(&buckets, SiteId(0), SiteId(3), Timestamp(T0 + H), single, from, budget)).unwrap()
+            block_on(refill_run(
+                &buckets,
+                &Rows::default(),
+                SiteId(0),
+                SiteId(3),
+                Timestamp(T0 + H),
+                single,
+                from,
+                budget,
+            ))
+            .unwrap()
         };
         let r = run(true, None, one);
         assert_eq!((r.done, r.next), (1, Some(NET2)), "{r:?}");
@@ -1248,7 +1369,7 @@ mod tests {
             windows: Windows { consumed_keep_ms: keep_ms, ..Windows::DEFAULT },
             expired: None,
         };
-        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(g));
+        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(g), None);
         let gone = |id: PackId| (0..3).all(|s| !bed.has(s, &pack_key(id)) && !bed.has(s, &mark_key(id)));
         let kept = |id: PackId| (0..3).all(|s| bed.has(s, &pack_key(id)) && bed.has(s, &mark_key(id)));
         bed.run(&rows, T0 + keep_ms - 1);
@@ -1327,7 +1448,7 @@ mod tests {
             windows: Windows { consumed_keep_ms: keep_ms, ..Windows::DEFAULT },
             expired: Some(Index(30)),
         };
-        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(g.clone()));
+        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(g.clone()), None);
         // An unpinned clone's lookup on the home bucket: no manifest chain here, so it reads the entry.
         let clone = || {
             block_on(clone_lookup(
@@ -1386,7 +1507,7 @@ mod tests {
         for b in &bed.b {
             block_on(b.delete(std::slice::from_ref(&record))).unwrap();
         }
-        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(gone));
+        let rows = Rows(BTreeMap::new(), false, BTreeSet::new(), Some(gone), None);
         bed.run(&rows, late);
         assert_eq!(clone(), Lookup::Miss, "with no row, every answer before now goes");
         assert!(bed.b[0].keys().contains(&record));
@@ -1459,7 +1580,7 @@ mod tests {
         let after: Vec<Vec<String>> = bed.b.iter().map(MemBucket::keys).collect();
         assert_eq!(before, after, "a gone chain's buckets changed");
         // The same buckets with the group alive: filled and marked, as before.
-        let r = bed.run(&Rows(rows.0.clone(), false, BTreeSet::new(), None), T0 + 100 * H);
+        let r = bed.run(&Rows(rows.0.clone(), false, BTreeSet::new(), None, None), T0 + 100 * H);
         assert!(r.failed.is_empty() && r.done > 0, "{r:?}");
         assert!((0..3).all(|s| bed.has(s, &pack_key(id)) && bed.has(s, &mark_key(id))));
         assert!(bed.has(0, &mark_key(unmarked)));
@@ -1567,7 +1688,7 @@ mod tests {
         assert!(r.plan.alarms.contains(&Alarm::PastRetention { site: SiteId(0), id: old }));
         assert!(r.plan.alarms.iter().any(|a| matches!(a, Alarm::NoMetadata { .. })));
         assert!(bed.has(0, &pack_key(old)) && bed.has(0, &pack_key(bare)));
-        let down = Rows(BTreeMap::new(), true, BTreeSet::new(), None);
+        let down = Rows(BTreeMap::new(), true, BTreeSet::new(), None, None);
         let fresh = pid(9, T0);
         put_pack(&bed.b[1], fresh, 9, rid(9), T0);
         let r = bed.run(&down, T0 + 25 * H);

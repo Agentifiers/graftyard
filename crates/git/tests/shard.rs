@@ -1255,6 +1255,24 @@ fn a_networks_chain_buckets_are_among_its_groups_sites_not_the_installs() {
     assert_eq!(chain_buckets(net(1048606), &home_c)[0], c);
 }
 
+/// F317 (G36): a `*2w` record's Witness holds no content, so no network's chain bucket, second warm site or predictor
+/// is its site: an `Eu2w` record on [b, a, c], home b, has a and b only, whatever the network's hash.
+#[test]
+fn a_witness_site_is_never_a_networks_warm_site_or_chain_bucket() {
+    let (a, b, c) = (SiteId(0), SiteId(1), SiteId(2));
+    let eu =
+        graftyard_types::PlacementRecord { name: graftyard_types::PlacementName::Eu2w, home: b, ..tri(&[b, a, c]) };
+    assert_eq!(eu.content_sites().as_slice(), [b, a]);
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 1..400 {
+        let chain = chain_buckets(net(n), &eu);
+        assert_eq!(chain, [b, a], "net {n}");
+        seen.extend(chain_buckets(net(n), &tri(&[b, a, c])));
+        assert_eq!(graftyard_git::predict::predictor_site(net(n), &eu), Some(a), "net {n}");
+    }
+    assert!(seen.contains(&c), "a Tri record on the same sites does use c");
+}
+
 /// `teardown-stops-runs`: a torn-down shard that held `warming` schedules no alarm. Each catch-up run puts `warming` and
 /// arms the object's alarm, and its first piece starts the container, so after `/teardown` no run may start or take
 /// another piece until a caller that may start the container comes. On B0-33 sab the teardown's kill failed the

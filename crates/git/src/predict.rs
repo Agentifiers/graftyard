@@ -195,7 +195,7 @@ impl Plan {
 /// The site whose git cache shards predict for `network`: its second warm site, `None` when the record has only one
 /// (a `Solo` install).
 pub fn predictor_site(network: NetworkId, record: &PlacementRecord) -> Option<SiteId> {
-    let [home, second] = crate::shard::warm_sites(network, record.home, &record.sites);
+    let [home, second] = crate::shard::warm_sites(network, record.home, &record.content_sites());
     (second != home).then_some(second)
 }
 

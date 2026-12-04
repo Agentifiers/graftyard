@@ -24,16 +24,13 @@ Residency. That makes four cases and three controls, each judged by its reply an
 | c2 | `f280tri2` (a `Tri` user) forks `f280eu/home` | It joins the resident network: `fork: true`, listed in `GET /repos/f280eu/home/forks`, no `detached` row |
 | c3 | `f280tri2` forks `f280tri/r` and opens a pull request to it | 201: an ordinary fork and pull request still work with the new formats enabled |
 
-There is one more line, which is a finding from reading the code before the row, not a SHARED row: **which buckets hold
-the resident org's bytes**. `design/DESIGN.md` says a Witness "stores (term, index, digest), never content", and that
-an `Eu2w` record's "content stays in the EU". But the push path tees a pack to the bucket of every site in the owner's
-record (`workers/edge/src/lib.rs`, `placement_for` and `buckets`), and so does the detach copy (`workers/site/src/archive.rs`,
-`in_band`'s `to_record.sites`). In both, the Witness's site is included, and only the two-region count (`Copies::TwoRegions`)
-gates the ack [inference from the code; no row has run a `*2w` push]. The row lists `pack/<network>/` in all three buckets
-after case 3 and after one push to `f280eu/home`. A pack in the Witness site's bucket is that finding confirmed. It is
-reported as a new open question with a proposed $0 fix (place a `*2w` record's packs in its Full sites' buckets
-only), and it does not fail the SHARED rows above. If the lead wants that fix first, it goes in before the GO at $0,
-and the line becomes a pass or fail.
+**The bucket line, a fail line** (the lead's ruling, 2026-12-04). After case 3 and after one push to `f280eu/home`,
+the row lists `pack/<network>/`, `committed/pack/<network>/` and `snapshot/` for each `f280eu` chain in all three
+buckets. Any object of an `Eu2w` owner in the Witness site's bucket (enam, site 0) fails the row: `design/DESIGN.md`
+says a Witness "stores (term, index, digest), never content". Reading the code for this plan found that the push tee,
+the detach copy, the sweeper's fill, `restore apply` and the snapshot's second bucket all wrote to every site of the
+record (OPEN-QUESTIONS F317). That was fixed at $0 before the GO (`PlacementRecord::content_sites`, plant448), and this
+line is its hosted proof.
 
 ## Install, sites and placement
 
@@ -59,14 +56,14 @@ so a fourth site adds cost and no case.
 
 ## Days
 
-- **Sites.** WP12's teardown leaves the sites on a GC-off day from main, built from `b42de4a1` or later, with a gitshard
-  image rebuilt for `base=1`. If that build contains `3f015fca` (residency), the sites already read 0x12.22 and 32.58
-  and **no site day is needed**. The row then records that build (`python3 tests/m4/wp3/readers.py record m2b <commit>
-  a b c`; m2b has no `site-builds.json` yet) and checks it before the edge day. If that build does not contain it, the
-  row runs one site day from main at or after `72ea3e86`, with `test-faults`, every live plain-text var
-  (`GRAFTYARD_AUDIT=1`, `SHARD_INSTANCE=standard-4`) and WP12's new image carried, as `tests/m7/bf86/row.sh site`
-  does. Either image serves `/gc?part=live`, which the detach copy calls: it came with GC step 2 (`8dcd0305`), and
-  BF-84's `e0dac143` already has it.
+- **Sites.** WP12 released m2b at 17:52Z with the sites on a GC-off day from main `b42de4a1` (a `217dc7a2`,
+  b `debf3e79`, c `a86e1aee`) and image `gcon2`. `b42de4a1` contains `3f015fca` (residency), so the sites read 0x12.22
+  and 32.58. But F317's fix is in the site script (the detach copy, the sweeper, snapshots), so **the row runs one site
+  day from main at F317's merge**, with `test-faults`, every live plain-text var (`GRAFTYARD_AUDIT=1`,
+  `SHARD_INSTANCE=standard-4`) and `gcon2` carried, as `tests/m7/bf86/row.sh site` does. Before F317 the bucket line
+  would fail by design. The row then records that build (`python3 tests/m4/wp3/readers.py record m2b <commit> a b c`;
+  m2b has no `site-builds.json` yet) and checks it before the edge day. `gcon2` serves `/gc?part=live`, which the
+  detach copy calls: it came with GC step 2 (`8dcd0305`).
 - **Edge day** from main with `test-faults` (for `/_bed/identity`): every live var kept, and `FORMATS_ENABLED`
   adds only what the cases need. m2b's edge (`ce30b589`) lacks all of these:
   - transfer: 32.10 and 18.4 (`workers/edge/src/transfer.rs`, `NEEDS`);
@@ -77,14 +74,13 @@ so a fourth site adds cost and no case.
   `readers.py check m2b` must pass for all nine before the deploy. The binding diff must show only
   `FORMATS_ENABLED`. The edge keeps WP12's teardown version as its revert point.
 - **Revert.** A `wrangler rollback` of the edge to the version read in `state`, and the binding diff against it. The
-  sites stay where WP12 left them, or on main if this row ran a site day. Enabled formats are not withdrawn on the
+  sites stay on F317's main build. Enabled formats are not withdrawn on the
   sites. Only the edge stops sending them, as every edge-day row on m2b has done.
 
 ## Steps
 
-One script, `tests/m7/f280/row.sh <tag> state|seed|edge|run|revert|sweep`, copied from `tests/m7/bf86/row.sh` (its
-`live_guard`, binding diffs and scrubbed logs). A `site` step is added only if the build check above fails. The seed
-and the driver are written after the GO, at $0.
+One script, `tests/m7/f280/row.sh <tag> state|seed|site|edge|run|revert|sweep`, copied from `tests/m7/bf86/row.sh`
+(its `live_guard`, binding diffs and scrubbed logs). The seed and the driver are written after the GO, at $0.
 
 1. **state.** Versions, migration tags and plain-text vars of the edge and the three sites, the shard containers
    running (none expected), and m2b's day total (`PREFIX=graft-m2b python3 tests/fanout/acctcost.py <day>T00:00:00Z`).
@@ -116,10 +112,10 @@ take under an hour of wall time, with the run itself about 10 minutes.
 | Part | Estimate | Basis |
 | --- | --- | --- |
 | Edge day and rollback | about $0.07 | BF-86's edge deploys |
-| Site day, only if needed | about $0.15 | BF-86's first row, $0.57 with a site day, against $0.38 to $0.52 without one |
+| Site day (F317's fix) | about $0.15 | BF-86's first row, $0.57 with a site day, against $0.38 to $0.52 without one |
 | Seed, cases and pushes (DO requests, rows, R2) | about $0.05 | A few hundred commands |
 | Shard containers, about 30 minutes on `standard-4` across the parent's and the fork's networks | about $0.2 | The BF-86 rows' container share |
-| **Total** | **about $0.3, or $0.45 with a site day** | [inference] |
+| **Total** | **about $0.45** | [inference] |
 
 **Proposed stops, for the lead to set:** $1 on m2b's prefix, read at `state`, after the edge day, after the run and at
 `sweep`. A wall-clock stop of 90 minutes from `state` to `revert`. Over either, the row reverts the edge, sweeps, and
@@ -134,11 +130,10 @@ reports what ran.
 - **The copy on a cold network.** The parent network's shard may be cold, and `/gc` takes maintenance's hold, so a
   copy can wait behind a repack (503 `maint-held`, retried by the alarm). That would show as a slow detach, not a
   wrong one.
-- **The Witness bucket.** If the bucket line finds packs in enam's bucket, the residency clause's data claim is wrong
-  for every `*2w` owner on every install, not only on m2b. The lead decides whether that becomes a fail line before
-  the GO.
-- **A two-and-witness record has never run hosted** (OPEN-QUESTIONS G36: `warm_sites` can name the Witness). A fetch
-  or clone of `f280eu/*` may warm or miss on enam. That would be a G36 finding, reported, not this row's fail.
+- **The Witness bucket** (F317). The push tee and the detach copy have no native test of their own, only the shared
+  `content_sites` they read. A pack in enam's bucket fails the row and reopens F317.
+- **A two-and-witness record has never run hosted.** F317 also keeps `warm_sites` off the Witness (G36), so a fetch
+  or clone of `f280eu/*` should warm only on weur and apac. A miss on enam is reported against G36.
 
 ## What rides the row
 

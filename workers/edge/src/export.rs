@@ -288,7 +288,7 @@ async fn listed_archive(
     from: Index,
 ) -> std::result::Result<Option<(Index, Index, String)>, Fail> {
     let prefix = format!("archive/{chain}/");
-    for s in record.sites.iter().take(2) {
+    for s in record.content_sites().iter().take(2) {
         let Ok(bucket) = c.env.bucket(&format!("BUCKET_{}", s.0)) else { continue };
         let (mut keys, mut cursor) = (Vec::new(), None);
         loop {
@@ -321,7 +321,7 @@ async fn archive_rows(
     to: Index,
     limit: u64,
 ) -> std::result::Result<Vec<(Index, Vec<u8>)>, Fail> {
-    for s in record.sites.iter().take(2) {
+    for s in record.content_sites().iter().take(2) {
         let Ok(bucket) = c.env.bucket(&format!("BUCKET_{}", s.0)) else { continue };
         let Ok(Some(o)) = bucket.get(key).execute().await else { continue };
         let Some(body) = o.body() else { continue };
@@ -343,7 +343,7 @@ async fn snapshot(c: &Ctx<'_>, chain: ChainId, at: Index) -> std::result::Result
     let record = Box::pin(record(c, chain)).await?;
     let prefix = format!("snapshot/{chain}/");
     let mut found = None;
-    for s in record.sites.iter() {
+    for s in record.content_sites().iter() {
         let Ok(bucket) = c.env.bucket(&format!("BUCKET_{}", s.0)) else { continue };
         let Ok(listed) = R2(bucket.clone()).list(&prefix).await else { continue };
         let keys: Vec<R2Key> = listed.iter().filter_map(|o| o.key.parse().ok()).collect();

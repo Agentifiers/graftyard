@@ -17,14 +17,14 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 ED = 'workers/edge/src/lib.rs'
 ED_T = (['cargo', 'test', '-q', '-p', 'graftyard-edge', '--lib', '--', 'a_validate_falls_back_from_the_home_shard'], '.')
 SORT = "    others.sort_by_key(|s| *s != warm);\n"
-WARM = "    let [_, warm] = graftyard_git::warm_sites(network, record.home, &record.sites);\n"
+WARM = "    let [_, warm] = graftyard_git::warm_sites(network, record.home, &record.content_sites());\n"
 CHAIN = "    std::iter::once(record.home).chain(others).collect()\n}\n\n/// After a shard"
 
 MUTANTS = [
     ("main's rule: the other Full sites in record order", ED, SORT, "", ED_T),
     ("the warm site tried last", ED, SORT, "    others.sort_by_key(|s| *s == warm);\n", ED_T),
     ("the warm site picked with the record's first site as home", ED, WARM,
-     "    let [_, warm] = graftyard_git::warm_sites(network, record.sites[0], &record.sites);\n", ED_T),
+     "    let [_, warm] = graftyard_git::warm_sites(network, record.sites[0], &record.content_sites());\n", ED_T),
     ("the warm site tried before the home", ED, CHAIN,
      "    others.insert(0, record.home);\n    others.sort_by_key(|s| *s != warm);\n    others\n}\n\n/// After a shard",
      ED_T),

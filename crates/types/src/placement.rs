@@ -265,6 +265,13 @@ impl PlacementRecord {
             .collect()
     }
 
+    /// The sites whose buckets may hold the group's content (packs, blobs, snapshots, composed chains, clone-cache
+    /// entries), in record order: its Full sites. A `*2w` record's Witness stores (term, index, digest), never content
+    /// (`design/DESIGN.md`, Shape, `MemberKind`), so its bucket takes none of the owner's bytes (OPEN-QUESTIONS F317).
+    pub fn content_sites(&self) -> SmallVec<[SiteId; 3]> {
+        self.sites.iter().zip(self.name.kinds()).filter(|(_, k)| **k == MemberKind::Full).map(|(s, _)| *s).collect()
+    }
+
     /// The records a lookup tries in order: this one, then each `moving_from` behind it.
     pub fn lookup_order(&self) -> impl Iterator<Item = &PlacementRecord> {
         std::iter::successors(Some(self), |r| r.moving_from.as_deref())

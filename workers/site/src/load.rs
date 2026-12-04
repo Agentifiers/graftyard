@@ -1266,7 +1266,7 @@ pub async fn archive_put(h: &Rc<Host<Repo>>, from: u64, to: u64) -> Result<Value
     let digest = Digest(sha2::Sha256::digest(&buf).into());
     let key = git::R2Key::Archive { chain, from: Index(from), to: Index(to), digest };
     let mut put = Vec::new();
-    for s in record.sites.iter().take(2) {
+    for s in record.content_sites().iter().take(2) {
         let b = git::host::R2(bucket(&h.env, s.0)?);
         git::Bucket::put_new(&b, &key.to_string(), &buf, digest, &[]).await.map_err(|e| err(e.0))?;
         put.push(s.0);

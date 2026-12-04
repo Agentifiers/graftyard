@@ -169,11 +169,16 @@ fn log_job(sql: &SqlStorage, t: Tier, job: &Job, status: &str) -> Result<()> {
     Ok(())
 }
 
-/// The two buckets a snapshot goes to: this site's, and the next site's in the install's table.
-fn two_sites(env: &Env) -> Result<[SiteId; 2]> {
-    let site = SiteEnv::read(env)?;
-    let ids: Vec<SiteId> = site.sites.0.iter().map(|s| s.id).collect();
-    let me = ids.iter().position(|s| *s == site.id).ok_or_else(|| Error::RustError("own site".into()))?;
+/// The two buckets a snapshot goes to: this site's (`snapshot_writer` picks a Full member), and the record's next
+/// content site after it. A snapshot is the group's content, so a `*2w` record's Witness bucket never takes one
+/// (OPEN-QUESTIONS F317); before F317 this was the next site in the install's table, whatever the record said.
+fn two_sites(h: &Rc<Host<Repo>>) -> Result<[SiteId; 2]> {
+    let site = SiteEnv::read(&h.env)?;
+    let core = h.core.borrow();
+    let c = core.as_ref().ok_or_else(|| Error::RustError("not joined".into()))?;
+    let ids = c.join.record.content_sites();
+    let me =
+        ids.iter().position(|s| *s == site.id).ok_or_else(|| Error::RustError("own site holds no content".into()))?;
     Ok([site.id, ids[(me + 1) % ids.len()]])
 }
 
@@ -346,7 +351,7 @@ async fn step(h: &Rc<Host<Repo>>, sql: &SqlStorage, t: Tier) -> Result<bool> {
     }
     if job.uploads.is_empty() {
         // The upload ids are stored before any part goes up, so a reset object resumes the same uploads.
-        for s in two_sites(&h.env)? {
+        for s in two_sites(h)? {
             let up = bucket(&h.env, s.0)?.create_multipart_upload(&job.key).execute().await?;
             job.uploads.push(Upload { site: s.0, id: up.upload_id().await, parts: Vec::new() });
         }
