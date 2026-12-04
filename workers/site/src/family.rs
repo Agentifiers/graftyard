@@ -2358,9 +2358,10 @@ impl Family for Ids {
     fn reads() -> Vec<Format> {
         vec![id::IDS_FORMAT]
     }
-    /// One cell, cell 0, on the test install.
+    /// The install's or managed cell's cell bits, `GRAFTYARD_CELL` on its site scripts (0 when unset). Each managed
+    /// cell and the front lease from their own bits, so the front routes an id by them (`graftyard_wire::cell`).
     fn new_fold(_sql: &SqlStorage, _join: &Join) -> id::IdsFold {
-        id::IdsFold::new(0)
+        id::IdsFold::new(crate::cell_bits())
     }
     fn store_fold(fold: &id::IdsFold, _: &[&raft::LogEntry<id::IdsEvent>], stmts: &mut Vec<Stmt>) {
         store_blob(fold, stmts);

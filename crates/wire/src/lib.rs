@@ -5,6 +5,7 @@
 //! A handler returns a `Reply` with its status, body, and its own headers. `serve` admits the request (a
 //! `User-Agent`, a known API version) and `finish` adds the cross-cutting headers, so no handler sets or skips them.
 
+pub mod cell;
 pub mod host;
 pub mod ids;
 pub mod page;

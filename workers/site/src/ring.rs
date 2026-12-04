@@ -3,14 +3,9 @@
 //! site's own binding. The caller's side is `graftyard_lookup::ring`.
 //!
 //! A key is accepted when the `Release` view's latest `Keys.ring` lists it, so a new key works from the commit of the
-//! `Keys` that adds it, before its site switches to it (`decisions/DECISIONS.md`, "`ring-key-switch`"). While this
-//! isolate's view holds no `Keys` (a cold isolate, or an install whose `Release` group has not elected yet, whose first
-//! election runs over these calls), the keys are the `Https` sites' keys in this script's own `GRAFTYARD_SITES`, which
-//! the key-before-switch rule keeps inside `Keys.ring`. The handler never waits on the view: it starts a refresh beside
-//! the call and reads what the isolate holds.
+//! `Keys` that adds it, before its site switches to it (`graftyard_lookup::ring::listed`).
 
 use graftyard_lookup::Link;
-use graftyard_release::KeyId;
 use graftyard_release::ring::{self, Target};
 use graftyard_types::Timestamp;
 use worker::*;
@@ -28,26 +23,6 @@ pub fn public(env: &Env) -> bool {
         .is_ok_and(|s| s.sites.get(s.id).is_some_and(|me| matches!(me.link, graftyard_types::SiteLink::Https { .. })))
 }
 
-/// Every ring key this site accepts now: the view's `Keys.ring`, or the table's `Https` keys while it holds none.
-fn listed(env: &Env, site: &SiteEnv, ctx: &Context) -> Vec<KeyId> {
-    if let Some(anchor) = crate::release::anchor(env) {
-        graftyard_lookup::view::refresh_beside(env, &site.sites, &anchor, Some(ctx), true);
-        let held =
-            graftyard_lookup::view::with(|r| r.fold.keys.as_ref().map(|k| k.ring.iter().map(|(_, k)| *k).collect()));
-        if let Some(keys) = held {
-            return keys;
-        }
-    }
-    site.sites
-        .0
-        .iter()
-        .filter_map(|s| match &s.link {
-            graftyard_types::SiteLink::Https { key, .. } => Some(KeyId(*key)),
-            graftyard_types::SiteLink::Binding { .. } => None,
-        })
-        .collect()
-}
-
 /// `{RING_PATH}/...`: 401 for a call whose signature, key, or time does not verify, 404 for a target this site does
 /// not bind, else the object's own answer.
 pub async fn handled(mut req: Request, env: Env, ctx: &Context) -> Result<Response> {
@@ -62,7 +37,7 @@ pub async fn handled(mut req: Request, env: Env, ctx: &Context) -> Result<Respon
     };
     let Some(target) = Target::parse(&path) else { return Response::error("not a ring target", 404) };
     let site = SiteEnv::read(&env)?;
-    let keys = listed(&env, &site, ctx);
+    let keys = graftyard_lookup::ring::listed(&env, &site.sites, crate::release::anchor(&env).as_ref(), Some(ctx));
     let method = req.method();
     let body = match method {
         Method::Get | Method::Head => Vec::new(),

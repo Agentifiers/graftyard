@@ -157,6 +157,19 @@ pub fn verify(
     now: Timestamp,
     listed: impl Fn(&KeyId) -> bool,
 ) -> Result<KeyId, RingAuthError> {
+    checked(key, at, sig, now, listed, |key, at| message(key, host, at, method, path_and_query, body))
+}
+
+/// The checks both kinds of call take, in order: the headers' shape, a key `listed` accepts, the time within
+/// `SKEW_MS` of `now`, and the signature under that key over the message `signed` builds from the key and the time.
+fn checked(
+    key: Option<&str>,
+    at: Option<&str>,
+    sig: Option<&str>,
+    now: Timestamp,
+    listed: impl Fn(&KeyId) -> bool,
+    signed: impl Fn(&KeyId, Timestamp) -> Vec<u8>,
+) -> Result<KeyId, RingAuthError> {
     let (Some(key), Some(at), Some(sig)) = (key, at, sig) else { return Err(RingAuthError::Shape) };
     let key = KeyId::parse_hex(key).ok_or(RingAuthError::Shape)?;
     let at = Timestamp(at.parse().map_err(|_| RingAuthError::Shape)?);
@@ -168,12 +181,71 @@ pub fn verify(
         return Err(RingAuthError::Skew);
     }
     let vk = VerifyingKey::from_bytes(&key.0).map_err(|_| RingAuthError::Signature)?;
-    vk.verify_strict(
-        &message(&key, host, at, method, path_and_query, body),
-        &ed25519_dalek::Signature::from_bytes(&sig),
-    )
-    .map_err(|_| RingAuthError::Signature)?;
+    vk.verify_strict(&signed(&key, at), &ed25519_dalek::Signature::from_bytes(&sig))
+        .map_err(|_| RingAuthError::Signature)?;
     Ok(key)
+}
+
+/// What every front-to-cell signature starts with (`design/DESIGN.md`, Shape, "Managed cells"), so no ring call's
+/// signature is one, nor the reverse.
+pub const CELL_DOMAIN: &[u8] = b"graftyard/cell/request/v1";
+/// The header of a front-to-cell call that names the host the client addressed: the install's host or one of its
+/// isolation subdomains, which the cell's edge serves the request as.
+pub const AUTHORITY_HEADER: &str = "x-graftyard-cell-authority";
+/// The header of a front-to-cell call that carries the client's address, which the cell's edge reads in place of its
+/// own `cf-connecting-ip` (the front's).
+pub const CLIENT_HEADER: &str = "x-graftyard-cell-client";
+
+/// What a front-to-cell call says beside its route: the host the client addressed and the client's address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellCall<'a> {
+    pub method: &'a str,
+    pub authority: &'a str,
+    pub path_and_query: &'a str,
+    pub client: &'a str,
+}
+
+fn cell_message(key: &KeyId, host: &str, at: Timestamp, call: &CellCall<'_>) -> Vec<u8> {
+    let mut m = Vec::with_capacity(160 + host.len() + call.authority.len() + call.path_and_query.len());
+    m.extend_from_slice(CELL_DOMAIN);
+    let parts = [
+        &key.0[..],
+        host.as_bytes(),
+        &at.0.to_be_bytes(),
+        call.method.as_bytes(),
+        call.authority.as_bytes(),
+        call.path_and_query.as_bytes(),
+        call.client.as_bytes(),
+    ];
+    for part in parts {
+        m.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        m.extend_from_slice(part);
+    }
+    m
+}
+
+/// The front edge's call to a cell's edge at `host`, signed with the front's ring seed: the ring headers over
+/// `CELL_DOMAIN`, the cell edge's host, the time, and the call. The body is not signed: a push streams through the
+/// front unread, and the client's own credential, which the cell checks, is what authorizes it; the signature proves
+/// that the front sent the call, for this cell, as this client's.
+pub fn sign_cell(seed: &[u8; 32], host: &str, at: Timestamp, call: &CellCall<'_>) -> Signed {
+    let sk = SigningKey::from_bytes(seed);
+    let key = KeyId(sk.verifying_key().to_bytes());
+    let sig = sk.sign(&cell_message(&key, host, at, call));
+    Signed { key, at, sig: B64.encode(sig.to_bytes()) }
+}
+
+/// Checks a front-to-cell call on the cell's edge at `host`, as `verify` checks a ring call.
+pub fn verify_cell(
+    key: Option<&str>,
+    at: Option<&str>,
+    sig: Option<&str>,
+    host: &str,
+    call: &CellCall<'_>,
+    now: Timestamp,
+    listed: impl Fn(&KeyId) -> bool,
+) -> Result<KeyId, RingAuthError> {
+    checked(key, at, sig, now, listed, |key, at| cell_message(key, host, at, call))
 }
 
 /// Every key `keys.ring` lists for `site`: one, or two while a rotation is under way.
@@ -288,6 +360,70 @@ mod tests {
             verify(Some(&s.key.hex()), None, Some(&s.sig), "ring-2.example", "POST", PATH, b"", NOW, |_| true),
             Err(RingAuthError::Shape)
         );
+    }
+
+    #[test]
+    fn a_cell_call_verifies_only_for_its_cell_client_and_route_and_never_as_a_ring_call() {
+        let call = CellCall {
+            method: "GET",
+            authority: "front.example",
+            path_and_query: "/api/v3/repositories/9/labels?page=2",
+            client: "192.0.2.7",
+        };
+        let s = sign_cell(&A, "cell-1.example", NOW, &call);
+        let listed = |k: &KeyId| *k == public_key(&A);
+        let check = |host: &str, c: &CellCall<'_>, now: Timestamp| {
+            verify_cell(Some(&s.key.hex()), Some(&s.at.0.to_string()), Some(&s.sig), host, c, now, listed)
+        };
+        assert_eq!(check("cell-1.example", &call, NOW), Ok(public_key(&A)));
+        assert_eq!(check("cell-1.example", &call, Timestamp(NOW.0 + SKEW_MS + 1)), Err(RingAuthError::Skew));
+        // Another cell, client, authority, route, or method is another call.
+        assert_eq!(check("cell-2.example", &call, NOW), Err(RingAuthError::Signature));
+        assert_eq!(
+            check("cell-1.example", &CellCall { client: "192.0.2.8", ..call }, NOW),
+            Err(RingAuthError::Signature)
+        );
+        let raw = CellCall { authority: "raw.front.example", ..call };
+        assert_eq!(check("cell-1.example", &raw, NOW), Err(RingAuthError::Signature));
+        let page3 = CellCall { path_and_query: "/api/v3/repositories/9/labels?page=3", ..call };
+        assert_eq!(check("cell-1.example", &page3, NOW), Err(RingAuthError::Signature));
+        assert_eq!(check("cell-1.example", &CellCall { method: "DELETE", ..call }, NOW), Err(RingAuthError::Signature));
+        // A ring call's signature is no cell call's, and a cell call's no ring call's.
+        let ring = sign(&A, "cell-1.example", NOW, "GET", call.path_and_query, b"");
+        let as_cell = verify_cell(
+            Some(&ring.key.hex()),
+            Some(&NOW.0.to_string()),
+            Some(&ring.sig),
+            "cell-1.example",
+            &call,
+            NOW,
+            listed,
+        );
+        assert_eq!(as_cell, Err(RingAuthError::Signature));
+        let as_ring = verify(
+            Some(&s.key.hex()),
+            Some(&NOW.0.to_string()),
+            Some(&s.sig),
+            "cell-1.example",
+            "GET",
+            call.path_and_query,
+            b"",
+            NOW,
+            listed,
+        );
+        assert_eq!(as_ring, Err(RingAuthError::Signature));
+        // A key the cell does not list.
+        let other = sign_cell(&B, "cell-1.example", NOW, &call);
+        let r = verify_cell(
+            Some(&other.key.hex()),
+            Some(&NOW.0.to_string()),
+            Some(&other.sig),
+            "cell-1.example",
+            &call,
+            NOW,
+            listed,
+        );
+        assert_eq!(r, Err(RingAuthError::Unknown));
     }
 
     fn site(id: u8, link: SiteLink) -> Site {

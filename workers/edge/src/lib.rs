@@ -57,6 +57,7 @@ mod artifacts;
 #[cfg(feature = "test-faults")]
 mod bed_rows;
 mod cache;
+mod cell;
 mod collab;
 mod colo;
 mod enterprise_admin;
@@ -4985,12 +4986,18 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
     let rid = RequestId(Ulid::new(now(), rand10()));
     let cfg = Config::read(&env)?;
     let url = req.url()?;
-    let path = url.path().to_owned();
     let sites: SiteTable = serde_json::from_str(&env.var("GRAFTYARD_SITES")?.to_string())?;
     let anchor = match (env.var("GRAFTYARD_INSTALL"), env.var("GRAFTYARD_CUSTOMER_KEY")) {
         (Ok(i), Ok(k)) => Anchor::from_vars(&i.to_string(), &k.to_string()).ok(),
         _ => None,
     };
+    // A managed cell's edge serves the front's signed call as the client's own request (`cell`).
+    let (req, url) = match cell::arrival(&env, &ctx, &sites, anchor.as_ref(), &cfg.host, &req, &url)? {
+        cell::Arrival::Plain => (req, url),
+        cell::Arrival::Front { authority, client } => cell::as_client(&req, &url, &authority, &client)?,
+        cell::Arrival::Refused(why) => return text(rid, 401, &format!("{why}\n")),
+    };
+    let path = url.path().to_owned();
     // The signed genesis the deploy tool wrote, accepted once per isolate against the anchor; a refused one is logged
     // and the isolate reads the `Release` view ("Install operations", Genesis, step 6).
     if let Some(a) = &anchor
@@ -5284,6 +5291,32 @@ async fn serve(
     // A site's SSH front reaches the key lookup and git, and nothing else (`ssh`).
     if c.ssh_front && !ssh::front_path(&path) {
         return text(rid, 404, "Not Found\n");
+    }
+    // A managed front sends an owner's request to the owner's cell (`cell`).
+    if let Some(cells) = cell::front(env) {
+        let authority = url.host_str().unwrap_or_default().to_owned();
+        let host = graftyard_wire::Host::new(&cfg.host, false).ok();
+        let endpoint = host.as_ref().and_then(|h| h.endpoint(&authority, &path));
+        match cell::route(&c, &cells, &req, endpoint, &path).await {
+            Ok(Some(to)) => {
+                let limits = match api::front_count(&c, &req, endpoint).await? {
+                    Ok(h) => h,
+                    Err(refused) => return Ok(refused),
+                };
+                return match cell::forward(env, &to, req, &limits).await {
+                    Ok(r) => {
+                        // A `304` does not count against the limit, as on an edge that serves the request itself.
+                        if r.status_code() == 304 {
+                            rate::release(&c);
+                        }
+                        Ok(r)
+                    }
+                    Err(e) => text(rid, 503, &format!("the owner's cell did not answer: {e}; retry\n")),
+                };
+            }
+            Ok(None) => {}
+            Err(e) => return text(rid, 503, &format!("the owner's cell did not resolve: {e}; retry\n")),
+        }
     }
     if path == ssh::KEY_PATH {
         return ssh::key(&c, &req).await;

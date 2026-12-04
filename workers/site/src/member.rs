@@ -563,6 +563,7 @@ impl DurableObject for Member {
         sql.exec("CREATE TABLE IF NOT EXISTS me (k TEXT PRIMARY KEY, v TEXT NOT NULL)", None).expect("me schema");
         // The `Release` fold checks against this script's trust anchor; read it before any host is built.
         let _ = crate::release::anchor(&env);
+        crate::read_cell(&env);
         let state = Rc::new(state);
         let join = stored_join(&state).ok().flatten();
         let hosts = join.and_then(|j| Hosted::build(state.clone(), env.clone(), &j));
