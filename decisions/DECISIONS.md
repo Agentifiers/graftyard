@@ -13943,6 +13943,11 @@ thread, so the cap's admitted bytes alone slow `capb` there; BF-86's 20% of base
 Hosted [measured, `tests/m7/results/bf86-caps.md`, "Rerun", graft-m2b, 2026-12-04]: every capped window held at most the
 cap plus its largest push, 173 of 173 refusals named, the admission round trip took p50 11 ms and p90 22 ms, and unset
 answers as before; `capb`'s p99 capped was 1.40 times base (onex 0.90), so BF-86's 20% line is open (F298).
+Hosted, two orbs [measured, `tests/m7/results/bf86-caps.md`, "Two-orb rerun", graft-m2b, 2026-12-04]: with `capa`'s
+clients on a second orb and every round on its slot, `capb`'s p99 capped was 0.62 times base (5,617 against 9,029 ms;
+1.05 times base's second-slowest), 0 of 258 failed, every capped window within the cap plus its largest push, and 172
+of 172 refusals named: BF-86's tenant-caps clause passes. Both orbs share one egress IP, so the uplink is not
+separated; `capa`'s load is under 1% of it.
 
 **Flip.**
 - If a hosted BF-86 shows the other account's push p99 past 20% of base with the capped one throttled, the cap moves
