@@ -440,3 +440,28 @@ namespace, 0 `graft-runners` Sandboxes. The sweeps found no shard container (swe
 **Cost.** By `fork-row.sh fb2 cost` from 02:47:51Z: graft-m4a **$0.32** after teardown, the agents prefix and
 `graft-runners` $0.00. That is under the $1.00 stop and inside the $0.40 to $0.70 plan less the image build, which
 ran before the window.
+
+## Fork mode's last lines, row `fh3` (planned 2026-12-04)
+
+The lead's ruling after fb2: BF-79 d and A3 fork each failed hosted (fh1 on F202, fh2 on F273) and their fixes are
+proven only natively, so fork mode's package closes on a hosted pass of both. GO on graft-m4a once WP3's BF-9 stand-in
+hands it back, from main `4d783748`. F274 stays open (ruled 2026-12-03); slice 2's takedown and purge refusal stay a
+later lead call.
+
+**Days.** A **site day** from `4d783748` with test-faults and `--insights` (`INSIGHTS=1`), every other live flag kept,
+and the **shard image rebuilt** (`graft-m4a-gitshard:fh3`), because `containers/git` changed after `1243da90` (M7-WP14's
+caps, `93bdc4a4`). An **edge day** with `ADDFMT=` empty.
+
+**Lines, in order.** `repo` (base `m3org/fork-fh3`), `reader` (the second network's root `m3org/fork-fh3-x`), `cross`,
+then `agents` (the agents half, up only for A3), `a3inrepo` (the control), `a3`, then `teardown`, which removes the
+agents half, and `cost`.
+
+| Line | Pass | Fail |
+| --- | --- | --- |
+| BF-79 d (`cross`) | 5 of 5 GraphQL `createPullRequest` with `headRepositoryId` of `m3org/fork-fh3-x` answer `UNPROCESSABLE` naming the network (F202's `Invalid`, GraphQL's 422) | Any opened, a 401, or any other refusal |
+| A3 fork (`a3`) | The delivery names `fork`; the workspace fork `m3org-agents/fork-fh3` exists in the base's network; the task's Shared lease on the base is held by `graftyard-agent`; the draft on the base names `m3org-agents/fork-fh3` as its head on REST (`head.repo`) and on GraphQL (`headRepository`, `headRepositoryOwner`, `isCrossRepository: true`) (F273); the task completes and leaves no lease | Any step missing, or a head that names the base |
+| A3 in-repo control (`a3inrepo`) | The delivery names `in_repo`; the lease is held by `graftyard-workspace`; the draft's head is the base on both surfaces, `isCrossRepository: false`; no workspace fork | A workspace call or fork |
+
+**Cost.** fh2 spent $0.33 up to A3, including both days and the agents half, and $0.81 in all, with ten forks and
+L0-12. fh3 adds the image push and runs no forks or L0-12: **$0.40 to $0.80**, **stop at $1.50** (`STOP=1.50`),
+teardown at $1.35, counted from graft-m4a's figure at the site day.
