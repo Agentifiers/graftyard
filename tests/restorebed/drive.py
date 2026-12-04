@@ -10,6 +10,10 @@
       them (`entries/<chain>/<from>-<to>`, framed, and an empty `state/vault`), and the cutoff, every row's SHA-256, the
       repositories and the time their rows are written into <dir>/source.json; `run.sh` writes those rows and packs
       (`workers/vault/examples/restorebed.rs`).
+  drive.py gated <port> <dir> <report>
+      After `restore apply --no-open` (step 5): every chain answered 200 at its index with its re-apply commands
+      committed and writes still closed, and a client write on each chain's leader is refused `gated`, a held one's
+      `held`. Exits 1 on any failure.
   drive.py check <port> <dir> <report>
       On the destination after `graftyard restore apply`: each chain leads, its first rows are the source's byte for
       byte up to the plan's index and none past the cutoff, the folds are the source's, and a new write commits on
@@ -18,7 +22,9 @@
       none; the repository that names it answers writes `held` and is the report's only held chain, and the other
       repository takes a write. Step 4: the `jti` revoked after the cutoff is revoked again; `tokens:0` holds keys 1
       and 2 retired at the cutoff and the new key apply wrote, not the source's key 3; and the edge refuses re-apply
-      commands that are not the manifest's. Exits 1 on any failure.
+      commands that are not the manifest's. Step 5: every chain but the held one answered `opened`, takes the write
+      after its restore, and refuses a gated write no longer; a rerun's re-apply commands joined their first rows (the
+      index after them is the one `gated` saw). Exits 1 on any failure.
 """
 import hashlib
 import json
@@ -237,6 +243,7 @@ def check(bed, out, report):
         judge(len(rows) > index, f"{chain}: a write after the restore committed (index {len(rows)})")
     repos(bed, out, plan, rep, judge)
     reapplied(bed, src, rep, judge)
+    opened(bed, out, rep, judge)
     # The edge's own checks, before any member stores: a manifest that is not the customer's, rows not the manifest's,
     # re-apply commands not the manifest's.
     url = f"{bed.base}/api/graftyard/v1/release/restore"
@@ -301,6 +308,75 @@ def repos(bed, out, plan, rep, judge):
         judge(st.get("commit", 0) >= w["index"], f"{chain}: the leader serves at commit {st.get('commit')}")
 
 
+def lead_of(bed, chain):
+    lead = bed.leader(chain)
+    if lead is None:
+        bed.call(0, f"{chain}#1#f0", "/campaign", {})
+        lead = bed.leader(chain)
+    return lead
+
+
+def write(bed, chain, lead, through):
+    """A client write on the chain's leader: a `Notify` consumer cursor, as `repos` sends."""
+    if chain == "ids":
+        cmd = {"to": "repo:6"}
+        r = bed.call(lead, f"{chain}#1#f{lead}", "/commit", {"rid": rid(), "cmd": cmd})
+    elif chain.startswith("tokens:") or chain.startswith("names:"):
+        r = bed.call(lead, f"{chain}#1#f{lead}", "/commit", {"rid": rid(), "cmd": cmds(chain)[0]})
+    else:
+        cmd = {"consumerCursor": {"consumer": "Notify", "through": through, "request": rid()}}
+        r = bed.call(lead, f"{chain}#1#f{lead}", "/commit", {"rid": cmd["consumerCursor"]["request"], "cmd": cmd})
+    return r["body"] if isinstance(r["body"], dict) else {}
+
+
+def gated(bed, out, report):
+    """Step 5 before the open statement: every chain at its index, every write refused."""
+    src = json.load(open(f"{out}/source.json"))
+    KEYS.update({int(k): v for k, v in src["keys"].items()})
+    rep = json.load(open(report))
+    ok = True
+
+    def judge(cond, what):
+        nonlocal ok
+        print(("ok   " if cond else "FAIL ") + what)
+        ok &= bool(cond)
+
+    judge("open" not in rep, "no open statement was signed")
+    indexes = {}
+    for chain, a in rep.items():
+        if not isinstance(a, dict) or "status" not in a:
+            continue
+        judge(a["status"] == 200 and a["answer"].get("opened") is None,
+              f"{chain}: at its index {a['answer'].get('index')}, writes not opened ({a['status']})")
+        lead = lead_of(bed, chain)
+        if lead is None:
+            judge(False, f"{chain}: no leader")
+            continue
+        indexes[chain] = bed.call(lead, f"{chain}#1#f{lead}", "/status")["body"].get("commit")
+        e = write(bed, chain, lead, a["answer"]["index"]).get("error") or {}
+        want = "held" if a["answer"].get("held") else "gated"
+        judge(want in e, f"{chain}: a client write is refused {want} ({e})")
+    json.dump(indexes, open(f"{out}/gated.json", "w"))
+    sys.exit(0 if ok else 1)
+
+
+def opened(bed, out, rep, judge):
+    """Step 5 after the open statement: every chain but the held one opened, and a rerun committed no command twice."""
+    judge(isinstance(rep.get("open"), str), "apply signed the open statement once every chain was at its index")
+    at_gate = json.load(open(f"{out}/gated.json"))
+    for chain, a in rep.items():
+        if not isinstance(a, dict) or "status" not in a:
+            continue
+        want = False if a["answer"].get("held") else True
+        judge(a["answer"].get("opened") == want, f"{chain}: opened {a['answer'].get('opened')}")
+        if chain in at_gate and rep["reapply"].get(chain):
+            done = a["answer"].get("reapplied") or []
+            # The second run's commands joined their rows from the first: none committed past what `gated` saw.
+            judge(all("ok" in d and d["ok"]["index"] <= at_gate[chain] for d in done),
+                  f"{chain}: the rerun's {len(done)} re-apply commands joined their first rows (at or below "
+                  f"{at_gate[chain]})")
+
+
 def reapplied(bed, src, rep, judge):
     """Step 4: the revocation after the cutoff is back, and `tokens:0` signs with the new key alone."""
     cutoff = src["cutoff"]
@@ -344,6 +420,8 @@ if __name__ == "__main__":
     bed = Bed(port)
     if step == "source":
         source(bed, sys.argv[3], sys.argv[4])
+    elif step == "gated":
+        gated(bed, sys.argv[3], sys.argv[4])
     elif step == "check":
         check(bed, sys.argv[3], sys.argv[4])
     else:

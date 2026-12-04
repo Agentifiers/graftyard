@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A whole-install restore's members, packs and re-applied revocations (M7-WP7, pieces c to e; `design/DESIGN.md`,
-# "Install operations", Whole-install restore, steps 2 to 4) in local workerd, at $0. Two installs, one after the other, each three site scripts of the site's own build
+# A whole-install restore's members, packs and re-applied revocations (M7-WP7, pieces c to f; `design/DESIGN.md`,
+# "Install operations", Whole-install restore, steps 2 to 5) in local workerd, at $0. Two installs, one after the other, each three site scripts of the site's own build
 # (workers/site, test-faults, `driver.mjs` in front) with a real trust anchor and no GRAFTYARD_GENESIS stand-in:
 #   1. The source: its `Release` group from a genesis its customer key signed, then `tokens:7`, `ids`, `tokens:0` and
 #      the `Names` shard of one repository, each written to before a cutoff and once after it (a `RevokeJti`, an id
@@ -14,6 +14,9 @@
 #      plan` and `graftyard restore apply --dir`, which signs the manifest and posts each chain to the edge's restore
 #      route, which feeds the voters and elects. Before the rows, apply copies each pack the rows name from the vault into
 #      the site buckets over `front.mjs`'s S3 stand-in, which checks every signature and digest as R2 does.
+#      Apply runs twice: with `--no-open`, after which every chain is at its index and refuses a client write `gated`
+#      (the held one `held`; `drive.py gated`), then without it, which signs the open statement and opens every chain
+#      but the held one, with the first run's packs and re-apply commands joined, not written twice.
 # Passes only if every chain answers 200 at the plan's index, the row after the cutoff is not restored, a restored
 # voter leads, each fold is the source's at the cutoff, rows 1 to the index are the source's byte for byte, a new write
 # commits on each, the edge refuses a manifest the key did not sign and rows short of the manifest's index, each pack
@@ -21,7 +24,8 @@
 # the repository whose pack is missing answers its writes `held` and is listed in the report while the other takes
 # writes, apply exits non-zero for the held chain, the `jti` revoked after the cutoff is revoked again, `tokens:0`'s
 # restored keys retire at the cutoff beside the new key apply drew, the edge refuses re-apply commands the manifest did
-# not sign, and workerd logs no wasm trap (`drive.py check`). Exits 1 otherwise.
+# not sign, every chain but the held one answers `opened` and the rerun's re-apply commands joined their first rows, and
+# workerd logs no wasm trap (`drive.py check`). Exits 1 otherwise.
 #   bash tests/restorebed/run.sh                 # build, serve, drive, stop
 #   PREBUILT=dir bash tests/restorebed/run.sh    # site/ and edge/ builds from dir (each test-faults)
 # Needs worker-build, cargo, openssl and tests/m0's wrangler. Run from the repository root.
@@ -128,10 +132,16 @@ G dst sign "$B/dst/genesis.unsigned" --out "$B/dst/genesis.signed" --key "$B/dst
 G dst restore plan --cutoff "$CUTOFF" --dir "$B/vault" --out "$B/plan.json" || exit 1
 dev dst
 G dst install --genesis "$B/dst/genesis.signed" --edge "$F" || exit 1
-G dst restore apply --genesis "$B/dst/genesis.signed" --key "$B/dst/customer.pem" --dir "$B/vault" --edge "$F" \
-  --out "$B/apply.json" --no-tokens --mint-key "$B/dst/mint-key.json"; applied=$?
+apply() { G dst restore apply --genesis "$B/dst/genesis.signed" --key "$B/dst/customer.pem" --dir "$B/vault" \
+  --edge "$F" --no-tokens --mint-key "$B/dst/mint-key.json" "$@"; }
+# Step 5 first with writes left closed: every chain is at its index, and each refuses a client write `gated`.
+apply --out "$B/apply-closed.json" --no-open; closed=$?
+ok=1; [ $closed = 0 ] || { echo "FAIL: restore apply --no-open exited $closed"; ok=0; }
+python3 "$here/drive.py" gated $P "$B" "$B/apply-closed.json" || ok=0
+# Then again, which opens them: every re-apply command joins the row it committed the first time.
+apply --out "$B/apply.json"; applied=$?
 # One repository's pack is missing from the vault: apply restores every chain, holds that one, and exits non-zero.
-ok=1; [ $applied != 0 ] || { echo "FAIL: restore apply exited 0 with a chain held for a missing pack"; ok=0; }
+[ $applied != 0 ] || { echo "FAIL: restore apply exited 0 with a chain held for a missing pack"; ok=0; }
 python3 "$here/drive.py" check $P "$B" "$B/apply.json" || ok=0
 n=$(grep -c 'out of bounds\|RuntimeError\|panicked' "$B/dev.log"); echo "wasm traps: $n"; [ "$n" = 0 ] || ok=0
 [ $ok = 1 ] && echo PASS || { echo FAIL; exit 1; }

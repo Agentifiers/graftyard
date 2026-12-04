@@ -25,6 +25,8 @@ use graftyard_types::{ChainId, Digest, Index, Timestamp, Ulid};
 use crate::{InstallId, KeyId};
 
 pub const MANIFEST_DOMAIN: &[u8] = b"graftyard/restore-manifest/3";
+/// The domain of the statement that opens writes (step 5): the customer signs it once every chain answered at its index.
+pub const OPEN_DOMAIN: &[u8] = b"graftyard/restore-open/1";
 /// The domain of a chain's re-apply digest.
 pub const REAPPLY_DOMAIN: &[u8] = b"graftyard/restore-reapply/1";
 /// The most chains one manifest names [guess: an install's chain count, with room].
@@ -49,6 +51,38 @@ pub fn reapply_rid(cutoff: Timestamp, digest: &Digest, k: usize) -> Ulid {
     let h =
         sha2::Sha256::new().chain_update(REAPPLY_DOMAIN).chain_update(digest.0).chain_update((k as u64).to_be_bytes());
     Ulid::new(cutoff, h.finalize()[..10].try_into().expect("10 bytes"))
+}
+
+/// The bytes the open statement signs: the install, the cutoff, and the SHA-256 of the signed manifest it opens, so it
+/// opens only the chains that took their rows under that manifest.
+pub fn open_bytes(install: InstallId, cutoff: Timestamp, manifest: &[u8]) -> Vec<u8> {
+    use sha2::Digest as _;
+    let mut out = OPEN_DOMAIN.to_vec();
+    out.extend_from_slice(&install.0.0.to_be_bytes());
+    out.extend_from_slice(&cutoff.0.to_be_bytes());
+    out.extend_from_slice(&sha2::Sha256::digest(manifest));
+    out
+}
+
+/// The open statement's signature under the customer key's seed.
+pub fn sign_open(seed: &[u8; 32], install: InstallId, cutoff: Timestamp, manifest: &[u8]) -> Vec<u8> {
+    ed25519_dalek::Signer::sign(&SigningKey::from_bytes(seed), &open_bytes(install, cutoff, manifest))
+        .to_bytes()
+        .to_vec()
+}
+
+/// Checks an open statement's signature under `customer` for this install, cutoff and signed manifest.
+pub fn verify_open(
+    sig: &[u8],
+    customer: &KeyId,
+    install: InstallId,
+    cutoff: Timestamp,
+    manifest: &[u8],
+) -> Result<(), String> {
+    let sig = ed25519_dalek::Signature::from_bytes(sig.try_into().map_err(|_| "not a 64-byte signature")?);
+    let vk = VerifyingKey::from_bytes(&customer.0).map_err(|_| "not an Ed25519 key")?;
+    vk.verify_strict(&open_bytes(install, cutoff, manifest), &sig)
+        .map_err(|_| "the customer key's open statement does not verify for this manifest".into())
 }
 
 /// The digest the manifest signs over one chain's re-apply commands, each its stored bytes, in commit order.
@@ -228,6 +262,14 @@ mod tests {
         assert_eq!((rid, rid.time()), (reapply_rid(m.cutoff, &d, 0), m.cutoff));
         assert_ne!(rid, reapply_rid(m.cutoff, &d, 1));
         assert_ne!(rid, reapply_rid(m.cutoff, &reapply_digest(&[b"a".to_vec()]), 0));
+        // The open statement opens only under this key, install, cutoff and signed manifest.
+        let o = sign_open(&[9; 32], m.install, m.cutoff, &b);
+        assert_eq!(verify_open(&o, &public_key(&[9; 32]), m.install, m.cutoff, &b), Ok(()));
+        assert!(verify_open(&o, &public_key(&[8; 32]), m.install, m.cutoff, &b).is_err(), "another key");
+        assert!(verify_open(&o, &public_key(&[9; 32]), InstallId(Ulid(8 << 80)), m.cutoff, &b).is_err());
+        assert!(verify_open(&o, &public_key(&[9; 32]), m.install, Timestamp(m.cutoff.0 + 1), &b).is_err());
+        let other = RestoreManifest { held: Vec::new(), ..m.clone() }.sign(&[9; 32]);
+        assert!(verify_open(&o, &public_key(&[9; 32]), m.install, m.cutoff, &other).is_err(), "another manifest");
         // The held list is signed: one with the hold dropped is another manifest, refused under the same signature.
         let open = RestoreManifest { held: Vec::new(), ..m.clone() };
         let mut swapped = open.signed_bytes();

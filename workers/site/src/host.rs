@@ -1522,6 +1522,8 @@ pub struct Host<F: Family> {
     pub open_bytes: Rc<crate::openbytes::OpenBytes>,
     /// A restored voter's write hold, once read (`crate::lifeboat::restore_held`).
     pub restore_held: Cell<Option<bool>>,
+    /// A restored voter's write gate, once read (`crate::lifeboat::restore_gated`).
+    pub restore_gate: Cell<Option<bool>>,
     #[cfg(feature = "test-faults")]
     down_until: Cell<u64>,
     /// Statements of inputs whose transaction has not run yet, in input order. Every flush runs all of them, so
@@ -2323,6 +2325,7 @@ impl<F: Family> Host<F> {
             answers: Rc::new(RefCell::new(Answers::default())),
             open_bytes: Rc::default(),
             restore_held: Cell::new(None),
+            restore_gate: Cell::new(None),
             #[cfg(feature = "test-faults")]
             down_until: Cell::new(0),
             queue: RefCell::new(Vec::new()),
