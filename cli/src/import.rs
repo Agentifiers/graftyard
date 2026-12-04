@@ -11,8 +11,9 @@
 //!    the next run's `--repo`. A repository that already exists refuses its create `Taken` after every account step
 //!    committed; its id is then the `--repo`, and an archive whose accounts all exist here skips this stage.
 //! 3. With `--repo`: `owner.json`, the owner org's teams and their grants, collaborators, and the `legacy_id` rows for
-//!    accounts, teams and the repository (`accounts::owner_requests`), then `requests.json`, the repository's steps
-//!    (`graftyard_git::migration::plan`), one `RepoCmd::Import` each.
+//!    accounts, teams and the repository (`accounts::owner_requests`), `reissue.json`, each archive user's login,
+//!    account and emails for the re-issue notice the operator sends (`accounts::reissue`), then `requests.json`, the
+//!    repository's steps (`graftyard_git::migration::plan`), one `RepoCmd::Import` each.
 //!
 //! The preflight (`design/DESIGN.md`, \"Review resolutions\", CF-ACT-12) refuses before anything is written when the
 //! pack, or any of the archive's files, is larger than the plan's request body limit
@@ -288,6 +289,16 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
         sum.legacy_rows
     );
     print_omitted(&sum);
+    // The re-issue notice is the operator's step, not a product email (`design/SHARED.md`, `rest:migrations`).
+    let users = accounts::reissue(&records, &ids)?;
+    let reissue_path = o.out.join("reissue.json");
+    crate::apps::write_requests(&reissue_path, &users)?;
+    println!(
+        "{}: {} imported users. Send each the re-issue notice: PATs, OAuth grants, webhook and Actions secrets, and \
+         runner registrations did not come over",
+        reissue_path.display(),
+        users.len()
+    );
     let accounts = Map(every);
     let placed = (pack.len() > INLINE_MAX).then(|| o.out.join(format!("{}.pack", o.source.replace('/', "_"))));
     if placed.is_none() && !pack.is_empty() {
@@ -470,6 +481,7 @@ mod tests {
         o.repo = Some(RepoId(DbId(7)));
         ghes(&o).unwrap();
         assert_eq!(ops(&read("owner.json")), ["Legacy"]);
+        assert_eq!(read("reissue.json"), [json!({ "login": "alice", "account": 41, "created": false, "emails": [] })]);
         let v: Vec<Value> = serde_json::from_slice(&std::fs::read(out.join("requests.json")).unwrap()).unwrap();
         let cmds: Vec<ImportCmd> = v
             .iter()

@@ -95,6 +95,24 @@ fn login_syntax_is_exactly_shareds_rule() {
     }
 }
 
+/// The IdP identifier to login rule instance OIDC and SAML share: GHES's own table [doc: GHES 3.17, "Username
+/// considerations for external authentication", "Examples of username normalization"], so an imported user's
+/// identity maps to the login their archive gave them.
+#[test]
+fn an_idp_identifier_maps_to_the_login_ghes_made_from_it() {
+    use graftyard_identity::Login;
+    let to = |s: &str| Login::from_idp(s).map(|l| l.as_str().to_owned()).ok();
+    assert_eq!(to("The.Octocat").as_deref(), Some("The-Octocat"), "case kept, `.` to `-`");
+    assert_eq!(to("!The.Octocat"), None, "a leading dash");
+    assert_eq!(to("The!!Octocat"), None, "two dashes");
+    assert_eq!(to("The!Octocat").as_deref(), Some("The-Octocat"));
+    assert_eq!(to("The.Octocat@example.com").as_deref(), Some("The-Octocat"), "before the `@`");
+    assert_eq!(to("internal\\The.Octocat").as_deref(), Some("The-Octocat"), "after the `\\`");
+    assert_eq!(to("mona.lisa.the.octocat.from.github.united.states@example.com"), None, "over 39");
+    assert_eq!(to("m7ya").as_deref(), Some("m7ya"), "a login maps to itself");
+    assert_eq!(to("é"), None, "a non-ASCII letter is a dash");
+}
+
 #[test]
 fn reserved_names_are_refused_in_any_case_and_followers_refuse_them_too() {
     for r in RESERVED.iter().filter(|r| graftyard_identity::Login::parse(r).is_ok()) {

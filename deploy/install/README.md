@@ -85,6 +85,16 @@ each script once, and from `graftyard seal` on only `graft-ops` creates versions
    scripts. After sealing, `workers/*/deploy.mjs` and `deploy-edge.mjs` refuse this install's `--anchor`, and so
    does `sites add`.
 
+## Importing from GHES
+
+`graftyard import ghes <archive>` writes the import's request files stage by stage (`cli/src/import.rs`;
+`design/SHARED.md`, `rest:migrations`). No operator route sends them yet (`decisions/OPEN-QUESTIONS.md`, R14).
+Its third stage also writes `reissue.json`: each imported user's login, account id, whether the import created the
+account, and the emails the archive holds. The archive carries no working secret, so after the import, send every
+user in that file the re-issue notice. Tell them that PATs, OAuth grants, webhook and Actions secrets and runner
+registrations did not come over, and that they sign in with the same login. Send it from your own mail; the
+install sends no notice itself.
+
 ## Teardown
 
 A test install is removed in this order, and the zone stays:

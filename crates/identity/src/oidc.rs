@@ -7,7 +7,8 @@
 //! An `id_token` is accepted only with RS256 under a key of the issuer's JWKS (by `kid`, or the only RSA key), `iss`
 //! the configured issuer, `aud` naming the configured client, the `nonce` the edge sent, and `exp` in the future
 //! [doc: OpenID Connect Core 1.0, 3.1.3.7, ID Token Validation]. The account is the one whose login is the token's
-//! `preferred_username` [inference: SHARED says an install's OIDC "maps each identity to its imported login"].
+//! `preferred_username` under GHES's username normalization (`Login::from_idp`), the rule that made the logins a
+//! GHES archive holds, so an imported user signs in to their imported login (`design/SHARED.md`, `rest:migrations`).
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -44,6 +45,8 @@ pub enum OidcError {
     NotYet,
     #[error("no preferred_username")]
     NoUsername,
+    #[error("preferred_username maps to no login")]
+    NoLogin,
 }
 
 #[derive(Deserialize)]
@@ -90,7 +93,7 @@ struct Jwks {
     keys: Vec<Jwk>,
 }
 
-/// The identity a verified `id_token` names.
+/// The identity a verified `id_token` names: its subject, and the login its `preferred_username` maps to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OidcIdentity {
     pub sub: String,
@@ -170,7 +173,8 @@ pub fn verify_id_token(
         return Err(OidcError::NotYet);
     }
     let username = c.preferred_username.filter(|u| !u.is_empty()).ok_or(OidcError::NoUsername)?;
-    Ok(OidcIdentity { sub: c.sub, username })
+    let login = crate::Login::from_idp(&username).map_err(|_| OidcError::NoLogin)?;
+    Ok(OidcIdentity { sub: c.sub, username: login.as_str().into() })
 }
 
 #[cfg(test)]
@@ -246,6 +250,11 @@ mod tests {
         assert_eq!(with("exp", json!(1_800_000_000u64)), Err(OidcError::Expired));
         assert_eq!(with("iat", json!(1_800_000_100u64)), Err(OidcError::NotYet));
         assert_eq!(with("preferred_username", json!("")), Err(OidcError::NoUsername));
+        // The IdP's identifier maps to its login as GHES maps it, so an imported login signs in.
+        let login = |u: &str| with("preferred_username", json!(u)).map(|i| i.username);
+        assert_eq!(login("Mona.Lisa@corp.example"), Ok("Mona-Lisa".into()));
+        assert_eq!(login("CORP\\m7ya"), Ok("m7ya".into()));
+        assert_eq!(login("The!!Octocat"), Err(OidcError::NoLogin));
         assert!(with("aud", json!(["x", "graftyard"])).is_ok());
         // Another key's signature, an unknown kid, and a changed payload.
         let other = test_key(0x2545_f491_4f6c_dd1d);

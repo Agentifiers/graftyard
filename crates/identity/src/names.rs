@@ -130,6 +130,19 @@ impl Login {
         if ok { Ok(Login(s.into())) } else { Err(NameError::Login) }
     }
 
+    /// The login an IdP identifier maps to: GHES's username normalization for external authentication [doc: GHES
+    /// 3.17, "Username considerations for external authentication"], which made every login a GHES archive holds for
+    /// such an install. The part after a domain account's `\`, then the part before an address's `@`; each character
+    /// that is not an ASCII letter or digit becomes `-`, with the case kept. A result that is not a login (empty, over
+    /// 39, a leading or trailing `-`, or `--`) maps to nothing, as GHES creates no account for it. Instance OIDC
+    /// (`crate::oidc`) and SAML both sign in the account whose login this is (`design/SHARED.md`, `rest:migrations`).
+    pub fn from_idp(identifier: &str) -> Result<Login, NameError> {
+        let s = identifier.rsplit('\\').next().unwrap_or_default();
+        let s = s.split('@').next().unwrap_or_default();
+        let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        Login::parse(&s)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

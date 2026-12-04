@@ -15,7 +15,8 @@
 //!    and `Open`, then the rows above, in an order where each command's reads are already committed.
 //!
 //! No secret comes over: the archive carries none that works here, so tokens, OAuth grants, webhook and Actions secrets,
-//! and runner registrations are re-issued [inference: SHARED, `rest:migrations`].
+//! and runner registrations are re-issued [inference: SHARED, `rest:migrations`]. `reissue` lists the users the
+//! operator sends that notice to.
 
 use std::collections::BTreeMap;
 
@@ -324,6 +325,22 @@ fn owner(records: &Records, source: &str, ids: &Ids<'_>) -> Res<AccountId> {
     let r = graftyard_git::migration::repository(records, source)?;
     let login = s(r, "owner").and_then(login_of).or_else(|| source.split('/').next()).unwrap_or_default();
     ids.of(login).ok_or_else(|| format!("the repository's owner {login} has no account"))
+}
+
+/// The re-issue list (`design/SHARED.md`, `rest:migrations`): each archive user with their login and account here,
+/// whether the import created the account or mapped it to one that existed, and their archive emails, which the
+/// operator sends the re-issue notice to. Nothing in it is a secret.
+pub fn reissue(records: &Records, ids: &Ids<'_>) -> Res<Vec<Value>> {
+    let mut out = Vec::new();
+    for a in accounts(records)?.iter().filter(|a| a.kind == AccountKind::User) {
+        let l = a.login.as_str();
+        let emails: Vec<String> = list(a.record, "emails")
+            .filter_map(|e| s(e, "address").and_then(Address::parse))
+            .map(|e| e.as_str().into())
+            .collect();
+        out.push(json!({ "login": l, "account": ids.of(l), "created": ids.is_new(l), "emails": emails }));
+    }
+    Ok(out)
 }
 
 /// Pass 3, on the repository's owner's chain once `repo` is `Live` there: the owner org's teams with their members and
@@ -670,6 +687,15 @@ mod tests {
         let (reqs, sum) = owner_requests(&records, SRC, repo, &ids).unwrap();
         w.run(&reqs);
         assert_eq!((sum.teams, sum.grants, sum.legacy_rows), (2, 2, 8));
+        // The re-issue list: every user, created or mapped, with the address the notice goes to.
+        let users = reissue(&records, &ids).unwrap();
+        let row = |l: &str| users.iter().find(|u| u["login"] == l).cloned().unwrap();
+        assert_eq!(users.len(), 4, "users only, not the org");
+        assert_eq!(
+            row("mona"),
+            json!({ "login": "mona", "account": mona.0.0, "created": true, "emails": ["mona@example.com"] })
+        );
+        assert_eq!((row("Hubot")["account"].clone(), row("Hubot")["created"].clone()), (json!(4242), json!(false)));
         assert_eq!(left(&sum.omitted), [("Core".into(), "pat".into())], "the report names the team member left out");
         assert!(sum.omitted[0].why.contains("pending member"), "{:?}", sum.omitted);
         assert!(sum.unchecked.is_empty(), "every member of a new org is decided here");
