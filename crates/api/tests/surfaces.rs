@@ -2995,20 +2995,25 @@ fn an_oversized_tier_read_stops_at_its_byte_budget() {
     let mut budget = Budget::READ;
     let (rows, complete) = TierRows::dump(&counted, &METADATA, &mut budget);
     assert!(!complete);
-    let bytes: usize = rows
-        .iter()
-        .map(|(_, _, cols)| {
-            cols.iter()
-                .map(|v| match v {
-                    Val::Blob(b) => b.len(),
-                    _ => 0,
-                })
-                .sum::<usize>()
-        })
-        .sum();
-    assert!(bytes <= Budget::READ.bytes && bytes > Budget::READ.bytes / 2, "{bytes}");
+    // F310: the budget bounds the answer as it goes on the wire (`family::dump_bytes`), not the rows' own bytes. 64 KiB blobs pack to
+    // about 3.6 characters a byte, so counting raw bytes sent a 32 MB answer for an 8 MiB budget.
+    let rows = TierRows { index: 1, core: Vec::new(), meta: Some(rows), complete, picks: None };
+    let packed = serde_json::to_vec(&rows.packed()).unwrap().len();
+    assert!(packed <= Budget::READ.bytes && packed > Budget::READ.bytes / 2, "{packed}");
     // The scan stopped within one batch of the budget, far short of the 3,000 large comments it holds.
     assert!(counted.1.get() < 1_200, "{} rows scanned", counted.1.get());
+    // A text row of quotes packs each `"` as `\"` in the JSON row and again in the packed string, four bytes for one:
+    // the count takes the escapes too, so the answer stays within the budget.
+    let mut q = seeded();
+    for i in 0..1_000u32 {
+        let row = Stored { written: graftyard_types::Index(1), cols: vec![Val::Text("\"".repeat(16 << 10).into())] };
+        q.members[0].meta.put("comment", vec![Val::Int((1 << 40) + i64::from(i))], row);
+    }
+    let (rows, complete) = TierRows::dump(&q.members[0].meta, &METADATA, &mut Budget::READ.clone());
+    assert!(!complete);
+    let rows = TierRows { index: 1, core: Vec::new(), meta: Some(rows), complete, picks: None };
+    let packed = serde_json::to_vec(&rows.packed()).unwrap().len();
+    assert!(packed <= Budget::READ.bytes && packed > Budget::READ.bytes / 2, "{packed}");
     // A small tier still reads whole under the same budget.
     let (_, small) = TierRows::dump(&seeded().members[0].meta, &METADATA, &mut Budget::READ.clone());
     assert!(small);

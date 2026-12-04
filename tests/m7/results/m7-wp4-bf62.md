@@ -594,3 +594,42 @@ under the prefix meter once its application is gone (`acctcost.py` names usage b
 meter does not count it. Reported to the lead at 13:12Z: it needs Cloudflare support or its own stop (a container's
 `sleepAfter` does not run once its Durable Object namespace is gone) [inference: why it outlived its application is not
 known; run 3's teardown, in the same order, left no such container].
+
+### The orphaned site-b container, read every 30 minutes
+
+The lead's ruling (2026-12-04): read its usage at $0 about every 30 minutes, count it toward graft-m7w4 by hand since
+`acctcost.py` misses it, and ask for a Cloudflare ticket if it still runs at 16:00Z. Ticket details: application
+`5fc2f80b-6267-4c1e-bd6d-77d5ef701e94`, instance `ecf7f59fd84a490ef46acac6a0d95412acc904893ffe431aed4d97edd498c10d`,
+placement `fbdebe6c-1942-42c1-953b-a9452c1954be` at lhr19 (WEUR). The instance's previous placement (`4eae0cef…`, the
+same instance and location) ran from 11:15Z and stopped at 12:45Z, and `fbdebe6c` started in the minute of the
+teardown, so the deletion looks to have moved the instance, not stopped it [inference from the per-minute
+`containersUsageAdaptiveGroups` rows]. The scripts were deleted at 12:46:43 to 12:46:46Z (audit log); the application's
+delete answered `success: true` just after, with no audit-log line.
+
+| Read at | Last 15-minute bucket with usage | Rate | Since 12:46Z |
+| --- | --- | --- | --- |
+| 13:16Z | 13:15Z, `fbdebe6c` | 0.63 CPU-s and 6 GiB a minute | about $0.03 |
+| 14:07Z | 14:00Z, `fbdebe6c` | 0.64 CPU-s and 6 GiB a minute | $0.077 |
+
+## F310's bed (2026-12-04, branch `f310-fix`, $0)
+
+`tests/f276bed/f310.mjs` on the F276 bed's state (three members of repo:65536 at about 450 MB, local workerd, test
+builds): each route of the mix sent three times alone with its reads counted by kind (the route map), then 60 s of 32
+requests in flight (comment, issue create, `GET issues/1`, `GET git/ref`, `POST git/trees`, `POST git/blobs`, `PATCH
+git/refs`) beside four loops sending whole-tier dumps by read-index straight to the two followers, as a route that still
+reads whole tiers would. The bed has no git cache shard, so a git data API write ends at the shard (503 "this object has
+no container") and a `PATCH` at validate (422): only the reads in front of them count. Raw: `tests/m7/raw/f310bed/`.
+
+| | Before (the F276 bed's build of 2026-12-04 04:35Z) | `f310-fix` |
+| --- | --- | --- |
+| A follower's dump on the wire | 32,142,628 bytes | 8,386,612 bytes (`ROWS_BYTES_MAX` 8,388,608) |
+| Route map: dumps per 3 requests | `POST git/trees` 3, `POST git/blobs` 3; every other route 0 | 0 on every route |
+| Narrow reads shed under the load (comment, issue, `GET issues/1`, `git/ref`) | **211** (comment 58 of 59, issue 54 of 54) | **0** (comment 61 of 61 201, issue 61 of 61 201) |
+| Followers' `answerBytes` sheds | 1,042 and 1,042 | 0 and 0 |
+| Dumps sent to followers: served, declined `notLeader` | 4, 0 | 2, 34 |
+| Followers' peak wasm memory (`memHigh`), answers in flight at it | 163.6 and 163.7 MiB, 32.1 MB | **52.8 and 53.2 MiB**, 8.4 MB |
+
+The before build is not main less this fix (it predates c329dfa6, and its edge did not enable 32.44, so its git data API
+writes read their dump and then answered 503), but it reads the same state with the same dump path. The fix passes the
+lead's bed line: 0 narrow reads shed and no follower over about 70 MiB. With one dump allowed, a dump the follower
+already streams declines the next; local workerd held each dump about 0.4 s, so most dump loops met one in flight.

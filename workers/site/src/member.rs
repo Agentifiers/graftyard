@@ -95,6 +95,12 @@ const RTT_SAMPLES: usize = 20;
 /// dump is 1.18 MB, the leader's wasm memory was 59 MB at 40 in flight and 92 MB at 60, and 100 reset the isolate,
 /// while throughput stopped growing past about 30 (`tests/am1/results/lm1-memory.md`, "Cause").
 pub const HEAVY_READS: u32 = 16;
+/// Whole-tier dumps a voting follower streams at once (`gate`): one. At 433 MB each cached dump was 32.3 MB, two
+/// `ANSWER_BYTES_MAX`, so every narrow read behind one was shed, and the followers reset 47 and 48 times in 22 minutes
+/// at 146 to 215 MiB (F310, `tests/m7/results/m7-wp4-bf62.md`, "Fourth run"). `ROWS_BYTES_MAX` now bounds a dump's
+/// packed bytes at 8 MiB, so one in flight leaves half the answer budget to narrow reads. A learner shares one dump per
+/// state across its reads and never votes, so it is not held to this.
+pub const FOLLOWER_DUMPS: u32 = 1;
 /// The `retryAfterMs` of a shed whole-tier read: about one cached dump's service time.
 const OVERLOAD_RETRY_MS: u64 = 250;
 /// Reads of any kind a member serves at once, counted from arrival until the answer's last piece is taken
@@ -193,6 +199,11 @@ fn gate(
     }
     if answers >= ANSWER_BYTES_MAX {
         return Gate::Shed(ShedGate::AnswerBytes);
+    }
+    // F310: a voting follower streams at most FOLLOWER_DUMPS whole-tier dumps; another names the leader, so the edge
+    // asks its next member, and a dump every member declines is shed (`graftyard_lookup::Spread::TierOff`).
+    if heavy && index && !leading && !learner && heavies >= FOLLOWER_DUMPS {
+        return Gate::NotLeader;
     }
     if heavy && (leading || index) && !learner && heavies >= HEAVY_READS {
         return Gate::Shed(ShedGate::HeavyReads);
@@ -4370,8 +4381,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DAY_MS, Gate, HEAVY_READS, InFlight, NearStep, READS_MAX, ShedGate, gate, heavy_read, near_due, near_next,
-        percentiles, raft, read_kind, read_wait, shed_by_json, site_field, unanswered_reply,
+        DAY_MS, FOLLOWER_DUMPS, Gate, HEAVY_READS, InFlight, NearStep, READS_MAX, ShedGate, gate, heavy_read, near_due,
+        near_next, percentiles, raft, read_kind, read_wait, shed_by_json, site_field, unanswered_reply,
     };
     use crate::host;
 
@@ -4945,7 +4956,7 @@ mod tests {
             Gate::Shed(ShedGate::AnswerBytes)
         );
         assert_eq!(
-            gate(true, false, V, true, true, 0, HEAVY_READS, ANSWER_BYTES_MAX - 1, false),
+            gate(true, true, V, true, true, 0, HEAVY_READS, ANSWER_BYTES_MAX - 1, false),
             Gate::Shed(ShedGate::HeavyReads)
         );
         assert_eq!(
@@ -4966,11 +4977,15 @@ mod tests {
         assert_eq!(gate(true, false, V, true, true, 0, 0, 0, false), Gate::Serve);
         assert_eq!(gate(true, false, V, false, false, 0, 0, 0, false), Gate::NotLeader);
         assert_eq!(gate(true, false, V, false, true, READS_MAX, HEAVY_READS, 0, false), Gate::NotLeader);
-        assert_eq!(
-            gate(true, false, V, true, true, 0, HEAVY_READS, 0, false),
-            Gate::Shed(ShedGate::HeavyReads),
-            "HEAVY_READS on a follower"
-        );
+        // F310: a voting follower streams one whole-tier dump at a time; the next names the leader, so the edge asks its
+        // next member, while narrow reads beside the dump, a learner's dumps, and the leader's own plain dumps are
+        // served.
+        assert_eq!(gate(true, false, V, true, true, 0, FOLLOWER_DUMPS - 1, 0, false), Gate::Serve, "its first dump");
+        assert_eq!(gate(true, false, V, true, true, 0, FOLLOWER_DUMPS, 0, false), Gate::NotLeader, "a second dump");
+        assert_eq!(gate(true, false, V, true, true, 0, HEAVY_READS, 0, false), Gate::NotLeader, "past HEAVY_READS");
+        assert_eq!(gate(true, false, V, true, false, 1, FOLLOWER_DUMPS, 0, false), Gate::Serve, "a narrow read");
+        assert_eq!(gate(true, false, L, true, true, 0, FOLLOWER_DUMPS, 0, false), Gate::Serve, "a learner's dump");
+        assert_eq!(gate(false, true, V, false, true, 0, FOLLOWER_DUMPS, 0, false), Gate::Serve, "the leader's own");
         assert_eq!(
             gate(true, false, V, true, false, READS_MAX, 0, 0, false),
             Gate::Shed(ShedGate::ReadsMax),
@@ -5030,9 +5045,9 @@ mod tests {
         );
         assert_eq!(gate(true, false, L, true, false, READS_MAX, 0, 0, false), Gate::Shed(ShedGate::ReadsMax));
         assert_eq!(
-            gate(true, false, V, true, true, 0, HEAVY_READS, 0, false),
-            Gate::Shed(ShedGate::HeavyReads),
-            "a follower keeps HEAVY_READS"
+            gate(true, false, V, true, true, 0, FOLLOWER_DUMPS, 0, false),
+            Gate::NotLeader,
+            "a follower keeps one dump at a time (F310)"
         );
         assert_eq!(
             gate(false, true, V, false, true, 0, HEAVY_READS, 0, false),
