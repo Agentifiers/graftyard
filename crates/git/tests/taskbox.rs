@@ -738,7 +738,7 @@ fn a_timed_out_pointer_read_re_arms_within_pointer_ttl_and_the_missed_pin_holds_
     assert_eq!(b.on(unread.clone(), 12_000), Ok(Act::Renew));
     assert_eq!(b.hold, None, "a timed-out read holds nothing");
     // The handler re-arms the object's one alarm; inside it the runtime reads none armed.
-    let after = next_alarm(&Pointer::Unread);
+    let after = next_alarm(&Pointer::Unread, 12_000, 12_000);
     assert!(arms(None, 12_000, after));
     let next = 12_000 + after.as_millis() as u64;
     assert!(next <= 12_000 + ttl, "the next alarm lands within POINTER_TTL of the timed-out read, at {next}");
@@ -747,8 +747,42 @@ fn a_timed_out_pointer_read_re_arms_within_pointer_ttl_and_the_missed_pin_holds_
     assert_eq!(b.hold, Some(("n".into(), next)));
     assert!(next - pin_at <= beat + ttl, "held {} ms after the pin", next - pin_at);
     // A read that answered, with a pin or without one, keeps the HEARTBEAT.
-    assert_eq!(next_alarm(&Pointer::To("n".into())), HEARTBEAT);
-    assert_eq!(next_alarm(&Pointer::Clear), HEARTBEAT);
+    assert_eq!(next_alarm(&Pointer::To("n".into()), 12_000, 12_000), HEARTBEAT);
+    assert_eq!(next_alarm(&Pointer::Clear, 12_000, 13_000), HEARTBEAT);
+}
+
+/// F299's stretch, found hosted in fh5 (`tests/am3/results/fork-hosted-plan.md`, "Results, row `fh5`"): the box read a
+/// 2,840 ms pointer inside a 27,955 ms alarm (the Sandbox start, then `open_task`'s token mints), and a `POINTER_TTL`
+/// counted from the alarm's end came 10.6 s after the read. The re-arm counts from the read: an alarm from 0 to 25 s
+/// whose read timed out at 2 s arms its next alarm due by 7 s, which has passed, so at once; one that ends 1 s after
+/// its read still waits the rest of `POINTER_TTL`. A pin the slow alarm missed then holds the box within F191's bound.
+#[test]
+fn a_long_alarm_re_arms_within_pointer_ttl_of_its_timed_out_read_not_of_its_end() {
+    use graftyard_git::taskbox::next_alarm;
+    use graftyard_release::view::POINTER_TTL_MS;
+    let (beat, ttl) = (HEARTBEAT.as_millis() as u64, POINTER_TTL_MS);
+    let (read_at, end) = (2_000, 25_000);
+    let after = next_alarm(&Pointer::Unread, read_at, end);
+    assert!(arms(None, end, after));
+    // Due by read time + POINTER_TTL: that time passed while the alarm ran, so the next one is due as the handler
+    // returns. One alarm runs at a time per object [doc, Durable Objects Alarms, `alarm`], so none can run earlier.
+    assert_eq!(after.as_millis(), 0, "read time + POINTER_TTL is already past at the alarm's end");
+    let due = end;
+    // A short alarm: the read at 2,000 and the end at 3,000 leave POINTER_TTL less the 1,000 ms since the read.
+    let short = next_alarm(&Pointer::Unread, 2_000, 3_000);
+    assert_eq!(3_000 + short.as_millis() as u64, 2_000 + ttl);
+    // fh5's numbers: the alarm from 0 ran 27,955 ms and its read ended at 2,840 ms.
+    assert_eq!(next_alarm(&Pointer::Unread, 2_840, 27_955).as_millis(), 0);
+    // An answered read keeps the HEARTBEAT from the alarm's end, however long the alarm ran.
+    assert_eq!(next_alarm(&Pointer::Clear, read_at, end), HEARTBEAT);
+    // The pin reached the front at 1,000, before the slow read; the next alarm reads it and holds the box.
+    let pin_at = 1_000;
+    let mut b = TaskBox::new(task());
+    b.start("n1", 0).unwrap();
+    let unread = Input::Alarm { running: true, version: "n1".into(), pointer: Pointer::Unread, slot: true };
+    assert_eq!(b.on(unread, read_at), Ok(Act::Renew));
+    assert_eq!(b.on(pinned(true, "n1", "n"), due), Ok(Act::Stop));
+    assert!(due - pin_at <= beat + ttl, "held {} ms after the pin", due - pin_at);
 }
 
 // ---- AM3-WP6: the test gate and the org's slots

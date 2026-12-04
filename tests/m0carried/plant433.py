@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """F299 (`decisions/OPEN-QUESTIONS.md`): a `TaskBox` alarm whose pointer read timed out (`Pointer::Unread`) re-arms
 within `POINTER_TTL`, not a `HEARTBEAT` later (`crates/git/src/taskbox.rs`, `next_alarm`), so a missed pin holds the
-box within F191's bound. Plants one mutant at a time, runs the test that guards it, and restores the file byte for
+box within F191's bound, counted from the read itself, so a long alarm (fh5: a 2,840 ms read inside a 27,955 ms
+alarm) does not push it later. Plants one mutant at a time, runs the test that guards it, and restores the file byte for
 byte. Each line prints CAUGHT, MISSED, or DID NOT COMPILE. Run from the repository root:
 
     python3 tests/m0carried/plant433.py          # every mutant
@@ -13,18 +14,22 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 TB = 'crates/git/src/taskbox.rs'
-TB_T = (['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'taskbox', 'a_timed_out_pointer_read'], '.')
+TB_T = (['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'taskbox', 'pointer_ttl'], '.')
 
 MUTANTS = [
     ("every alarm waits a HEARTBEAT (main before F299)", TB,
-     "        Pointer::Unread => Duration::from_millis(graftyard_release::view::POINTER_TTL_MS),\n",
-     "        Pointer::Unread => HEARTBEAT,\n", TB_T),
+     "            Duration::from_millis((read_at + graftyard_release::view::POINTER_TTL_MS).saturating_sub(now))\n",
+     "            HEARTBEAT\n", TB_T),
     ("a timed-out read waits a little past POINTER_TTL", TB,
-     "        Pointer::Unread => Duration::from_millis(graftyard_release::view::POINTER_TTL_MS),\n",
-     "        Pointer::Unread => Duration::from_millis(graftyard_release::view::POINTER_TTL_MS + 1),\n", TB_T),
+     "            Duration::from_millis((read_at + graftyard_release::view::POINTER_TTL_MS).saturating_sub(now))\n",
+     "            Duration::from_millis((read_at + graftyard_release::view::POINTER_TTL_MS + 1).saturating_sub(now))\n",
+     TB_T),
     ("every alarm re-arms at POINTER_TTL, read or not", TB,
      "        Pointer::Clear | Pointer::To(_) => HEARTBEAT,\n",
      "        Pointer::Clear | Pointer::To(_) => Duration::from_millis(graftyard_release::view::POINTER_TTL_MS),\n", TB_T),
+    ("a timed-out read re-arms POINTER_TTL after the alarm's end, not the read (fh5's stretch, before the fix)", TB,
+     "            Duration::from_millis((read_at + graftyard_release::view::POINTER_TTL_MS).saturating_sub(now))\n",
+     "            Duration::from_millis(graftyard_release::view::POINTER_TTL_MS + 0 * read_at + 0 * now)\n", TB_T),
 ]
 
 

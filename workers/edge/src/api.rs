@@ -1729,28 +1729,93 @@ async fn workspace_base(
     c: &Ctx<'_>,
     fork: graftyard_types::RepoId,
 ) -> std::result::Result<Option<(Repo, AuthzFold)>, String> {
+    match workspace_fork(c, fork).await? {
+        Ok(found) => Ok(Some(found)),
+        Err(why) => {
+            worker::console_log!("{}", why.line(fork));
+            Ok(None)
+        }
+    }
+}
+
+/// `workspace_base`'s reads and checks: the base, or the check that proved `fork` no workspace fork. Every
+/// `Ok(None)` of `workspace_base` comes from here with its reason, so none goes unlogged (F305: fh5's refused token
+/// logged no unread line, and nothing said which check found the fork no fork).
+async fn workspace_fork(
+    c: &Ctx<'_>,
+    fork: graftyard_types::RepoId,
+) -> std::result::Result<std::result::Result<(Repo, AuthzFold), NoFork>, String> {
     if !c.cfg.enabled.contains(&graftyard_git::repo::REPO_FORMAT_FORK_MODE) {
-        return Ok(None);
+        return Ok(Err(NoFork::FormatOff));
     }
     let f = match crate::repo_by_id(c, fork).await {
         Ok(f) => f,
-        Err(e) => return unread_unless_absent(&e),
+        Err(e) => return unread_unless_absent::<std::convert::Infallible>(&e).map(|_| Err(NoFork::Absent)),
     };
     if f.network().root() == fork {
-        return Ok(None);
+        return Ok(Err(NoFork::Root));
     }
     let rows = core_rows(c, &f, "access")
         .await
         .map_err(|e| e.to_string())
         .and_then(|r| r)
         .map_err(|e| format!("the fork's access rows: {e}"))?;
-    let Some((base, _)) = graftyard_git::tiers::fork(&rows).and_then(|r| r.fork_of) else { return Ok(None) };
+    let base = match base_of(&rows) {
+        Ok(b) => b,
+        Err(why) => return Ok(Err(why)),
+    };
     let base = crate::repo_by_id(c, base).await.map_err(|e| format!("the base's RepoOwner: {e}"))?;
     let (fork_named, base_named) = futures_util::future::join(repo_named_why(c, f), repo_named_why(c, base)).await;
     let (fl, fname, _, _) = fork_named.map_err(|e| format!("the fork's name: {e}"))?;
     let (bl, bname, base, a) = base_named.map_err(|e| format!("the base's name: {e}"))?;
-    let ok = fl.eq_ignore_ascii_case(&format!("{bl}-agents")) && fname.eq_ignore_ascii_case(&bname);
-    Ok(ok.then_some((base, a)))
+    Ok(names_match((&fl, &fname), (&bl, &bname)).map(|()| (base, a)))
+}
+
+/// The check that proved `workspace_base`'s repository no workspace fork (F305).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NoFork {
+    /// 32.39 (`fork-mode`) is not enabled.
+    FormatOff,
+    /// A fresh leader read proved no `RepoOwner` row (`NO_REPO_OWNER`).
+    Absent,
+    /// The repository's network root is itself: its `RepoOwner` read named no fork's network.
+    Root,
+    /// Its access rows hold no `fork` row.
+    MissingForkRow,
+    /// Its `fork` row names no `fork_of`.
+    MissingForkOf,
+    /// Its owner is not `<base owner>-agents`, or its name is not the base's: `fork` and `base` as `owner/name`.
+    Names { fork: String, base: String },
+}
+
+impl NoFork {
+    /// The one line `workspace_base` logs: the repository's id and the check.
+    fn line(&self, fork: graftyard_types::RepoId) -> String {
+        let check = match self {
+            NoFork::FormatOff => "format 32.39 is not enabled".to_owned(),
+            NoFork::Absent => "no RepoOwner row".to_owned(),
+            NoFork::Root => "its network root is itself".to_owned(),
+            NoFork::MissingForkRow => "its access rows hold no fork row".to_owned(),
+            NoFork::MissingForkOf => "its fork row names no fork_of".to_owned(),
+            NoFork::Names { fork, base } => format!("{fork} is not the workspace of {base}"),
+        };
+        format!("workspace_base: repository {} is no workspace fork: {check}", fork.0.0)
+    }
+}
+
+/// The base a fork's access rows name: its `fork` row's `fork_of`.
+fn base_of(rows: &MemStore) -> std::result::Result<graftyard_types::RepoId, NoFork> {
+    let row = graftyard_git::tiers::fork(rows).ok_or(NoFork::MissingForkRow)?;
+    row.fork_of.map(|(base, _)| base).ok_or(NoFork::MissingForkOf)
+}
+
+/// A workspace fork is `<login>-agents/<name>` of the base `<login>/<name>`, case-insensitively; each as (owner, name).
+fn names_match(fork: (&str, &str), base: (&str, &str)) -> std::result::Result<(), NoFork> {
+    if fork.0.eq_ignore_ascii_case(&format!("{}-agents", base.0)) && fork.1.eq_ignore_ascii_case(base.1) {
+        Ok(())
+    } else {
+        Err(NoFork::Names { fork: format!("{}/{}", fork.0, fork.1), base: format!("{}/{}", base.0, base.1) })
+    }
 }
 
 /// `workspace_base`'s answer to a `RepoOwner` read of the fork that failed: no such repository, which only a fresh
@@ -3898,6 +3963,52 @@ mod tests {
         let absent = super::unread_unless_absent::<u8>(&format!("RepoId(DbId(9)) {}", crate::NO_REPO_OWNER));
         assert_eq!(super::fork_or_retry(absent).ok(), Some(None));
         assert_eq!(super::fork_or_retry(Ok(Some(7u8))).ok(), Some(Some(7)));
+    }
+
+    /// F305's logging: each check that finds a repository no workspace fork logs its own line, naming the repository
+    /// and the check, so the next refused token names the branch that sent it to the task check. fh5's two refused
+    /// tokens logged nothing: the edge had answered `Ok(None)` on one of four silent branches.
+    #[test]
+    fn each_check_that_finds_no_workspace_fork_logs_its_own_reason() {
+        use super::NoFork;
+        let id = graftyard_types::RepoId(graftyard_types::DbId(5_832_706));
+        let names = || NoFork::Names { fork: "m3org-agents/other".into(), base: "m3org/fork-fh5".into() };
+        let all =
+            [NoFork::FormatOff, NoFork::Absent, NoFork::Root, NoFork::MissingForkRow, NoFork::MissingForkOf, names()];
+        let lines: Vec<String> = all.iter().map(|w| w.line(id)).collect();
+        for l in &lines {
+            assert!(l.starts_with("workspace_base: repository 5832706 is no workspace fork: "), "{l}");
+        }
+        let reasons: std::collections::BTreeSet<_> = lines.iter().map(|l| l.rsplit(": ").next().unwrap()).collect();
+        assert_eq!(reasons.len(), all.len(), "two checks share a reason: {lines:#?}");
+        assert!(lines[5].ends_with("m3org-agents/other is not the workspace of m3org/fork-fh5"), "{}", lines[5]);
+        // The access-row check tells a missing `fork` row from one with no `fork_of`, and a fork's base from both.
+        let row = |fork_of: Option<i64>| {
+            let r = graftyard_git::tiers::ForkRow {
+                network: graftyard_types::NetworkId(graftyard_types::DbId(77)),
+                fork_of: fork_of.map(|b| (graftyard_types::RepoId(graftyard_types::DbId(b)), Default::default())),
+            };
+            let mut rows = graftyard_fold::MemStore::default();
+            let cols = vec![graftyard_fold::Val::Blob(postcard::to_allocvec(&r).unwrap().into())];
+            graftyard_fold::Store::put(
+                &mut rows,
+                "fork",
+                vec![],
+                graftyard_fold::Stored { written: Default::default(), cols },
+            );
+            rows
+        };
+        assert_eq!(super::base_of(&graftyard_fold::MemStore::default()), Err(NoFork::MissingForkRow));
+        assert_eq!(super::base_of(&row(None)), Err(NoFork::MissingForkOf));
+        assert_eq!(super::base_of(&row(Some(78))), Ok(graftyard_types::RepoId(graftyard_types::DbId(78))));
+        // The names check: `<owner>-agents/<name>` of `<owner>/<name>`, case aside; any other pair names both.
+        assert_eq!(super::names_match(("M3org-Agents", "Fork-FH5"), ("m3org", "fork-fh5")), Ok(()));
+        assert_eq!(super::names_match(("m3org", "fork-fh5"), ("m3org", "fork-fh5")).map_err(|w| w.line(id)), Err(
+            "workspace_base: repository 5832706 is no workspace fork: m3org/fork-fh5 is not the workspace of m3org/fork-fh5"
+                .into()
+        ));
+        assert!(super::names_match(("m3org-agents", "fork-fh5x"), ("m3org", "fork-fh5")).is_err());
+        assert!(super::names_match(("other-agents", "fork-fh5"), ("m3org", "fork-fh5")).is_err());
     }
 
     /// `write-identity`'s audit as the edge applies it: only the REST writes that commit one credential-checked
