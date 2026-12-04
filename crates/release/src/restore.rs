@@ -5,16 +5,21 @@
 //! members only under a manifest the anchor's customer key signed for that install and the held restore genesis's
 //! cutoff, and never past the chain's index; the importer's `prev` check ties every row below to the one it names.
 //!
-//! Stored form: `b"graftyard/restore-manifest/1"`, the install's ULID (16 bytes, big-endian), the cutoff (u64), a
-//! count (u32), each chain as its text form (u16 length, UTF-8), index (u64) and SHA-256 (32 bytes), then the customer
-//! key's Ed25519 signature (64 bytes) over everything before it.
+//! It also names the chains held read-only because a pack their rows name could not be copied (step 3,
+//! `decisions/DECISIONS.md`, "`restore-packs`"): their voters refuse every write until a later manifest no longer holds
+//! them, so the customer's signature decides which chains open.
+//!
+//! Stored form: `b"graftyard/restore-manifest/2"`, the install's ULID (16 bytes, big-endian), the cutoff (u64), a
+//! count (u32), each chain as its text form (u16 length, UTF-8), index (u64) and SHA-256 (32 bytes), a count (u32) of
+//! held chains and each as its text form, then the customer key's Ed25519 signature (64 bytes) over everything before
+//! it.
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use graftyard_types::{ChainId, Digest, Index, Timestamp, Ulid};
 
 use crate::{InstallId, KeyId};
 
-pub const MANIFEST_DOMAIN: &[u8] = b"graftyard/restore-manifest/1";
+pub const MANIFEST_DOMAIN: &[u8] = b"graftyard/restore-manifest/2";
 /// The most chains one manifest names [guess: an install's chain count, with room].
 const CHAINS_MAX: usize = 4_000_000;
 
@@ -24,6 +29,8 @@ pub struct RestoreManifest {
     pub cutoff: Timestamp,
     /// Each restored chain's index at the cutoff and the SHA-256 of that row's stored bytes, in chain order.
     pub chains: Vec<(ChainId, Index, Digest)>,
+    /// The chains whose voters refuse writes: a pack their rows name was not copied to two regions.
+    pub held: Vec<ChainId>,
 }
 
 impl RestoreManifest {
@@ -39,6 +46,12 @@ impl RestoreManifest {
             out.extend_from_slice(c.as_bytes());
             out.extend_from_slice(&i.0.to_be_bytes());
             out.extend_from_slice(&d.0);
+        }
+        out.extend_from_slice(&(self.held.len() as u32).to_be_bytes());
+        for c in &self.held {
+            let c = c.to_string();
+            out.extend_from_slice(&(c.len() as u16).to_be_bytes());
+            out.extend_from_slice(c.as_bytes());
         }
         out
     }
@@ -57,38 +70,63 @@ impl RestoreManifest {
         let sig = ed25519_dalek::Signature::from_bytes(bytes[body.len()..].try_into().expect("64 bytes"));
         let vk = VerifyingKey::from_bytes(&customer.0).map_err(|_| "not an Ed25519 key")?;
         vk.verify_strict(body, &sig).map_err(|_| "the customer key's signature does not verify")?;
-        let mut r = body.strip_prefix(MANIFEST_DOMAIN).ok_or("not a graftyard/restore-manifest/1")?;
-        let mut take = |n: usize| -> Result<&[u8], String> {
-            let (a, b) = r.split_at_checked(n).ok_or("truncated")?;
-            r = b;
-            Ok(a)
-        };
-        let install = InstallId(Ulid(u128::from_be_bytes(take(16)?.try_into().expect("16"))));
-        let cutoff = Timestamp(u64::from_be_bytes(take(8)?.try_into().expect("8")));
-        let n = u32::from_be_bytes(take(4)?.try_into().expect("4")) as usize;
+        let mut r = Cursor(body.strip_prefix(MANIFEST_DOMAIN).ok_or("not a graftyard/restore-manifest/2")?);
+        let install = InstallId(Ulid(u128::from_be_bytes(r.take(16)?.try_into().expect("16"))));
+        let cutoff = Timestamp(r.u64()?);
+        let n = r.u32()? as usize;
         if n > CHAINS_MAX {
             return Err(format!("{n} chains"));
         }
         let mut chains = Vec::with_capacity(n.min(1024));
         for _ in 0..n {
-            let len = u16::from_be_bytes(take(2)?.try_into().expect("2")) as usize;
-            let c: ChainId = std::str::from_utf8(take(len)?)
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .ok_or("a chain id that does not parse")?;
-            let i = Index(u64::from_be_bytes(take(8)?.try_into().expect("8")));
-            let d = Digest(take(32)?.try_into().expect("32"));
+            let c = r.chain()?;
+            let i = Index(r.u64()?);
+            let d = Digest(r.take(32)?.try_into().expect("32"));
             chains.push((c, i, d));
         }
-        if !r.is_empty() {
+        let h = r.u32()? as usize;
+        if h > n {
+            return Err(format!("{h} held chains of {n}"));
+        }
+        let held = (0..h).map(|_| r.chain()).collect::<Result<Vec<_>, String>>()?;
+        if !r.0.is_empty() {
             return Err("trailing bytes".into());
         }
-        Ok(RestoreManifest { install, cutoff, chains })
+        Ok(RestoreManifest { install, cutoff, chains, held })
     }
 
     /// The index and row hash the manifest names for `chain`.
     pub fn chain(&self, chain: ChainId) -> Option<(Index, Digest)> {
         self.chains.iter().find(|(c, ..)| *c == chain).map(|(_, i, d)| (*i, *d))
+    }
+
+    /// Whether `chain`'s voters refuse writes under this manifest.
+    pub fn held(&self, chain: ChainId) -> bool {
+        self.held.contains(&chain)
+    }
+}
+
+/// The manifest's reader: each take fails on a short body.
+struct Cursor<'a>(&'a [u8]);
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        let (a, b) = self.0.split_at_checked(n).ok_or("truncated")?;
+        self.0 = b;
+        Ok(a)
+    }
+    fn u32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_be_bytes(self.take(4)?.try_into().expect("4")))
+    }
+    fn u64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_be_bytes(self.take(8)?.try_into().expect("8")))
+    }
+    fn chain(&mut self) -> Result<ChainId, String> {
+        let len = u16::from_be_bytes(self.take(2)?.try_into().expect("2")) as usize;
+        std::str::from_utf8(self.take(len)?)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| "a chain id that does not parse".into())
     }
 }
 
@@ -109,10 +147,17 @@ mod tests {
                 (ChainId::Repo(RepoId(DbId(42))), Index(120), Digest([2; 32])),
                 (ChainId::Identity(AccountId(DbId(5))), Index(1), Digest([3; 32])),
             ],
+            held: vec![ChainId::Repo(RepoId(DbId(42)))],
         };
         let b = m.sign(&[9; 32]);
         assert_eq!(RestoreManifest::verify(&b, &public_key(&[9; 32])), Ok(m.clone()));
         assert_eq!(m.chain(ChainId::Repo(RepoId(DbId(42)))), Some((Index(120), Digest([2; 32]))));
+        assert!(m.held(ChainId::Repo(RepoId(DbId(42)))) && !m.held(ChainId::Tokens(TokenShard(3))));
+        // The held list is signed: one with the hold dropped is another manifest, refused under the same signature.
+        let open = RestoreManifest { held: Vec::new(), ..m.clone() };
+        let mut swapped = open.signed_bytes();
+        swapped.extend_from_slice(&b[b.len() - 64..]);
+        assert!(RestoreManifest::verify(&swapped, &public_key(&[9; 32])).is_err(), "the hold is under the signature");
         assert!(RestoreManifest::verify(&b, &public_key(&[8; 32])).is_err(), "another key");
         // Every byte matters: a changed index, a dropped chain, or a trailing byte.
         for at in [MANIFEST_DOMAIN.len() + 3, b.len() / 2, b.len() - 65] {

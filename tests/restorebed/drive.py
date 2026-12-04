@@ -4,14 +4,18 @@
   drive.py source <port> <genesis hex> <dir>
       On the source install: the `Release` group from its signed genesis (as tests/sourcebed's `release` step), then
       `tokens:7`, `ids` and `names:<repo's shard>` under the genesis's record, each led from site 0 and given writes:
-      two `RevokeJti` rows, two `IdsCmd` leases, and two `RepoOwner` rows. Then the cutoff, and one more `RevokeJti` after
-      it. Each chain's committed rows, read from a follower's `/log_rows`, go into <dir>/vault as the vault Worker stores
-      them (`entries/<chain>/<from>-<to>`, framed, and an empty `state/vault`), and the cutoff and every row's SHA-256
-      into <dir>/source.json.
+      two `RevokeJti` rows, two `IdsCmd` leases, and two `RepoOwner` rows, then the `RepoOwner` rows of the two vault
+      repositories on the same shard (`REPOS`). Then the cutoff, and one more `RevokeJti` after it. Each chain's committed rows, read from a follower's `/log_rows`, go into <dir>/vault as the vault Worker stores
+      them (`entries/<chain>/<from>-<to>`, framed, and an empty `state/vault`), and the cutoff, every row's SHA-256, the
+      repositories and the time their rows are written into <dir>/source.json; `run.sh` writes those rows and packs
+      (`workers/vault/examples/restorebed.rs`).
   drive.py check <port> <dir> <report>
       On the destination after `graftyard restore apply`: each chain leads, its first rows are the source's byte for
       byte up to the plan's index and none past the cutoff, the folds are the source's, and a new write commits on
-      each. The edge refuses a manifest that is not hex and rows that are not the manifest's. Exits 1 on any failure.
+      each. The edge refuses a manifest that is not hex and rows that are not the manifest's. Each pack the vault held is
+      in every site bucket with its SHA-256 and a `Committed` marker naming its chain and row; the missing one is in
+      none; the repository that names it answers writes `held` and is the report's only held chain, and the other
+      repository takes a write. Exits 1 on any failure.
 """
 import hashlib
 import json
@@ -24,6 +28,9 @@ import urllib.request
 A = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 OPERATOR = {"account": None, "key": None}
 REPO, OWNER, OWNER2 = 900123, 4242, 4343
+# Two repositories on REPO's `Names` shard, restored from the vault with their packs: the second names a pack the vault
+# lacks (`workers/vault/examples/restorebed.rs`).
+REPOS = [900446, 900891]
 CHAINS = ["tokens:7", "ids"]
 
 
@@ -136,14 +143,18 @@ def source(bed, ghex, out):
         for _ in range(2):
             for c in cmds(chain):
                 bed.commit(chain, 0, c)
+        if chain.startswith("names:"):
+            for r in REPOS:
+                bed.commit(chain, 0, {"cred": OPERATOR, "op": {"RepoOwner": {"repo": r, "owner": OWNER}}})
     time.sleep(3)  # the followers apply the last commit on the leader's next heartbeat
-    cutoff = int(time.time() * 1000)
+    repos_at = int(time.time() * 1000)
+    cutoff = repos_at + 1
     time.sleep(0.05)
     for chain in CHAINS:
         for c in cmds(chain, after_cutoff=True):
             bed.commit(chain, 0, c)
     time.sleep(3)
-    src = {"cutoff": cutoff, "chains": {}}
+    src = {"cutoff": cutoff, "chains": {}, "repos": REPOS, "repos_at": repos_at}
     for chain in CHAINS:
         rows = bed.rows(chain, 1)
         src["chains"][chain] = [hashlib.sha256(r).hexdigest() for r in rows]
@@ -210,6 +221,7 @@ def check(bed, out, report):
         sums = [hashlib.sha256(r).hexdigest() for r in rows]
         judge(sums[:index] == src["chains"][chain][:index], f"{chain}: rows 1 to {index} are the source's, byte for byte")
         judge(len(rows) > index, f"{chain}: a write after the restore committed (index {len(rows)})")
+    repos(bed, out, plan, rep, judge)
     # The edge's own checks, before any member stores: a manifest that is not the customer's, rows not the manifest's.
     url = f"{bed.base}/api/graftyard/v1/release/restore"
     post = lambda body: post_status(url, body)
@@ -220,6 +232,59 @@ def check(bed, out, report):
     judge(post({"chain": chain, "manifest": rep["manifest"], "rows": hexrows[:-1]}) == 422,
           "rows short of the manifest's index: 422")
     sys.exit(0 if ok else 1)
+
+
+def repos(bed, out, plan, rep, judge):
+    """Step 3: the packs in the site buckets, and the repository whose pack is missing held read-only."""
+    want = json.load(open(f"{out}/repos.json"))["chains"]
+    held = rep["packs"]["held"]
+    judge(sorted(held) == sorted(c for c, w in want.items() if w["held"]), f"the report holds {sorted(held)}")
+    judge(rep["packs"]["copied"] == sum(p["inVault"] for w in want.values() for p in w["packs"]),
+          f"{rep['packs']['copied']} packs copied")
+    for chain, w in want.items():
+        a = rep[chain]
+        judge(a["status"] == 200 and a["answer"]["index"] == w["index"] == plan["chains"][chain]["index"],
+              f"{chain}: restore answered 200 at index {w['index']} ({a['status']})")
+        judge(a["answer"].get("held") == w["held"], f"{chain}: the edge answers held {a['answer'].get('held')}")
+        for p in w["packs"]:
+            for site in (0, 1, 2):
+                pack = {o["key"]: o for o in bucket(bed, site, p["pack"])}.get(p["pack"])
+                marker = {o["key"]: o for o in bucket(bed, site, p["marker"])}.get(p["marker"])
+                if not p["inVault"]:
+                    judge(pack is None and marker is None, f"{chain}: missing {p['pack']} is not in site {site}")
+                    continue
+                judge(pack is not None and pack["size"] == p["bytes"] and pack["sha256"] == p["sha256"],
+                      f"{chain}: {p['pack']} in site {site} with its SHA-256 ({pack and pack['sha256'][:12]})")
+                m = (marker or {}).get("meta", {})
+                judge(m == {"chain": chain, "index": str(p["index"]), "checksum": p["sha256"], "bytes": str(p["bytes"])},
+                      f"{chain}: site {site}'s Committed marker names {chain} at row {p['index']} ({m})")
+        lead = bed.leader(chain)
+        if lead is None:
+            bed.call(0, f"{chain}#1#f0", "/campaign", {})
+            lead = bed.leader(chain)
+        judge(lead is not None, f"{chain}: a restored voter leads (site {lead})")
+        if lead is None:
+            continue
+        follower = next(s for s in (0, 1, 2) if s != lead)
+        rows = [hashlib.sha256(r).hexdigest() for r in bed.rows(chain, follower)]
+        judge(rows[:w["index"]] == w["rows"], f"{chain}: rows 1 to {w['index']} are the vault's, byte for byte")
+        cmd = {"consumerCursor": {"consumer": "Notify", "through": w["index"], "request": rid()}}
+        r = bed.call(lead, f"{chain}#1#f{lead}", "/commit", {"rid": cmd["consumerCursor"]["request"], "cmd": cmd})
+        body = r["body"] if isinstance(r["body"], dict) else {}
+        if "admitted" in body:
+            o = bed.call(lead, f"{chain}#1#f{lead}", "/outcome", {"ticket": body["admitted"], "wait_ms": 10_000})
+            body = o["body"] if isinstance(o["body"], dict) else {}
+        if w["held"]:
+            judge("held" in (body.get("error") or {}), f"{chain}: a write is refused held ({r['status']} {body.get('error')})")
+        else:
+            judge("ok" in (body.get("done") or {}), f"{chain}: a write after the restore commits ({body.get('done') or body})")
+        st = bed.call(lead, f"{chain}#1#f{lead}", "/status")["body"]
+        judge(st.get("commit", 0) >= w["index"], f"{chain}: the leader serves at commit {st.get('commit')}")
+
+
+def bucket(bed, site, prefix):
+    q = urllib.parse.urlencode({"site": site, "prefix": prefix})
+    return json.load(urllib.request.urlopen(f"{bed.base}/bucket?{q}", timeout=60))
 
 
 def post_status(url, body):

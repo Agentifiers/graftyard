@@ -1006,11 +1006,12 @@ fn a_restore_takes_each_chain_to_the_cutoff_from_what_the_vault_holds() {
     let one = &p.chains[&r1];
     assert_eq!((one.first, one.index(), one.stuck.as_deref()), (Index(1), Index(4), None));
     assert_eq!(one.rows, inst.borrow().logs[&r1][..4].to_vec());
-    let want = |n| graftyard_vault::restore::PackNeed {
+    let want = |n: u128| graftyard_vault::restore::PackNeed {
         network: net1,
         id: pack(n),
         checksum: sum(&bytes(n)),
         bytes: bytes(n).len() as u64,
+        index: Index(2 * n as u64),
     };
     assert_eq!(one.packs, vec![want(1), want(2)], "pack 3 is named after the cutoff");
     assert_eq!(p.chains[&ids].index(), Index(4));

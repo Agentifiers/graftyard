@@ -7,14 +7,23 @@
 //! feed reads (`graftyard_lifeboat::feed::S3`), or from a local copy of it (`--dir`), such as one `rclone sync` made.
 //! The credentials come from the environment, never from the command line: `VAULT_S3_URL`, `VAULT_S3_KEY_ID`, and
 //! `VAULT_S3_SECRET`.
+//!
+//! `restore apply` copies the packs the restored rows name into the new install's site buckets (step 3,
+//! `decisions/DECISIONS.md`, "`restore-packs`") over the same API with a token that writes them: `SITE_S3_URL`,
+//! `SITE_S3_KEY_ID`, and `SITE_S3_SECRET`. The CLI reads each pack from the vault, checks its bytes against the row's
+//! `PackRef` checksum, and puts it create-only into every site bucket, then the `Committed` marker into each bucket
+//! that took it. A chain with a pack that is missing, does not match, or did not reach two regions is held read-only by
+//! the manifest and listed in the report.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use graftyard_lifeboat::feed::{S3, listed};
-use graftyard_types::Timestamp;
-use graftyard_vault::restore::{Plan, plan};
+use graftyard_git::store::{Copies, PutOutcome, durable_sites, marker_meta};
+use graftyard_git::{Marker, R2Key};
+use graftyard_lifeboat::feed::{S3, Signed, listed};
+use graftyard_types::{Region, SiteId, Timestamp};
+use graftyard_vault::restore::{PackNeed, Plan, plan};
 use graftyard_vault::{STATE_KEY, VaultState};
 use serde_json::{Value, json};
 
@@ -255,9 +264,10 @@ pub fn owners(p: &Plan) -> BTreeMap<RepoId, AccountId> {
 }
 
 /// The manifest the customer signs for `p` (`graftyard_release::restore`): every chain the plan restores, with its
-/// index at the cutoff and the SHA-256 of that row. Refuses a plan with a stuck chain, and (step 2's rule) a chain
-/// whose rows do not start at entry 1: restoring one from a snapshot is not built yet.
-pub fn manifest(p: &Plan, install: InstallId, cutoff: Timestamp) -> Res<RestoreManifest> {
+/// index at the cutoff and the SHA-256 of that row, and the chains `held` read-only for a pack step 3 did not copy.
+/// Refuses a plan with a stuck chain, and (step 2's rule) a chain whose rows do not start at entry 1: restoring one
+/// from a snapshot is not built yet.
+pub fn manifest(p: &Plan, install: InstallId, cutoff: Timestamp, held: Vec<ChainId>) -> Res<RestoreManifest> {
     let mut chains = Vec::new();
     for (c, cp) in &p.chains {
         if let Some(why) = &cp.stuck {
@@ -272,7 +282,120 @@ pub fn manifest(p: &Plan, install: InstallId, cutoff: Timestamp) -> Res<RestoreM
         let last = cp.rows.last().ok_or_else(|| format!("{c} has no rows"))?;
         chains.push((*c, cp.index(), Digest(Sha256::digest(last).into())));
     }
-    Ok(RestoreManifest { install, cutoff, chains })
+    Ok(RestoreManifest { install, cutoff, chains, held })
+}
+
+/// The new install's site buckets over R2's S3 API, each with its site and region, and a token that writes them.
+pub struct Sites {
+    pub s3: S3,
+    pub buckets: Vec<(SiteId, Region, String)>,
+}
+
+impl Sites {
+    /// install.toml's sites other than the spares, with `SITE_S3_URL`, `SITE_S3_KEY_ID`, and `SITE_S3_SECRET`.
+    pub fn from_env(t: &InstallToml) -> Res<Sites> {
+        let v = |k: &str| std::env::var(k).map_err(|_| format!("{k} is not set: a token that writes the site buckets"));
+        let buckets: Vec<(SiteId, Region, String)> =
+            t.sites.iter().filter(|s| !s.spare).map(|s| (s.id, s.region, s.bucket.clone())).collect();
+        if buckets.is_empty() {
+            return Err("install.toml names no site bucket".into());
+        }
+        let s3 = S3 {
+            endpoint: v("SITE_S3_URL")?,
+            bucket: String::new(),
+            key_id: v("SITE_S3_KEY_ID")?,
+            secret: v("SITE_S3_SECRET")?,
+            region: "auto".into(),
+        };
+        Ok(Sites { s3, buckets })
+    }
+
+    fn of(&self, bucket: &str) -> S3 {
+        S3 { bucket: bucket.into(), ..self.s3.clone() }
+    }
+}
+
+fn send(signed: Signed, method: &str, body: Option<&[u8]>) -> Result<ureq::Response, Box<ureq::Error>> {
+    let mut req = ureq::request(method, &signed.url);
+    for (k, v) in &signed.headers {
+        req = req.set(k, v);
+    }
+    match body {
+        Some(b) => req.send_bytes(b),
+        None => req.call(),
+    }
+    .map_err(Box::new)
+}
+
+/// A create-only put (`If-None-Match: *`) whose SHA-256 R2 checks against the bytes, with `meta` as custom metadata.
+/// A key that exists counts as the same bytes only when its length is theirs: a pack id names one pack, so only an
+/// earlier run of this restore put it.
+fn put_new(s3: &S3, key: &str, body: &[u8], meta: &[(String, String)]) -> PutOutcome {
+    use base64::Engine as _;
+    let sum = Sha256::digest(body);
+    let mut headers: Vec<(String, String)> = vec![
+        ("if-none-match".into(), "*".into()),
+        ("x-amz-checksum-sha256".into(), base64::engine::general_purpose::STANDARD.encode(sum)),
+    ];
+    headers.extend(meta.iter().map(|(k, v)| (format!("x-amz-meta-{k}"), v.clone())));
+    let h: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    match send(s3.put(key, &hex(&sum), &h, now().0), "PUT", Some(body)) {
+        Ok(_) => PutOutcome::Created,
+        Err(e) if matches!(*e, ureq::Error::Status(412, _)) => match send(s3.head(key, now().0), "HEAD", None) {
+            Ok(r) if r.header("content-length").and_then(|l| l.parse::<usize>().ok()) == Some(body.len()) => {
+                PutOutcome::ExistedSame
+            }
+            Ok(_) => PutOutcome::ExistedOther,
+            Err(e) => PutOutcome::Failed(format!("{}/{key}: {e}", s3.bucket)),
+        },
+        Err(e) => PutOutcome::Failed(format!("{}/{key}: {e}", s3.bucket)),
+    }
+}
+
+/// Copies one pack from the vault into the site buckets and marks it committed where it landed: `Err` names why the
+/// pack is not in two regions. A vault that does not answer fails the whole apply instead, so a rerun copies it.
+fn copy_pack(src: &Source, dst: &Sites, chain: ChainId, n: &PackNeed) -> Res<Result<(), String>> {
+    let key = R2Key::Pack { network: n.network, id: n.id }.to_string();
+    let Some(body) = src.get(&key)? else { return Ok(Err(format!("{key} is not in the vault"))) };
+    if body.len() as u64 != n.bytes || Digest(Sha256::digest(&body).into()) != n.checksum {
+        return Ok(Err(format!("{key} in the vault is not the bytes the row's PackRef names")));
+    }
+    let results: Vec<(SiteId, Region, PutOutcome)> =
+        dst.buckets.iter().map(|(s, r, b)| (*s, *r, put_new(&dst.of(b), &key, &body, &[]))).collect();
+    let sites = match durable_sites(&results, Copies::TwoRegions) {
+        Ok(sites) => sites,
+        Err(e) => {
+            let why: Vec<String> = results.iter().map(|(s, _, o)| format!("site {}: {o:?}", s.0)).collect();
+            return Ok(Err(format!("{key}: {e} ({})", why.join("; "))));
+        }
+    };
+    let m = Marker { chain, index: n.index, checksum: n.checksum, bytes: n.bytes };
+    let mkey = R2Key::committed(R2Key::Pack { network: n.network, id: n.id }).expect("a pack marker").to_string();
+    let mbody = serde_json::to_vec(&m).expect("marker encodes");
+    let mut marked = Vec::new();
+    for (s, r, b) in dst.buckets.iter().filter(|(s, ..)| sites.contains(*s)) {
+        marked.push((*s, *r, put_new(&dst.of(b), &mkey, &mbody, &marker_meta(&m))));
+    }
+    // A pack counts only where its marker is too: the sweeper never fills or keeps an unmarked pack it cannot prove.
+    if let Err(e) = durable_sites(&marked, Copies::TwoRegions) {
+        return Ok(Err(format!("{mkey}: {e}")));
+    }
+    Ok(Ok(()))
+}
+
+/// Step 3: every pack the plan's chains name, copied from the vault into the site buckets. Answers, for each chain
+/// with a pack that did not reach two regions, why, and the number of packs copied.
+pub fn copy_packs(p: &Plan, src: &Source, dst: &Sites) -> Res<(BTreeMap<ChainId, Vec<String>>, usize)> {
+    let (mut held, mut copied) = (BTreeMap::new(), 0);
+    for (c, cp) in &p.chains {
+        for n in &cp.packs {
+            match copy_pack(src, dst, *c, n)? {
+                Ok(()) => copied += 1,
+                Err(why) => held.entry(*c).or_insert_with(Vec::new).push(why),
+            }
+        }
+    }
+    Ok((held, copied))
 }
 
 /// `graftyard restore apply`: plans the restore from the vault to the cutoff the held restore genesis names, signs the
@@ -298,14 +421,26 @@ pub fn apply(
         return Err(format!("{} is not install.toml's customer key", key.display()));
     }
     let (p, _) = read_plan(src, cutoff)?;
-    let m = manifest(&p, anchor.install, cutoff)?;
+    // Step 3 before the rows: the manifest names the chains whose packs did not all land.
+    let (held, copied) = if p.chains.values().any(|c| !c.packs.is_empty()) {
+        copy_packs(&p, src, &Sites::from_env(&t)?)?
+    } else {
+        (BTreeMap::new(), 0)
+    };
+    println!("copied {copied} packs into the site buckets; {} chains held read-only", held.len());
+    let m = manifest(&p, anchor.install, cutoff, held.keys().copied().collect())?;
     let signed = hex(&m.sign(&seed));
     let owners = owners(&p);
     let edge = edge.map(String::from).unwrap_or_else(|| format!("https://{}", t.zone));
     let mut order: Vec<(&ChainId, &graftyard_vault::restore::ChainPlan)> = p.chains.iter().collect();
     order.sort_by_key(|(c, _)| (restore_order(c), **c));
-    // The signed manifest heads the report, so the operator keeps what the customer key signed.
-    let mut report = serde_json::Map::from_iter([("manifest".to_string(), json!(signed))]);
+    // The signed manifest heads the report, so the operator keeps what the customer key signed, then the chains held
+    // read-only with each missing pack.
+    let held_json: serde_json::Map<String, Value> = held.iter().map(|(c, w)| (c.to_string(), json!(w))).collect();
+    let mut report = serde_json::Map::from_iter([
+        ("manifest".to_string(), json!(signed)),
+        ("packs".to_string(), json!({ "copied": copied, "held": held_json })),
+    ]);
     let mut failed = 0;
     for (c, cp) in order {
         let owner = match c {
@@ -338,11 +473,20 @@ pub fn apply(
     println!("restored {} chains to cutoff {} ms", p.chains.len(), cutoff.0);
     // Every `Tokens` and `Names` shard the source lacked: a restored shard's group answers the create's probe and is
     // left as is.
-    if !tokens {
+    if tokens {
+        crate::genesis::precreate_all(&edge, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)?;
+    } else {
         println!("--no-tokens: the shards the source lacked are not created; run apply again without it");
-        return Ok(());
     }
-    crate::genesis::precreate_all(&edge, &fs::read(genesis).map_err(|e| format!("{}: {e}", genesis.display()))?)
+    if !held.is_empty() {
+        return Err(format!(
+            "{} chains are read-only for a missing pack; {} lists them under packs.held. Put each pack back in the \
+             vault and run apply again",
+            held.len(),
+            out.display()
+        ));
+    }
+    Ok(())
 }
 
 fn post(url: &str, body: &Value) -> Res<(u16, Value)> {
@@ -494,7 +638,7 @@ mod tests {
 
         let seed = [7u8; 32];
         let install = InstallId(graftyard_types::Ulid(42));
-        let m = manifest(&p, install, Timestamp(120_000)).unwrap();
+        let m = manifest(&p, install, Timestamp(120_000), vec![]).unwrap();
         let signed = m.sign(&seed);
         let back = RestoreManifest::verify(&signed, &graftyard_release::public_key(&seed)).unwrap();
         assert_eq!(back.chain(tokens), Some((Index(3), Digest(Sha256::digest(row(3, 3)).into()))));
@@ -503,10 +647,14 @@ mod tests {
 
         let mut snap = p.clone();
         snap.chains.insert(tokens, cp(3, vec![row(3, 3)]));
-        assert!(manifest(&snap, install, Timestamp(1)).is_err_and(|e| e.contains("starts from a snapshot at 2")));
+        assert!(
+            manifest(&snap, install, Timestamp(1), vec![]).is_err_and(|e| e.contains("starts from a snapshot at 2"))
+        );
         let mut stuck = p.clone();
         stuck.chains.get_mut(&tokens).unwrap().stuck = Some("entry 2 is not in the vault".into());
-        assert!(manifest(&stuck, install, Timestamp(1)).is_err_and(|e| e.contains("entry 2 is not in the vault")));
+        assert!(
+            manifest(&stuck, install, Timestamp(1), vec![]).is_err_and(|e| e.contains("entry 2 is not in the vault"))
+        );
     }
 
     #[test]
@@ -518,5 +666,90 @@ mod tests {
         for bad in ["2026-12-03 09:30:15", "2026-13-03T09:30:15Z", "2026-12-03T09:30:15+01:00", "yesterday"] {
             assert!(parse_cutoff(bad).is_err(), "{bad}");
         }
+    }
+
+    /// Step 3's copy: a pack whose vault bytes match the row's `PackRef` is put create-only into every site bucket,
+    /// SigV4-signed with its SHA-256, then its `Committed` marker with the restored chain and the index of the row that
+    /// names it; a pack missing from the vault, or whose vault bytes are not the ones named, is put nowhere and holds
+    /// its chain; a pack only one region took holds it too.
+    #[test]
+    fn packs_are_copied_checked_and_marked_and_a_chain_with_a_missing_one_is_held() {
+        use graftyard_git::pack::PackId;
+        use graftyard_types::{DbId, NetworkId, RepoId, Ulid};
+        use graftyard_vault::restore::ChainPlan;
+        let dir = scratch();
+        let vault = dir.join("vault");
+        let net = NetworkId(DbId(77));
+        let (good, wrong, gone) = (b"PACK good".to_vec(), b"PACK the vaults!".to_vec(), b"PACK never".to_vec());
+        let need = |id: u128, b: &[u8], index: u64| PackNeed {
+            network: net,
+            id: PackId(Ulid(id)),
+            checksum: Digest(Sha256::digest(b).into()),
+            bytes: b.len() as u64,
+            index: Index(index),
+        };
+        let put = |n: &PackNeed, b: &[u8]| {
+            let p = vault.join(R2Key::Pack { network: n.network, id: n.id }.to_string());
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b).unwrap();
+        };
+        let (a, b, c) = (need(1, &good, 3), need(2, b"PACK of the row!", 4), need(3, &gone, 5));
+        put(&a, &good);
+        put(&b, &wrong);
+        let (ok, bad) = (ChainId::Repo(RepoId(DbId(77))), ChainId::Repo(RepoId(DbId(78))));
+        let cp = |packs| ChainPlan { snapshot: vec![], first: Index(1), rows: vec![], packs, stuck: None };
+        let mut p = Plan::default();
+        p.chains.insert(ok, cp(vec![a.clone()]));
+        p.chains.insert(bad, cp(vec![b.clone(), c.clone()]));
+        // Three buckets: the good pack and its marker, one each, then nothing else.
+        let (url, seen) = serve(6, |_| (200, String::new()));
+        let sites = |url: &str| Sites {
+            s3: S3 {
+                endpoint: url.into(),
+                bucket: String::new(),
+                key_id: "k".into(),
+                secret: "s".into(),
+                region: "auto".into(),
+            },
+            buckets: vec![
+                (SiteId(0), Region::Enam, "b0".into()),
+                (SiteId(1), Region::Weur, "b1".into()),
+                (SiteId(2), Region::Apac, "b2".into()),
+            ],
+        };
+        let (held, copied) = copy_packs(&p, &Source::Dir(vault.clone()), &sites(&url)).unwrap();
+        assert_eq!(copied, 1);
+        assert_eq!(held.keys().copied().collect::<Vec<_>>(), vec![bad]);
+        assert!(held[&bad][0].contains("not the bytes the row's PackRef names"), "{:?}", held[&bad]);
+        assert!(held[&bad][1].contains("is not in the vault"), "{:?}", held[&bad]);
+        let reqs: Vec<_> = (0..6).map(|_| seen.recv().unwrap()).collect();
+        let key = R2Key::Pack { network: net, id: a.id }.to_string();
+        for (i, r) in reqs[..3].iter().enumerate() {
+            assert_eq!(r.line, format!("PUT /b{i}/{key} HTTP/1.1"));
+            assert_eq!(r.body, good);
+            let h = |k: &str| r.headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+            assert_eq!(h("if-none-match"), Some("*"));
+            assert_eq!(h("x-amz-content-sha256"), Some(a.checksum.hex().as_str()));
+            assert!(h("authorization").is_some_and(|v| v.contains("if-none-match;x-amz-checksum-sha256")));
+        }
+        for (i, r) in reqs[3..].iter().enumerate() {
+            assert_eq!(r.line, format!("PUT /b{i}/committed/pack/77/{} HTTP/1.1", a.id));
+            let m: Marker = serde_json::from_slice(&r.body).unwrap();
+            assert_eq!(m, Marker { chain: ok, index: Index(3), checksum: a.checksum, bytes: a.bytes });
+            let h = |k: &str| r.headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            assert_eq!(h("x-amz-meta-chain"), Some("repo:77".into()));
+            assert_eq!(h("x-amz-meta-index"), Some("3".into()));
+        }
+        // Only enam's two buckets take it: one region, so the chain is held and no marker is written.
+        let mut p1 = Plan::default();
+        p1.chains.insert(ok, cp(vec![a.clone()]));
+        let (url, seen) = serve(3, |s| (if s.line.contains("/b2/") { 500 } else { 200 }, String::new()));
+        let mut one = sites(&url);
+        one.buckets[1].1 = Region::Enam;
+        let (held, copied) = copy_packs(&p1, &Source::Dir(vault), &one).unwrap();
+        assert_eq!((copied, held[&ok].len()), (0, 1));
+        assert!(held[&ok][0].contains("in 1 regions"), "{:?}", held[&ok]);
+        assert_eq!((0..3).filter_map(|_| seen.recv().ok()).filter(|r| r.line.contains("committed/")).count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

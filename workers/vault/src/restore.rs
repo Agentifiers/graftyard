@@ -21,13 +21,14 @@ use graftyard_types::{ChainId, Digest, Index, NetworkId, RepoId, Timestamp};
 
 use crate::REPO_FAMILY;
 
-/// A stored pack a restored chain's rows name.
+/// A stored pack a restored chain's rows name, with the first row that names it, which its `Committed` marker carries.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PackNeed {
     pub network: NetworkId,
     pub id: PackId,
     pub checksum: Digest,
     pub bytes: u64,
+    pub index: Index,
 }
 
 /// One chain's restore: its rows from `first` up to `last`, and what they need.
@@ -162,11 +163,12 @@ pub fn plan(
                 };
                 let EntryBody::Events(evs) = &e.body else { continue };
                 for (id, checksum, bytes) in stored_packs(evs) {
-                    p.packs.push(PackNeed { network, id, checksum, bytes });
+                    p.packs.push(PackNeed { network, id, checksum, bytes, index: e.index });
                 }
             }
+            // One need per pack, at the first row that names it.
             p.packs.sort();
-            p.packs.dedup();
+            p.packs.dedup_by_key(|n| (n.network, n.id));
         }
         out.chains.insert(chain, p);
     }

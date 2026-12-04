@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
-# A whole-install restore's members (M7-WP7, piece c; `design/DESIGN.md`, "Install operations", Whole-install restore,
-# step 2) in local workerd, at $0. Two installs, one after the other, each three site scripts of the site's own build
+# A whole-install restore's members and packs (M7-WP7, pieces c and d; `design/DESIGN.md`, "Install operations",
+# Whole-install restore, steps 2 and 3) in local workerd, at $0. Two installs, one after the other, each three site scripts of the site's own build
 # (workers/site, test-faults, `driver.mjs` in front) with a real trust anchor and no GRAFTYARD_GENESIS stand-in:
 #   1. The source: its `Release` group from a genesis its customer key signed, then `tokens:7`, `ids` and the `Names`
 #      shard of one repository, each written to before a cutoff and once after it (a `RevokeJti`, an id lease, and the
 #      repository's owner changing). Each chain's committed rows go into a vault bucket on disk as the vault Worker
-#      writes `entries/` pages (`drive.py source`).
+#      writes `entries/` pages (`drive.py source`). Beside them, two repository chains on that `Names` shard as the vault
+#      holds them (`workers/vault/examples/restorebed.rs`): one whose rows name a stored pack the vault holds, and one
+#      whose rows name one it holds and one it lacks, with their `RepoOwner` rows written before the cutoff.
 #   2. The destination: a new install (`graftyard init`, its own customer key), a restore genesis naming the cutoff
 #      (`graftyard genesis --restore-from vault:bed --cutoff`), signed and installed through the edge's own build
 #      (workers/edge, test-faults) behind `front.mjs`, which must create no system chain itself. Then `graftyard restore
 #      plan` and `graftyard restore apply --dir`, which signs the manifest and posts each chain to the edge's restore
-#      route, which feeds the voters and elects.
+#      route, which feeds the voters and elects. Before the rows, apply copies each pack the rows name from the vault into
+#      the site buckets over `front.mjs`'s S3 stand-in, which checks every signature and digest as R2 does.
 # Passes only if every chain answers 200 at the plan's index, the row after the cutoff is not restored, a restored
 # voter leads, each fold is the source's at the cutoff, rows 1 to the index are the source's byte for byte, a new write
-# commits on each, the edge refuses a manifest the key did not sign and rows short of the manifest's index, and workerd
-# logs no wasm trap (`drive.py check`). Exits 1 otherwise.
+# commits on each, the edge refuses a manifest the key did not sign and rows short of the manifest's index, each pack
+# the vault held sits in all three site buckets with its SHA-256 and a `Committed` marker naming its chain and row,
+# the repository whose pack is missing answers its writes `held` and is listed in the report while the other takes
+# writes, apply exits non-zero for the held chain, and workerd logs no wasm trap (`drive.py check`). Exits 1 otherwise.
 #   bash tests/restorebed/run.sh                 # build, serve, drive, stop
 #   PREBUILT=dir bash tests/restorebed/run.sh    # site/ and edge/ builds from dir (each test-faults)
 # Needs worker-build, cargo, openssl and tests/m0's wrangler. Run from the repository root.
@@ -29,6 +34,8 @@ build() { (cd "$root/workers/$1" && worker-build --release --out-dir "$B/$1" --f
 if [ -n "${PREBUILT:-}" ]; then cp -r "$PREBUILT/site" "$PREBUILT/edge" "$B/"; else build site; build edge; fi
 ln -s "$B/site" "$B/out"   # driver.mjs imports ./out/index.js
 G() { local d=$1; shift; (cd "$root" && cargo run -q -p graftyard -- --config "$B/$d/install.toml" "$@"); }
+# The site buckets' S3 token, as the stand-in checks it (`front.mjs`); a bed value, not a secret.
+export SITE_S3_URL="http://127.0.0.1:$P/_s3" SITE_S3_KEY_ID=restorebed SITE_S3_SECRET=restorebed-s3
 key() { openssl genpkey -algorithm ed25519 -out "$1.pem" 2>/dev/null && openssl pkey -in "$1.pem" -pubout -out "$1.pub" 2>/dev/null; }
 key "$B/release"
 # An install: a customer key, install.toml with the three sites and their round trips, as `sites add` records them,
@@ -77,6 +84,9 @@ json.dump({"name": "restorebed-edge", "main": f"{b}/edge/index.js", "compatibili
                                             for n, c in classes[:3] for t in sites]},
            "r2_buckets": buckets}, open(f"{d}/edge.json", "w"))
 json.dump({"name": "restorebed-front", "main": f"{b}/front.mjs", "compatibility_date": "2026-10-01",
+           "vars": {"S3_KEY_ID": "restorebed", "S3_SECRET": "restorebed-s3",
+                    "S3_BUCKETS": json.dumps({t["bucket"]: f"S3_{t['id']}" for t in sites})},
+           "r2_buckets": [{"binding": f"S3_{t['id']}", "bucket_name": t["bucket"]} for t in sites],
            "services": [{"binding": "EDGE", "service": "restorebed-edge"}, {"binding": "SITE", "service": "restorebed-0"}]},
           open(f"{d}/front.json", "w"))
 PY
@@ -101,6 +111,11 @@ GHEX=$(python3 -c "import sys; print(open(sys.argv[1], 'rb').read().hex())" "$B/
 dev src
 python3 "$here/drive.py" source $P "$GHEX" "$B" || exit 1
 stop
+# The repositories, written into the same vault before the cutoff.
+REPOS=$(python3 -c "import json, sys; d = json.load(open(sys.argv[1])); print(*d['repos'])" "$B/source.json")
+(cd "$root" && cargo run -q -p graftyard-vault --example restorebed -- "$B/vault" \
+  "$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['repos_at'])" "$B/source.json")" \
+  $REPOS "$B/repos.json") || exit 1
 CUTOFF=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['cutoff'])" "$B/source.json")
 
 # 2. The destination: a new install restored from the source's vault at the cutoff.
@@ -113,7 +128,8 @@ dev dst
 G dst install --genesis "$B/dst/genesis.signed" --edge "$F" || exit 1
 G dst restore apply --genesis "$B/dst/genesis.signed" --key "$B/dst/customer.pem" --dir "$B/vault" --edge "$F" \
   --out "$B/apply.json" --no-tokens; applied=$?
-ok=1; [ $applied = 0 ] || { echo "FAIL: restore apply exited $applied"; ok=0; }
+# One repository's pack is missing from the vault: apply restores every chain, holds that one, and exits non-zero.
+ok=1; [ $applied != 0 ] || { echo "FAIL: restore apply exited 0 with a chain held for a missing pack"; ok=0; }
 python3 "$here/drive.py" check $P "$B" "$B/apply.json" || ok=0
 n=$(grep -c 'out of bounds\|RuntimeError\|panicked' "$B/dev.log"); echo "wasm traps: $n"; [ "$n" = 0 ] || ok=0
 [ $ok = 1 ] && echo PASS || { echo FAIL; exit 1; }
