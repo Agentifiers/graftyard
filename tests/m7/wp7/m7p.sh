@@ -52,9 +52,20 @@ spectrum_apps() { zone /spectrum/apps | python3 -c 'import json,sys; print(json.
 
 step=${1:-}
 case "$step" in
-build|push|src|vault|seed-a|cutoff|seed-b|s3|plan-wait|dst|apply|check)
-  [ "$step" = build ] || [ "$step" = push ] || rowgate "$step"
+build|src|vault|seed-a|cutoff|seed-b|s3|plan-wait|dst|apply|check)
+  [ "$step" = build ] || rowgate "$step"
   m7t "$step"
+  ;;
+push)
+  # Both images, then IMG and SIMG pinned by the digests the pushes printed.
+  m7t push || exit 1
+  for c in gitshard:IMG sshfront:SIMG; do
+    d=$(awk -v r="/$P-${c%%:*}]" 'index($0, "The push refers to repository") { on = index($0, r) > 0 }
+      on && match($0, /digest: sha256:[0-9a-f]+/) { d = substr($0, RSTART + 8, RLENGTH - 8) } END { print d }' "$L/build.log")
+    [ -n "$d" ] || { echo "no digest for ${c%%:*}"; exit 1; }
+    sed -i "/^export ${c#*:}=/d" "$L/env.sh" 2>/dev/null
+    echo "export ${c#*:}=\"registry.cloudflare.com/\$CLOUDFLARE_ACCOUNT_ID/$P-${c%%:*}@$d\"" >>"$L/env.sh"
+  done
   ;;
 src-install)
   rowgate "$step"; m7t src-install; rc=$?
