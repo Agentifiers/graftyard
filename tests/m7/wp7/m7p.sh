@@ -10,7 +10,7 @@
 # (the push is stopped and what was pushed is resolved), fewer than 5,000 commits 90 minutes into the push, and $9.5
 # on the prefix and the vault account together at every step. l010.mjs exits on any status it does not expect.
 set -uo pipefail
-root=$(cd "$(dirname "$0")/../../.." && pwd); cd "$root" || exit 1
+root=${M7P_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}; cd "$root" || exit 1
 export P=graft-m7p SSH_DST=1
 L=${L:-$HOME/.cache/m7p}; K=${K:-$HOME/.graft-m7p}; export L K
 mkdir -p "$L" "$K"; chmod 700 "$K"
@@ -168,6 +168,32 @@ down)
   CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_VAULT_ACCOUNT_ID CLOUDFLARE_API_TOKEN=$CLOUDFLARE_VAULT_API_TOKEN api "/tokens?per_page=100" |
     python3 -c 'import json,sys; print("vault tokens left:", [t["name"] for t in json.load(sys.stdin)["result"] if t["name"].startswith(sys.argv[1])])' "$P" | log teardown
   tail -12 "$L/teardown.log"
+  ;;
+chain)
+  # The steps named after it, in order (`resolve:<label>` for a resolve), each into $L/<step>.out; stops at the first
+  # that fails. A tripped push gate (3) or wall-clock stop (4) still resolves what was pushed, then stops.
+  # Each step runs from a copy of this script taken now, so an edit to it during the run changes no step.
+  shift; run=$L/m7p-run-$$.sh; cp "$0" "$run"
+  for s in "$@"; do
+    mark "chain: $s"; M7P_ROOT=$root bash "$run" ${s/:/ } >"$L/${s/:/-}.out" 2>&1 &
+    pid=$!; t=$(date +%s)
+    # The row's $9.5 read every 5 minutes inside each step (down excepted).
+    while kill -0 $pid 2>/dev/null; do
+      sleep 15
+      if [ "$s" != down ] && [ $(( $(date +%s) - t )) -ge 300 ]; then
+        t=$(date +%s); sp=$(spend); echo "chain $s: row \$$sp" | log spend
+        over "$sp" 9.5 && { mark "GATE: \$9.5 during $s"; pkill -TERM -P $pid; kill $pid; wait $pid; echo "exit 3" >>"$L/${s/:/-}.out"; exit 3; }
+      fi
+    done
+    wait $pid; rc=$?; echo "exit $rc" >>"$L/${s/:/-}.out"
+    [ $rc = 0 ] && continue
+    mark "chain: $s exit $rc"
+    if [ "$s" = l010-push ] && { [ $rc = 3 ] || [ $rc = 4 ]; }; then
+      M7P_ROOT=$root bash "$run" resolve before >"$L/resolve-before.out" 2>&1; echo "exit $?" >>"$L/resolve-before.out"
+    fi
+    exit $rc
+  done
+  mark "chain: done"; exit 0
   ;;
 *) echo "usage: m7p.sh build|push|ssh-prep|src|src-install|vault|seed-a|l010-setup|l010-push|resolve <label>|cutoff|seed-b|late|s3|plan-wait|src-down|dst|apply|check|spectrum|spend|down"; exit 1 ;;
 esac
