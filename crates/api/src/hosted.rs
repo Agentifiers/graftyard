@@ -348,6 +348,27 @@ const NAMING: [(graftyard_types::Tier, &str); 11] = {
     ]
 };
 
+/// Whether rows of `table` name accounts (`NAMING`), so a change to one moves a `NamedIndex`.
+pub fn names(table: &str) -> bool {
+    NAMING.iter().any(|(_, t)| *t == table)
+}
+
+/// The account a row of `table` stops naming and the one it names instead when it changes from `old` to `new`, or
+/// `None` when the change moves no count: `table` names no account, or the row names the same one before and after.
+pub fn named_change(
+    table: &str,
+    key: &[Val],
+    old: Option<&Stored>,
+    new: Option<&Stored>,
+) -> Option<(Option<AccountId>, Option<AccountId>)> {
+    if !names(table) {
+        return None;
+    }
+    let (from, to) =
+        (old.and_then(|o| row_account(table, key, &o.cols)), new.and_then(|n| row_account(table, key, &n.cols)));
+    (from != to).then_some((from, to))
+}
+
 /// The account one row of a `NAMING` table names, from its key and columns. Each such row names at most one. An
 /// import's `GHOST` (F255) is no account, so no login is read for it.
 fn row_account(table: &str, key: &[Val], cols: &[Val]) -> Option<AccountId> {
@@ -424,11 +445,16 @@ pub fn accounts(core: &dyn Read, meta: &dyn Read) -> std::collections::BTreeSet<
     out
 }
 
+/// The meaning of a `NamedIndex`'s counts: which rows name which account (`NAMING`, `row_account`). A copy a member
+/// stored under another version is built again from the rows. Bump it with any change to either.
+pub const NAMED_VERSION: i64 = 1;
+
 /// The accounts one tier's `NAMING` rows name, with how many rows name each: `accounts` for that tier, kept by
-/// `apply` instead of read again. A member holds one per tier in memory, never stored (`design/SHARED.md`, "Folds",
-/// derived indexes). `wrote` moves the counts with each row `apply` changes, and `applied` moves `at` to the entry
-/// `apply` finished, but only from the entry before it: a tier changed any other way (an install swaps its tables)
-/// stands at another index, and `current` is false until it is built again from the rows.
+/// `apply` instead of read again. A member holds one per tier in memory and may store it beside the tier, stamped
+/// with the tier's state, never in `fold_digest` or a snapshot (`design/SHARED.md`, "Folds", derived indexes).
+/// `wrote` moves the counts with each row `apply` changes, and `applied` moves `at` to the entry `apply` finished, but
+/// only from the entry before it: a tier changed any other way (an install swaps its tables) stands at another index,
+/// and `current` is false until it is built again from the rows or read from a copy stamped with the tier's state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NamedIndex {
     at: Option<Index>,
@@ -445,6 +471,21 @@ impl NamedIndex {
         n
     }
 
+    /// The index of a tier standing at `at`, from the counts a member stored for it at that state (`counts`).
+    pub fn from_counts(at: Index, counts: impl IntoIterator<Item = (AccountId, u32)>) -> NamedIndex {
+        NamedIndex { at: Some(at), counts: counts.into_iter().filter(|(_, n)| *n > 0).collect() }
+    }
+
+    /// Each account and how many rows name it, for a member that stores the index.
+    pub fn counts(&self) -> impl Iterator<Item = (AccountId, u32)> + '_ {
+        self.counts.iter().map(|(a, n)| (*a, *n))
+    }
+
+    /// How many rows name `a`: 0 for an account no row names.
+    pub fn count(&self, a: AccountId) -> u32 {
+        self.counts.get(&a).copied().unwrap_or(0)
+    }
+
     fn add(&mut self, a: Option<AccountId>, by: i64) {
         let Some(a) = a else { return };
         let n = self.counts.entry(a).or_insert(0);
@@ -456,11 +497,29 @@ impl NamedIndex {
 
     /// A row of `table` changes from `old` to `new` (`graftyard_fold::Store::wrote`).
     pub fn wrote(&mut self, table: &str, key: &[Val], old: Option<&Stored>, new: Option<&Stored>) {
-        if self.at.is_none() || !NAMING.iter().any(|(_, t)| *t == table) {
-            return;
+        if self.kept()
+            && let Some((from, to)) = named_change(table, key, old, new)
+        {
+            self.moved(from, to);
         }
-        self.add(old.and_then(|o| row_account(table, key, &o.cols)), -1);
-        self.add(new.and_then(|n| row_account(table, key, &n.cols)), 1);
+    }
+
+    /// One row stops naming `from` and names `to` instead (`named_change`), if the counts are kept at all.
+    pub fn moved(&mut self, from: Option<AccountId>, to: Option<AccountId>) {
+        if self.kept() {
+            self.add(from, -1);
+            self.add(to, 1);
+        }
+    }
+
+    /// Whether `apply` moves the counts: they were built or read for some state of the tier and followed it since.
+    pub fn kept(&self) -> bool {
+        self.at.is_some()
+    }
+
+    /// The tier's entry the counts stand at, while kept.
+    pub fn at(&self) -> Option<Index> {
+        self.at
     }
 
     /// `apply` finished entry `index` (`graftyard_fold::Store::applied`).

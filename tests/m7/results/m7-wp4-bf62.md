@@ -1005,3 +1005,41 @@ The 503 and the 410 have one trigger, a woken member, and separate causes:
    of the log the member still holds), or the design's 410 rule names an idle eviction and BF-62's line is read
    against it. Which one is the lead's call; the first changes `Ring::start` and costs a log scan of up to
    `FEED_RING` entries per boot of a polled member.
+
+### Fix (a): the account index stored with the tier ($0, 2026-12-05)
+
+The lead's GO for (a). Each tier keeps its `NamedIndex` in `<t>__named` beside its rows (`workers/site/src/tier.rs`,
+`NamedKeep`; `decisions/DECISIONS.md`, "`named-stored`"): one row per named account with its count, written by `seal`
+in the same transaction as the rows that moved it, and a mark row naming the tier's `applied` when they were stored.
+A boot whose tier stands at the mark reads the copy; any write the copy did not follow deletes the mark in its own
+transaction, and a tier past the mark (a release that kept no copy wrote it) builds from the rows as before.
+
+The bed: F276's bed, seeded fresh to 451 MB a member (150,000 comment rows), the site's own build of this branch
+(`test-faults`) against the same bed on the build without the fix (`cfc6dfb3`'s, kept from the trace). Each trial
+resets both followers, waits until each new boot names the leader (git advertisements only, which build no index),
+then times each follower's first `write: true` narrow write read of the boot (`/read` with `index: true`, the read the
+edge sends for `POST issues/{n}/comments`). The harness waits for the leader because a reset follower knows no leader
+until a request wakes the group (F302's leaderless state), and a read before that answers `notLeader` without
+building anything; those are not counted.
+
+| First narrow write read of a boot | Site 1 | Site 2 |
+| --- | --- | --- |
+| Without the fix, 4 boots each | 1,729 to 1,818 ms | 1,616 to 1,890 ms |
+| With the fix, 21 boots each | 77 to 128 ms | 73 to 190 ms |
+| The same read warm, same boot (either build) | 63 to 292 ms | 60 to 152 ms |
+| First read after a whole reload, no copy stored yet (builds and stores) | 1,728 and 1,733 ms | 2,306 and 1,785 ms |
+
+So with the copy a woken follower's first write read is at the warm figure, about 1.9 s under `FOLLOWER_CALL`; the
+scan runs once, on the first read after the copy is missing, and stores it [measured, local workerd]. A whole reload
+of the scripts resets every member and the copy is then read, as the 21 boots after it show; the first-read rows
+above are the build that first stored it.
+
+Not measured in the bed: a write that lands between storing the copy and the next boot through the edge. The bed's
+REST writes answered 503 "too large for this edge's tier read" on both builds, because the edge's narrow write read
+met followers that knew no leader (`notLeader`) and fell back to a whole-tier read; that is F302's leaderless state,
+not this change. 200 rows written through `/bench_seed` between storing and a boot (`graftyard_fold::seed`, which tells
+the store of each row as `apply` does, so the copy followed them) left the next boot's read at 106 and 175 ms with
+`write: true`; those rows name no author, so they moved no count, and the bed does not show a count moving between
+boots. The native test does: `a_boot_reads_the_stored_named_accounts_only_while_they_follow_the_rows` in
+`workers/site/src/tier.rs` moves counts across boots, lands a write while the index is not kept and a row restored
+without `apply`, and checks each next boot against a scan of its rows.

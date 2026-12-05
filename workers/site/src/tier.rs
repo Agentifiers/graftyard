@@ -26,13 +26,17 @@
 //! - Search. The metadata tier keeps two FTS5 tables over issue and pull request titles and bodies, and comment bodies
 //!   (`m_issue_fts`, `m_comment_fts`). `seal` writes them in the same transaction, from the rows it writes, so search
 //!   has no lag behind the fold. They are derived: not in `fold_digest`, not in a snapshot.
+//! - Named accounts. Each tier keeps the accounts its rows name (`graftyard_api::hosted::NamedIndex`) in memory and
+//!   in `<t>__named` beside its tables (`NamedKeep`), so a new boot reads a few rows instead of scanning the tier.
+//!   Derived too: not in `fold_digest`, not in a snapshot, and built again from the rows whenever its mark is missing.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
+use graftyard_api::hosted::{NAMED_VERSION, NamedIndex, named_change, names};
 use graftyard_fold::{DIGESTS, Key, META, Schema, Store, Stored, TierStore, Val, undo_table};
-use graftyard_types::{Index, Tier};
+use graftyard_types::{AccountId, DbId, Index, Tier};
 use worker::{SqlStorage, SqlStorageValue};
 
 use crate::family::Stmt;
@@ -132,8 +136,8 @@ struct Inner {
     reads: std::cell::Cell<u64>,
     #[cfg(feature = "test-faults")]
     held_unloaded: bool,
-    /// The accounts this tier's rows name, kept by `apply` once built (`named`): derived, in memory only.
-    named: graftyard_api::hosted::NamedIndex,
+    /// The accounts this tier's rows name, kept by `apply` once built or read (`named`), and its stored copy.
+    named: NamedKeep,
     /// The read memo (`Memo`). Reads borrow `Inner` shared, so it has its own cell.
     memo: RefCell<Memo>,
     /// Test installs and the leaderprof bed: whether reads use the memo (`set_memo`).
@@ -181,6 +185,158 @@ fn fts_names(pre: &str) -> (String, String) {
     (format!("{pre}m_issue_fts"), format!("{pre}m_comment_fts"))
 }
 
+/// The table that holds a tier's stored `NamedIndex` under a prefix (`NamedKeep`): `<pre><t>__named`, one row per
+/// account a row names, with how many name it, and the mark row.
+fn named_table(pre: &str, t: Tier) -> String {
+    sql_name_in(pre, t, "_named")
+}
+
+/// The key of the row that says the stored counts follow the tier's durable rows, under this release's meaning of
+/// them; its count is the tier's `applied` when they were last stored. No account has a negative id, and a copy kept
+/// under another `NAMED_VERSION` has its mark under another key.
+const NAMED_MARK: i64 = -NAMED_VERSION;
+
+/// A tier's `NamedIndex` and the copy stored beside its tables (`named_table`), which a new boot reads instead of
+/// scanning the tier: at about 422 MB that scan took 1.5 s of each follower's first write read after a boot
+/// (`decisions/DECISIONS.md`, "`named-stored`"). The stored counts are those of the tier's durable rows while the
+/// mark row is there and names the tier's `applied`:
+/// - `seal` writes the counts `apply` moved since the last seal, and the mark at the index they reached, in the same
+///   transaction as the rows, while the index is kept; while it is not, a batch that writes any row of a naming table
+///   deletes the mark in that transaction. A release that keeps no copy (a swap-back) moves `applied` past the mark.
+/// - an index built from the rows is written whole (`built`): at once when no write of the tier is buffered, so it
+///   holds only durable rows, else with the next seal, which commits with or after every row it counted.
+/// - a handle that opens over a marked copy keeps the index from its first entry (`open`).
+///
+/// Tables changed other than through a handle's `apply` replace or drop the copy with them (`swap_in`, `drop_live`),
+/// and a handle that restores rows without the index (a split child's) deletes the mark by the rule above.
+#[derive(Default)]
+pub struct NamedKeep {
+    index: NamedIndex,
+    /// Accounts whose count `apply` moved since the last seal.
+    moved: BTreeSet<AccountId>,
+    /// Whether a row of a naming table was buffered since the last seal.
+    dirty: bool,
+    /// Whether the next seal writes the whole index (`built` with writes buffered).
+    whole: bool,
+    /// The index the stored mark names, as far as this handle knows.
+    stored_at: Option<Index>,
+    /// `wrote` calls on naming tables whose `put` or `delete` has not come yet. A naming row buffered with none is
+    /// written other than by `apply` (a snapshot's restore), so the index no longer follows the rows.
+    announced: u32,
+}
+
+impl NamedKeep {
+    /// Over the stored copy's rows, (account or `NAMED_MARK`, count), of a tier standing at `applied`: kept from
+    /// here if the mark is there and names `applied`.
+    pub fn open(rows: impl IntoIterator<Item = (i64, i64)>, applied: Index) -> NamedKeep {
+        let (mut mark, mut counts) = (false, Vec::new());
+        for (k, n) in rows {
+            match k {
+                NAMED_MARK => mark = u64::try_from(n).is_ok_and(|n| n == applied.0),
+                k if k > 0 && n > 0 => counts.push((AccountId(DbId(k)), n as u32)),
+                _ => {}
+            }
+        }
+        if !mark {
+            return NamedKeep::default();
+        }
+        NamedKeep { index: NamedIndex::from_counts(applied, counts), stored_at: Some(applied), ..NamedKeep::default() }
+    }
+
+    /// A row of `table` was buffered (`Store::put`, `Store::delete`).
+    pub fn touched(&mut self, table: &str) {
+        if !names(table) {
+            return;
+        }
+        self.dirty = true;
+        match self.announced.checked_sub(1) {
+            Some(n) => self.announced = n,
+            None => {
+                self.index = NamedIndex::default();
+                self.moved.clear();
+                self.whole = false;
+            }
+        }
+    }
+
+    /// `Store::wrote`.
+    pub fn wrote(&mut self, table: &str, key: &[Val], old: Option<&Stored>, new: Option<&Stored>) {
+        self.announced += u32::from(names(table));
+        if self.index.kept()
+            && let Some((from, to)) = named_change(table, key, old, new)
+        {
+            self.index.moved(from, to);
+            self.moved.extend(from.into_iter().chain(to));
+        }
+    }
+
+    /// `Store::applied`.
+    pub fn applied(&mut self, index: Index) {
+        self.index.applied(index);
+    }
+
+    pub fn index(&self) -> &NamedIndex {
+        &self.index
+    }
+
+    /// The statements that bring the stored copy in `t` in line with this seal's rows.
+    pub fn seal(&mut self, t: &str, stmts: &mut Vec<Stmt>) {
+        let (dirty, moved, whole) =
+            (std::mem::take(&mut self.dirty), std::mem::take(&mut self.moved), std::mem::take(&mut self.whole));
+        let Some(at) = self.index.at() else {
+            if dirty {
+                stmts.push((leak(format!("DELETE FROM \"{t}\" WHERE k = ?")), vec![NAMED_MARK.into()]));
+                self.stored_at = None;
+            }
+            return;
+        };
+        if whole {
+            stmts.extend(self.whole(t));
+            return;
+        }
+        for a in moved {
+            stmts.push(match self.index.count(a) {
+                0 => (leak(format!("DELETE FROM \"{t}\" WHERE k = ?")), vec![a.0.0.into()]),
+                n => (
+                    leak(format!(
+                        "INSERT INTO \"{t}\" (k, n) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET n = excluded.n"
+                    )),
+                    vec![a.0.0.into(), i64::from(n).into()],
+                ),
+            });
+        }
+        if self.stored_at != Some(at) {
+            stmts.push(self.mark(t, at));
+        }
+    }
+
+    /// The mark at `at`.
+    fn mark(&mut self, t: &str, at: Index) -> Stmt {
+        self.stored_at = Some(at);
+        let q = leak(format!("INSERT INTO \"{t}\" (k, n) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET n = excluded.n"));
+        (q, vec![NAMED_MARK.into(), (at.0 as i64).into()])
+    }
+
+    /// An index built from the rows of the tier, buffered writes included. With `now` (no write of the tier is
+    /// buffered or sealed), the statements that store it, to run at once; otherwise the next seal stores it.
+    pub fn built(&mut self, index: NamedIndex, t: &str, now: bool) -> Vec<Stmt> {
+        self.index = index;
+        self.moved.clear();
+        self.whole = !now;
+        if now { self.whole(t) } else { Vec::new() }
+    }
+
+    /// The whole copy: every row dropped, then each count, then the mark at the index they stand at.
+    fn whole(&mut self, t: &str) -> Vec<Stmt> {
+        let Some(at) = self.index.at() else { return Vec::new() };
+        let put = leak(format!("INSERT INTO \"{t}\" (k, n) VALUES (?, ?)"));
+        let mut out = vec![(leak(format!("DELETE FROM \"{t}\"")), vec![])];
+        out.extend(self.index.counts().map(|(a, n)| (put, vec![a.0.0.into(), i64::from(n).into()])));
+        out.push(self.mark(t, at));
+        out
+    }
+}
+
 /// Statements are `&'static str`; a tier has a fixed set of tables, so each distinct statement is leaked once.
 fn leak(s: String) -> &'static str {
     thread_local!(static SEEN: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new()));
@@ -203,13 +359,17 @@ fn tables(schema: &Schema) -> Vec<(String, usize)> {
     out
 }
 
-/// The DDL of a tier: one table per schema table and per undo table, the meta row, and the digest ring; and for the
-/// metadata tier its FTS5 tables.
+/// The DDL of a tier: one table per schema table and per undo table, the meta row, the digest ring, and the stored
+/// named accounts (`NamedKeep`); and for the metadata tier its FTS5 tables.
 pub fn ddl(schema: &Schema, pre: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (name, n) in tables(schema) {
         out.push(create(&sql_name_in(pre, schema.tier, &name), n));
     }
+    out.push(format!(
+        "CREATE TABLE IF NOT EXISTS \"{}\" (k INTEGER PRIMARY KEY, n INTEGER NOT NULL)",
+        named_table(pre, schema.tier)
+    ));
     if schema.tier == Tier::Metadata {
         let (issue, comment) = fts_names(pre);
         out.push(format!(
@@ -222,10 +382,11 @@ pub fn ddl(schema: &Schema, pre: &str) -> Vec<String> {
     out
 }
 
-/// The member's own tables of a tier, and for the metadata tier its FTS5 tables: what an installing split parent drops
-/// (`crate::load`).
+/// The member's own tables of a tier, its stored named accounts, and for the metadata tier its FTS5 tables: what an
+/// installing split parent drops (`crate::load`).
 pub fn live_tables(schema: &Schema) -> Vec<String> {
     let mut out: Vec<String> = tables(schema).into_iter().map(|(name, _)| sql_name(schema.tier, &name)).collect();
+    out.push(named_table("", schema.tier));
     if schema.tier == Tier::Metadata {
         let (issue, comment) = fts_names("");
         out.extend([issue, comment]);
@@ -248,6 +409,7 @@ pub fn drop_scratch(schema: &Schema) -> Vec<String> {
         .into_iter()
         .map(|(name, _)| format!("DROP TABLE IF EXISTS \"{}\"", sql_name_in(SCRATCH, schema.tier, &name)))
         .collect();
+    out.push(format!("DROP TABLE IF EXISTS \"{}\"", named_table(SCRATCH, schema.tier)));
     if schema.tier == Tier::Metadata {
         let (issue, comment) = fts_names(SCRATCH);
         out.push(format!("DROP TABLE IF EXISTS {issue}"));
@@ -256,14 +418,16 @@ pub fn drop_scratch(schema: &Schema) -> Vec<String> {
     out
 }
 
-/// The statements that make a load's scratch tables the member's fold: each of the tier's tables, and the metadata
-/// tier's FTS5 tables, dropped and replaced by its scratch twin. They run inside the install's transaction
+/// The statements that make a load's scratch tables the member's fold: each of the tier's tables, its stored named
+/// accounts, and the metadata tier's FTS5 tables, dropped and replaced by its scratch twin. They run inside the install's transaction
 /// (`host::SqlStore`, `Write::Install`).
 pub fn swap_in(schema: &Schema) -> Vec<&'static str> {
     let mut pairs: Vec<(String, String)> = tables(schema)
         .into_iter()
         .map(|(name, _)| (sql_name(schema.tier, &name), sql_name_in(SCRATCH, schema.tier, &name)))
         .collect();
+    // The loaded tier's own copy, which no load writes but a mark's delete: the member's copy counted other rows.
+    pairs.push((named_table("", schema.tier), named_table(SCRATCH, schema.tier)));
     if schema.tier == Tier::Metadata {
         let (live, scratch) = (fts_names(""), fts_names(SCRATCH));
         pairs.push((live.0, scratch.0));
@@ -374,7 +538,7 @@ impl TierSql {
     /// A handle on the tables under `pre`.
     pub fn new_in(sql: SqlStorage, schema: &Schema, fts: Option<Fts>, pre: &'static str) -> TierSql {
         let arity = tables(schema).into_iter().collect();
-        TierSql(Rc::new(RefCell::new(Inner {
+        let t = TierSql(Rc::new(RefCell::new(Inner {
             sql,
             tier: schema.tier,
             prefix: pre,
@@ -390,13 +554,20 @@ impl TierSql {
             reads: std::cell::Cell::new(0),
             #[cfg(feature = "test-faults")]
             held_unloaded: false,
-            named: Default::default(),
+            named: NamedKeep::default(),
             memo: RefCell::new(Memo::fresh()),
             #[cfg(feature = "test-faults")]
             memo_on: true,
             #[cfg(feature = "test-faults")]
             counts: std::cell::Cell::new((0, 0)),
-        })))
+        })));
+        let named = t.0.borrow().stored_named();
+        if let Some(rows) = named
+            && let Ok(m) = graftyard_fold::try_meta(&t)
+        {
+            t.0.borrow_mut().named = NamedKeep::open(rows, m.applied);
+        }
+        t
     }
 
     /// The rows the read memo holds and their bytes (`/stats` `memSplit`).
@@ -420,18 +591,28 @@ impl TierSql {
         self.0.borrow().counts.get()
     }
 
-    /// The accounts this tier's rows name (`graftyard_api::hosted::accounts`, this tier's half). Built from the rows
-    /// the first time after the handle opens or the tier changed other than by `apply` (an install, a metadata load
-    /// from another index), then kept by `apply` (`Store::wrote`), so a narrow read at a later state reads no row for
-    /// it. Never stored: a restarted or installed member builds it again from its own rows.
-    pub fn named(&self) -> Vec<graftyard_types::AccountId> {
+    /// The accounts this tier's rows name (`graftyard_api::hosted::accounts`, this tier's half). Read from the copy
+    /// stored beside the tier when the handle opens (`NamedKeep`), else built from the rows the first time after that
+    /// or after the tier changed other than by `apply` (an install, a metadata load from another index), then kept by
+    /// `apply` (`Store::wrote`), so a narrow read at a later state reads no row for it.
+    pub fn named(&self) -> Vec<AccountId> {
         let applied = graftyard_fold::meta(self).applied;
-        if !self.0.borrow().named.current(applied) {
+        if !self.0.borrow().named.index().current(applied) {
             let tier = self.0.borrow().tier;
-            let built = graftyard_api::hosted::NamedIndex::build(self, tier, applied);
-            self.0.borrow_mut().named = built;
+            let built = NamedIndex::build(self, tier, applied);
+            let mut i = self.0.borrow_mut();
+            let (t, now) = (named_table(i.prefix, i.tier), i.open.is_empty() && i.sealed.is_empty());
+            let stmts = i.named.built(built, &t, now);
+            // Statement by statement, the mark last: a copy cut short has no mark and is built again. A refused
+            // write stores nothing the next boot trusts, and the index in memory is the rows' either way.
+            for (q, a) in stmts {
+                if let Err(e) = i.sql.exec(q, a) {
+                    worker::console_error!("storing {t}: {e}");
+                    break;
+                }
+            }
         }
-        self.0.borrow().named.accounts().collect()
+        self.0.borrow().named.index().accounts().collect()
     }
 
     /// The cause of a read SQLite refused, if one was: the member must not use what it read since.
@@ -471,6 +652,8 @@ impl TierSql {
     pub fn seal(&self, stmts: &mut Vec<Stmt>) {
         let mut inner = self.0.borrow_mut();
         let open = std::mem::take(&mut inner.open);
+        let t = named_table(inner.prefix, inner.tier);
+        inner.named.seal(&t, stmts);
         if open.is_empty() {
             return;
         }
@@ -538,6 +721,18 @@ impl TierSql {
 }
 
 impl Inner {
+    /// The stored named accounts' rows (`NamedKeep::open`), or none when they cannot be read: a member whose tables
+    /// predate them, or a refused read, builds the index from the rows instead.
+    fn stored_named(&self) -> Option<Vec<(i64, i64)>> {
+        let q = format!("SELECT k, n FROM \"{}\"", named_table(self.prefix, self.tier));
+        let rows = self.sql.exec(&q, None).and_then(|c| c.raw().collect::<worker::Result<Vec<_>>>()).ok()?;
+        let int = |v: &SqlStorageValue| match v {
+            SqlStorageValue::Integer(i) => Some(*i),
+            _ => None,
+        };
+        rows.iter().map(|r| Some((int(r.first()?)?, int(r.get(1)?)?))).collect()
+    }
+
     /// A refused read: logged with its cause and kept for the host (`TierSql::lost`). The caller answers no rows.
     fn refused(&self, what: &str, table: &str, e: impl std::fmt::Display) {
         let why = format!("{what} of {}: {e}", self.name(table));
@@ -834,11 +1029,13 @@ impl Store for TierSql {
         let mut inner = self.0.borrow_mut();
         assert_eq!(key.len(), inner.arity(table), "a {table} key's columns");
         assert!(!key.contains(&Val::Null), "a fold key holds no NULL");
+        inner.named.touched(table);
         inner.open.insert((table.to_owned(), key), Some(row));
     }
 
     fn delete(&mut self, table: &str, key: &[Val]) {
         let mut inner = self.0.borrow_mut();
+        inner.named.touched(table);
         inner.open.insert((table.to_owned(), key.to_vec()), None);
     }
 
@@ -1006,7 +1203,7 @@ mod tests {
 
     use worker::SqlStorageValue;
 
-    use super::{columns, create, row_of, tables};
+    use super::{NamedKeep, Stmt, columns, create, ddl, named_table, row_of, tables};
 
     /// The metadata tables `2ba89d5` created on the BF-20 members, before M2-WP2 rekeyed three of them.
     const SEEDED: Schema = Schema {
@@ -1050,5 +1247,169 @@ mod tests {
         assert!(row_of(SqlStorageValue::String("x".into()), SqlStorageValue::Blob(cols)).is_err());
         assert!(row_of(SqlStorageValue::Integer(3), SqlStorageValue::Integer(4)).is_err());
         assert!(row_of(SqlStorageValue::Integer(3), SqlStorageValue::Blob(vec![0xff; 3])).is_err());
+    }
+
+    /// One stored-copy table in rusqlite, from the tier's own DDL, and the member's statements run against it.
+    struct Disk(rusqlite::Connection);
+
+    impl Disk {
+        fn new() -> Disk {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            let t = named_table("", Tier::Metadata);
+            let make = ddl(&graftyard_git::tiers::METADATA, "").into_iter().find(|q| q.contains(&t)).unwrap();
+            db.execute(&make, []).unwrap();
+            Disk(db)
+        }
+        fn run(&self, stmts: Vec<Stmt>) {
+            for (q, a) in stmts {
+                let a: Vec<rusqlite::types::Value> = a
+                    .into_iter()
+                    .map(|v| match v {
+                        SqlStorageValue::Integer(i) => rusqlite::types::Value::Integer(i),
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
+                self.0.execute(q, rusqlite::params_from_iter(a)).unwrap();
+            }
+        }
+        fn rows(&self) -> Vec<(i64, i64)> {
+            let q = format!("SELECT k, n FROM \"{}\"", named_table("", Tier::Metadata));
+            let mut st = self.0.prepare(&q).unwrap();
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap()
+        }
+    }
+
+    /// A metadata tier as a member keeps it: its rows, the handle's `NamedKeep`, and the table beside it.
+    struct Member {
+        rows: graftyard_fold::MemStore,
+        keep: NamedKeep,
+        applied: graftyard_types::Index,
+    }
+
+    fn comment(author: i64) -> graftyard_fold::Stored {
+        let r = graftyard_git::tiers::CommentRow {
+            on: graftyard_git::issues::CommentTarget::Issue(graftyard_git::issues::IssueNumber(1)),
+            author: Some(graftyard_types::AccountId(graftyard_types::DbId(author))),
+            body: "b".into(),
+            reply_to: None,
+            resolved: false,
+            created: graftyard_types::Timestamp(1),
+            updated: graftyard_types::Timestamp(1),
+        };
+        graftyard_fold::Stored {
+            written: graftyard_types::Index(1),
+            cols: vec![graftyard_fold::Val::Blob(postcard::to_allocvec(&r).unwrap().into())],
+        }
+    }
+
+    impl Member {
+        /// A boot over the stored copy.
+        fn boot(rows: graftyard_fold::MemStore, disk: &Disk, applied: graftyard_types::Index) -> Member {
+            Member { rows, keep: NamedKeep::open(disk.rows(), applied), applied }
+        }
+        /// One entry as `apply` writes it: each row told to `wrote` before its `put` or `delete`, then `applied`.
+        fn entry(&mut self, writes: &[(i64, Option<i64>)]) {
+            use graftyard_fold::Store;
+            for (k, author) in writes {
+                let key = vec![graftyard_fold::Val::Int(*k)];
+                let (old, new) = (self.rows.get("comment", &key), author.map(comment));
+                self.keep.wrote("comment", &key, old.as_ref(), new.as_ref());
+                self.keep.touched("comment");
+                match new {
+                    Some(r) => self.rows.put("comment", key, r),
+                    None => self.rows.delete("comment", &key),
+                }
+            }
+            self.applied = graftyard_types::Index(self.applied.0 + 1);
+            self.keep.applied(self.applied);
+        }
+        /// A row written other than by `apply`, as a snapshot's restore writes: no `wrote`.
+        fn restore(&mut self, k: i64, author: i64) {
+            use graftyard_fold::Store;
+            self.keep.touched("comment");
+            self.rows.put("comment", vec![graftyard_fold::Val::Int(k)], comment(author));
+        }
+        fn seal(&mut self, disk: &Disk) {
+            let mut stmts = Vec::new();
+            self.keep.seal(&named_table("", Tier::Metadata), &mut stmts);
+            disk.run(stmts);
+        }
+        /// `TierSql::named` with no write buffered: built from the rows and stored at once if not current.
+        fn named(&mut self, disk: &Disk) -> std::collections::BTreeSet<i64> {
+            if !self.keep.index().current(self.applied) {
+                let built = graftyard_api::hosted::NamedIndex::build(&self.rows, Tier::Metadata, self.applied);
+                disk.run(self.keep.built(built, &named_table("", Tier::Metadata), true));
+            }
+            self.keep.index().accounts().map(|a| a.0.0).collect()
+        }
+        fn scan(&self) -> graftyard_api::hosted::NamedIndex {
+            graftyard_api::hosted::NamedIndex::build(&self.rows, Tier::Metadata, self.applied)
+        }
+    }
+
+    /// The stored named accounts a boot reads stand for the tier's rows: kept through entries and boots, they equal
+    /// a scan of the rows; a write that lands while the index is not kept, or a row written without `apply`, takes
+    /// the mark away in its own seal, so the next boot builds it again from the rows instead of trusting the copy.
+    #[test]
+    fn a_boot_reads_the_stored_named_accounts_only_while_they_follow_the_rows() {
+        use graftyard_types::Index;
+        let disk = Disk::new();
+        let mut m = Member::boot(graftyard_fold::MemStore::default(), &disk, Index(0));
+        // Comments by 5, 5, and 7: the first boot builds the index from the rows and stores it.
+        m.entry(&[(1, Some(5)), (2, Some(5)), (3, Some(7))]);
+        m.seal(&disk);
+        assert_eq!(m.named(&disk), [5, 7].into());
+        // Kept by apply: 7's only comment goes to 9, one of 5's is deleted. Each seal stores only what moved.
+        m.entry(&[(3, Some(9)), (2, None)]);
+        m.seal(&disk);
+        assert_eq!(disk.rows().len(), 3, "accounts 5 and 9 and the mark: {:?}", disk.rows());
+        // A new boot reads the copy and builds nothing: current at once, with 5 counted once and 7 gone.
+        let mut b = Member::boot(m.rows.clone(), &disk, m.applied);
+        assert!(b.keep.index().current(b.applied), "read from the stored copy");
+        assert_eq!(*b.keep.index(), b.scan());
+        assert_eq!(b.keep.index().count(graftyard_types::AccountId(graftyard_types::DbId(5))), 1);
+        // The next boot's entries follow on from the copy: 5's last comment goes, 11 comments twice.
+        b.entry(&[(1, None), (4, Some(11)), (5, Some(11))]);
+        b.seal(&disk);
+        let c = Member::boot(b.rows.clone(), &disk, b.applied);
+        assert_eq!(*c.keep.index(), c.scan(), "read again after a boot that kept it");
+        assert_eq!(c.keep.index().accounts().map(|a| a.0.0).collect::<Vec<_>>(), [9, 11]);
+        // A write between storing and the next boot, on a boot that never built the index: its seal takes the mark
+        // away, so the boot after it builds from the rows rather than serving 13 as unnamed.
+        let mut d = Member::boot(c.rows.clone(), &disk, c.applied);
+        d.keep = NamedKeep::default();
+        d.entry(&[(6, Some(13))]);
+        d.seal(&disk);
+        let mut e = Member::boot(d.rows.clone(), &disk, d.applied);
+        assert!(!e.keep.index().current(e.applied), "no mark: not trusted");
+        assert_eq!(e.named(&disk), [9, 11, 13].into());
+        // A row a restore writes (no `wrote`) while the index is kept: the index stops following, the mark goes.
+        let mut f = Member::boot(e.rows.clone(), &disk, e.applied);
+        assert!(f.keep.index().current(f.applied));
+        f.restore(7, 15);
+        f.seal(&disk);
+        assert!(!f.keep.index().current(f.applied), "a restored row stops the index");
+        let mut g = Member::boot(f.rows.clone(), &disk, f.applied);
+        assert!(!g.keep.index().current(g.applied));
+        assert_eq!(g.named(&disk), [9, 11, 13, 15].into());
+        // Each seal while kept stores only what moved, and the mark at the index reached: one count and the mark.
+        let mut h = Member::boot(g.rows.clone(), &disk, g.applied);
+        assert!(h.keep.index().current(h.applied));
+        let mut stmts = Vec::new();
+        h.entry(&[(8, Some(9))]);
+        h.keep.seal(&named_table("", Tier::Metadata), &mut stmts);
+        assert_eq!(stmts.len(), 2, "{stmts:?}");
+        disk.run(stmts);
+        // A release that keeps no copy (a swap-back) applies an entry and leaves the copy and its mark as they were:
+        // the tier stands past the mark, so the next boot builds from the rows and does not miss 17.
+        let (mut rows, applied) = (h.rows.clone(), Index(h.applied.0 + 1));
+        graftyard_fold::Store::put(&mut rows, "comment", vec![graftyard_fold::Val::Int(9)], comment(17));
+        let mut i = Member::boot(rows, &disk, applied);
+        assert!(!i.keep.index().current(i.applied), "the mark names an earlier index");
+        assert!(i.named(&disk).contains(&17));
+        // A copy kept under another version has its mark under another key, and is not read.
+        let t = named_table("", Tier::Metadata);
+        disk.0.execute(&format!("UPDATE \"{t}\" SET k = -99 WHERE k = -1"), []).unwrap();
+        assert!(!Member::boot(i.rows.clone(), &disk, i.applied).keep.index().current(i.applied));
     }
 }

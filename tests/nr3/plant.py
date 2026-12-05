@@ -158,7 +158,7 @@ MUTANTS = [
     ('named: an index that skipped entries counts as current (stale after an install)', HOSTED,
      '        self.at = self.at.filter(|a| a.0 + 1 == index.0).map(|_| index);', '        self.at = Some(index);', NARROW),
     ('named: a deleted row does not uncount its account', HOSTED,
-     '        self.add(old.and_then(|o| row_account(table, key, &o.cols)), -1);\n', '', NARROW),
+     '            self.add(from, -1);\n', '', NARROW),
     ('named: an account counted to zero stays named', HOSTED,
      '        if *n == 0 {\n            self.counts.remove(&a);\n        }\n', '', NARROW),
     ('named: a merger is not named (pull_head counted in no tier)', HOSTED,
