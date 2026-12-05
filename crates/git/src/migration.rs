@@ -167,6 +167,9 @@ pub struct Plan {
     pub rewritten: usize,
     /// Logins the archive names that no account on this install has: their records import as `ghost` (`GHOST`).
     pub ghosts: Vec<String>,
+    /// Attachments whose file the archive does not hold, left out of the import: the file's archive path and the
+    /// record the attachment is on (its `issue_comment`, `issue` or `pull_request`). `import ghes --strict` refuses.
+    pub skipped: Vec<(String, String)>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -297,14 +300,26 @@ pub fn plan(
                 == Some(source)
         })
         .collect();
+    // An attachment whose file the archive lacks is skipped, with its body link left as the source's, so a published
+    // copy missing a few files still imports the rest (F253: 3 of a real export's 75 repositories).
+    let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut blobs: Vec<Option<BlobRef>> = Vec::new();
+    for v in &attached {
+        let url = s(v, "asset_url");
+        match url.and_then(tarball_path) {
+            Some(path) if !git.files.contains_key(path) => {
+                let on = s(v, "issue_comment").or(s(v, "issue")).or(s(v, "pull_request")).unwrap_or_default();
+                skipped.push((path.to_owned(), on.to_owned()));
+                blobs.push(None);
+            }
+            _ => blobs.push(Some(file(url)?)),
+        }
+    }
     let mut links: Vec<(String, String)> = Vec::new();
     if let Some(h) = host {
-        for v in &attached {
-            if let (Some(from), Some(name)) = (s(v, "url"), s(v, "asset_name")) {
-                links.push((
-                    from.to_owned(),
-                    format!("https://{h}{}", file_path(source, &file(s(v, "asset_url"))?.oid, name)),
-                ));
+        for (v, b) in attached.iter().zip(&blobs) {
+            if let (Some(from), Some(name), Some(b)) = (s(v, "url"), s(v, "asset_name"), b) {
+                links.push((from.to_owned(), format!("https://{h}{}", file_path(source, &b.oid, name))));
             }
         }
     }
@@ -581,7 +596,8 @@ pub fn plan(
     cs.sort_by_key(|(t, it)| (*t, it.legacy));
     items.extend(cs.into_iter().map(|(_, it)| it));
     // Attachments after the comments they are on, by their place in the archive (their legacy id).
-    for (i, v) in attached.iter().enumerate() {
+    for (i, (v, blob)) in attached.iter().zip(blobs).enumerate() {
+        let Some(blob) = blob else { continue };
         let on = s(v, "issue").or(s(v, "pull_request")).unwrap_or_default();
         let comment = s(v, "issue_comment");
         let n = url_id(on, "/issues/")
@@ -595,13 +611,13 @@ pub fn plan(
             comment: comment.and_then(|c| url_id(c, "#issuecomment-")).map(|c| CommentId(DbId(c))),
             name: s(v, "asset_name").ok_or("an attachment has no asset_name")?.into(),
             content_type: s(v, "asset_content_type").unwrap_or("application/octet-stream").into(),
-            blob: file(s(v, "asset_url"))?,
+            blob,
             uploader,
         };
         let created = time(v, "created_at")?.unwrap_or(repo_created);
         items.push(item(RepoEvent::Attachment(a), i as i64 + 1, created, uploader));
     }
-    let attachments = attached.len();
+    let attachments = attached.len() - skipped.len();
     let (mut releases, mut assets) = (0, 0);
     for v in records.of("releases").iter().filter(|v| mine(v)) {
         let url = s(v, "url").unwrap_or_default();
@@ -732,6 +748,7 @@ pub fn plan(
         lfs,
         rewritten,
         ghosts,
+        skipped,
     })
 }
 

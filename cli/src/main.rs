@@ -312,6 +312,10 @@ enum ImportCmd {
         /// `https://<host>/<owner>/<repo>/files/<sha256>/<name>`. Without it, bodies keep the source's links.
         #[arg(long)]
         host: Option<String>,
+        /// Refuse the repository's import when the archive lacks a file an attachment names. Without it, each such
+        /// attachment is left out and listed with the record that named it.
+        #[arg(long)]
+        strict: bool,
         #[arg(long, default_value = "import")]
         out: PathBuf,
     },
@@ -1193,7 +1197,7 @@ fn run(cli: Cli) -> Res<()> {
                 },
             )
         }
-        Cmd::Import { cmd: ImportCmd::Ghes { archive, source, repo, plan, accounts, claimed, host, out } } => {
+        Cmd::Import { cmd: ImportCmd::Ghes { archive, source, repo, plan, accounts, claimed, host, strict, out } } => {
             import::ghes(&import::Opts {
                 archive: &archive,
                 source: &source,
@@ -1202,6 +1206,7 @@ fn run(cli: Cli) -> Res<()> {
                 accounts: accounts.as_deref(),
                 claimed: claimed.as_deref(),
                 host: host.as_deref(),
+                strict,
                 config,
                 out: &out,
             })
