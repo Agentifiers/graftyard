@@ -17,12 +17,14 @@
 #   revert   `wrangler rollback` of the edge to the version `state` saved; its bindings against the start
 #   sweep    every git shard container torn down (tests/fanout/teardown.py --sweep), the PATs revoked, the spend
 #
+# STATE=<dir> keeps a rerun's state apart from the first row's (~/.graft-f280); P and IDS pass to seed.mjs and
+# cases.mjs (a fresh logins' prefix and account ids' base for a rerun).
 # Needs CLOUDFLARE_*, CF_WORKERS_SUBDOMAIN, ~/.graft-m2b/{sites.json,install.toml,bed.token} and tests/m0's wrangler.
 set -uo pipefail
 TAG=${1:?tag}; STEP=${2:?step}
 REPO=$(cd "$(dirname "$0")/../../.." && pwd); cd "$REPO"
 O=$REPO/tests/m7/raw/f280-$TAG; mkdir -p "$O"
-W=$HOME/.graft-f280; mkdir -p "$W"; chmod 700 "$W"
+W=${STATE:-$HOME/.graft-f280}; mkdir -p "$W"; chmod 700 "$W"
 M=$HOME/.graft-m2b
 EDGE=graft-m2b-edge; EH=$EDGE.$CF_WORKERS_SUBDOMAIN.workers.dev
 SITES="graft-m2b-site-a graft-m2b-site-b graft-m2b-site-c"

@@ -1,10 +1,10 @@
 // F280's residency row seed (`tests/m7/results/f280-residency-hosted-plan.md`, step 2), through a test-faults edge's
 // `/_bed/identity` as the operator, as `tests/m7/wp10/seed.mjs` does. Run after the edge day: the pushes to the
 // `Eu2w` org must go through F317's push tee.
-//   - `Tri` users `f280tri` and `f280tri2`, each with an `Identity` chain and a PAT;
-//   - `Eu2w` orgs `f280eu` and `f280eu2` on sites [1, 2, 0], home 1 (weur and apac Full, enam the Witness), both
-//     administered by `f280tri`;
-//   - `f280tri/r`, `f280eu/home` and `f280eu/a` created over REST, each pushed over HTTPS with `main`, `dev` and tag
+//   - `Tri` users `${P}tri` and `${P}tri2`, each with an `Identity` chain and a PAT;
+//   - `Eu2w` orgs `${P}eu` and `${P}eu2` on sites [1, 2, 0], home 1 (weur and apac Full, enam the Witness), both
+//     administered by `${P}tri`;
+//   - `${P}tri/r`, `${P}eu/home` and `${P}eu/a` created over REST, each pushed over HTTPS with `main`, `dev` and tag
 //     `v1`; `r` and `home` carry a 1.5 MiB file, so their pack is stored, not inline (`INLINE_MAX`, 1 MiB).
 // Idempotent: rows that exist are kept, a PAT already in <out> is reused, and a repository with a `main` is not pushed
 // again. Writes <out>/seed.json and <out>/<login>.pat (0600), never printing a token.
@@ -16,13 +16,17 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// The logins' prefix and account ids' base: f280 and 7928000 for the first row, a fresh pair for a rerun.
+const P = process.env.P ?? "f280";
+const IDS = Number(process.env.IDS ?? 7928000);
+
 const [EDGE, BEDFILE, OUT, FLAG] = process.argv.slice(2);
 const BED = readFileSync(BEDFILE, "utf8").trim();
 const OP = { account: null, key: null };
 const TRI = { name: "Tri", sites: [0, 1, 2], home: 0, generation: 1, moving_from: null, at: 1 };
 const EU2W = { name: "Eu2w", sites: [1, 2, 0], home: 1, generation: 1, moving_from: null, at: 5 };
-const USERS = [[7928001, "f280tri"], [7928002, "f280tri2"], [7928003, "f280tri3"]];
-const ORGS = [[7928011, "f280eu"], [7928012, "f280eu2"]];
+const USERS = [[IDS + 1, `${P}tri`], [IDS + 2, `${P}tri2`], [IDS + 3, `${P}tri3`]];
+const ORGS = [[IDS + 11, `${P}eu`], [IDS + 12, `${P}eu2`]];
 
 const be64 = (n) => { const b = Buffer.alloc(8); b.writeBigInt64BE(BigInt(n)); return b; };
 const shard = (tag, body) => createHash("sha256").update(tag).update(body).digest().readUInt32BE(0) % 1024;
@@ -118,10 +122,10 @@ function git(dir, tokFile, args, cwd) {
   { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 }).toString();
 }
 async function repo(owner, name, big) {
-  const tok = pat("f280tri");
+  const tok = pat(`${P}tri`);
   let r = await api("GET", `/api/v3/repos/${owner}/${name}`, tok);
   if (r.status === 404) {
-    const path = owner === "f280tri" ? "/api/v3/user/repos" : `/api/v3/orgs/${owner}/repos`;
+    const path = owner === `${P}tri` ? "/api/v3/user/repos" : `/api/v3/orgs/${owner}/repos`;
     r = await api("POST", path, tok, { name, private: false });
     if (r.status !== 201) throw new Error(`create ${owner}/${name}: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
   }
@@ -145,8 +149,8 @@ async function repo(owner, name, big) {
     console.log(`${owner}/${name} = ${r.body.id}: pushed main, dev, v1${big ? " with 1.5 MiB" : ""}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
-await repo("f280tri", "r", true);
-await repo("f280eu", "home", true);
-await repo("f280eu", "a", false);
+await repo(`${P}tri`, "r", true);
+await repo(`${P}eu`, "home", true);
+await repo(`${P}eu`, "a", false);
 writeFileSync(`${OUT}/seed.json`, JSON.stringify(out, null, 1), { mode: 0o600 });
 console.log(`seed: ${JSON.stringify(out.repos)}`);
