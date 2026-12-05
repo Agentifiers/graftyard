@@ -4845,6 +4845,16 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
         };
         return rate::push_state(c, &key).await;
     }
+    // `front-content`'s row: a user's total in `?resource=` (`content_minute` by default) in this edge's counter for
+    // `?user=<id>`, in `?window=` (the current one by default), read with an empty flush from an isolate of its own, so
+    // a row checks the front counted each write once.
+    if path == "/_bed/rate_total" {
+        let user = qp("user").and_then(|v| v.parse::<i64>().ok()).ok_or("user")?;
+        let key = graftyard_wire::RateKey::User(graftyard_types::AccountId(graftyard_types::DbId(user)));
+        let r = qp("resource").unwrap_or_else(|| "content_minute".into());
+        let window = qp("window").and_then(|v| v.parse::<u64>().ok());
+        return rate::total(c, &key, &r, window).await;
+    }
     // The sweeper cron's cursor and last report on site `?site=N` (`workers/site/src/sweep.rs`); with `&now=MS`, one
     // run of the site's sweeper with its clock at MS (BF-19), in that site's `Registry` object `sweep`.
     if path == "/_bed/sweep" {
@@ -5650,9 +5660,16 @@ async fn serve(
         let endpoint = host.as_ref().and_then(|h| h.endpoint(&authority, &path));
         match cell::route(&c, &cells, &req, endpoint, &path).await {
             Ok(Some(to)) => {
+                // Test installs: the front isolate that counted a forwarded request, beside the cell's own
+                // `x-graft-rate-isolate`, so a row counts the front's isolates ("`front-content`").
+                let front_isolate = |r: Response| -> Result<Response> {
+                    #[cfg(feature = "test-faults")]
+                    r.headers().set("x-graft-front-isolate", &rate::isolate())?;
+                    Ok(r)
+                };
                 let limits = match api::front_count(&c, &req, endpoint).await? {
                     Ok(h) => h,
-                    Err(refused) => return Ok(refused),
+                    Err(refused) => return front_isolate(refused),
                 };
                 return match cell::forward(env, ctx, &to, req, &limits).await {
                     Ok(r) => {
@@ -5660,7 +5677,7 @@ async fn serve(
                         if r.status_code() == 304 {
                             rate::release(&c);
                         }
-                        Ok(r)
+                        front_isolate(r)
                     }
                     Err(e) => text(rid, 503, &format!("the owner's cell did not answer: {e}; retry\n")),
                 };

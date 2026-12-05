@@ -1,0 +1,9 @@
+2026-12-05T01:03:49Z
+bb4fdd2e
+install 01M91VN3PM0T14B7RC7YXY25T1: wrote ~/.graft-cell/mrow/install.toml (customer key fe413691787494874d32f8c13d0d17a727901418e45486f008725fc978c62c68); created nothing
+wrote unsigned genesis ~/.graft-cell/mrow/genesis.unsigned (1215 bytes): install 01M91VN3PM0T14B7RC7YXY25T1, 6 sites, system chains Tri on [3, 4, 5]
+not created: graft-front, the edge, graft-ops, and the Workflows script (no M1 bundle exists for them); each must bind every site when it is built
+signed: wrote ~/.graft-cell/mrow/genesis.signed (1311 bytes), digest c81d6318a3e921b722e771c4b71d5382573b883cfe89d9bbfcd8eb39c11a5e00
+ring keys: 3 Https sites, each key listed in Keys generation 0
+{"names":[0,1,2],"tokens":[0,1,2],"ids":[3,4,5],"release":[3,4,5]}
+cell keys: ring [0,1,2] sites; front's table: [{"id":0,"https":false},{"id":1,"https":false},{"id":2,"https":false},{"id":3,"https":true},{"id":4,"https":true},{"id":5,"https":true}]

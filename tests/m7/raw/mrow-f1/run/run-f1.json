@@ -1,0 +1,547 @@
+{
+ "at": {
+  "start": "2026-12-05T01:22:19.306Z",
+  "seeded": 110984,
+  "content": {
+   "mnew": {
+    "window": 1796433891,
+    "out": [
+     {
+      "i": 1,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433891304,
+      "done": 1796433896620
+     },
+     {
+      "i": 2,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433896621,
+      "done": 1796433899085
+     },
+     {
+      "i": 3,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433899085,
+      "done": 1796433900858
+     },
+     {
+      "i": 4,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433900858,
+      "done": 1796433902412
+     },
+     {
+      "i": 5,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433902412,
+      "done": 1796433903774
+     },
+     {
+      "i": 6,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433903774,
+      "done": 1796433905288
+     },
+     {
+      "i": 7,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433905288,
+      "done": 1796433907265
+     },
+     {
+      "i": 8,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433907265,
+      "done": 1796433908630
+     },
+     {
+      "i": 9,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433908630,
+      "done": 1796433910031
+     },
+     {
+      "i": 10,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433910031,
+      "done": 1796433911623
+     },
+     {
+      "i": 11,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433911624,
+      "done": 1796433913774
+     },
+     {
+      "i": 12,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433913774,
+      "done": 1796433915031
+     },
+     {
+      "i": 13,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433915031,
+      "done": 1796433916417
+     },
+     {
+      "i": 14,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433916418,
+      "done": 1796433918106
+     },
+     {
+      "i": 15,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433918106,
+      "done": 1796433920050
+     },
+     {
+      "i": 16,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433920050,
+      "done": 1796433921184
+     },
+     {
+      "i": 17,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433921184,
+      "done": 1796433922750
+     },
+     {
+      "i": 18,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433922750,
+      "done": 1796433924330
+     },
+     {
+      "i": 19,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": "0b278f0442c5c40354de",
+      "at": 1796433924330,
+      "done": 1796433925962
+     },
+     {
+      "i": 20,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433925962,
+      "done": 1796433927523
+     },
+     {
+      "i": 21,
+      "cell": 1,
+      "status": 429,
+      "retry": "19",
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433927524,
+      "done": 1796433927739
+     },
+     {
+      "i": 22,
+      "cell": 0,
+      "status": 429,
+      "retry": "18",
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433927739,
+      "done": 1796433928827
+     },
+     {
+      "i": 23,
+      "cell": 1,
+      "status": 429,
+      "retry": "17",
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433928827,
+      "done": 1796433929122
+     },
+     {
+      "i": 24,
+      "cell": 0,
+      "status": 429,
+      "retry": "16",
+      "front": "2141d71dfd16402ef7af",
+      "cellIsolate": null,
+      "at": 1796433929122,
+      "done": 1796433929887
+     }
+    ],
+    "isolates": 1,
+    "first429": 21,
+    "fits": true
+   },
+   "mold": {
+    "window": 1796433987,
+    "out": [
+     {
+      "i": 1,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796433987308,
+      "done": 1796433995011
+     },
+     {
+      "i": 2,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796433995011,
+      "done": 1796433997176
+     },
+     {
+      "i": 3,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796433997176,
+      "done": 1796433998779
+     },
+     {
+      "i": 4,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796433998779,
+      "done": 1796434000178
+     },
+     {
+      "i": 5,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434000178,
+      "done": 1796434001549
+     },
+     {
+      "i": 6,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434001549,
+      "done": 1796434002863
+     },
+     {
+      "i": 7,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434002863,
+      "done": 1796434004738
+     },
+     {
+      "i": 8,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434004738,
+      "done": 1796434006496
+     },
+     {
+      "i": 9,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434006496,
+      "done": 1796434007864
+     },
+     {
+      "i": 10,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434007864,
+      "done": 1796434009116
+     },
+     {
+      "i": 11,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434009116,
+      "done": 1796434010991
+     },
+     {
+      "i": 12,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434010991,
+      "done": 1796434012087
+     },
+     {
+      "i": 13,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434012087,
+      "done": 1796434013807
+     },
+     {
+      "i": 14,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434013807,
+      "done": 1796434015165
+     },
+     {
+      "i": 15,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434015165,
+      "done": 1796434017169
+     },
+     {
+      "i": 16,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434017169,
+      "done": 1796434018319
+     },
+     {
+      "i": 17,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434018319,
+      "done": 1796434019611
+     },
+     {
+      "i": 18,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434019611,
+      "done": 1796434020869
+     },
+     {
+      "i": 19,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434020869,
+      "done": 1796434023230
+     },
+     {
+      "i": 20,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434023230,
+      "done": 1796434024823
+     },
+     {
+      "i": 21,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434024823,
+      "done": 1796434026014
+     },
+     {
+      "i": 22,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434026014,
+      "done": 1796434027271
+     },
+     {
+      "i": 23,
+      "cell": 1,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": "3bf173105294acdf60dc",
+      "at": 1796434027271,
+      "done": 1796434029141
+     },
+     {
+      "i": 24,
+      "cell": 0,
+      "status": 201,
+      "retry": null,
+      "front": "1dd95f2f761a56aa3a34",
+      "cellIsolate": null,
+      "at": 1796434029141,
+      "done": 1796434030445
+     }
+    ],
+    "isolates": 1,
+    "first429": 0,
+    "fits": true
+   },
+   "frontTotal": 20,
+   "cellTotal": 0,
+   "N": 1,
+   "first429": 21
+  }
+ },
+ "results": [
+  {
+   "ok": true,
+   "line": "the cell's repositories carry cell bits 1: 35184372154368, 35184372219904"
+  },
+  {
+   "ok": true,
+   "line": "mfront's repository carries the front's bits 0: 8519680"
+  },
+  {
+   "ok": true,
+   "line": "mnew's first 429 at write 21 (pass: 21 to 40, N 1); exactly 21 meets the strict line"
+  },
+  {
+   "ok": true,
+   "line": "every write from the first 429 on is 429 with retry-after: [\"429/19\",\"429/18\",\"429/17\",\"429/16\"]"
+  },
+  {
+   "ok": true,
+   "line": "no 429 on a cell write came from the cell: 0"
+  },
+  {
+   "ok": true,
+   "line": "both the cell and the front took mnew's writes before the limit: 10 and 10"
+  },
+  {
+   "ok": true,
+   "line": "the front's counter for mnew's content minute holds the 201s exactly: 20, 201s 20"
+  },
+  {
+   "ok": true,
+   "line": "the cell's counter for mnew's content minute holds 0: 0"
+  },
+  {
+   "ok": true,
+   "line": "mold (two days old) sends 24, all 201: 24"
+  }
+ ],
+ "apps": []
+}

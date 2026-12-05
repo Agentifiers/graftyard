@@ -1,0 +1,35 @@
+2026-12-05T01:29:06Z
+bb4fdd2e
+delete consumer: {"success":true,"errors":[]}
+delete consumer: {"success":true,"errors":[]}
+delete consumer: {"success":true,"errors":[]}
+delete graft-cell-controller: {"success":false,"errors":[{"code":10007,"message":"This Worker does not exist on your account."}]}
+delete graft-cell-ratebed: {"success":true,"errors":[]}
+delete graft-cell-ops: {"success":true,"errors":[]}
+delete graft-cell-edge: {"success":true,"errors":[]}
+delete graft-cell-site-3: {"success":true,"errors":[]}
+delete graft-cell-site-4: {"success":true,"errors":[]}
+delete graft-cell-site-5: {"success":true,"errors":[]}
+delete queue: {"success":true,"errors":[]}
+delete queue: {"success":true,"errors":[]}
+delete queue: {"success":true,"errors":[]}
+delete container app: {"success":true,"errors":[]}
+delete container app: {"success":true,"errors":[]}
+delete container app: {"success":true,"errors":[]}
+  graft-cell-packs-3 objects deleted:       8 true
+delete bucket graft-cell-packs-3: {"success":true,"errors":[]}
+  graft-cell-packs-4 objects deleted:      12 true
+delete bucket graft-cell-packs-4: {"success":true,"errors":[]}
+  graft-cell-packs-5 objects deleted:       6 true
+delete bucket graft-cell-packs-5: {"success":true,"errors":[]}
+{"deleted":true}
+{"deleted":true}
+{"deleted":true}
+delete store graft-cell: {"success":true,"errors":[]}
+m4a secret: {"deleted":true}
+vault DO namespaces now: []
+vault account now: scripts [], buckets [], stores [], containers [], queues []
+m4a store: {"n":22,"mrow":[]}
+m4a containers running: 0
+graft-m4a today $0.13; the row $0.05 since $0.08 (stop $0.5)
+graft-cell today $0; the row $0 since $0 (stop $0.25)

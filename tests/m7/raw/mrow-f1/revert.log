@@ -1,0 +1,26 @@
+2026-12-05T01:27:38Z
+bb4fdd2e
+rollback graft-m4a-edge to 5a1de79d
+rollback exit 0
+after {"script":"graft-m4a-edge","created_on":"2026-12-05T01:27:45.181715Z","versions":["5a1de79d 100"]}
+live_settings: WARNING (F297) graft-m4a-edge: /settings disagrees with the deployed version 5a1de79d: {"settings_only":["GRAFTYARD_CELL","GRAFTYARD_CELLS","MANAGED","RATE_LIMITS","RING_KEY"],"deployed_only":[]}; reading the deployed version
+live_settings: WARNING (F297) graft-m4a-edge: /settings disagrees with the deployed version 5a1de79d: {"settings_only":["GRAFTYARD_CELL","GRAFTYARD_CELLS","MANAGED","RATE_LIMITS","RING_KEY"],"deployed_only":[]}; reading the deployed version
+  vars as before the row: yes; MANAGED unset
+rollback graft-m4a-site-a to 040f4836
+rollback exit 0
+after {"script":"graft-m4a-site-a","created_on":"2026-12-05T01:27:49.598993Z","versions":["040f4836 100"]}
+  vars as before the row: yes; MANAGED unset
+rollback graft-m4a-site-b to 16678fad
+rollback exit 0
+after {"script":"graft-m4a-site-b","created_on":"2026-12-05T01:27:54.295791Z","versions":["16678fad 100"]}
+  vars as before the row: yes; MANAGED unset
+rollback graft-m4a-site-c to de139973
+rollback exit 0
+after {"script":"graft-m4a-site-c","created_on":"2026-12-05T01:27:58.637563Z","versions":["de139973 100"]}
+  vars as before the row: yes; MANAGED unset
+graft-m4a-site-a workers.dev {"enabled":false,"previews_enabled":false}
+graft-m4a-site-b workers.dev {"enabled":false,"previews_enabled":false}
+graft-m4a-site-c workers.dev {"enabled":false,"previews_enabled":false}
+GET /api/v3/meta on m4a: 0 x-ratelimit headers
+graft-m4a today $0.13; the row $0.05 since $0.08 (stop $0.5)
+graft-cell today $0.02; the row $0.02 since $0 (stop $0.25)

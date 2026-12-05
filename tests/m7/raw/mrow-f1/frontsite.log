@@ -1,0 +1,29 @@
+2026-12-05T01:19:04Z
+bb4fdd2e
+graft-m4a today $0.09; the row $0.01 since $0.08 (stop $0.5)
+graft-cell today $0.0; the row $0.0 since $0 (stop $0.25)
+kept as live: GRAFTYARD_ACTIONS_CACHE GRAFTYARD_ACTIVITY GRAFTYARD_AGENT_CI GRAFTYARD_APP_HOOKS GRAFTYARD_ARTIFACTS_V4 GRAFTYARD_AUDIT GRAFTYARD_HOST GRAFTYARD_JOB_TOKENS GRAFTYARD_OIDC_CLAIMS GRAFTYARD_OIDC_HEAD_REF GRAFTYARD_PR_TRIGGER GRAFTYARD_REPO_AUDIT GRAFTYARD_REUSABLE GRAFTYARD_SECRETS_BRANCH GRAFTYARD_SECRETS_WAIT SHARD_INSTANCE 
+image sha256:7efb8455d35f3b3567b3e56342313583aabdbd05fb67655e77b21688be1a24f5; added: the cell's sites (Https) in GRAFTYARD_SITES, --ring-public, --keys
+before {"script":"graft-m4a-site-a","created_on":"2026-12-04T20:58:08.909285Z","versions":["040f4836 100"]}
+before {"script":"graft-m4a-site-b","created_on":"2026-12-04T20:58:13.41468Z","versions":["16678fad 100"]}
+before {"script":"graft-m4a-site-c","created_on":"2026-12-04T20:58:17.779491Z","versions":["de139973 100"]}
+deploy exit 0
+ring keys: 3 Https sites, each key listed in Keys generation 35
+Current Version ID: 27760f89-e6d8-4154-8c33-f27771651815
+Current Version ID: 91bd1183-cd82-4080-987c-e04746d6ea7f
+Current Version ID: 34f277e2-86d5-4a22-b4a5-d85e6da089da
+Current Version ID: eda417d4-6795-4d2c-ab16-cda3d3496435
+Current Version ID: 1c29c784-d2ec-4256-a795-316fd36449b4
+Current Version ID: 44e85e34-efb5-4683-9e66-1b1e0c851751
+recorded bb4fdd2ed for graft-m4a-site-a, graft-m4a-site-b, graft-m4a-site-c
+{"graft-m4a-site-a":[]}
+after {"script":"graft-m4a-site-a","created_on":"2026-12-05T01:19:53.16968Z","versions":["eda417d4 100"]} workers.dev {"enabled":true,"previews_enabled":false}
+  vars changed: 
+{"graft-m4a-site-b":[]}
+after {"script":"graft-m4a-site-b","created_on":"2026-12-05T01:20:02.575411Z","versions":["1c29c784 100"]} workers.dev {"enabled":true,"previews_enabled":false}
+  vars changed: 
+{"graft-m4a-site-c":[]}
+after {"script":"graft-m4a-site-c","created_on":"2026-12-05T01:20:17.082603Z","versions":["44e85e34 100"]} workers.dev {"enabled":true,"previews_enabled":false}
+  vars changed: 
+graft-m4a today $0.09; the row $0.01 since $0.08 (stop $0.5)
+graft-cell today $0.0; the row $0.0 since $0 (stop $0.25)

@@ -8,7 +8,7 @@
 //   node tests/m7/managed/driver.mjs undo <row.json>   # the row Apps' GraftyardRun rows dropped, read back
 //
 // <row.json>: {mode, tag, front, cell, controller, ratebed, front_bed, cell_bed, status_token, ratebed_token, out,
-// front_sites, cell_sites, front_mk?, cell_mk?}. The tokens are read from files when they name one (hosted: 0600 files).
+// front_sites, cell_sites, front_mk?, cell_mk?, checks?}. `checks: "content"` seeds only the users and runs check 4. The tokens are read from files when they name one (hosted: 0600 files).
 // `state_dir` (hosted, outside the checkout) holds each run's state, with the row Apps' private keys `undo` signs with;
 // without it, `out`. `front_mk` and `cell_mk` (the bed only) make each system group the seed writes; a hosted install creates them.
 // GRAFTYARD_BIN names the CLI. Writes <out>/requests.jsonl (one line per request: status, the rate and trace headers,
@@ -27,8 +27,12 @@
 //   2. concurrency: with 8 leases held on the second address, an upload-pack POST is 429 `concurrent`; with one free
 //      it is not refused, and its lease comes back;
 //   3. creations and forks: at 49 of 50 into mold, a create is 201, the next 429, and a fork into mold 429;
-//   4. a new account's content limits behind a front: measured, not passed. The lead ruled them off in cells (F244,
-//      option (c)), so mnew's 21st label a minute is expected to answer 201; the run records what it got;
+//   4. the front's content count (`decisions/DECISIONS.md`, "`front-content`"): aligned to the start of mnew's content
+//      minute, label writes alternating mnew/r in the cell and mfront/f, which the front serves itself (cell 0), until
+//      the first 429 or 20 + 20 x N + 5 (N the front isolates seen, at most 100), then 3 more. Pass: the first 429 at
+//      the 21st write or later and at or before 20 + 20 x N, each write after it 429 with `Retry-After`, no 429 on a
+//      cell write carries the cell's `x-graft-rate-isolate`, the cell's counter for mnew holds 0, and the front's holds
+//      exactly the 201s. mold sends as many (at most 80), all 201. Writes that do not fit in the minute void the check;
 //   5. tenant keys: each tenant's JWT (`/_controller/tenant-jwt/{org}`) mints for its own installation and is 401 on
 //      the other's; the row App's own key is 401 on ta, tb and tc; `GET /orgs/{org}/installation` takes only the
 //      tenant's own key; the non-agent App mints with its record's key; a second `agents tenant` answers the same keys,
@@ -56,11 +60,12 @@ const LOG = `${cfg.out}/requests.jsonl`;
 const T = cfg.tag;
 const STATE_DIR = cfg.state_dir ?? cfg.out;
 const STATE = `${STATE_DIR}/state-${T}.json`;
+const ONLY_CONTENT = cfg.checks === "content";
 const OP = { account: null, key: null };
 const DAY = 24 * 3600 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let bad = 0, stop = false;
+let bad = 0, stop = false, voided = false;
 const results = [];
 const check = (ok, line) => { console.log(`${ok ? "ok  " : "FAIL"} ${line}`); results.push({ ok: !!ok, line }); if (!ok) bad++; };
 
@@ -207,7 +212,7 @@ async function run() {
   await commit("front", `authz:${INSTALL}`, { Open: { kind: "Org", enterprise: null } }, "AlreadyOpened");
   const PERMS = { contents: "Write", metadata: "Read" };
   const apps = {};
-  for (const kind of ["agent", "workspace", "ci"]) {
+  for (const kind of ONLY_CONTENT ? [] : ["agent", "workspace", "ci"]) {
     const slug = `mrow-${T}-${kind}`;
     const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const out = await commit("front", names.slug(slug), { ClaimSlug: { slug, owner: INSTALL } });
@@ -226,7 +231,7 @@ async function run() {
   // Ids with the front's own cell bits (0), each new per run, which the front's `Ids` never leases (block 0 offsets
   // past the genesis's few).
   const base = 7_000_000 + (Date.now() % 100_000) * 10;
-  const ids = { mold: base + 1, mnew: base + 2, ta: base + 3, tb: base + 4, tc: base + 5 };
+  const ids = ONLY_CONTENT ? { mold: base + 1, mnew: base + 2 } : { mold: base + 1, mnew: base + 2, ta: base + 3, tb: base + 4, tc: base + 5 };
   const login = (k) => `${k}-${T}`;
   const inst = { ta: base + 6, tb: base + 7, tc: base + 8, ci: base + 9 };
   const pats = {};
@@ -248,17 +253,35 @@ async function run() {
       await commit("cell", `authz:${id}`, { Install: { id: inst[k], row: { app: apps.workspace.id, repos: "All", permissions: PERMS }, app_owner: INSTALL } });
     }
   }
-  await commit("front", names.installation(inst.ci), { RegisterInstallation: { id: inst.ci, app: apps.ci.id, owner: ids.ta } });
-  await commit("cell", `authz:${ids.ta}`, { Install: { id: inst.ci, row: { app: apps.ci.id, repos: "All", permissions: PERMS }, app_owner: INSTALL } });
+  if (!ONLY_CONTENT) {
+    await commit("front", names.installation(inst.ci), { RegisterInstallation: { id: inst.ci, app: apps.ci.id, owner: ids.ta } });
+    await commit("cell", `authz:${ids.ta}`, { Install: { id: inst.ci, row: { app: apps.ci.id, repos: "All", permissions: PERMS }, app_owner: INSTALL } });
+  }
+  // `mfront`: an owner placed on the front's own sites (cell 0), whose repository the front's edge serves itself; mold
+  // and mnew get write on it, so one caller's writes alternate between the cell and the front.
+  ids.mfront = base + 10;
+  {
+    const id = ids.mfront, l = login("mfront");
+    await commit("front", names.account(id), { PutAccount: { id, suspended: false, sessions_not_before: 0 } });
+    await commit("front", names.account(id), { InitPlacement: { owner: id, record: tri(cfg.front_sites) } }, "RecordExists");
+    await commit("front", names.login(l), { ClaimLogin: { login: l, kind: "User", account: id } });
+    await commit("front", names.account(id), { SetAccountLogin: { account: id, login: l } });
+    await commit("front", `authz:${id}`, { Open: { kind: "User", enterprise: null } });
+    const t = pat();
+    await commit("front", `tokens:${t.shard}`, { Store: { hash: t.hash, kind: "Pat", account: id, scopes: 1, expires: null } });
+    pats.mfront = t.text;
+  }
   const repos = {};
   // Through the front, as a client creates one: routed to the cell by the caller, `RepoOwner` written on the front.
-  for (const [k, name, priv] of [["mold", "pub", false], ["mnew", "r", true]]) {
+  for (const [k, name, priv] of [["mold", "pub", false], ["mnew", "r", true], ["mfront", "f", false]]) {
     const r = await http(`${cfg.front}/api/v3/user/repos`, { method: "POST", headers: { authorization: `token ${pats[k]}`, accept: "application/vnd.github+json" },
       body: { name, private: priv } });
     if (r.status !== 201 || !r.json?.id) throw new Error(`create ${k}/${name}: ${r.status} ${r.text.toString().slice(0, 300)}`);
     repos[k] = r.json.id;
   }
   check(Math.floor(repos.mold / 2 ** 45) === 1 && Math.floor(repos.mnew / 2 ** 45) === 1, `the cell's repositories carry cell bits 1: ${repos.mold}, ${repos.mnew}`);
+  check(Math.floor(repos.mfront / 2 ** 45) === 0, `mfront's repository carries the front's bits 0: ${repos.mfront}`);
+  for (const k of ["mold", "mnew"]) await commit("front", `authz:${ids.mfront}`, { SetGrant: { repo: repos.mfront, user: ids[k], permission: "Write" } });
   writeFileSync(STATE, JSON.stringify({ apps: Object.fromEntries(Object.entries(apps).map(([k, a]) => [k, { id: a.id, slug: a.slug, pem: a.pem }])), ids, inst, repos }), { mode: 0o600 });
   console.log(`seeded ${Object.keys(ids).map(login).join(", ")} with Placement on ${cfg.cell_sites}; repos ${repos.mold}, ${repos.mnew}`);
   at.seeded = Date.now() - t0;
@@ -270,7 +293,7 @@ async function run() {
     "--org", login(k), "--owner-ids", String(ids[k]), "--app-ids", `${apps.agent.id},${apps.workspace.id}`, "--out", cfg.out], { encoding: "utf8" });
   const keysOf = (k) => JSON.parse(readFileSync(`${cfg.out}/agents-tenant-${login(k)}.request.json`, "utf8"));
   const commitKeys = async (k) => { for (const r of keysOf(k)) await commit("cell", r.chain, r.cmd.op); };
-  for (const k of ["ta", "tb"]) { console.log(tenant(k).trim().replace(cfg.out, "<out>")); await commitKeys(k); }
+  if (!ONLY_CONTENT) for (const k of ["ta", "tb"]) { console.log(tenant(k).trim().replace(cfg.out, "<out>")); await commitKeys(k); }
 
   const H = (bearer) => ({ authorization: bearer, accept: "application/vnd.github+json", "user-agent": "graftyard-mrow/1" });
   const api = (method, path, { bearer, body, family, ip, headers } = {}) =>
@@ -278,6 +301,7 @@ async function run() {
   const { a: A, b: Bv6 } = await addresses();
   console.log(`client addresses: ${BED ? `${A.key}, ${Bv6.key}` : "the orb's one egress address"}`);
 
+  if (!ONLY_CONTENT) {
   const gitH = { "git-protocol": "version=2", "user-agent": "git/2.43.0", accept: "*/*" };
   // ---- 1. anonymous git: concurrent negotiations (on a key with no window spent) ----
   const pkt = (s) => { const b = Buffer.from(s); return Buffer.concat([Buffer.from((b.length + 4).toString(16).padStart(4, "0")), b]); };
@@ -323,15 +347,69 @@ async function run() {
   check(c1.status === 201 && c2.status === 429 && fk.status === 429, `creations into mold at 49 of 50: ${c1.status}, ${c2.status}; a fork ${fk.status}`);
   check(Number(c2.headers["retry-after"]) > 0, `the creation's 429 carries retry-after ${c2.headers["retry-after"]}`);
 
-  // ---- 4. a new account's content limits behind a front: measured (F244, the lead's option (c)) ----
-  const label = (k, repo, n) => api("POST", `/repos/${login(k)}/${repo}/labels`, { bearer: `token ${pats[k]}`, body: { name: `m${n}-${Date.now() % 100000}`, color: "ffffff" } });
-  const ln = [];
-  for (let n = 0; n < 22; n++) ln.push((await label("mnew", "r", n)).status);
-  const refused = ln.filter((s) => s === 429).length;
-  console.log(`MEASURE content limits behind a front: mnew's 22 labels in a minute answered ${JSON.stringify(ln)} (${refused} refused); off in cells by ruling (c)`);
-  at.content = { statuses: ln, refused };
-  check(ln.every((s) => s === 201 || s === 429), `mnew's labels answer 201 or 429 only: ${[...new Set(ln)]}`);
-
+  }
+  // ---- 4. the front's content count ("`front-content`") ----
+  // Label writes alternate mnew/r (cell 1) and mfront/f (served by the front itself, cell 0), aligned to the start of
+  // the caller's content minute, until the first 429 or 20 + 20 x N + 5 (N the distinct front isolates seen), then 3
+  // more. The front isolate is the cell answer's `x-graft-front-isolate`, or the front-served answer's own
+  // `x-graft-rate-isolate`. A 429 on a cell write that carries `x-graft-rate-isolate` but no `x-graft-front-isolate`
+  // came from the cell.
+  const minuteOf = (key) => {
+    const off = Number(BigInt("0x" + createHash("sha256").update(key).digest("hex").slice(0, 16)) % 60n);
+    const now = Math.floor(Date.now() / 1000);
+    const start = now < off ? off - 60 : Math.floor((now - off) / 60) * 60 + off;
+    return { off, start };
+  };
+  const burst = async (k, n0) => {
+    const key = `rate:user:${ids[k]}`;
+    const { start } = minuteOf(key);
+    const next = start + 60;
+    await sleep(Math.max(0, next * 1000 - Date.now()) + 300);
+    const window = next, ends = (next + 60) * 1000;
+    const out = [], isolates = new Set();
+    let first429 = 0, extra = 0, limit = n0 ?? 25 + 20;
+    for (let i = 1; ; i++) {
+      if (n0 ? i > n0 : (first429 ? extra >= 3 : i > limit)) break;
+      const [owner, repo] = i % 2 ? [k, k === "mnew" ? "r" : "pub"] : ["mfront", "f"];
+      const t = Date.now();
+      const r = await api("POST", `/repos/${login(owner)}/${repo}/labels`, { bearer: `token ${pats[k]}`, body: { name: `fc${i}-${Date.now() % 100000}`, color: "ffffff" } });
+      const cellWrite = owner !== "mfront";
+      const front = cellWrite ? r.headers["x-graft-front-isolate"] : r.headers["x-graft-rate-isolate"];
+      if (front) isolates.add(front);
+      out.push({ i, cell: cellWrite ? 1 : 0, status: r.status, retry: r.headers["retry-after"] ?? null, front: front ?? null,
+        cellIsolate: cellWrite ? r.headers["x-graft-rate-isolate"] ?? null : null, at: t, done: Date.now() });
+      if (r.status === 429 && !first429) first429 = i;
+      else if (first429) extra++;
+      if (!n0 && !first429) limit = Math.min(100, 20 + 20 * Math.max(1, isolates.size) + 5);
+    }
+    const fits = out.every((w) => w.done <= ends);
+    return { window, out, isolates: isolates.size, first429, fits };
+  };
+  const nb = await burst("mnew");
+  const N = nb.isolates, f = nb.first429;
+  const after = nb.out.filter((w) => w.i > f);
+  console.log(`MEASURE front-content: mnew ${nb.out.length} writes in its minute (fits ${nb.fits}), first 429 at ${f || "none"}, N ${N} front isolates; ${JSON.stringify(nb.out.map((w) => `${w.cell}:${w.status}`))}`);
+  if (!nb.fits) { console.log(`VOID mnew's ${nb.out.length} writes did not fit inside one content minute: the check is void, not failed`); voided = true; }
+  check(f >= 21 && f <= 20 + 20 * N, `mnew's first 429 at write ${f} (pass: 21 to ${20 + 20 * N}, N ${N})${f === 21 ? "; exactly 21 meets the strict line" : ""}`);
+  check(f > 0 && after.every((w) => w.status === 429 && Number(w.retry) > 0) && Number(nb.out[f - 1].retry) > 0,
+    `every write from the first 429 on is 429 with retry-after: ${JSON.stringify(nb.out.slice(Math.max(0, f - 1)).map((w) => `${w.status}/${w.retry}`))}`);
+  const fromCell = nb.out.filter((w) => w.status === 429 && w.cell === 1 && (!w.front || w.cellIsolate));
+  check(fromCell.length === 0, `no 429 on a cell write came from the cell: ${fromCell.length}`);
+  const ok201 = nb.out.filter((w) => w.status === 201);
+  check(new Set(ok201.map((w) => w.cell)).size === 2, `both the cell and the front took mnew's writes before the limit: ${ok201.filter((w) => w.cell === 1).length} and ${ok201.filter((w) => w.cell === 0).length}`);
+  // An isolate sends its last counts beside its next request on the key, once FLUSH_EVERY_MS (1 s) has passed, and drops
+  // them when the window turns: three reads by mnew inside the window flush what its writes left unsent.
+  for (let i = 0; i < 3 && Date.now() < (nb.window + 57) * 1000; i++) { await sleep(1100); await api("GET", "/user", { bearer: `token ${pats.mnew}` }); }
+  await sleep(500);
+  const frontTotal = (await http(`${cfg.front}/_bed/rate_total?user=${ids.mnew}&window=${nb.window}`, { headers: { "x-bed-token": FRONT_BED } })).json?.totals?.find((t) => t.resource === "content_minute")?.total;
+  check(frontTotal === ok201.length, `the front's counter for mnew's content minute holds the 201s exactly: ${frontTotal}, 201s ${ok201.length}`);
+  const cellTotal = (await rate("flush", `rate:user:${ids.mnew}`, { isolate: `mrow-${T}-read`, counts: [{ resource: "content_minute", window: nb.window, own: 0 }] })).json?.totals?.[0]?.total;
+  check(cellTotal === 0, `the cell's counter for mnew's content minute holds 0: ${cellTotal}`);
+  const ob = await burst("mold", Math.min(80, nb.out.length));
+  console.log(`MEASURE front-content: mold ${ob.out.length} writes (fits ${ob.fits}): ${JSON.stringify(ob.out.map((w) => `${w.cell}:${w.status}`))}`);
+  check(ob.fits && ob.out.every((w) => w.status === 201), `mold (two days old) sends ${ob.out.length}, all 201: ${ob.out.filter((w) => w.status === 201).length}`);
+  at.content = { mnew: nb, mold: ob, frontTotal, cellTotal, N, first429: f };
+  if (!ONLY_CONTENT) {
   // ---- 5. tenant keys ----
   const tenantJwt = async (k, token = STATUS) => {
     const r = await http(`${cfg.controller}/_controller/tenant-jwt/${login(k)}`, { method: "POST", headers: { "x-controller-token": token }, body: { app: "WORKSPACE", id: apps.workspace.id }, expect5xx: true });
@@ -404,12 +482,15 @@ async function run() {
   const errs = readFileSync(LOG, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.at >= t0 && l.status >= 400 && l.headers["x-graft-trace"]);
   console.log(`answers of 400 or more with x-graft-trace kept: ${errs.length}`);
 
+  }
   writeFileSync(`${cfg.out}/run-${T}.json`, JSON.stringify({ at, results, apps: Object.values(apps).map((a) => ({ slug: a.slug, id: a.id })) }, null, 1));
 }
 
 async function undo() {
   // Every run's row Apps under this out folder (a rerun seeds new ones), then the read back on the last run's.
-  const runs = readdirSync(STATE_DIR).filter((f) => /^state-.*\.json$/.test(f)).map((f) => JSON.parse(readFileSync(`${STATE_DIR}/${f}`, "utf8")));
+  const runs = readdirSync(STATE_DIR).filter((f) => /^state-.*\.json$/.test(f)).map((f) => JSON.parse(readFileSync(`${STATE_DIR}/${f}`, "utf8")))
+    .filter((r) => r.apps.agent);
+  if (!runs.length) { console.log("no row Apps to undo (a content-only run seeds none)"); return; }
   for (const r of runs) for (const k of ["agent", "workspace"]) await commit("front", "authz:1", { DeleteAgentApp: { app: r.apps[k].id } });
   for (const r of runs) console.log(`row debris kept in the front's install Authz history: ${Object.values(r.apps).map((a) => `${a.slug} (${a.id})`).join(", ")}`);
   const s = JSON.parse(readFileSync(STATE, "utf8"));
@@ -436,5 +517,5 @@ try {
   console.log(`FAIL ${e.message}`);
   bad++;
 }
-console.log(stop ? "STOP: an unexpected 5xx" : bad ? `${bad} failed` : "every check passed");
-process.exit(stop ? 3 : bad ? 1 : 0);
+console.log(stop ? "STOP: an unexpected 5xx" : bad ? `${bad} failed` : voided ? "VOID: the content check did not fit its minute" : "every check passed");
+process.exit(stop ? 3 : bad ? 1 : voided ? 4 : 0);

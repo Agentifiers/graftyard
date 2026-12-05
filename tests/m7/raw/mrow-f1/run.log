@@ -1,0 +1,22 @@
+2026-12-05T01:22:17Z
+bb4fdd2e
+graft-m4a today $0.1; the row $0.02 since $0.08 (stop $0.5)
+graft-cell today $0.0; the row $0.0 since $0 (stop $0.25)
+row Apps on the front's install Authz: 
+ok   the cell's repositories carry cell bits 1: 35184372154368, 35184372219904
+ok   mfront's repository carries the front's bits 0: 8519680
+seeded mold-f1, mnew-f1, mfront-f1 with Placement on 3,4,5; repos 35184372154368, 35184372219904
+client addresses: the orb's one egress address
+MEASURE front-content: mnew 24 writes in its minute (fits true), first 429 at 21, N 1 front isolates; ["1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:429","0:429","1:429","0:429"]
+ok   mnew's first 429 at write 21 (pass: 21 to 40, N 1); exactly 21 meets the strict line
+ok   every write from the first 429 on is 429 with retry-after: ["429/19","429/18","429/17","429/16"]
+ok   no 429 on a cell write came from the cell: 0
+ok   both the cell and the front took mnew's writes before the limit: 10 and 10
+ok   the front's counter for mnew's content minute holds the 201s exactly: 20, 201s 20
+ok   the cell's counter for mnew's content minute holds 0: 0
+MEASURE front-content: mold 24 writes (fits true): ["1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201","1:201","0:201"]
+ok   mold (two days old) sends 24, all 201: 24
+every check passed
+driver exit 0
+graft-m4a today $0.12; the row $0.04 since $0.08 (stop $0.5)
+graft-cell today $0.01; the row $0.01 since $0 (stop $0.25)

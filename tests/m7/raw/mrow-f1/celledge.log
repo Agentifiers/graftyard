@@ -1,0 +1,15 @@
+2026-12-05T01:10:54Z
+bb4fdd2e
+graft-m4a today $0.08; the row $0.0 since $0.08 (stop $0.5)
+graft-cell today $0; the row $0 since $0 (stop $0.25)
+live_settings: WARNING (F297) graft-m4a-edge: /settings disagrees with the deployed version 5a1de79d: {"settings_only":["GRAFTYARD_CELL","GRAFTYARD_CELLS","RATE_LIMITS","RING_KEY"],"deployed_only":[]}; reading the deployed version
+deploy exit 0
+   Compiling thiserror v1.0.69
+   Compiling thiserror-impl v1.0.69
+Current Version ID: 8afabfe2-145e-4441-93ec-11d1391c5895
+✨ Success! Uploaded secret BED_TOKEN
+after {"script":"graft-cell-edge","created_on":"2026-12-05T01:15:54.671338Z","versions":["50652acc 100"]}
+GET /api/v3/meta on the cell edge: 503
+{"digest":"c81d6318a3e921b722e771c4b71d5382573b883cfe89d9bbfcd8eb39c11a5e00","index":3,"status":201}
+graft-m4a today $0.09; the row $0.01 since $0.08 (stop $0.5)
+graft-cell today $0.0; the row $0.0 since $0 (stop $0.25)

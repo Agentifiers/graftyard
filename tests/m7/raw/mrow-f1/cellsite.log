@@ -1,0 +1,24 @@
+2026-12-05T01:04:29Z
+bb4fdd2e
+graft-m4a today $0.08; the row $0.0 since $0.08 (stop $0.5)
+graft-cell today $0; the row $0 since $0 (stop $0.25)
+image sha256:f338d776aefb4d8e485f3a41ea804bfe473dea4eaa04435def9330ccfd35ea58
+sites all deploy exit 0
+Current Version ID: ffc483d9-5174-46ad-a2d5-42f4745782e9
+Current Version ID: 676a159f-7381-4f15-bbfe-cf79eb9d9034
+Current Version ID: 582b4327-1a34-490b-af09-6871ed3f529b
+Current Version ID: 827f9eeb-8199-4d28-be11-334a4ddd5c01
+Current Version ID: daaecaa6-f2b7-453a-8987-543ae17570b9
+Current Version ID: e16bbbf1-324a-4358-8a60-2a97f41ab5bd
+sites 4 deploy exit 0
+Current Version ID: 145ef667-77e7-4ac6-9af0-b278917c5c43
+sites 5 deploy exit 0
+Current Version ID: b3036d10-dec0-416b-98a0-3515f21517d5
+{"graft-cell-site-3":[]}
+{"script":"graft-cell-site-3","created_on":"2026-12-05T01:09:31.809986Z","versions":["827f9eeb 100"]} workers.dev {"enabled":true,"previews_enabled":false}
+{"graft-cell-site-4":[]}
+{"script":"graft-cell-site-4","created_on":"2026-12-05T01:09:59.007539Z","versions":["145ef667 100"]} workers.dev {"enabled":true,"previews_enabled":false}
+{"graft-cell-site-5":[]}
+{"script":"graft-cell-site-5","created_on":"2026-12-05T01:10:14.612878Z","versions":["b3036d10 100"]} workers.dev {"enabled":true,"previews_enabled":false}
+graft-m4a today $0.08; the row $0.0 since $0.08 (stop $0.5)
+graft-cell today $0; the row $0 since $0 (stop $0.25)
