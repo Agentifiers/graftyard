@@ -1,0 +1,15 @@
+2026-12-05T01:12:41Z
+48afe63b
+{"script":"graft-m2b-edge","created_on":"2026-12-04T20:32:29.747348Z","versions":["ce30b589-3d56-4921-9b4f-aa360a1e6a6d 100"]} tag none
+live_settings: WARNING (F297) graft-m2b-edge: /settings disagrees with the deployed version ce30b589: {"settings_only":[],"deployed_only":["SLO_STREAM"]}; reading the deployed version
+  vars {"EDGE_CAP_BYTES":"80000000","FORMATS_ENABLED":"32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.","GRAFTYARD_INSTALL":"01M6MNQWC88HGQ669NCJTJ4JA2","HOST":"graft-m2b-edge.<sub>.workers.dev","OPS_SCRIPT":"graft-m2b-ops","PART_BYTES":"5242880","PLAN":"pro","SSH_OPTION":"off"}
+{"script":"graft-m2b-site-a","created_on":"2026-12-04T19:23:39.542112Z","versions":["851f4470-c600-4404-a445-692da1ba25c2 100"]} tag v7
+  vars {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"0"}
+{"script":"graft-m2b-site-b","created_on":"2026-12-04T19:23:48.636864Z","versions":["594d4bfc-7f61-4053-82a7-f39e5bed3d79 100"]} tag v7
+  vars {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"1"}
+{"script":"graft-m2b-site-c","created_on":"2026-12-04T19:23:57.428646Z","versions":["8624dee6-c896-455d-9d95-850e4f28c5c5 100"]} tag v7
+  vars {"GRAFTYARD_AUDIT":"1","SHARD_INSTANCE":"standard-4","SITE_ID":"2"}
+shard containers running: 0
+live_settings: WARNING (F297) graft-m2b-edge: /settings disagrees with the deployed version ce30b589: {"settings_only":[],"deployed_only":["SLO_STREAM"]}; reading the deployed version
+revert to graft-m2b-edge ce30b589-3d56-4921-9b4f-aa360a1e6a6d, 47 bindings saved
+graft-m2b today $0.05; the row $0.0 since $0.05 (stop $1); 3 s of 5400 s

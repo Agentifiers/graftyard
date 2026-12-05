@@ -1,0 +1,48 @@
+2026-12-05T01:28:24Z
+48afe63b
+live_guard: graft-m2b-edge: /settings and the deployed version ce30b589 disagree on bindings: {"settings_only":[],"deployed_only":["SLO_STREAM"]}
+graft-m2b today $0.05; the row $0.0 since $0.05 (stop $1); 934 s of 5400 s
+32.10 graft-m2b-site-a build 48afe63bd: reader bdc6dd939 ok
+32.10 graft-m2b-site-b build 48afe63bd: reader bdc6dd939 ok
+32.10 graft-m2b-site-c build 48afe63bd: reader bdc6dd939 ok
+18.4 graft-m2b-site-a build 48afe63bd: reader 3b4412b21 ok
+18.4 graft-m2b-site-b build 48afe63bd: reader 3b4412b21 ok
+18.4 graft-m2b-site-c build 48afe63bd: reader 3b4412b21 ok
+18.16 graft-m2b-site-a build 48afe63bd: reader 41475c941 ok
+18.16 graft-m2b-site-b build 48afe63bd: reader 41475c941 ok
+18.16 graft-m2b-site-c build 48afe63bd: reader 41475c941 ok
+16.4 graft-m2b-site-a build 48afe63bd: reader 25b0bcac0 ok
+16.4 graft-m2b-site-b build 48afe63bd: reader 25b0bcac0 ok
+16.4 graft-m2b-site-c build 48afe63bd: reader 25b0bcac0 ok
+33.1 graft-m2b-site-a build 48afe63bd: reader 41475c941 ok
+33.1 graft-m2b-site-b build 48afe63bd: reader 41475c941 ok
+33.1 graft-m2b-site-c build 48afe63bd: reader 41475c941 ok
+32.34 graft-m2b-site-a build 48afe63bd: reader 38016495c ok
+32.34 graft-m2b-site-b build 48afe63bd: reader 38016495c ok
+32.34 graft-m2b-site-c build 48afe63bd: reader 38016495c ok
+32.52 graft-m2b-site-a build 48afe63bd: reader 845576b83 ok
+32.52 graft-m2b-site-b build 48afe63bd: reader 845576b83 ok
+32.52 graft-m2b-site-c build 48afe63bd: reader 845576b83 ok
+18.22 graft-m2b-site-a build 48afe63bd: reader 026542bb2 ok
+18.22 graft-m2b-site-b build 48afe63bd: reader 026542bb2 ok
+18.22 graft-m2b-site-c build 48afe63bd: reader 026542bb2 ok
+32.58 graft-m2b-site-a build 48afe63bd: reader 026542bb2 ok
+32.58 graft-m2b-site-b build 48afe63bd: reader 026542bb2 ok
+32.58 graft-m2b-site-c build 48afe63bd: reader 026542bb2 ok
+readers ok
+live_settings: WARNING (F297) graft-m2b-edge: /settings disagrees with the deployed version ce30b589: {"settings_only":[],"deployed_only":["SLO_STREAM"]}; reading the deployed version
+FORMATS_ENABLED adds: ,32.10,18.4,18.16,16.4,33.1,32.34,32.52,18.22,32.58
+kept as live: FORMATS_ENABLED LOGINS 
+before {"script":"graft-m2b-edge","created_on":"2026-12-04T20:32:29.747348Z","versions":["ce30b589-3d56-4921-9b4f-aa360a1e6a6d 100"]}
+deploy exit 0
+   Compiling thiserror-impl v2.0.21
+   Compiling thiserror v1.0.69
+   Compiling thiserror-impl v1.0.69
+Current Version ID: e7da3914-9f90-4cd4-8eaa-f1d1e808d7e1
+plain-text diff (only FORMATS_ENABLED may change):
+<   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,32.18,18.3,18.11,32.17,32.45,32.46,18.18,32.53",
+>   "FORMATS_ENABLED": "32.1,32.4,32.5,32.6,32.7,32.9,32.11,32.13,16.2,17.2,18.2,20.1,20.2,32.8,32.12,32.14,32.18,18.3,18.11,32.17,32.45,32.46,18.18,32.53,32.10,18.4,18.16,16.4,33.1,32.34,32.52,18.22,32.58",
+binding names added or dropped: {"added":[],"dropped":["SLO_STREAM"]}
+after {"script":"graft-m2b-edge","created_on":"2026-12-05T01:35:15.136495Z","versions":["e7da3914-9f90-4cd4-8eaa-f1d1e808d7e1 100"]}
+GET /api/v3/meta on m2b: 200
+graft-m2b today $0.06; the row $0.01 since $0.05 (stop $1); 1352 s of 5400 s
