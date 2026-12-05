@@ -26,7 +26,7 @@ use graftyard_git as git;
 use graftyard_git::prsync::{ALARM_MS, Delivery, Dispatcher, SyncBatch, WAIT_MS};
 use graftyard_lookup::Bindings;
 use graftyard_raft::{Index, Role};
-use graftyard_types::{ChainId, DbId, NetworkId, RepoId, Timestamp};
+use graftyard_types::{ChainId, DbId, NetworkId, RepoId, SiteId, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use worker::MessageExt;
@@ -146,7 +146,10 @@ pub async fn on_alarm(h: &Rc<Host<Repo>>) {
     let last = WARMED.with(|m| m.borrow().get(&key).filter(|(t, _, _)| *t == term).map(|(_, at, i)| (*at, *i)));
     if git::keep_warm_due(last, now_ms(), applied) {
         WARMED.with(|m| m.borrow_mut().insert(key.clone(), (term, now_ms(), applied)));
-        warm(h, repo, network, &record);
+        match crate::member::net_record(&h.env, ChainId::Repo(repo), network, &record).await {
+            Ok(placed) => warm(h, repo, network, &record, &placed),
+            Err(e) => note(h, format!("prsync warm: the network's record: {e}")),
+        }
     }
     let was_parked = d.parked(cursor);
     // A scan cut at `SCAN_BYTES` comes back at once for the rest.
@@ -311,9 +314,17 @@ pub async fn replay(h: &Rc<Host<Repo>>) -> Result<Value> {
 /// (`tests/am1/results/idle-shards.md`). Each call is one background task, not a loop: the home shard's catch-up
 /// reads this member back, but a repeat comes only after entries applied, so writes, each a new shallow request here,
 /// came in between and reset the depth its next call is charged to (`tests/m3/results/m3-wp5.md`, point 6).
-fn warm(h: &Rc<Host<Repo>>, repo: RepoId, net: NetworkId, record: &graftyard_types::PlacementRecord) {
+/// The sites are the network's record's (`placed`, F320); `record`, the chain owner's, rides in the URL as every
+/// shard call's does.
+fn warm(
+    h: &Rc<Host<Repo>>,
+    repo: RepoId,
+    net: NetworkId,
+    record: &graftyard_types::PlacementRecord,
+    placed: &graftyard_types::PlacementRecord,
+) {
     let Ok(rec) = serde_json::to_string(record) else { return };
-    for at in git::promote_sites(record, record.home) {
+    for at in git::promote_sites(placed, placed.home) {
         let env = h.env.clone();
         let rec = rec.clone();
         spawn_local(async move {
@@ -528,11 +539,12 @@ async fn one(env: &Env, m: &Message, start: u64, end: u64) -> std::result::Resul
     let budget = RefCell::new(Value::Null);
     let until = git::prsync::merges_until(start, end);
     let site = &site;
+    let at = crate::member::net_shard_site(env, chain, net, &record, site.id).await?;
     let got = git::prsync::test_merges(&views, now_ms, until, |n, base, head, left| {
         let budget = &budget;
         async move {
             let wait = std::time::Duration::from_millis(left);
-            match crate::host::within(wait, merge(env, site, repo, net, n, base, head)).await {
+            match crate::host::within(wait, merge(env, site, at, repo, net, n, base, head)).await {
                 Some(r) => {
                     let (a, b) = r?;
                     *budget.borrow_mut() = b;
@@ -569,14 +581,16 @@ async fn one(env: &Env, m: &Message, start: u64, end: u64) -> std::result::Resul
     }))
 }
 
-/// The test merge on this site's shard of the network, as a head push's (`MergeCause::HeadPush`), with the network's
-/// budget counts the shard sent (`x-graft-budget`, `graftyard_git::prsync::BudgetStats`). A site script binds only
-/// its own `GitShard` class (`workers/site/deploy.mjs`), and the queue is the leader's site's, so the merge runs
-/// where the leader is; a shard that does not hold the network yet rehydrates it from the log and the buckets, as
-/// any shard does.
+/// The test merge on site `at`'s shard of the network, as a head push's (`MergeCause::HeadPush`), with the network's
+/// budget counts the shard sent (`x-graft-budget`, `graftyard_git::prsync::BudgetStats`). The queue is the leader's
+/// site's, so the merge runs where the leader is (`at`), unless the network keeps no content there, a fork led outside
+/// its network's placement, whose merges go to the network's home shard (`crate::member::net_shard_site`, F320); a
+/// shard that does not hold the network yet rehydrates it from the log and the buckets, as any shard does.
+#[allow(clippy::too_many_arguments)]
 async fn merge(
     env: &Env,
     site: &SiteEnv,
+    at: SiteId,
     repo: RepoId,
     net: NetworkId,
     n: git::issues::IssueNumber,
@@ -591,7 +605,7 @@ async fn merge(
         n.0,
         git::prsync::MergeCause::HeadPush.as_str()
     );
-    let (v, budget) = shard_post(env, site, repo, net, &url).await?;
+    let (v, budget) = shard_post(env, site, at, net, &url).await?;
     let a = serde_json::from_value(v.clone()).map_err(|e| format!("shard merge answered {v}: {e}"))?;
     Ok((a, budget))
 }
@@ -625,19 +639,19 @@ pub async fn demand(
         head.hex(),
         cause.as_str()
     );
-    let v = shard_post(env, &site, repo, net, &url).await?.0;
+    let at = crate::member::net_shard_site(env, chain, net, &record, site.id).await?;
+    let v = shard_post(env, &site, at, net, &url).await?.0;
     Ok(v["committed"].as_bool() == Some(true))
 }
 
-/// A POST to this site's shard of the network, with the budget counts it sent (`x-graft-budget`).
+/// A POST to site `me`'s shard of the network, with the budget counts it sent (`x-graft-budget`).
 async fn shard_post(
     env: &Env,
     site: &SiteEnv,
-    _repo: RepoId,
+    me: SiteId,
     net: NetworkId,
     url: &str,
 ) -> std::result::Result<(Value, Value), String> {
-    let me = site.id;
     let region = site.sites.get(me).ok_or("this site is not in GRAFTYARD_SITES")?.region;
     let stub = env
         .durable_object(&format!("SHARD_{}", me.0))

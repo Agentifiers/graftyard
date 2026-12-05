@@ -4195,6 +4195,51 @@ impl<F: Family> Routes<F> {
     }
 }
 
+/// How long an isolate keeps a network's record (`net_record`) [guess]: a placement change moves its groups over
+/// minutes, and a pack placed under the record a minute old still lands on sites of the network's placement.
+const NET_RECORD_FOR_MS: u64 = 60_000;
+
+thread_local! {
+    /// Each network's record as last read, by network id, with when (`net_record`).
+    static NET_RECORDS: RefCell<std::collections::HashMap<i64, (u64, PlacementRecord)>> = RefCell::default();
+}
+
+/// The record that places a network's objects (`design/DESIGN.md`, "Commit and read paths", Push; OPEN-QUESTIONS
+/// F320): the network root owner's, through the root's `RepoOwner` row, never the writing chain's owner's. `own` is
+/// the caller's chain owner record, which is the answer for a root's or a detached fork's network (its own id).
+pub async fn net_record(
+    env: &Env,
+    chain: ChainId,
+    network: graftyard_types::NetworkId,
+    own: &PlacementRecord,
+) -> std::result::Result<PlacementRecord, String> {
+    if chain == ChainId::Repo(network.root()) {
+        return Ok(own.clone());
+    }
+    let key = network.0.0;
+    if let Some((_, r)) =
+        NET_RECORDS.with(|m| m.borrow().get(&key).filter(|(at, _)| now_ms() < at + NET_RECORD_FOR_MS).cloned())
+    {
+        return Ok(r);
+    }
+    let owner = repo_owner(env, network.root()).await?;
+    let r = owner_record(env, owner).await?;
+    NET_RECORDS.with(|m| m.borrow_mut().insert(key, (now_ms(), r.clone())));
+    Ok(r)
+}
+
+/// The site whose git cache shard of `network` serves a call this site would make (`graftyard_git::shard_site`): this
+/// site when the network's record holds content here, else that record's home. `own` is `chain`'s owner record.
+pub async fn net_shard_site(
+    env: &Env,
+    chain: ChainId,
+    network: graftyard_types::NetworkId,
+    own: &PlacementRecord,
+    me: SiteId,
+) -> std::result::Result<SiteId, String> {
+    Ok(graftyard_git::shard_site(&net_record(env, chain, network, own).await?, Some(me)))
+}
+
 /// An owner's placement record, read through the `fresh` view of the `Names` leader of `account_shard(owner)`.
 pub async fn owner_record(env: &Env, owner: AccountId) -> std::result::Result<PlacementRecord, String> {
     let chain = ChainId::Names(graftyard_identity::account_shard(owner));

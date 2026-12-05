@@ -65,8 +65,9 @@ impl RequestSource for Rows<'_> {
             Err(e) if graftyard_lookup::is_no_group(&e))
     }
 
-    /// The network's owner record, from the first of `chains` whose record reads: its content sites are the buckets
-    /// a fill may write (F317). A chain whose owner cannot be read is skipped; none read is an error, so nothing fills.
+    /// The network's owner record, from the first of `chains` whose record reads (the sweeper passes the root's chain
+    /// alone, F320): its content sites are the buckets a fill may write (F317). None read is an error, so nothing
+    /// fills.
     async fn owner_record(&self, chains: &[ChainId]) -> Result<Option<graftyard_types::PlacementRecord>, StoreError> {
         let mut last = StoreError("no repository chain names the network".into());
         for c in chains {

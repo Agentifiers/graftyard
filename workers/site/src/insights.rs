@@ -148,7 +148,10 @@ async fn round(
             None => {}
             Some((app, inst)) => {
                 let leader = h.core.borrow().as_ref().map(|c| c.join.me.site).ok_or("not joined")?;
-                let predictor = predict::predictor_site(network, record);
+                // The network's warm sites, under its record, not a fork owner's (F320).
+                let placed =
+                    crate::member::net_record(&h.env, chain, network, record).await.map_err(Error::RustError)?;
+                let predictor = predict::predictor_site(network, &placed);
                 let paused = predict::paused(predictor, leader);
                 let mut slugs: BTreeMap<AppId, Option<String>> = BTreeMap::new();
                 for job in &jobs {

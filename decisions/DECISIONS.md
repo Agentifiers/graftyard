@@ -14659,3 +14659,25 @@ Hosted on M7-WP12's GC-on rerun (`tests/m7/results/gcon2.md`): no sweep on any s
 **Evidence.** `crates/release/src/tests/group/run.rs`, `a_drain_held_by_an_intent_key_pages_once_then_hourly`: one undrain page across 30 one-minute runs, none a minute short of the hour, a second at the hour; the lifeboat, failed-probe and refused-Rotate tests now expect one page across their runs. Each fails with the bound removed. `tests/m0carried/plant453.py` mutants 12 and 13. A fresh isolate's map is empty, so a cause pages again after an isolate restart, as the status pages do.
 
 **Flip.** A cause the operator must hear about more often than hourly, such as a gate breach with no undo: give its key its own repeat. Isolates that restart often enough that the bound pages every run: keep the map in `graft-ops`' Durable Object storage.
+
+### `net-root`: a network's objects follow its root owner's record, read through the network; a chain's own objects follow its owner's record, 2026-12-04
+
+**Status.** F320 (`decisions/OPEN-QUESTIONS.md`), the lead's ruling after F280's residency row (T-01a17bda, 2026-12-04), built at $0 on branch `m7-net-placement` with F321's fix. No format version, R number or row id was taken: no command, record or event changes. The empty promotion is F323, left open by the same ruling.
+
+**Decision.**
+- **The split.** Network-keyed objects (packs, `.idx` files, `Committed` markers, upload journals, clone, compose and archive caches, and the choice of the network's git cache shards and warm sites) go to the content sites of the network root owner's record. Chain-keyed objects (the log with its inline packs, refs, snapshots, archive objects, and a repository's blobs) stay on the chain owner's sites (`design/DESIGN.md`, "Dominant access patterns", Push).
+- **One read.** Every writer reads the root's record through the network: the root's `RepoOwner` row, then that owner's `Placement` (the edge's `Repo::net_record`, the site's `member::net_record`, both kept 60 s per isolate [guess]). A root's own record answers for its network without a read. The sweeper asks for the root's record alone, and `restore apply` places each pack by its own network.
+- **A fork outside its network's placement.** A promotion tries only the network's Full sites (`promote_sites`), and a shard call meant for a site outside them goes to the network's home shard (`shard_site`).
+- **A detached fork** is its own root (`residency`), so its own record places its copy.
+- **A failed read refuses.** An edge that cannot read the network's record answers 503 rather than placing under the fork owner's; the sweeper fills nothing for a network whose root record it cannot read (F317's rule).
+
+**Why.** c2's `Tri` fork `f280tri3/home` of the `Eu2w` network 17235968 promoted a pack, its idx and its marker into enam's bucket, because `archive::promote` took the fork owner's record [measured, `tests/m7/results/f280-residency-hosted.md`, "The bucket line"]. SHARED's fork joins its network, so the network's objects are one set wherever its forks' owners are placed; placing them per writer split one network's packs across placements and broke residency.
+
+**What it beat.**
+- **Each writer's own owner record**, as main had it: the bug.
+- **Every chain under its network's record**, refs and logs included: a fork owner's chain would leave its owner's sites, and a fork owner's group would need a record it does not own.
+- **A new `Promoted` reading for an empty promotion** (the lead's option (b)): it puts a new meaning on `check_promoted`. F323 holds option (a).
+
+**Evidence.** `crates/git/src/sweep.rs`, `a_witness_sites_bucket_is_never_filled`, with a fork chain's pack of an `Eu2w` network whose owner is `Tri`: nothing is filled while the root's record does not read. `crates/git/tests/shard.rs`, `a_promotion_tries_its_own_site_then_the_other_full_sites`, with an `Eu2w` network's leader on its Witness and outside it. `cli/src/restore.rs`, `packs_are_copied_checked_and_marked_and_a_chain_with_a_missing_one_is_held`, with a `Tri` fork chain `repo:90` whose pack skips bucket 2. `tests/m0carried/plant455.py`. The edge's push tee and the site's promotion are compiled and wasm-clippy clean, not run on a bed: their regression is the residency row's bucket line.
+
+**Flip.** A network whose forks' owners need their own copies near them (a fetch from a fork owner's region measured slow because the network's sites are far): then a fork's owner's sites take a read copy of the network's packs, still with no Witness bucket and never outside the root's residency.

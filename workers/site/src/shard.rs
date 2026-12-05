@@ -1248,7 +1248,7 @@ impl DurableObject for GitShard {
         // lock to the lost site's work (`tests/am1/results/b034-mt18.md`).
         let moved = q(&url, "moved").is_some();
         let derived = q(&url, "derived").is_some();
-        if graftyard_git::maint_hold(&path, caller, derived, site.id, log.record.home, moved) {
+        if graftyard_git::maint_hold(&path, caller, derived, site.id, root_record.home, moved) {
             let due = MAINT_HELD.with(|m| {
                 let mut m = m.borrow_mut();
                 let last = m.entry((self.run_key.clone(), net.0.0)).or_insert(0);
@@ -1560,7 +1560,7 @@ impl DurableObject for GitShard {
                 let tail_fill = |mut r: Response| async move {
                     let bytes = r.bytes().await?;
                     if let Some(k) = fill {
-                        let (env, home, put) = (self.env.clone(), log.record.home, bytes.clone());
+                        let (env, home, put) = (self.env.clone(), jobs.record.home, bytes.clone());
                         self.state.wait_until(async move {
                             let key = graftyard_git::key::R2Key::CloneManifest { network: net, key: k }.to_string();
                             let r = match env.bucket(&format!("BUCKET_{}", home.0)) {
@@ -1588,7 +1588,7 @@ impl DurableObject for GitShard {
                         return Ok(());
                     };
                     let key = graftyard_git::key::R2Key::CloneCache { network: net, key: spool, replica: 0 };
-                    let (state, env, home) = (self.state.clone(), self.env.clone(), log.record.home);
+                    let (state, env, home) = (self.state.clone(), self.env.clone(), jobs.record.home);
                     let inst = instance(&self.env)?.0;
                     self.state.wait_until(async move {
                         let host = ShardHost { state: &state, region, image: img, instance: inst, signal: None };
@@ -1625,13 +1625,13 @@ impl DurableObject for GitShard {
                         env: self.env.clone(),
                         obj: obj.clone(),
                         net,
-                        record: log.record.clone(),
+                        record: jobs.record.clone(),
                     };
                     // With another site after this one (`next=1`) the chain gets `CHAIN_WAIT_FORWARDED`, not the whole
                     // deadline: the next site's chain is usually synced. A site whose bucket holds no chain (not a
                     // warm site) waits for none (`graftyard_git::compose::chain_ready`, `chain-site`).
                     let follows = q(&url, "next").is_some();
-                    let chain_site = graftyard_git::chain_buckets(net, &log.record).contains(&site.id);
+                    let chain_site = graftyard_git::chain_buckets(net, &jobs.record).contains(&site.id);
                     // Whether this shard holds a chain: synced in this isolate, else asked of a running container,
                     // and only where the answer changes the wait (a forwarded miss on a chain site). A container that
                     // holds none sends a forwarded miss on at once (`builder-install`).

@@ -912,18 +912,23 @@ pub fn promote_wait_s(next: bool) -> u32 {
     if next { PROMOTE_NEXT_WAIT_S } else { PROMOTE_WAIT_S }
 }
 
-/// The sites whose shards a promotion tries, in order: `me` (the leader's site, whose shard the alarm calls) first,
-/// then the record's other Full sites in record order. A Witness holds no content, so it has no git cache. A shard
+/// The sites whose shards a promotion tries, in order: `me` (the leader's site, whose shard the alarm calls) first
+/// when `record`, the network root owner's, holds content there, then the record's other Full sites in record order.
+/// A Witness holds no content, so it has no git cache, and neither does a fork leader's site outside its network's
+/// placement (F320). A shard
 /// rehydrating after a reset answered every promotion 503 `warming` for 30 minutes and more, and archiving stopped
 /// behind it (`tests/am1/results/hot-shards.md`).
 pub fn promote_sites(record: &graftyard_types::PlacementRecord, me: SiteId) -> Vec<SiteId> {
-    let full = record
-        .sites
-        .iter()
-        .zip(record.name.kinds())
-        .filter(|(_, k)| **k == graftyard_types::MemberKind::Full)
-        .map(|(s, _)| *s);
-    std::iter::once(me).chain(full.filter(|s| *s != me)).collect()
+    let full = record.content_sites();
+    full.iter().copied().filter(|s| *s == me).chain(full.iter().copied().filter(|s| *s != me)).collect()
+}
+
+/// The site whose git cache shard of a network serves a call meant for `at` (the home's when `None`): `at` when it
+/// holds the network's content under `record`, the network root owner's record, else that record's home. A fork's
+/// leader on a site outside its network's placement, such as a `Tri` fork of an `Eu2w` network led from enam, asks
+/// the network's home shard rather than starting one where the network keeps no content (OPEN-QUESTIONS F320).
+pub fn shard_site(record: &graftyard_types::PlacementRecord, at: Option<SiteId>) -> SiteId {
+    at.filter(|s| record.content_sites().contains(s)).unwrap_or(record.home)
 }
 
 /// Whether a promotion that one shard answered with `status` goes on to the next site's shard: a 422 is the packs'

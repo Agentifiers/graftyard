@@ -400,6 +400,13 @@ fn a_promotion_tries_its_own_site_then_the_other_full_sites() {
     // Us2w: the third slot is the Witness, site 1 here; a leader on site 4 tries 4 then 3.
     assert_eq!(ids(promote_sites(&rec(PlacementName::Us2w, &[3, 4, 1], 3), SiteId(4))), [4, 3]);
     assert_eq!(ids(promote_sites(&rec(PlacementName::Solo, &[5], 5), SiteId(5))), [5]);
+    // F320: `record` is the network root owner's. A fork leader on its Witness site, or on a site outside it, tries
+    // only the network's Full sites, and a call meant for such a site goes to the network's home shard.
+    let eu2w = rec(PlacementName::Eu2w, &[3, 4, 1], 3);
+    assert_eq!(ids(promote_sites(&eu2w, SiteId(1))), [3, 4]);
+    assert_eq!(ids(promote_sites(&eu2w, SiteId(0))), [3, 4]);
+    let at = |s: Option<u8>| shard_site(&eu2w, s.map(SiteId)).0;
+    assert_eq!([at(Some(4)), at(Some(1)), at(Some(0)), at(None)], [4, 3, 3, 3]);
     // A shard's warming, a pack it never ingested, or a failed call moves on; the packs' own 422 does not.
     assert!(promote_moves_on(503) && promote_moves_on(409) && promote_moves_on(0) && promote_moves_on(500));
     assert!(!promote_moves_on(422));

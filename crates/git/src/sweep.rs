@@ -70,7 +70,8 @@ pub trait RequestSource {
     async fn gc(&self, _chain: ChainId) -> Option<GcRead> {
         None
     }
-    /// The owner record of the network whose packs `chains` name (its root's chain first): its
+    /// The owner record of the network whose packs `chains` name: callers pass the root's chain alone, since a network's
+    /// objects follow its root owner's record, never a fork chain's (F320). Its
     /// `PlacementRecord::content_sites` are the buckets that hold them. A `*2w` record's Witness holds no content, so
     /// its bucket is never filled (F317). `Ok(None)`: no record, every bucket listed counts. `Err`: unknown this run,
     /// which then fills nothing and deletes no replaced pack of the network.
@@ -454,8 +455,8 @@ pub async fn refill_run<B: Bucket, R: RequestSource>(
                 uploads: Vec::new(),
             });
         }
-        let chains: Vec<ChainId> = std::iter::once(ChainId::Repo(n.root())).chain(marked_chains(*n, &views)).collect();
-        match records.owner_record(&chains).await {
+        // The network root owner's record alone (F320): a fork chain's owner may be placed elsewhere.
+        match records.owner_record(&[ChainId::Repo(n.root())]).await {
             Ok(Some(r)) if !r.content_sites().iter().any(|s| *s == lost || *s == spare) => continue,
             Ok(_) => {}
             Err(StoreError(e)) => {
@@ -728,9 +729,9 @@ async fn sweep_metered<B: Bucket, R: RequestSource>(
     let fills = |p: &Plan| p.actions.iter().any(|a| matches!(a, Action::Fill { .. }));
     let mut content = None;
     if !gc.is_empty() || fills(&decide(network, &views, &lookups, &gc, now, None)) {
-        let chains: Vec<ChainId> =
-            std::iter::once(ChainId::Repo(network.root())).chain(marked_chains(network, &views)).collect();
-        match requests.owner_record(&chains).await {
+        // The network root owner's record alone (F320): a fork chain's owner may be placed elsewhere, and its record
+        // read in place of the root's once filled a `Tri` fork's packs of an `Eu2w` network into the Witness bucket.
+        match requests.owner_record(&[ChainId::Repo(network.root())]).await {
             Ok(r) => content = r.map(|r| SiteSet::of(r.content_sites())),
             Err(_) => {
                 gc.clear();
@@ -1187,6 +1188,28 @@ mod tests {
         put_mark(&third.b[1], id, &marker(2, 40));
         third.run(&tri, T0 + 100 * H);
         assert!(third.has(0, &pack_key(id)) && third.has(2, &pack_key(id)));
+        // F320: a fork chain's pack of the `Eu2w` network, whose owner is `Tri`, while the root's record does not read
+        // this run: the fork owner's record is never taken in its place, so nothing goes to the Witness's bucket.
+        struct ForkOnly;
+        impl RequestSource for ForkOnly {
+            async fn request(&self, _c: ChainId, _id: RequestId) -> Result<Option<RequestRow>, StoreError> {
+                Ok(None)
+            }
+            async fn owner_record(&self, chains: &[ChainId]) -> Result<Option<PlacementRecord>, StoreError> {
+                match chains.iter().find(|c| **c != ChainId::Repo(NET.root())) {
+                    Some(_) => Ok(Some(PlacementRecord { name: graftyard_types::PlacementName::Tri, ..eu2w() })),
+                    None => Err(StoreError("the root's Names shard did not answer".into())),
+                }
+            }
+        }
+        let fork = Bed::new();
+        let fork_chain = ChainId::Repo(graftyard_types::RepoId(DbId(90)));
+        let meta = ObjectMeta { chain: fork_chain, request: rid(2) }.to_pairs().to_vec();
+        fork.b[1].plant(&pack_key(id).to_string(), &body(2), Timestamp(T0), &meta);
+        put_mark(&fork.b[1], id, &Marker { chain: fork_chain, ..marker(2, 40) });
+        let r = block_on(sweep(NET, &fork.buckets(), &ForkOnly, Timestamp(T0 + 100 * H), usize::MAX)).unwrap();
+        assert!(r.plan.actions.iter().all(|a| !matches!(a, Action::Fill { .. })), "{:?}", r.plan.actions);
+        assert!(!fork.has(2, &pack_key(id)), "a fork owner's record never places the network's packs");
     }
 
     struct Bed {

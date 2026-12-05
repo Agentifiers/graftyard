@@ -620,6 +620,10 @@ pub(crate) async fn read_repo(
     // 404 the caller would take as "no such repository".
     let core = TierRows::store(&rows.core);
     repo.fix(graftyard_git::tiers::fork(&core).map(|f| f.network));
+    // The network's record for its shards and buckets (`crate::Repo::net_record`, F320), once the network is fixed.
+    if let Err(e) = repo.net_record(c).await {
+        return Ok(Err(unavailable(&format!("the network's placement did not answer; retry ({e})"))));
+    }
     // A read-class request's owner `Authz` may be up to `READ_CACHE` old (`crate::rcache`): one that would hide the
     // repository is read again fresh first, so a grant shows at once and only a revocation waits out the cache.
     if gate == Gate::Readers
@@ -1010,7 +1014,8 @@ async fn authz(c: &Ctx<'_>, repo: &Repo) -> Option<AuthzFold> {
     crate::authz_read(c, repo.owner, &repo.record).await.ok().flatten()
 }
 
-/// The placement's content buckets (its Full sites', never a Witness's: F317), home site first.
+/// The placement's content buckets (its Full sites', never a Witness's: F317), home site first. A repository's blobs
+/// are the chain's own objects, so they follow the chain owner's record, not the network's (F320).
 pub(crate) fn buckets(c: &Ctx<'_>, repo: &Repo) -> Result<Vec<(SiteId, R2)>> {
     let mut out: Vec<(SiteId, R2)> =
         crate::buckets(c.env, c.sites)?.into_iter().filter(|(s, _)| repo.record.content_sites().contains(s)).collect();
@@ -4105,7 +4110,8 @@ async fn codeload(c: &Ctx<'_>, req: &Request, host: &Host, owner: &str, name: &s
         Ok(cl) => cl,
         Err(x) => return Ok(x),
     };
-    let warm = R2(c.env.bucket(&format!("BUCKET_{}", rd.repo.record.home.0))?);
+    // The archive cache is the network's, on its record's home (F320).
+    let warm = R2(c.env.bucket(&format!("BUCKET_{}", rd.repo.placed().home.0))?);
     let ar = ArchiveRequest { network: rd.repo.network(), commit: cl.commit, prefix: &cl.prefix, format: cl.format };
     let git = ShardArchiver { c, repo: &rd.repo };
     Ok(match graftyard_git::blob::archive(&warm, &git, &ar).await {
