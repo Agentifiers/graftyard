@@ -95,7 +95,9 @@ src-install)
   # The whole precreate: "created all 3072 Tokens shard groups" and "created all 1024 Names shard groups". The $2.5 gate
   # is read every 2 minutes while it runs; past it the install is stopped and the row ends at F306's figure.
   d=$K/src
-  (cd "$d" && "$G" --config install.toml genesis --out genesis.unsigned --release-key "$K/release.pub" --offline-keys \
+  # A rerun (install's "run install again" after ranges that did not start) keeps the signed genesis: `install` then
+  # answers "already installed" and retries every precreate range.
+  [ -f "$d/genesis.signed" ] || (cd "$d" && "$G" --config install.toml genesis --out genesis.unsigned --release-key "$K/release.pub" --offline-keys \
     && "$G" --config install.toml sign genesis.unsigned --out genesis.signed --key customer.key) 2>&1 | log src-install || exit 1
   mark precreate-start
   (cd "$d" && timeout 3600 "$G" --config install.toml install --genesis genesis.signed --edge "$(edge src)") 2>&1 | log src-install &
