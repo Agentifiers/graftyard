@@ -1022,9 +1022,9 @@ The lead asked what is left on this list that needs no row. Each line's state, r
 | F200 refusal | **PASS** (fh1) | F200 stays open as a known gap, the lead's ruling |
 | B0-36 fork | **PASS** (fh2) | Nothing |
 | L0-12 Graftyard-run | **PASS** (fh2, run 2) | Nothing |
-| A3 fork | **PASS, every clause** (fh5, fh6, fh7) | F319 and F299's pinned hold, below |
+| A3 fork | **PASS, every clause** (fh5, fh6, fh7, fh8) | Nothing: F319 and F299's pinned hold passed in fh8 |
 | A3 in-repo control | **PASS** (fh1, fh3) | Nothing |
-| LF-9 fork | **PASS on its counts** (fh1, run 2), but not on the rule | Needs a row; the driver is fixed now, below |
+| LF-9 fork | **PASS** (fh8: every refusal the token rule's, the fourth repository included) | Nothing |
 
 **LF-9 fork, why it is not settled.** fh1 ran before F203 was fixed, so none of its fork pushes reached the token rule.
 Of the 100 `graftyard-agent` pushes to the fork, 56 were refused "agent admission full, retry after 1s" and 44 were F203's
@@ -1050,3 +1050,64 @@ Nothing else on the list can move at $0.
 The LM-3 gate ledger (`lm3-gate.md`, clause 2) and DECISIONS "`fork-mode-hosted`" still said fork-mode A3 was not
 built or not hosted. Both now cite fh5 to fh7. OPEN-QUESTIONS F202 and F273 now cite their hosted rows (fh3, fb2, and
 fh5 to fh7).
+
+## Row `fh8` (2026-12-05)
+
+The lead's GO for the three open lines on one row, after the front-content row (`f1`) handed graft-m4a back: F319
+hosted, F299's pinned hold, and the LF-9 fork rerun. **Stop $1** on graft-m4a (and the runner account's
+`graft-agents-m4a-` and `graft-runners`), counted from 02:29:08Z; any unexpected 5xx reverts. No site or edge day:
+the sites (`040f4836` / `16678fad` / `de139973`, built from `5385102c`) and the edge (`5a1de79d`, from `ff27ea26` with
+test-faults) are what fh7 ran, and nothing in main since changes the base's side of these lines. F319 and F299 are
+controller code (`crates/git/src/taskbox.rs`, `workers/controller/`), shipped by the agents half from main; LF-9's
+token rule (`a_task_token_may_name_the_fork_for_the_workspace_app_only`) and F203 are in `ff27ea26` and `5385102c`.
+The driver is branch `m7-fork-row` (main `e78b7dbc` plus the readers below), tag `fh8`.
+
+**New steps ($0, checked).**
+- `fork-row.sh f319`: the a3 task's controller lines since `a3.t0` (Sandbox starts, `workspace token unready: retry
+  in N s`, `refused ReceivePackBase`). PASS on exactly one Sandbox start, none before the last `unready` line, and no
+  `ReceivePackBase` refusal. On fh7's window (pre-F319 controller) it gives FAIL: 2 starts, 5 refusals, 0 `unready`
+  lines, as the fh7 section above records by hand.
+- `fork-row.sh pinhold`: LF-19 c7's shape in fork mode. `agents2` with `BUNDLES="c1 c2"` builds c2 beside c1; the step
+  rolls to c2 and waits for 100%, starts two held fork-mode tasks (`fork.mjs held`), blocks the deploy token, posts the
+  roll's pre-signed `ControllerPointer` to c1, reads each box every 2 s for 2 minutes, then unblocks and frees the
+  tasks. PASS when each box holds (`hold` set, Sandbox stopped) within one `HEARTBEAT` plus `POINTER_TTL` (35 s) of
+  the pointer's answer; `alarms` then judges every Unread read in the window with `f299.py`.
+
+Steps: `state`, `agents2` (`BUNDLES="c1 c2"`), `roll` (to c1), `pin`, `repo`, `a3`, `f305`, `f319`, `lf9`, `pinhold`,
+`alarms`, `teardown`, `cost`.
+
+## Results, row `fh8` (2026-12-05)
+
+**All three lines pass.** F319 holds hosted, F299's hold under a pin holds within its bound, and LF-9 fork shows the
+token rule on every refusal. A3 fork passes again. **$0.71** of the $1 stop, graft-m4a only (the runner account's
+prefix $0.02 at its peak, $0 after the teardown). No unexpected 5xx; no site or edge day. Raw logs are in
+`tests/am3/raw/fork-fh8/` and `tests/am3/raw/kill-fh8/`.
+
+**Agents half and roll.** `agents2` with `BUNDLES="c1 c2"` (02:29–02:40Z): both rotate `PutApp`s `ok`, the ops cron
+fired at 02:38:22Z, signed ping 202, c1 (`8336ed29…`) and c2 (`aada81f2…`) built from main with test-faults and
+uploaded. `roll` committed the `ControllerRoll` to c1 at **1601** and the customer's `Abort` at **1602**; graft-ops
+deployed c1 as controller **`950a0256` at 100%**. `pin` **PASS** (view pin none, front pin none). `repo` made
+`m3org/fork-fh8` (id 65667).
+
+| Line | Verdict | Numbers |
+| --- | --- | --- |
+| A3 fork (`a3`) | **PASS, every clause** | Task `01a2441c…`; Shared lease held by graftyard-agent (3801088); workspace fork `m3org-agents/fork-fh8` (repo 5832710) in the base's network; draft #2 from the fork on REST and GraphQL (`isCrossRepository: true`); task `completed`, no lease after |
+| F305 (`f305`) | **forming, then 201** | 11 token requests, 0 refused 422, 1 answered 503 with the `forming, retry` line; the next workspace token 201 12.2 s later |
+| **F319** (`f319`) | **PASS** | The controller named the fork (02:51:04.8Z), minted its workspace token and got **503**, logged `workspace token unready: retry in 5 s` (02:51:18.3Z), minted again **201** at 02:51:30.1Z and started Sandbox `-1` at 02:51:33.2Z. **One Sandbox**, none before the 201, **0 `ReceivePackBase` refusals** (fh7: 2 Sandboxes, 5 refusals) |
+| **LF-9 fork** (`lf9`) | **PASS** | Each 100 of 100 refused, none on admission after the retries: graftyard-agent to the base **403** ×100, graftyard-agent to the fork **403** ×100, graftyard-workspace to the base **403** ×100, a third App's `graftyard_task` mint **422** ×100, and graftyard-workspace's mint for `fork-fh8-other` (neither base nor fork) **422** ×100. fh1's 56 admission refusals and 44 F203 refusals are gone: every push reached the token rule |
+| **F299 pinned hold** (`pinhold`) | **PASS, 2 of 2** | Roll to c2 (1% at 03:18Z, 100% `a69ef6d3` at 03:30:49Z); two held fork-mode tasks on c2; deploy token blocked at 03:32:23Z; the pre-signed `ControllerPointer` to c1 committed at **1614** (view `controller_pin 950a0256`, `Undoing`). By the step's 2 s reads, task `…d862` held **5.8 s** and `…c6eb` **27.9 s** after the pointer's answer (the boxes' own hold stamps +8.7 s and +31.9 s), both inside one `HEARTBEAT` plus `POINTER_TTL` (35 s), Sandboxes stopped. Unblocked 03:36:02Z; the undo deployed c1 (`950a0256` 100%, 03:40:33Z), and both tasks were released and cancelled |
+| F299 re-arm (`alarms`) | **14 of 14 PASS** | 111 alarms and 111 pointer reads since `a3.t0`; 14 Unread reads (2,865 to 3,750 ms), each followed by the next alarm 219 to 8,154 ms after the read's end, within `POINTER_TTL` (or as a longer alarm ended); 0 FAIL, 0 excluded. The slow reads fell in a3's, lf9's and the pinned window's alarms |
+
+So F299's open half (a box held under a pin while the front answers slowly) is hosted: the front's pointer reads in
+the pinned window took about 3 s, every one past `POINTER_READ_MS`, and both boxes still held inside F191's bound.
+
+**Teardown (03:43–03:47Z).** `fork-row.sh fh8 teardown` **rc 0**: the box namespaces deleted with the controller, 0 box
+alarm lines in the 60 s before; `m3org-agents/fork-fh8` and `m3org/fork-fh8` deleted (204), the org back to `in_repo`;
+runner account only `graft-runners`, no `graft-agents-m4a-` secrets, buckets or apps; two shard containers torn down
+(200); 0 Sandboxes; sweep and shardkill exit 0, shardkill deleted.
+
+**Left on graft-m4a.** Sites `040f4836` / `16678fad` / `de139973`, edge `5a1de79d`, ops `ac4cd9a5`, 59 formats, 0
+containers. The Release view's `ControllerPointer` is **`950a0256`** (c1, now deleted with its script), as LF-19 r2 left
+it: the next row's roll clears it. Its last entries are the c1 roll (1601), its `Abort` (1602), the c2 roll and the
+pointer (1614). graft-m4a-edge's `/settings` still lists the f1 row's rolled-back bindings (F297); the next edge day
+clears it by deploying, as the lead asked.

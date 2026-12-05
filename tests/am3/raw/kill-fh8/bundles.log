@@ -1,0 +1,9 @@
+2026-12-05T02:39:55Z
+f2e29853
+formats: 27 lines, AM2-WP3's FMT_FROM
+c1 built --features test-faults
+{"release": "8336ed2917867594c4634c2f18c7b8e2436a3119560aa17e18901377ccedde0e", "files": 5}
+c1 uploaded under graft-agents-m4a-releases/killfh8-c1/
+c2 built --features test-faults
+{"release": "aada81f2eaa6951eb05ce73ddb1c6e7e01ab48706b6ae095e5625eceacff8129", "files": 5}
+c2 uploaded under graft-agents-m4a-releases/killfh8-c2/

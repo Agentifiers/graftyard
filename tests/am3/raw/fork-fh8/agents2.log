@@ -1,0 +1,37 @@
+2026-12-05T02:29:36Z
+f2e29853
+row since 2026-12-05T02:29:08Z: graft-m4a $0.0, graft-agents-m4a- $0, graft-runners $0, total $0.0 (stop $1.00)
+init exit 0
+register exit 0
+keys exit 0
+infra exit 0
+app ids 3801088 3866624
+  graft-agents-m4a-AGENTS_APP_KEY_B: written to Secrets Store <runner-store>; no copy kept
+rotate graftyard-agent exit 0
+  graft-agents-m4a-WORKSPACE_APP_KEY_B: written to Secrets Store <runner-store>; no copy kept
+rotate graftyard-workspace exit 0
+PutApp (graftyard-agent) on authz:1: "ok"
+PutApp (graftyard-workspace) on authz:1: "ok"
+taskbox exit 0
+controller exit 0
+front exit 0
+taskbox (front) exit 0
+{"slots":{"AGENT_APP_KEY":["graft-agents-m4a-AGENTS_APP_KEY_A","graft-agents-m4a-AGENTS_APP_KEY_B"],"WORKSPACE_APP_KEY":["graft-agents-m4a-WORKSPACE_APP_KEY_A","graft-agents-m4a-WORKSPACE_APP_KEY_B"]},"agents_front":"graft-agents-m4a-front","harness":["python3","/harness.py","graft-m4a-edge.<sub>.workers.dev","m3org/fork-fh8","2","15"]}
+controller (front) exit 0
+{"script":"graft-agents-m4a-ops","created_on":"2026-12-05T02:33:57.350263Z","versions":["947fc948 100"]}
+{"graft-agents-m4a-ops":["* * * * *"]}
+{"at": "02:39:04Z", "fired": "02:38:22Z", "resets": 0}
+ops exit 0
+probe-deploy exit 0
+install exit 0
+hook exit 0
+f2e29853
+{"status":200,"url":"https://graft-agents-m4a-front.<runner-sub>.workers.dev/","secret":"********","events":null}
+signed ping 1: 202
+formats.txt from r9: 16.2 17.2 18.2 18.3 18.12 18.13 20.1 20.2 20.3 32.1 32.4 32.5 32.6 32.7 32.8 32.9 32.11 32.12 32.13 32.14 32.16 32.18 32.19 32.22 32.23 32.24 65000.1 
+c2 built --features test-faults
+{"release": "aada81f2eaa6951eb05ce73ddb1c6e7e01ab48706b6ae095e5625eceacff8129", "files": 5}
+c2 uploaded under graft-agents-m4a-releases/killfh8-c2/
+{"script":"graft-agents-m4a-controller","created_on":"2026-12-05T02:33:10.567882Z","versions":["1a6f203d 100"]}
+{"script":"graft-agents-m4a-front","created_on":"2026-12-05T02:32:55.657978Z","versions":["44648aac 100"]}
+{"script":"graft-agents-m4a-ops","created_on":"2026-12-05T02:33:57.350263Z","versions":["947fc948 100"]}

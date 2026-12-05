@@ -1,0 +1,8 @@
+2026-12-05T02:53:10Z
+f2e29853
+{"at": 1796439064798, "line": "graft-controller: task 01a2441c-8bac-83ee-b481-aa6cfa6c081d workspace of m3org/fork-fh8: 201 \"m3org-agents/fork-fh8\""}
+{"at": 1796439078314, "line": "graft-controller: task 01a2441c-8bac-83ee-b481-aa6cfa6c081d WORKSPACE access_tokens: 503 \"the workspace fork is still forming (workspace_base: repository 5832710 is no workspace fork: its access rows hold no fork row); retry\""}
+{"at": 1796439078314, "line": "graft-controller: task 01a2441c-8bac-83ee-b481-aa6cfa6c081d workspace token unready: retry in 5 s"}
+{"at": 1796439090053, "line": "graft-controller: task 01a2441c-8bac-83ee-b481-aa6cfa6c081d WORKSPACE access_tokens: 201 \"\""}
+{"at": 1796439093162, "line": "graft-controller: task 01a2441c-8bac-83ee-b481-aa6cfa6c081d started 01a2441c-8bac-83ee-b481-aa6cfa6c081d-1 from Base"}
+{"sandbox_starts": 1, "unready_lines": 1, "receive_pack_base": 0, "starts_before_last_unready": 0, "full_windows": 0, "first_unready_to_start_ms": 14848, "verdict": "PASS"}

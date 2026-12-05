@@ -1,0 +1,6 @@
+2026-12-05T02:39:10Z
+f2e29853
+2026-12-05T02:39:45.741Z App 3801088 installed on m3org as 7190003
+2026-12-05T02:39:47.545Z App 3866624 installed on m3org as 7190004
+2026-12-05T02:39:50.948Z PATCH /orgs/m3org/agents: 200 {"agents_enabled":true,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}
+install exit 0
