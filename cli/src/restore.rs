@@ -316,15 +316,11 @@ pub fn placements(p: &Plan) -> BTreeMap<AccountId, graftyard_types::PlacementRec
     out
 }
 
-/// The site buckets a chain's packs may go to: its owner record's content sites (F317: never a `*2w` record's
-/// Witness), or every bucket when the plan names no record for its owner.
-fn content_sites(p: &Plan, chain: ChainId) -> Option<graftyard_types::SiteSet> {
-    let repo = match chain {
-        ChainId::Repo(r) | ChainId::RepoMeta(r) => r,
-        ChainId::Network(n) => n.root(),
-        _ => return None,
-    };
-    let owner = owners(p).get(&repo).copied()?;
+/// The site buckets a network's packs may go to: its root owner's record's content sites (F317: never a `*2w`
+/// record's Witness; F320: the network's root owner, never a fork chain's owner on another placement), or every bucket
+/// when the plan names no record for that owner.
+fn content_sites(p: &Plan, network: graftyard_types::NetworkId) -> Option<graftyard_types::SiteSet> {
+    let owner = owners(p).get(&network.root()).copied()?;
     placements(p).get(&owner).map(|r| graftyard_types::SiteSet::of(r.content_sites()))
 }
 
@@ -686,9 +682,8 @@ fn copy_pack(
 pub fn copy_packs(p: &Plan, src: &Source, dst: &Sites) -> Res<(BTreeMap<ChainId, Vec<String>>, usize)> {
     let (mut held, mut copied) = (BTreeMap::new(), 0);
     for (c, cp) in &p.chains {
-        let content = content_sites(p, *c);
         for n in &cp.packs {
-            match copy_pack(src, dst, *c, n, cp.rolled.contains(&n.id), content)? {
+            match copy_pack(src, dst, *c, n, cp.rolled.contains(&n.id), content_sites(p, n.network))? {
                 Ok(true) => copied += 1,
                 Ok(false) => {}
                 Err(why) => held.entry(*c).or_insert_with(Vec::new).push(why),
@@ -1755,11 +1750,50 @@ mod tests {
         p2.chains
             .insert(ChainId::Names(graftyard_types::NameShard(3)), ChainPlan { rows: vec![names_row], ..cp(vec![]) });
         let (url, seen) = serve(4, |_| (200, String::new()));
-        let (held, copied) = copy_packs(&p2, &Source::Dir(vault), &sites(&url)).unwrap();
+        let (held, copied) = copy_packs(&p2, &Source::Dir(vault.clone()), &sites(&url)).unwrap();
         assert_eq!((copied, held.len()), (1, 0), "{held:?}");
         let lines: Vec<String> = (0..4).map(|_| seen.recv().unwrap().line).collect();
         assert!(lines.iter().all(|l| !l.contains("/b2/")), "the Witness site's bucket took nothing: {lines:?}");
         assert_eq!(lines.iter().filter(|l| l.contains("/b0/") || l.contains("/b1/")).count(), 4, "{lines:?}");
+        // F320: the same network's pack named by a fork's chain, `repo:90`, whose owner is `Tri` on [2, 1, 0]: the
+        // network root's `Eu2w` record places it, so bucket 2 still takes nothing (the fork owner's would put it there).
+        let tri_owner = AccountId(DbId(6));
+        let tri = graftyard_types::PlacementRecord {
+            name: graftyard_types::PlacementName::Tri,
+            sites: [SiteId(2), SiteId(1), SiteId(0)].into_iter().collect(),
+            home: SiteId(2),
+            generation: 1,
+            moving_from: None,
+            at: Timestamp(1),
+        };
+        let fork = ChainId::Repo(RepoId(DbId(90)));
+        let fork_row = codec::to_bytes(&LogEntry::<NamesEvent> {
+            term: Term(1),
+            index: Index(2),
+            prev: Digest([0; 32]),
+            format: Format { family: 0x10, version: 4 },
+            tiers: TierSet::CORE,
+            at: Timestamp(60_000),
+            requests: Default::default(),
+            extend: None,
+            body: EntryBody::Events(
+                [
+                    NamesEvent::Placement { owner: tri_owner, record: tri },
+                    NamesEvent::ForkOwner { repo: RepoId(DbId(90)), owner: tri_owner, network: net },
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        });
+        let mut p3 = p2.clone();
+        p3.chains.remove(&ok);
+        p3.chains.insert(fork, cp(vec![a.clone()]));
+        p3.chains.get_mut(&ChainId::Names(graftyard_types::NameShard(3))).unwrap().rows.push(fork_row);
+        let (url, seen) = serve(4, |_| (200, String::new()));
+        let (held, copied) = copy_packs(&p3, &Source::Dir(vault), &sites(&url)).unwrap();
+        assert_eq!((copied, held.len()), (1, 0), "{held:?}");
+        let lines: Vec<String> = (0..4).map(|_| seen.recv().unwrap().line).collect();
+        assert!(lines.iter().all(|l| !l.contains("/b2/")), "a fork's chain places by its network's root: {lines:?}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

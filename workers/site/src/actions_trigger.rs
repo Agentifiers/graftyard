@@ -668,7 +668,8 @@ async fn head_commit(
     record: &PlacementRecord,
     id: git::refs::ObjectId,
 ) -> std::result::Result<Vec<u8>, String> {
-    let me = site.id;
+    // The network's content sites' shard: this site's, else the network's home (F320).
+    let me = crate::member::net_shard_site(env, ChainId::Repo(repo), net, record, site.id).await?;
     let region = site.sites.get(me).ok_or("this site is not in GRAFTYARD_SITES")?.region;
     let stub = env
         .durable_object(&format!("SHARD_{}", me.0))
@@ -1078,7 +1079,8 @@ async fn ui(
     route: &str,
     q: &[(&str, &str)],
 ) -> std::result::Result<Option<Value>, String> {
-    let me = site.id;
+    // The network's content sites' shard: this site's, else the network's home (F320).
+    let me = crate::member::net_shard_site(env, ChainId::Repo(repo), net, record, site.id).await?;
     let region = site.sites.get(me).ok_or("this site is not in GRAFTYARD_SITES")?.region;
     let stub = env
         .durable_object(&format!("SHARD_{}", me.0))

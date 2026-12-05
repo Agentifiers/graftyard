@@ -63,6 +63,7 @@ pub async fn report(h: &Rc<Host<Repo>>, body: Value) -> Result<Value> {
         }
         (c.join.me.do_name.to_string(), Grant::of(c)?)
     };
+    let g = g.placed(h).await?;
     let now = Timestamp(now_ms());
     let (step, high, prior, reserved) = REPORTS.with(|r| {
         let mut r = r.borrow_mut();
@@ -97,6 +98,7 @@ pub async fn force(h: &Rc<Host<Repo>>, k: u8, pool_down: Option<u64>) -> Result<
         }
         Grant::of(c)?
     };
+    let g = g.placed(h).await?;
     if let Some(ms) = pool_down {
         let site = crate::SiteEnv::read(&h.env)?;
         let sites = if g.warm[0] == g.warm[1] { vec![g.warm[0]] } else { g.warm.to_vec() };
@@ -118,6 +120,7 @@ struct Grant {
 }
 
 impl Grant {
+    /// The grant under the chain owner's record; `placed` moves its warm sites to the network's.
     fn of(c: &crate::host::Core<Repo>) -> Result<Grant> {
         let ChainId::Repo(repo) = c.join.chain else { return Err("not a repository chain".into()) };
         let sites: Vec<SiteId> = c.join.record.content_sites().to_vec();
@@ -129,6 +132,21 @@ impl Grant {
             warm: git::warm_sites(net, c.join.record.home, &sites),
             k: fold.fanout_k(),
         })
+    }
+
+    /// The warm sites of the network's record (`crate::member::net_record`, F320): a fork led outside its network's
+    /// placement asks the network's ledgers, never its own owner's sites.
+    async fn placed(self, h: &Rc<Host<Repo>>) -> Result<Grant> {
+        let (chain, own) = {
+            let core = h.core.borrow();
+            let c = core.as_ref().ok_or("member not joined")?;
+            (c.join.chain, c.join.record.clone())
+        };
+        if chain == ChainId::Repo(self.net.root()) {
+            return Ok(self);
+        }
+        let r = crate::member::net_record(&h.env, chain, self.net, &own).await.map_err(Error::RustError)?;
+        Ok(Grant { warm: git::warm_sites(self.net, r.home, &r.content_sites()), ..self })
     }
 
     /// Asks both warm sites' ledgers for `want` pool shards at once and commits the k `graftyard_git::granted_k`

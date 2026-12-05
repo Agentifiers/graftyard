@@ -95,8 +95,8 @@ pub use shard::{
     fanout, first_shard_name, fork_ref, granted_k, image_for, inactivity, keep_warm_due, local_shard_url, maint_hold,
     may_start, object_name, on_catch_up, owner_share, pool_ask, pool_forward, pool_grants, pool_keep, pool_reserve,
     promote_lapse, promote_moves_on, promote_sites, promote_wait_s, push_validator, read_disk_first, read_on, refns,
-    refns_param, region_check, renewal, serve, shard_network, shard_query, shards_for, stats_due, stats_line,
-    touch_due, ui_missing, validate_on, validate_status, validator, warm_sites, warm_step, warming_now,
+    refns_param, region_check, renewal, serve, shard_network, shard_query, shard_site, shards_for, stats_due,
+    stats_line, touch_due, ui_missing, validate_on, validate_status, validator, warm_sites, warm_step, warming_now,
 };
 pub use store::{
     Copies, PART_SIZE, PackStore, Pipe, PipeReader, Place, PlaceError, PutOutcome, Stage, Streamed, TeeError,

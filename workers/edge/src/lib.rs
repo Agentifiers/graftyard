@@ -199,6 +199,8 @@ pub(crate) struct Repo {
     owner: AccountId,
     record: PlacementRecord,
     net: std::cell::Cell<Option<NetworkId>>,
+    /// The record that places the network's objects, read once for the network it names (`Repo::net_record`).
+    net_record: std::cell::RefCell<Option<(NetworkId, PlacementRecord)>>,
 }
 
 /// The same repository at the same placement, whether or not either has fixed its network yet.
@@ -210,7 +212,47 @@ impl PartialEq for Repo {
 
 impl Repo {
     pub(crate) fn new(id: RepoId, owner: AccountId, record: PlacementRecord) -> Repo {
-        Repo { id, owner, record, net: Default::default() }
+        Repo { id, owner, record, net: Default::default(), net_record: Default::default() }
+    }
+
+    /// The record that places this repository's network's objects (`design/DESIGN.md`, "Commit and read paths",
+    /// Push; OPEN-QUESTIONS F320): its packs, `.idx` files, markers, upload journals and derived caches, and which git
+    /// cache shards serve it. A root's or a detached fork's is its own owner's record; a fork that joined another
+    /// owner's network reads the root owner's, through the root's `RepoOwner` row, once per network it is asked for.
+    /// The chain's own objects (its log, refs, snapshots, archive objects and blobs) stay on `record`.
+    pub(crate) async fn net_record(&self, c: &Ctx<'_>) -> std::result::Result<PlacementRecord, String> {
+        let network = self.network();
+        if network.root() == self.id {
+            return Ok(self.record.clone());
+        }
+        if let Some((n, r)) = self.net_record.borrow().as_ref()
+            && *n == network
+        {
+            return Ok(r.clone());
+        }
+        let root = network.root();
+        let owner = match nets::root_owner(network, now().0) {
+            Some(o) => o,
+            None => {
+                let o = Box::pin(repo_by_id(c, root)).await?.owner;
+                nets::learn_root_owner(network, o, now().0);
+                o
+            }
+        };
+        let r = placement(c, owner).await?.ok_or_else(|| format!("{owner:?} has no placement record"))?;
+        self.net_record.replace(Some((network, r.clone())));
+        Ok(r)
+    }
+
+    /// `net_record` as this request already read it, for the sync shard and bucket choices: a fork's network record
+    /// once `net_record` ran for its network (the read gate and `api::read_repo` run it as they fix the network), else
+    /// the repository's own record.
+    pub(crate) fn placed(&self) -> PlacementRecord {
+        let network = self.network();
+        match self.net_record.borrow().as_ref() {
+            Some((n, r)) if *n == network && network.root() != self.id => r.clone(),
+            _ => self.record.clone(),
+        }
     }
 
     /// The network the repository's packs, git cache shards, clone and archive caches are keyed by
@@ -246,13 +288,35 @@ mod nets {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
-    use graftyard_types::{NetworkId, RepoId};
+    use graftyard_types::{AccountId, NetworkId, RepoId};
 
     /// The most forks one isolate remembers; past it the map starts empty again.
     const ENTRIES_MAX: usize = 4_096;
 
     thread_local! {
         static FORKS: RefCell<BTreeMap<RepoId, NetworkId>> = const { RefCell::new(BTreeMap::new()) };
+        /// Each fork network's root owner, with when it was read (`Repo::net_record`).
+        static ROOT_OWNERS: RefCell<BTreeMap<NetworkId, (u64, AccountId)>> = const { RefCell::new(BTreeMap::new()) };
+    }
+
+    /// How long a network's root owner is kept [guess]: a transfer of the root moves it, and its groups follow the new
+    /// owner's record over minutes, so a minute-old owner still names a record whose sites the network's packs are on.
+    const ROOT_OWNER_FOR_MS: u64 = 60_000;
+
+    /// `network`'s root owner as read within ROOT_OWNER_FOR_MS of `now`.
+    pub(crate) fn root_owner(network: NetworkId, now: u64) -> Option<AccountId> {
+        ROOT_OWNERS.with(|m| m.borrow().get(&network).filter(|(at, _)| now < at + ROOT_OWNER_FOR_MS).map(|(_, o)| *o))
+    }
+
+    /// Keeps `network`'s root owner, read at `now`.
+    pub(crate) fn learn_root_owner(network: NetworkId, owner: AccountId, now: u64) {
+        ROOT_OWNERS.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.len() >= ENTRIES_MAX && !m.contains_key(&network) {
+                m.clear();
+            }
+            m.insert(network, (now, owner));
+        });
     }
 
     /// `repo`'s network: a fork's as learned, else its own id.
@@ -1426,15 +1490,19 @@ fn placement_failing(c: &Ctx<'_>) -> bool {
     graftyard_git::probe::failing(c.sites, &active, red_buckets(c), copies)
 }
 
-/// Whether placement fails for `repo`'s own placement, and the buckets a pack of it goes to meanwhile: its ready ones
-/// while they span two regions, else all of them (`graftyard_git::probe::usable`).
-fn placement_for(c: &Ctx<'_>, repo: &Repo) -> (bool, Vec<SiteId>) {
+/// Whether placement fails for `repo`'s network's placement (`Repo::net_record`, F320), the buckets a pack of it goes
+/// to meanwhile (its ready ones while they span two regions, else all of them, `graftyard_git::probe::usable`), and
+/// the copies it needs. A network record that does not read fails placement, so the push is a 503 the client retries,
+/// never a pack placed under the writing chain's record.
+async fn placement_for(c: &Ctx<'_>, repo: &Repo) -> (bool, Vec<SiteId>, Copies) {
+    let Ok(record) = repo.net_record(c).await else { return (true, Vec::new(), Copies::TwoRegions) };
     let red = red_buckets(c);
-    let sites: Vec<SiteId> = repo.record.content_sites().to_vec();
-    let copies = Copies::of(&repo.record);
+    let sites: Vec<SiteId> = record.content_sites().to_vec();
+    let copies = Copies::of(&record);
     (
         graftyard_git::probe::failing(c.sites, &sites, red, copies),
         graftyard_git::probe::usable(c.sites, &sites, red, copies),
+        copies,
     )
 }
 
@@ -2267,9 +2335,10 @@ pub(crate) async fn shard_call(stub: &Stub, req: Request) -> Result<Response> {
     r
 }
 
-/// Site `at`'s shard of the network, the home's when `None`. Only test installs pick another site (BF-18).
+/// Site `at`'s shard of the network, the home's when `None`, both under the network's record (`Repo::placed`, F320): a
+/// site that holds none of the network's content, such as a fork leader's on another placement, takes the home's.
 fn shard_at(c: &Ctx<'_>, repo: &Repo, at: Option<SiteId>) -> Result<Stub> {
-    let site = at.unwrap_or(repo.record.home);
+    let site = graftyard_git::shard_site(&repo.placed(), at);
     let region = c.sites.get(site).ok_or("unknown home site")?.region;
     c.env
         .durable_object(&format!("SHARD_{}", site.0))?
@@ -3109,7 +3178,7 @@ async fn receive_pack_body(
         // A group whose leader asked this isolate to stage within HOT_WINDOW, or an Agent pack past
         // AGENT_INLINE_ENTRY: stage now rather than after a refused commit (`hot`). Any other push keeps its inline
         // pack. A Human push classes without a read, and `admission` reads the install's `Authz` once per request.
-        let (failing, usable) = placement_for(c, repo);
+        let (failing, usable, copies) = placement_for(c, repo).await;
         let first = inline
             && !failing
             && admission(c, &push.actor, &[], true, 0).await.is_some_and(|a| {
@@ -3138,7 +3207,7 @@ async fn receive_pack_body(
         let raw = buckets(c.env, c.sites)?;
         // The site buckets of the network's placement, less any the probe holds red while the rest span two regions.
         let refs: Vec<(SiteId, &R2)> = raw.iter().filter(|(s, _)| usable.contains(s)).map(|(s, b)| (*s, b)).collect();
-        let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
+        let store = PackStore { sites: c.sites, buckets: &refs, copies };
         let id = PackId(Ulid::new(now(), rand10()));
         let meta = ObjectMeta { chain: ChainId::Repo(repo.id), request: c.rid };
         let detail_out = std::cell::RefCell::new(Vec::new());
@@ -3283,14 +3352,14 @@ async fn receive_pack_body(
         hot::staged(repo.id, now());
     }
     // `AdmitError::Stage`: the leader asks for the inline pack as a stored one, sent again under the same request id.
-    let (failing, usable) = placement_for(c, repo);
+    let (failing, usable, copies) = placement_for(c, repo).await;
     if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), true) = (&reply, failing) {
         return refuse(Refusal::agent_full(OUTAGE_RETRY_S));
     }
     if let (Err(CommitFail::Wire(CallErrorWire::Stage(_))), Some(ix), Some(mut a)) = (&reply, index, admit) {
         let raw = buckets(c.env, c.sites)?;
         let refs: Vec<(SiteId, &R2)> = raw.iter().filter(|(s, _)| usable.contains(s)).map(|(s, b)| (*s, b)).collect();
-        let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
+        let store = PackStore { sites: c.sites, buckets: &refs, copies };
         let stage = Stage {
             network: repo.network(),
             id: PackId(Ulid::new(now(), rand10())),
@@ -3506,7 +3575,7 @@ fn moved(m: &ColdMap, net: i64, home: SiteId, site: SiteId, now: u64) -> bool {
 
 /// `moved` for a call to `site` of `repo`'s network now.
 fn moved_to(repo: &Repo, site: SiteId) -> bool {
-    COLD.with(|m| moved(&m.borrow(), repo.id.0.0, repo.record.home, site, now().0))
+    COLD.with(|m| moved(&m.borrow(), repo.id.0.0, repo.placed().home, site, now().0))
 }
 
 /// `sites` with the ones marked cold at `now` moved to the end, keeping the order within each part.
@@ -3521,7 +3590,7 @@ fn shard_order(repo: &Repo, pinned: Option<SiteId>) -> Vec<SiteId> {
     let net = repo.id.0.0;
     COLD.with(|m| {
         let m = m.borrow();
-        warm_first(validate_sites(&repo.record, repo.network(), pinned), |s| {
+        warm_first(validate_sites(&repo.placed(), repo.network(), pinned), |s| {
             m.get(&(net, s.0)).is_some_and(|c| c.until > t)
         })
     })
@@ -3982,10 +4051,11 @@ pub(crate) async fn commit_objects(
     who: &Principal,
     pack: &[u8],
 ) -> std::result::Result<std::result::Result<PushOutcome, CommitFail>, String> {
+    let net = repo.net_record(c).await?;
     let raw = buckets(c.env, c.sites).map_err(|e| e.to_string())?;
     let refs: Vec<(SiteId, &R2)> =
-        raw.iter().filter(|(s, _)| repo.record.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
-    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
+        raw.iter().filter(|(s, _)| net.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&net) };
     let stage = Stage {
         network: repo.network(),
         id: PackId(Ulid::new(now(), rand10())),
@@ -4040,10 +4110,11 @@ pub(crate) async fn push_init(
     let rid = RequestId(Ulid::new(now(), rand10()));
     let main = RefName::parse(b"refs/heads/main").map_err(|e| format!("{e:?}"))?;
     let tips = vec![init.commit.hex()];
+    let net = repo.net_record(c).await?;
     let raw = buckets(c.env, c.sites).map_err(|e| e.to_string())?;
     let refs: Vec<(SiteId, &R2)> =
-        raw.iter().filter(|(s, _)| repo.record.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
-    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
+        raw.iter().filter(|(s, _)| net.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&net) };
     let stage = Stage {
         network: repo.network(),
         id: PackId(Ulid::new(now(), rand10())),
@@ -4155,7 +4226,7 @@ async fn upload_front(c: &Ctx<'_>, req: &mut Request, repo: &Repo) -> Result<Upl
 /// The network's chain buckets as R2 handles, home first (`chain-warm`): after a fold the home bucket can lack a chain
 /// the other warm bucket still holds whole, and its shards still name it.
 fn chain_r2(c: &Ctx<'_>, repo: &Repo) -> Result<Vec<R2>> {
-    graftyard_git::chain_buckets(repo.network(), &repo.record)
+    graftyard_git::chain_buckets(repo.network(), &repo.placed())
         .into_iter()
         .map(|s| Ok(R2(c.env.bucket(&format!("BUCKET_{}", s.0))?)))
         .collect()
@@ -4165,7 +4236,7 @@ fn chain_r2(c: &Ctx<'_>, repo: &Repo) -> Result<Vec<R2>> {
 /// share-off arm, the data center's Cache API.
 fn chain_sets<'a>(c: &'a Ctx<'a>, repo: &Repo) -> colo::ChainSets<'a> {
     let network = repo.network();
-    colo::ChainSets { c, network, sites: graftyard_git::chain_buckets(network, &repo.record), share: !colo_off(c) }
+    colo::ChainSets { c, network, sites: graftyard_git::chain_buckets(network, &repo.placed()), share: !colo_off(c) }
 }
 
 /// A clone-cache hit for `k`, from the home site's bucket: a composed miss's entry is a manifest (`edge-compose`),
@@ -4174,7 +4245,7 @@ fn chain_sets<'a>(c: &'a Ctx<'a>, repo: &Repo) -> colo::ChainSets<'a> {
 /// served or was declined (`chain-open`). The manifest's tail stays in its entry's body, never held whole (`hit-gate`).
 async fn clone_hit(c: &Ctx<'_>, repo: &Repo, k: &CloneKey) -> Result<Option<Hit>> {
     use graftyard_git::compose::{Lookup, clone_lookup};
-    let cache = R2(c.env.bucket(&format!("BUCKET_{}", repo.record.home.0))?);
+    let cache = R2(c.env.bucket(&format!("BUCKET_{}", repo.placed().home.0))?);
     let chain = chain_r2(c, repo)?;
     let chain: Vec<&R2> = chain.iter().collect();
     let h = git_headers(c.rid, &Service::UploadPack.result_type())?;
@@ -4532,8 +4603,8 @@ async fn bed_archive(c: &Ctx<'_>, repo: &Repo, from: u64, to: u64) -> Result<ser
     )?;
     let raw = buckets(c.env, c.sites)?;
     let refs: Vec<(SiteId, &R2)> =
-        raw.iter().filter(|(s, _)| repo.record.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
-    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
+        raw.iter().filter(|(s, _)| repo.placed().content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.placed()) };
     let place = graftyard_git::Place {
         network: net,
         id: PackId(Ulid::new(now(), rand10())),
@@ -4640,10 +4711,10 @@ async fn bed_place_bytes(
     let raw = buckets(c.env, c.sites)?;
     let refs: Vec<(SiteId, &R2)> = raw
         .iter()
-        .filter(|(s, _)| repo.record.content_sites().contains(s) && (!fail || *s == repo.record.home))
+        .filter(|(s, _)| repo.placed().content_sites().contains(s) && (!fail || *s == repo.placed().home))
         .map(|(s, b)| (*s, b))
         .collect();
-    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
+    let store = PackStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.placed()) };
     let checksum = Digest(sha2::Sha256::digest(&bytes).into());
     let ix = PackIndex { checksum, bytes: n as u64, objects: 0, trailer: "".into() };
     let stage = Stage {
@@ -5169,8 +5240,11 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
                 .map_err(Error::RustError)?;
             if let Some(at) = v["recorded"].as_u64() {
                 let raw = buckets(c.env, c.sites)?;
-                let refs: Vec<(SiteId, &R2)> =
-                    raw.iter().filter(|(s, _)| repo.record.content_sites().contains(s)).map(|(s, b)| (*s, b)).collect();
+                let refs: Vec<(SiteId, &R2)> = raw
+                    .iter()
+                    .filter(|(s, _)| repo.placed().content_sites().contains(s))
+                    .map(|(s, b)| (*s, b))
+                    .collect();
                 let events: Vec<graftyard_git::repo::RepoEvent> = serde_json::from_value(b["events"].clone())?;
                 for p in graftyard_git::repo::stored_packs(&events) {
                     let pack = graftyard_git::PackRef::Stored {
@@ -5948,6 +6022,13 @@ async fn serve(
                 return Ok(res);
             }
         }
+    }
+    // The network's record, which places its packs and picks its shards (`Repo::net_record`, F320), read once the
+    // gate fixed the network: a fork's network kept under another owner's placement is never served from its own.
+    if let Err(e) = repo.net_record(&c).await {
+        let res = text(rid, 503, &format!("the network's placement did not answer; retry ({e})\n"))?;
+        res.headers().set("retry-after", "5")?;
+        return Ok(res);
     }
     // Managed: an anonymous fetch the gate allowed counts against its address's git limits before any git byte, and
     // is shed first under load (`rate::anon_git`, `Ctx::shed_first`).

@@ -330,7 +330,7 @@ async fn run_base(
                     }
                     let net = git::shard_network(RepoId(DbId(m.repo)), m.net.map(|n| NetworkId(DbId(n))));
                     let fork = git::queue_consumer::asks_fork(&view, &ask);
-                    answers.push(cache(env, site, m.repo, net, &ask, fork).await?);
+                    answers.push(cache(env, site, m.repo, net, &m.record, &ask, fork).await?);
                 }
                 Step::Submit(cmds) => break cmds,
             }
@@ -420,16 +420,19 @@ async fn commit(
     }
 }
 
-/// A `CacheAsk` on this site's shard of the network, as `crate::prsync` asks for a test merge.
+/// A `CacheAsk` on this site's shard of the network, as `crate::prsync` asks for a test merge, or the network's home
+/// shard when the network keeps no content on this site (`crate::member::net_shard_site`, F320). `record` is the
+/// chain owner's.
 async fn cache(
     env: &Env,
     site: &SiteEnv,
     repo: i64,
     net: NetworkId,
+    record: &graftyard_types::PlacementRecord,
     ask: &CacheAsk,
     fork: bool,
 ) -> std::result::Result<CacheAnswer, String> {
-    let me = site.id;
+    let me = crate::member::net_shard_site(env, ChainId::Repo(RepoId(DbId(repo))), net, record, site.id).await?;
     let region = site.sites.get(me).ok_or("this site is not in GRAFTYARD_SITES")?.region;
     let stub = env
         .durable_object(&format!("SHARD_{}", me.0))
