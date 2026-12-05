@@ -437,6 +437,14 @@ impl ArchiveHost for SiteHost<'_> {
             return None;
         }
         let network = self.network()?;
+        // Only the root runs the network's GC: a fork's own step keeps every generation (`gc_plan`, `members` 2).
+        let me = {
+            let core = self.h.core.borrow();
+            core.as_ref().map(|c| c.join.chain)
+        };
+        if me != Some(ChainId::Repo(network.root())) {
+            return None;
+        }
         let fold = network_fold(&self.h.env, network).await.ok()?;
         if fold.forks.is_empty() {
             return None;

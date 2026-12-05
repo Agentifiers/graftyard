@@ -980,6 +980,8 @@ pub enum GcErr {
     NotSeen(graftyard_types::RepoId),
     /// The root's own part, as `check` refuses it.
     Root(Box<str>),
+    /// A network run committed on a chain that is not its network's root: only the root runs GC for the network.
+    NotRoot,
 }
 
 impl graftyard_raft::Record for GcCmd {
@@ -1039,6 +1041,9 @@ impl GcCmd {
             GcCmd::Collect { run, forks, .. } => {
                 let core = s.core();
                 let network = s.fold().repo.map(|r| crate::tiers::network(core, r));
+                if s.fold().repo.zip(network).is_none_or(|(r, n)| n.root() != r) {
+                    return Err(GcErr::NotRoot);
+                }
                 let listed = network.and_then(|n| {
                     deps.iter().find_map(|(c, d)| match d {
                         graftyard_identity::IdentityDep::Network(f)
