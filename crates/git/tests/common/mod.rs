@@ -143,6 +143,8 @@ pub struct Ident {
     /// Other repositories' base rows a fork's leader reads (`IdentityDep::Repo`, `fork-mode`): the test sets them
     /// from a parked group's fold before the fork's push.
     pub bases: Vec<graftyard_identity::BaseRows>,
+    /// Network chains' member lists a root's GC run reads (`IdentityDep::Network`, F229).
+    pub networks: Vec<graftyard_identity::NetworkRows>,
 }
 
 impl Ident {
@@ -182,7 +184,7 @@ impl Ident {
             let row = InstallationRow { app: a, repos: c.repos.clone(), permissions: everything() };
             owner.apply(&AuthzEvent::Installation { id: c.installation, row: Some(row), not_before: Timestamp(0) });
         }
-        Ident { names, tokens, owner, bases: Vec::new() }
+        Ident { names, tokens, owner, bases: Vec::new(), networks: Vec::new() }
     }
 
     pub fn dep(&self, c: ChainId, install: &AuthzFold) -> IdentityDep {
@@ -205,6 +207,13 @@ impl Ident {
                     .or(self.bases.first())
                     .cloned()
                     .unwrap_or(graftyard_identity::BaseRows { repo: r, rows: Default::default() }),
+            ),
+            ChainId::Network(n) => IdentityDep::Network(
+                self.networks
+                    .iter()
+                    .find(|r| r.network == Some(n))
+                    .cloned()
+                    .unwrap_or(graftyard_identity::NetworkRows { network: Some(n), forks: Default::default() }),
             ),
             other => panic!("unexpected dep {other}"),
         }
@@ -369,6 +378,7 @@ pub fn repo_reads() -> Vec<Format> {
         graftyard_git::import::REPO_FORMAT_IMPORT,
         graftyard_git::lifecycle::REPO_FORMAT_DETACH,
         graftyard_git::import::REPO_FORMAT_IMPORT_BLOBS,
+        graftyard_git::gc::REPO_FORMAT_GC_NETWORK,
     ]
 }
 

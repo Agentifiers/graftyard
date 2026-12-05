@@ -1318,12 +1318,25 @@ pub const BASE_TABLES: [&str; 12] = [
 /// What a repository chain's `dep` read answers: `BASE_TABLES`' rows of its core tier, never the whole fold.
 pub fn base_rows(fold: &RepoFold) -> Option<graftyard_identity::BaseRows> {
     let repo = fold.repo?;
-    let rows = BASE_TABLES
+    let mut rows: std::collections::BTreeMap<String, std::collections::BTreeMap<_, _>> = BASE_TABLES
         .iter()
         .map(|t| ((*t).to_owned(), Read::prefix(&*fold.core, t, &[]).into_iter().collect()))
         .filter(|(_, r): &(String, std::collections::BTreeMap<_, _>)| !r.is_empty())
         .collect();
+    // F229's network GC reads a member's GC state, and a fork's push the root's, through this same dep
+    // (`crate::gc::GcDep`). A map, so a reader of an older release ignores the table; deps are never stored.
+    let gc = crate::gc::GcDep::of(&*fold.core);
+    let row = vec![Val::Blob(postcard::to_allocvec(&gc).expect("a GC dep encodes").into())];
+    rows.insert("gc_dep".to_owned(), std::iter::once((Vec::new(), row)).collect());
     Some(graftyard_identity::BaseRows { repo, rows })
+}
+
+/// A fork's root, when the fork has GC on: the chain its push guard and `GcCmd::Seen` read (F229).
+fn gc_root(core: &(impl Read + ?Sized)) -> Option<RepoId> {
+    crate::gc::start(core)?;
+    let f = crate::tiers::fork(core)?;
+    f.fork_of?;
+    Some(f.network.root())
 }
 
 impl Push {
@@ -1334,10 +1347,28 @@ impl Push {
     /// committed entry can meet the rule before an expiring `Collect` commits, and only a leader of this release
     /// records one (`crate::gc::expired_at` is the activation point); a follower's `verify` checks events, never
     /// `walked`.
-    fn walked_past_gc(&self, core: &dyn Read) -> Result<(), PushErr> {
+    ///
+    /// On a fork with GC on (F229, `network-gc`), `walked` is the disk's cursor on the **root** chain, and the bound is
+    /// `crate::gc::fork_guard`: the root's newest expiring network run as the root dep read it, or this fork's own
+    /// `Seen` of the root, whichever is higher. A fork never commits an expiring `Collect` of its own (`gc::plan`), so
+    /// its own `expired_at` is always `None`, and no committed fork push was judged against another meaning of
+    /// `walked`. A root dep that could not be read bounds by the `Seen` alone: a push it lets through on a stale disk
+    /// committed before the member's next `Seen`, and the confirming run's walk, which follows that `Seen`, rescues
+    /// what it reaches.
+    fn walked_past_gc(&self, core: &dyn Read, deps: &[(ChainId, IdentityDep)]) -> Result<(), PushErr> {
         let names = self.pack.is_some() || self.updates.iter().any(|u| u.new.is_some());
         let walked = self.walked.unwrap_or_default();
-        match crate::gc::expired_at(core) {
+        let bound = match gc_root(core) {
+            Some(root) => {
+                let dep = deps.iter().find_map(|(c, d)| match d {
+                    IdentityDep::Repo(b) if *c == ChainId::Repo(root) && b.repo == root => crate::gc::GcDep::read(b),
+                    _ => None,
+                });
+                crate::gc::fork_guard(core, dep.as_ref())
+            }
+            None => crate::gc::expired_at(core),
+        };
+        match bound {
             Some(expired) if names && walked < expired => Err(PushErr::GcBehind { walked, expired }),
             _ => Ok(()),
         }
@@ -2483,6 +2514,12 @@ impl Command for Push {
         if self.audit.is_some() && matches!(self.actor.credential, Credential::Stored(_)) && !d.contains(&install) {
             d.push(install);
         }
+        // A fork with GC on reads its root for GC's guard (F229, `walked_past_gc`).
+        if let Some(root) = gc_root(&*fold.core)
+            && !d.contains(&ChainId::Repo(root))
+        {
+            d.push(ChainId::Repo(root));
+        }
         if let (Some(owner), Some((base, _))) =
             (self.base_owner, crate::tiers::fork(&*fold.core).and_then(|f| f.fork_of))
         {
@@ -2508,7 +2545,7 @@ impl Command for Push {
         if !may_write(&self.actor, s, deps) {
             return Err(PushErr::Forbidden);
         }
-        self.walked_past_gc(s.core())?;
+        self.walked_past_gc(s.core(), deps)?;
         // The class from the install's rows this entry read, never the edge's: an unflagged App is not an `Agent` in
         // the first decision after the unflag commits (LF-2).
         let install = install_authz(deps);
@@ -2668,6 +2705,9 @@ pub enum RepoCmd {
     SiteAdmin(crate::site_admin::SiteAdminCmd),
     /// One step of an import (`crate::import`), `{"import": ..}`, format `crate::import::REPO_FORMAT_IMPORT`.
     Import(crate::import::ImportCmd),
+    /// F229's network GC (`crate::gc::GcCmd`), `{"gc": ..}`, format `crate::gc::REPO_FORMAT_GC_NETWORK`: only a
+    /// leader of this release sends it.
+    Gc(crate::gc::GcCmd),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2684,6 +2724,8 @@ pub enum RepoOut {
     /// A site admin's unlock committed.
     SiteAdmin,
     Import(crate::import::ImportOut),
+    /// A `GcCmd` committed.
+    Gc,
 }
 
 /// An issue command's refusal carries its render request too, so the member renders the client's error reply.
@@ -2696,6 +2738,7 @@ pub enum RepoErr {
     Lifecycle(crate::lifecycle::LifecycleErr),
     SiteAdmin(crate::site_admin::SiteAdminErr),
     Import(crate::import::ImportErr),
+    Gc(crate::gc::GcErr),
 }
 
 impl crate::smart::PushOutOf for RepoOut {
@@ -2711,7 +2754,8 @@ impl crate::smart::PushOutOf for RepoOut {
             | RepoOut::Counts(_)
             | RepoOut::RunChecks(_)
             | RepoOut::SiteAdmin
-            | RepoOut::Import(_) => None,
+            | RepoOut::Import(_)
+            | RepoOut::Gc => None,
         }
     }
 }
@@ -2732,6 +2776,7 @@ impl Serialize for RepoCmd {
             RunChecks(&'a crate::run_checks::RunChecksCmd),
             SiteAdmin(&'a crate::site_admin::SiteAdminCmd),
             Import(&'a crate::import::ImportCmd),
+            Gc(&'a crate::gc::GcCmd),
         }
         match self {
             RepoCmd::Push(p) => p.serialize(s),
@@ -2746,6 +2791,7 @@ impl Serialize for RepoCmd {
             RepoCmd::RunChecks(c) => Tagged::RunChecks(c).serialize(s),
             RepoCmd::SiteAdmin(c) => Tagged::SiteAdmin(c).serialize(s),
             RepoCmd::Import(c) => Tagged::Import(c).serialize(s),
+            RepoCmd::Gc(c) => Tagged::Gc(c).serialize(s),
         }
     }
 }
@@ -2780,6 +2826,8 @@ impl<'de> Deserialize<'de> for RepoCmd {
             serde_json::from_value(c).map(RepoCmd::SiteAdmin).map_err(D::Error::custom)
         } else if let Some(c) = one("import") {
             serde_json::from_value(c).map(RepoCmd::Import).map_err(D::Error::custom)
+        } else if let Some(c) = one("gc") {
+            serde_json::from_value(c).map(RepoCmd::Gc).map_err(D::Error::custom)
         } else {
             Err(D::Error::custom("not a repository command"))
         }
@@ -2801,6 +2849,7 @@ impl Record for RepoCmd {
             RepoCmd::RunChecks(c) => c.encode(out),
             RepoCmd::SiteAdmin(c) => c.encode(out),
             RepoCmd::Import(c) => c.encode(out),
+            RepoCmd::Gc(c) => c.encode(out),
         }
     }
 }
@@ -2846,6 +2895,7 @@ impl Command for RepoCmd {
             RepoCmd::RunChecks(c) => c.format(),
             RepoCmd::SiteAdmin(c) => c.format(),
             RepoCmd::Import(c) => c.format(),
+            RepoCmd::Gc(_) => crate::gc::REPO_FORMAT_GC_NETWORK,
         }
     }
     fn tiers(&self) -> TierSet {
@@ -2862,6 +2912,7 @@ impl Command for RepoCmd {
             RepoCmd::RunChecks(c) => c.tiers(),
             RepoCmd::SiteAdmin(c) => c.tiers(),
             RepoCmd::Import(c) => c.tiers(),
+            RepoCmd::Gc(_) => TierSet::CORE,
         }
     }
     /// A Graftyard-run create reads its user's committed writes: a demoted actor may not create one.
@@ -2883,6 +2934,7 @@ impl Command for RepoCmd {
             RepoCmd::Counts(_) | RepoCmd::ConsumerCursor(_) | RepoCmd::RunChecks(_) => SmallVec::new(),
             RepoCmd::SiteAdmin(c) => c.deps(),
             RepoCmd::Import(c) => c.deps(fold),
+            RepoCmd::Gc(c) => c.deps(fold),
         }
     }
     fn decide(
@@ -2931,6 +2983,7 @@ impl Command for RepoCmd {
                 c.decide(s, deps).map(|(e, ())| (e, RepoOut::SiteAdmin)).map_err(RepoErr::SiteAdmin)
             }
             RepoCmd::Import(c) => c.decide(s, deps).map(|(e, o)| (e, RepoOut::Import(o))).map_err(RepoErr::Import),
+            RepoCmd::Gc(c) => c.decide(s, deps).map(|e| (e, RepoOut::Gc)).map_err(RepoErr::Gc),
         }
     }
     fn replay(&self, events: &[RepoEvent]) -> RepoOut {
@@ -2949,6 +3002,7 @@ impl Command for RepoCmd {
             RepoCmd::RunChecks(c) => RepoOut::RunChecks(c.replay(events)),
             RepoCmd::SiteAdmin(_) => RepoOut::SiteAdmin,
             RepoCmd::Import(c) => RepoOut::Import(c.replay(events)),
+            RepoCmd::Gc(_) => RepoOut::Gc,
         }
     }
     /// An issue command without its `render`, the reply the leader renders from its `&Acked`, which no event stores:

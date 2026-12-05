@@ -266,6 +266,11 @@ impl SiteHost<'_> {
 /// How many forks the network chain lists, through its leader's `fresh`; 0 when it has no group, which the first
 /// fork's `ForkAdded` creates.
 async fn network_forks(env: &Env, n: NetworkId) -> std::result::Result<usize, String> {
+    Ok(network_fold(env, n).await?.forks.len())
+}
+
+/// The network chain's fold through its leader's `fresh`; empty when it has no group yet.
+async fn network_fold(env: &Env, n: NetworkId) -> std::result::Result<git::network::NetworkFold, String> {
     let owner = crate::member::repo_owner(env, n.root()).await?;
     let record = crate::member::owner_record(env, owner).await?;
     let site = crate::SiteEnv::read(env).map_err(|e| e.to_string())?;
@@ -273,11 +278,18 @@ async fn network_forks(env: &Env, n: NetworkId) -> std::result::Result<usize, St
     let q = serde_json::json!({ "q": { "dep": true } }).to_string();
     let Some((v, _, _)) = graftyard_lookup::call_opt(&b, ChainId::Network(n), &record, "/read", q.as_bytes()).await?
     else {
-        return Ok(0);
+        return Ok(git::network::NetworkFold::new(n));
     };
     let bytes = v.get("value").and_then(serde_json::Value::as_str).and_then(crate::host::unhex).ok_or("no fold")?;
-    let fold: git::network::NetworkFold = graftyard_raft::codec::from_bytes(&bytes).map_err(|e| e.to_string())?;
-    Ok(fold.forks.len())
+    graftyard_raft::codec::from_bytes(&bytes).map_err(|e| e.to_string())
+}
+
+/// F229: one member's `MemberRoots` from its leader (`{"gcRoots": true}`).
+async fn member_roots(env: &Env, repo: graftyard_types::RepoId) -> std::result::Result<git::gc::MemberRoots, String> {
+    let record = crate::release::record_for(env, ChainId::Repo(repo)).await?;
+    let q = serde_json::json!({ "q": { "gcRoots": true } });
+    let (v, _) = crate::lookup::call(env, ChainId::Repo(repo), &record, "/read", &q).await?;
+    serde_json::from_value(v["value"].clone()).map_err(|e| format!("repo:{}: gcRoots: {e}", repo.0.0))
 }
 
 impl ArchiveHost for SiteHost<'_> {
@@ -410,6 +422,51 @@ impl ArchiveHost for SiteHost<'_> {
             return git::gc::Plan::Run { expire };
         }
         git::gc::Plan::Run { expire: Vec::new() }
+    }
+
+    /// F229, on a root whose site runs network GC (`GRAFTYARD_GC_EXPIRE_NETWORK`, which a site day sets only after
+    /// every site runs the release whose shards answer `x-graft-walked` with the root's cursor for a fork push): the
+    /// network chain's forks, each member's roots from its leader, and `network_step` on this leader's fold. A read
+    /// that fails is `None`, and the root's run expires nothing.
+    async fn network_step(
+        &self,
+        root: &git::gc::RunInputs,
+    ) -> Option<(Vec<graftyard_types::RepoId>, git::gc::NetworkStep)> {
+        let on = git::gc::enabled(self.h.env.var("GRAFTYARD_GC_EXPIRE_NETWORK").ok().map(|v| v.to_string()).as_deref());
+        if !on {
+            return None;
+        }
+        let network = self.network()?;
+        let fold = network_fold(&self.h.env, network).await.ok()?;
+        if fold.forks.is_empty() {
+            return None;
+        }
+        let forks: Vec<_> = fold.forks.keys().copied().collect();
+        let mut members = Vec::new();
+        for r in &forks {
+            members.push(member_roots(&self.h.env, *r).await.ok()?);
+        }
+        let core = self.h.core.borrow();
+        let c = core.as_ref().filter(|c| c.m.role() == Role::Leader)?;
+        let step = git::gc::network_step(&*c.m.group_fold().fold.core, root.clone(), &members);
+        Some((forks, step))
+    }
+
+    async fn commit_gc(
+        &self,
+        chain: ChainId,
+        cmd: git::gc::GcCmd,
+    ) -> std::result::Result<std::result::Result<Index, serde_json::Value>, String> {
+        let record = crate::release::record_for(&self.h.env, chain).await?;
+        let rid = cmd.request();
+        let cmd = serde_json::to_value(git::repo::RepoCmd::Gc(cmd)).map_err(|e| e.to_string())?;
+        let site = crate::SiteEnv::read(&self.h.env).map_err(|e| e.to_string())?;
+        let b = graftyard_lookup::Bindings { env: &self.h.env, sites: &site.sites };
+        let done = graftyard_lookup::commit_as(&b, chain, &record, rid, cmd).await?;
+        match done.get("ok").and_then(|o| o.get("index")).and_then(serde_json::Value::as_u64) {
+            Some(i) => Ok(Ok(Index(i))),
+            None => Ok(Err(done)),
+        }
     }
 
     fn gc_inputs(&self, expire: Vec<Index>) -> Option<git::gc::RunInputs> {

@@ -10,7 +10,7 @@ use worker::{Conditional, Container, Fetcher, Headers, Include, Method, Request,
 
 use crate::bucket::{Bucket, ObjectInfo, PutNew, StoreError};
 use crate::catchup::{Fetched, IdxRange, Ingested, Rehydrating, Report, Saved, ShardIo, StoredMs, idx_range};
-use crate::ingest::ChainLog;
+use crate::ingest::{ChainLog, Load};
 use crate::key::R2Key;
 use crate::pack::{Marker, PackId, PackIndex};
 use crate::shard::{DiskRepo, IngestCursor, RegionCheck, Renewal, evict_plan, refns_param, region_check, renewal};
@@ -2242,6 +2242,81 @@ impl ShardIo for Io<'_, '_> {
             out.extend(markers(*b, self.network).await?);
         }
         Ok(out)
+    }
+    /// Each rescue pack streamed from the first bucket whose copy matches into `/spool&rescue=1` (a pack no bucket
+    /// holds any more is left out: the sweeper deleted it, so it cannot hold a base a held run needs), then each load
+    /// through `/ingest&rescue=1`, spooled first when stored, then `/rescue-drop`. A 424 is a base in neither.
+    async fn rescue(&self, packs: &[(PackId, Digest)], loads: &[&Load]) -> Result<Vec<bool>, StoreError> {
+        let net = self.network.0.0;
+        for (id, checksum) in packs {
+            let key = R2Key::Pack { network: self.network, id: *id }.to_string();
+            let path = format!("/spool?net={net}&rescue=1&sha256={}", checksum.hex());
+            crate::catchup::first_copy(self.buckets, |b: &&R2| {
+                let (b, key, path) = (*b, key.clone(), path.clone());
+                async move {
+                    let Some(mut r) = self.host.put_stream(b, &key, Method::Post, &path).await? else {
+                        return Ok(None);
+                    };
+                    match r.status_code() {
+                        200 => Ok(Some(())),
+                        422 if r.text().await.unwrap_or_default().starts_with("checksum") => Ok(None),
+                        c => Err(StoreError(format!("{path}: {c} {}", r.text().await.unwrap_or_default()))),
+                    }
+                }
+            })
+            .await?;
+        }
+        let mut out = Vec::with_capacity(loads.len());
+        let mut err = None;
+        for l in loads {
+            let r = match l {
+                Load::Inline { bytes, .. } => {
+                    let sum = Digest(<sha2::Sha256 as sha2::Digest>::digest(bytes).into());
+                    let path = format!("/ingest?net={net}&rescue=1&sha256={}", sum.hex());
+                    self.host.call(Method::Post, &path, Some(bytes.clone()), &[]).await
+                }
+                Load::Stored { id, checksum, .. } => {
+                    match self.fetch_stored(*id, *checksum, false).await {
+                        Ok(Fetched::Have) => {
+                            out.push(true);
+                            continue;
+                        }
+                        Ok(Fetched::Spooled) => {}
+                        Err(e) => {
+                            err = Some(e);
+                            break;
+                        }
+                    }
+                    let path = format!("/ingest?net={net}&rescue=1&spooled=1&sha256={}", checksum.hex());
+                    self.host.call(Method::Post, &path, None, &[]).await
+                }
+            };
+            match r {
+                Ok(r) if r.status_code() == 200 => {
+                    discard(&r);
+                    out.push(true);
+                }
+                Ok(r) if r.status_code() == 424 => {
+                    discard(&r);
+                    out.push(false);
+                }
+                Ok(mut r) => {
+                    let t = r.text().await.unwrap_or_default();
+                    err = Some(StoreError(format!("rescue ingest: {} {t}", r.status_code())));
+                    break;
+                }
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        // Dropped whatever the ingests answered; a drop that fails leaves them to the container's hourly sweep.
+        let _ = self.host.ok(Method::Post, &format!("/rescue-drop?net={net}"), None).await;
+        match err {
+            Some(e) => Err(e),
+            None => Ok(out),
+        }
     }
 }
 

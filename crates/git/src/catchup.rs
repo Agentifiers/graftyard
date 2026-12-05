@@ -191,6 +191,13 @@ pub trait ShardIo {
     async fn make_room(&self, incoming: u64) -> Result<Vec<i64>, StoreError>;
     /// The network's `Committed` markers from every bucket of the placement.
     async fn markers(&self) -> Result<Vec<(PackId, Marker)>, StoreError>;
+    /// F229's rescue (`decisions/DECISIONS.md`, "`network-gc`"): `packs`, stored packs by checksum, staged beside the
+    /// repository where only these ingests' `index-pack --fix-thin` and object checks see them, then each of `loads`
+    /// ingested in order with them, then the staged packs dropped. One answer per load: `false` when its base or a
+    /// linked object is in neither the disk nor the staged packs. The default rescues nothing.
+    async fn rescue(&self, _packs: &[(PackId, Digest)], loads: &[&Load]) -> Result<Vec<bool>, StoreError> {
+        Ok(vec![false; loads.len()])
+    }
 }
 
 /// The order a shard on site `me` reads a stored pack's buckets in: its own site's first, then the others in site
@@ -683,6 +690,41 @@ fn unresolved(chain: ChainId, n: usize, from: Index, to: Index) -> StoreError {
     StoreError(format!("{chain}: {n} packs of entries {}..={} have bases no pack provides", from.0, to.0))
 }
 
+/// How a catch-up's error starts when a committed entry's packs missed a base even with the root's network GC packs
+/// staged (`rescue`): a defect the shard pages for (`rescue_missed`), never a lag.
+const RESCUE_MISSED: &str = "rescue missed: ";
+
+/// Whether a catch-up's error is a base missing after F229's rescue, which the shard pages.
+pub fn rescue_missed(e: &str) -> bool {
+    e.contains(RESCUE_MISSED)
+}
+
+/// F229's rescue of a committed entry's packs that missed a base (`decisions/DECISIONS.md`, "`network-gc`"): a fork's
+/// push validated against a disk that still held objects a concurrent network GC run then took off every other
+/// disk. The root's GC read names the packs that may hold them (`crate::gc::GcRead::rescue`: an unconfirmed expiring
+/// run's consumed packs, then the packs the set keeps, the confirming run's live pack among them). `None` when the
+/// root names none, so the caller's `Unresolved` stands as before; otherwise how many of `plan`'s packs the disk does
+/// not hold still miss.
+async fn rescue<I: ShardIo, L: ChainLog>(
+    io: &I,
+    log: &L,
+    network: NetworkId,
+    plan: &[Load],
+) -> Result<Option<usize>, StoreError> {
+    let Some(g) = log.head(ChainId::Repo(network.root())).await?.gc else { return Ok(None) };
+    let ids = g.rescue();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let marks: BTreeMap<PackId, Marker> = io.markers().await?.into_iter().collect();
+    let packs: Vec<(PackId, Digest)> = ids.iter().filter_map(|id| Some((*id, marks.get(id)?.checksum))).collect();
+    let sums: Vec<Digest> = plan.iter().map(load_sum).collect();
+    let held = io.have(&sums).await?;
+    let left: Vec<&Load> = plan.iter().zip(&sums).filter(|(_, s)| !held.contains(s)).map(|(l, _)| l).collect();
+    let done = io.rescue(&packs, &left).await?;
+    Ok(Some(done.iter().filter(|d| !**d).count()))
+}
+
 /// The work a page's entries ask for: a catch-up applies their packs and ref changes and saves its cursor; a
 /// rehydrate's tail ingests their packs not yet loaded and saves its tail cursor.
 enum Mode<'a> {
@@ -745,9 +787,15 @@ fn marked_gc(
         .collect()
 }
 
-/// `markers` less the packs a GC run of their chain replaced.
+/// `markers` less the packs a GC run of their chain replaced, and the member packs a network run of any chain here
+/// consumed (F229: the root's `GcRead` names them).
 fn unreplaced(markers: Vec<(PackId, Marker)>, gc: &BTreeMap<ChainId, crate::gc::GcRead>) -> Vec<(PackId, Marker)> {
-    markers.into_iter().filter(|(id, m)| !gc.get(&m.chain).is_some_and(|g| g.replaced(*id, m.index))).collect()
+    markers
+        .into_iter()
+        .filter(|(id, m)| {
+            !gc.get(&m.chain).is_some_and(|g| g.replaced(*id, m.index)) && !gc.values().any(|g| g.member_replaced(*id))
+        })
+        .collect()
 }
 
 /// The stored packs each chain's GC keeps now.
@@ -808,7 +856,7 @@ async fn follow<I: ShardIo, S: Saved, L: ChainLog>(
         let next = Index(last.0 + 1);
         let held = inline_bytes(&page) + inline_bytes(&rest);
         let mut most = held;
-        let apply = apply_page(io, saved, disk, chain, from, last, page, mode, t, now);
+        let apply = apply_page(io, saved, log, disk, chain, from, last, page, mode, t, now);
         // The next page is read beside this one only when this piece goes on to it.
         if next <= to && !full {
             let (r, p) = futures_util::future::join(apply, log.entries(chain, next, to)).await;
@@ -847,9 +895,10 @@ pub fn head_param(head: Option<&str>) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn apply_page<I: ShardIo, S: Saved>(
+async fn apply_page<I: ShardIo, S: Saved, L: ChainLog>(
     io: &I,
     saved: &S,
+    log: &L,
     disk: &str,
     chain: ChainId,
     from: Index,
@@ -892,11 +941,18 @@ async fn apply_page<I: ShardIo, S: Saved>(
                 .collect();
             drop(page);
             let ingested = ingest_all(io, &plan, &BTreeSet::new(), &mut t.calls).await?;
-            lap(&mut t.ms.ingest);
             match ingested {
                 Ok(n) => t.packs += n,
-                Err(n) => return Err(Stop::Unresolved(unresolved(chain, n, from, last))),
+                Err(n) => match rescue(io, log, net, &plan).await? {
+                    Some(0) => t.packs += plan.len(),
+                    Some(m) => {
+                        let e = unresolved(chain, m, from, last);
+                        return Err(Stop::Unresolved(StoreError(format!("{RESCUE_MISSED}{}", e.0))));
+                    }
+                    None => return Err(Stop::Unresolved(unresolved(chain, n, from, last))),
+                },
             }
+            lap(&mut t.ms.ingest);
             t.refs += changes.len();
             io.apply_refs(&changes, None, *repack).await?;
             lap(&mut t.ms.refs);
@@ -922,10 +978,17 @@ async fn apply_page<I: ShardIo, S: Saved>(
                 }
             }
             let ingested = ingest_all(io, &plan, &promoted, &mut t.calls).await?;
-            lap(&mut t.ms.ingest);
             if let Err(n) = ingested {
-                return Err(Stop::Unresolved(unresolved(chain, n, from, last)));
+                match rescue(io, log, state.tail.network, &plan).await? {
+                    Some(0) => {}
+                    Some(m) => {
+                        let e = unresolved(chain, m, from, last);
+                        return Err(Stop::Unresolved(StoreError(format!("{RESCUE_MISSED}{}", e.0))));
+                    }
+                    None => return Err(Stop::Unresolved(unresolved(chain, n, from, last))),
+                }
             }
+            lap(&mut t.ms.ingest);
             state.tail.advance(chain, last);
             saved.put_rehydrating(disk, state).await?;
             lap(&mut t.ms.save);

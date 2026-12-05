@@ -73,6 +73,8 @@
     {"Attachment": {"id": 903, "n": 1, "comment": null, "name": "shot.png", "content_type": "image/png", "blob": {"oid": "@d:0b", "bytes": 10, "sites": 7}, "uploader": 5}}
   ],
   "variants": [
-    {"kind": "Gc.Windows", "first": 53, "event": {"Gc": {"Windows": {"cruft_keep_ms": 60000, "ref_log_keep_ms": 120000, "consumed_keep_ms": 30000, "every_ms": 60000}}}}
+    {"kind": "Gc.Windows", "first": 53, "event": {"Gc": {"Windows": {"cruft_keep_ms": 60000, "ref_log_keep_ms": 120000, "consumed_keep_ms": 30000, "every_ms": 60000}}}},
+    {"kind": "Gc.Network", "first": 60, "event": {"Gc": {"Network": {"collect": {"read_at": 1, "moves": 0, "consumed": [], "live": {"stored": {"id": "00000000000000000000000060", "checksum": "@d:60", "bytes": 500, "sites": 7}}, "cruft": null, "expire": []}, "members": [{"repo": 77, "read_at": 3, "moves": 2, "consumed": []}], "confirms": null}}}},
+    {"kind": "Gc.Seen", "first": 60, "event": {"Gc": {"Seen": {"root": 5}}}}
   ]
 }

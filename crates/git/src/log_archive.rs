@@ -10,7 +10,7 @@
 
 use graftyard_fold::{archive_due_walk, archive_header, encode_archive_row};
 use graftyard_raft::{Format, LogEntry, codec};
-use graftyard_types::{ChainId, Digest, Index, RequestId, Timestamp, Ulid};
+use graftyard_types::{ChainId, Digest, Index, RepoId, RequestId, Timestamp, Ulid};
 use sha2::{Digest as _, Sha256};
 
 use crate::key::R2Key;
@@ -611,6 +611,7 @@ pub trait ArchiveHost {
     fn gc_inputs(&self, _expire: Vec<Index>) -> Option<crate::gc::RunInputs> {
         None
     }
+
     /// The run's two packs from the network's home shard, caught up past `inputs.read_at`, each validated and placed
     /// as a promotion is: `live`, and `cruft` unless no object was left. `None` when every shard it would ask is
     /// stopped.
@@ -620,6 +621,21 @@ pub trait ArchiveHost {
         _request: RequestId,
     ) -> Result<Option<(PackRef, Option<PackRef>)>, String> {
         Ok(None)
+    }
+    /// F229: on a root whose network lists forks and whose site runs network GC (`GRAFTYARD_GC_EXPIRE_NETWORK`), the
+    /// forks the network chain lists and the root's next network step over `root`, its own inputs, with each member's
+    /// roots read from its leader (`crate::gc::network_step` on the leader's fold). `None` on any other chain, or when
+    /// a read fails: the root then runs as before and expires nothing (`gc::plan`'s `members`).
+    async fn network_step(&self, _root: &crate::gc::RunInputs) -> Option<(Vec<RepoId>, crate::gc::NetworkStep)> {
+        None
+    }
+    /// Commits a `GcCmd` on `chain`, through its leader, under `request`: its index, or the refusal's JSON.
+    async fn commit_gc(
+        &self,
+        _chain: ChainId,
+        _cmd: crate::gc::GcCmd,
+    ) -> Result<Result<Index, serde_json::Value>, String> {
+        Err("this host commits no network GC".into())
     }
 }
 
@@ -778,6 +794,10 @@ async fn gc<H: ArchiveHost>(h: &H, run: &mut Run, v: &View, range_max: u64, prom
         return Ok(s);
     }
     let Some(inputs) = h.gc_inputs(expire) else { return Ok(Step::Idle) };
+    // F229: a root with forks runs one network run through `GcCmd` (`network-gc`).
+    if let Some((forks, next)) = h.network_step(&inputs).await {
+        return network_gc(h, v, forks, next).await;
+    }
     let request = gc_request(v.chain, inputs.read_at, inputs.moves);
     let Some((live, cruft)) = h.gc_run(&inputs, request).await? else { return Ok(Step::Idle) };
     if !matches!(live, PackRef::Stored { .. }) || cruft.as_ref().is_some_and(|c| !matches!(c, PackRef::Stored { .. })) {
@@ -789,6 +809,42 @@ async fn gc<H: ArchiveHost>(h: &H, run: &mut Run, v: &View, range_max: u64, prom
         h.mark(p, index).await;
     }
     Ok(Step::Collected { read_at: inputs.read_at, index })
+}
+
+/// F229's network run (`crate::gc::network_step`): `Seen` to every member short of an unconfirmed expiring run, else
+/// the shard's two packs over every member's roots, committed as `GcCmd::Collect` on the root. A refusal is read again
+/// next step; a `NotSeen` sends that member's `Seen` first.
+async fn network_gc<H: ArchiveHost>(
+    h: &H,
+    v: &View,
+    forks: Vec<RepoId>,
+    next: crate::gc::NetworkStep,
+) -> Result<Step, String> {
+    use crate::gc::{GcCmd, NetworkStep};
+    let ChainId::Repo(root_repo) = v.chain else { return Ok(Step::Idle) };
+    match next {
+        NetworkStep::Seen(short) => {
+            for m in short {
+                let request = gc_request(ChainId::Repo(m), v.commit, 0);
+                h.commit_gc(ChainId::Repo(m), GcCmd::Seen { root: root_repo, request }).await?.ok();
+            }
+            Ok(Step::Idle)
+        }
+        NetworkStep::Run { inputs, members, confirms } => {
+            let request = gc_request(v.chain, inputs.read_at, inputs.moves);
+            let Some((live, cruft)) = h.gc_run(&inputs, request).await? else { return Ok(Step::Idle) };
+            let run = inputs.network(live.clone(), cruft.clone(), members, confirms);
+            match h.commit_gc(v.chain, GcCmd::Collect { run: Box::new(run), forks, request }).await? {
+                Ok(index) => {
+                    for p in std::iter::once(&live).chain(cruft.as_ref()) {
+                        h.mark(p, index).await;
+                    }
+                    Ok(Step::Collected { read_at: inputs.read_at, index })
+                }
+                Err(_) => Ok(Step::Idle),
+            }
+        }
+    }
 }
 
 async fn step_in<H: ArchiveHost>(
