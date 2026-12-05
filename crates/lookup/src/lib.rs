@@ -925,8 +925,17 @@ where
                     continue;
                 }
                 Answer::Reply => {
+                    let v = r.map(|(_, v)| v).unwrap_or_default();
+                    // F321: a bootstrap member joined with no committed config is no group either, as a 409 is: a
+                    // create whose other joins were refused leaves one such member, and read as a group it never let
+                    // `create` run again (graft-m2b `repo:17235970`, 34 minutes at 503).
+                    if matches!(step, Step::Bootstrap { .. }) && no_config(&v) {
+                        last = format!("{name}: no config");
+                        unjoined += 1;
+                        continue;
+                    }
                     others += 1;
-                    r.map(|(_, v)| v).unwrap_or_default()
+                    v
                 }
             };
             if let Some(nl) = v.pointer("/error/notLeader").or_else(|| v.pointer("/done/notLeader")) {
@@ -1896,6 +1905,13 @@ fn classify(r: Option<(u16, &Value)>, bootstrap: bool) -> Answer {
         return Answer::Skip("busy".into());
     }
     Answer::Reply
+}
+
+/// Whether a member's answer is `NotLeader` with no committed config: a member joined to a group that never built.
+fn no_config(v: &Value) -> bool {
+    v.pointer("/error/notLeader")
+        .or_else(|| v.pointer("/done/notLeader"))
+        .is_some_and(|nl| nl.get("config").is_none_or(Value::is_null))
 }
 
 /// `call_opt` for a group that must exist: no group is an error, which `is_no_group` reads.
@@ -5174,6 +5190,59 @@ mod tests {
         // A later reply names a leader on another site: the member kept is not that leader, so none is cached.
         learn_leader(chain, &json!({ "meta": { "term": 4, "leader": 1 } }));
         assert_eq!(cached_leader(chain), None, "site 0's member is not site 1's leader");
+    }
+
+    /// F321: a create whose joins a majority refused (graft-m2b `repo:17235970`: `#f0` and `#f1` answered 409 while the
+    /// repository's `Names` shard was created on first use) leaves one member joined with no committed config. Every
+    /// later read must see no group on its first pass, as with no member joined, so the finisher's next pass runs
+    /// `create` again; read as a group, it answered "no config" after LOOKUP_FOR on every pass, 34 minutes at 503. A
+    /// member that holds a config, or that is not a bootstrap name, still makes the read wait for a leader.
+    #[test]
+    fn a_minority_join_with_no_config_reads_as_no_group() {
+        use futures_util::FutureExt;
+        let chain = ChainId::Repo(graftyard_types::RepoId(graftyard_types::DbId(17235970)));
+        let joined =
+            json!({ "error": { "notLeader": { "term": 1, "leader": null, "config": null } }, "meta": { "term": 1 } });
+        let configured = {
+            let m = |s: u8| graftyard_types::Member::new(chain, SiteId(s), graftyard_types::MemberKind::Full, s, 1);
+            json!({ "error": { "notLeader": { "term": 1, "leader": null, "config": { "index": 1, "config": { "normal": {
+                "voters": [m(0), m(1), m(2)], "learners": [], "home": 1, "generation": 1 } } } } }, "meta": { "term": 1 } })
+        };
+        let refused = json!({ "refused": { "notJoined": true } });
+        let read = |site0: Value, step: Step| {
+            let (clock, c2) = (std::rc::Rc::new(std::cell::Cell::new(0u64)), std::cell::Cell::new(0u64));
+            let c1 = clock.clone();
+            let c3 = clock.clone();
+            forget_all();
+            let out = lookup(
+                chain,
+                move || c1.get(),
+                move |k| {
+                    let v: Vec<_> = (0..3u8).map(|s| (SiteId(s), format!("{chain}#1#f{s}"), step)).collect();
+                    async move { (k == 0).then_some(v) }
+                },
+                |s, _name, _by| {
+                    let a = if s.0 == 2 { Some((200, site0.clone())) } else { Some((409, refused.clone())) };
+                    async move { a }
+                },
+                |_about: Target, _term, _all| async { None },
+                move |d: Duration| {
+                    c3.set(c3.get() + d.as_millis() as u64);
+                    async {}
+                },
+            )
+            .now_or_never()
+            .expect("ready");
+            c2.set(clock.get());
+            (out, c2.get())
+        };
+        let (out, waited) = read(joined.clone(), Step::Bootstrap { depth: 0 });
+        assert_eq!(out, Ok(None), "no group, so `create` runs again");
+        assert_eq!(waited, 0, "on the first pass, not after LOOKUP_FOR");
+        let (out, waited) = read(configured, Step::Bootstrap { depth: 0 });
+        assert!(out.is_err() && waited >= LOOKUP_FOR.as_millis() as u64, "a configured member is a group: {out:?}");
+        let (out, _) = read(joined, Step::Registry { depth: 0 });
+        assert!(out.is_err(), "a registry row's member is not a bootstrap name's 409: {out:?}");
     }
 
     /// A group whose leader is truly gone is still elected without `create`: every voter answers `NotLeader` naming
