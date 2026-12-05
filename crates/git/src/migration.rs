@@ -505,7 +505,12 @@ pub fn plan(
         let url = s(v, "url").unwrap_or_default();
         let (n, id) = (url_id(url, "/pull/"), url_id(url, "#pullrequestreview-"));
         let (Some(n), Some(id)) = (n, id) else { return Err(format!("{url:?} names no review")) };
-        let state = match s(v, "state") {
+        // A real export gives the state as a number (40 for an approval, F253), not a string.
+        let state = match v
+            .get("state")
+            .map(|x| x.as_u64().map_or_else(|| x.as_str().unwrap_or("").to_owned(), |n| n.to_string()))
+            .as_deref()
+        {
             Some("APPROVED") | Some("approved") | Some("40") => ReviewState::Approved,
             Some("CHANGES_REQUESTED") | Some("changes_requested") | Some("30") => ReviewState::ChangesRequested,
             _ => ReviewState::Commented,
