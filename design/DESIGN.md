@@ -1217,13 +1217,13 @@ pub fn jti_shard(jti: &Jti) -> TokenShard;
 /// both rows commit in one entry and revoking either revokes both. `grant` and `write` are set only on a `ghu_` from
 /// `token/scoped` called by the install's `Graftyard MCP` App with the additive `graftyard_grant` and `graftyard_write`
 /// fields (`design/AGENT-LAYER.md`, "API reference"). The host refuses approve and merge to a row whose `write` is not
-/// `WriteApproveMerge`. `Code` rows are keyed by the hash of a device code, user code, authorization code, or
-/// `graftyard admin bootstrap` sign-in link, on the `token_shard` of that hash. A device code is redrawn until its hash
-/// lands on its user code's shard, so both rows commit in one entry. A row lapses at `expires` with no command, like a
-/// lease: 900 s for a device code, 10 minutes for an authorization code [unverified for GHES 3.22], 15 minutes for a
-/// sign-in link [guess]. Approving a user code commits `CodeApproved`. An exchange commits `CodeUsed` first, then the
-/// new token's `Stored`, so a code never yields two tokens; a failed second commit sends the client back to the start.
-/// The leader keeps a device code's polling interval in memory, so a leader change can skip one `slow_down`.
+/// `WriteApproveMerge`. `Code` rows are keyed by the hash of a device, user, or authorization code, a `graftyard admin
+/// bootstrap` sign-in link, or a SAML assertion's issuer and ID, on that hash's `token_shard`. A device code is redrawn
+/// until its hash lands on its user code's shard, so both rows commit in one entry. A row lapses at `expires` with no
+/// command: 900 s for a device code, 10 min for an authorization code [unverified for GHES 3.22], 15 min for a link and
+/// 1 h for an assertion [guess], whose `PutCode` (Tokens 0x11.7) is its replay check (`design/SHARED.md`, "Instance
+/// SAML"). Approving a user code commits `CodeApproved`. An exchange commits `CodeUsed` first, then the new token's
+/// `Stored`, so no code yields two tokens; a failed second commit restarts the flow. A new leader can skip a `slow_down`.
 /// `Installation` tokens are never stored. A `Stored` with fields is encoded `StoredWith` (tag 11) to keep M1's bytes.
 pub enum TokensEvent { Stored { hash: [u8; 32], kind: TokenKind, account: AccountId, scopes: ScopeSet,
                                 expires: Option<Timestamp>, sso_orgs: SmallVec<[OrgId; 2]>, app: Option<AppId>,
@@ -1238,7 +1238,7 @@ pub enum TokensEvent { Stored { hash: [u8; 32], kind: TokenKind, account: Accoun
                               account: Option<AccountId>, expires: Timestamp },
                        CodeApproved { hash: [u8; 32], account: AccountId }, CodeUsed { hash: [u8; 32] }, LifeboatRevoked { hash: [u8; 32] } }
 pub enum CodeKind { Device { user_code: [u8; 32], interval: u8 }, User { device_code: [u8; 32] },
-                    Authorization { redirect: Url, pkce: Option<Digest> }, SignInLink }
+                    Authorization { redirect: Url, pkce: Option<Digest> }, SignInLink, SamlAssertion }
 /// 1,024 shards per install or front account, on `Tri`. `account_shard` holds the account's `Account` row.
 pub struct NameShard(u16);   pub fn name_shard(key: &NameKey) -> NameShard;
 pub fn account_shard(id: AccountId) -> NameShard;
