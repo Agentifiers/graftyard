@@ -1,0 +1,22 @@
+2026-12-05T01:03:23Z
+bb4fdd2e
+{"script":"graft-m4a-site-a","created_on":"2026-12-04T20:58:08.909285Z","versions":["040f4836 100"]}
+{"script":"graft-m4a-site-b","created_on":"2026-12-04T20:58:13.41468Z","versions":["16678fad 100"]}
+{"script":"graft-m4a-site-c","created_on":"2026-12-04T20:58:17.779491Z","versions":["de139973 100"]}
+{"script":"graft-m4a-edge","created_on":"2026-12-04T20:58:04.71901Z","versions":["5a1de79d 100"]}
+vault scripts: []
+vault buckets: []; stores: []
+vault DO namespaces: []
+vault containers: []; queues: []
+m4a store secrets: {"n":22,"mrow":[]}
+m4a containers running: 0
+{"count":653,"prev":"cefd73cbe36f","keys_generation":34,"controller_pin":null,"current":null}
+Keys.ring now: {"generation":34,"ring":[]}
+live_settings: WARNING (F297) graft-m4a-edge: /settings disagrees with the deployed version 5a1de79d: {"settings_only":["GRAFTYARD_CELL","GRAFTYARD_CELLS","RATE_LIMITS","RING_KEY"],"deployed_only":[]}; reading the deployed version
+start saved: m4a $0.08, graft-cell $0, Keys {"generation":34,"ring":[]}
+revert to graft-m4a-site-a 040f4836
+revert to graft-m4a-site-b 16678fad
+revert to graft-m4a-site-c de139973
+revert to graft-m4a-edge 5a1de79d
+graft-m4a today $0.08; the row $0.0 since $0.08 (stop $0.5)
+graft-cell today $0; the row $0 since $0 (stop $0.25)

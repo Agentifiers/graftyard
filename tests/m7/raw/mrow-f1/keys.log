@@ -1,0 +1,7 @@
+2026-12-05T01:04:08Z
+bb4fdd2e
+graft-m4a today $0.08; the row $0.0 since $0.08 (stop $0.5)
+graft-cell today $0; the row $0 since $0 (stop $0.25)
+before: {"count":653,"prev":"cefd73cbe36f","generation":34} ring []
+{"digest":"ef638c91c4639987848f394b966edb7601f49a199af2420a9a638861e24ba1fe","index":1589,"status":201}
+after: {"count":654,"prev":"ef638c91c463","generation":35,"controller_pin":null} ring [[3,"7615f1682edb7f8cd661daa49ed960894b7b1c4fc48dcf8636cbc7845ff7e9c2"],[4,"07f1382a43a432d7a63d97947348f57c738a4b84b46084ca0e570c3e36cedfa5"],[5,"de73ec11ff1991f0bfa0998ccd9a4cbac43a7e5ab6c889b426370550a2e1b536"]]

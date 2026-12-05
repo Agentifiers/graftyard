@@ -1,0 +1,19 @@
+2026-12-05T01:20:58Z
+bb4fdd2e
+graft-m4a today $0.09; the row $0.01 since $0.08 (stop $0.5)
+graft-cell today $0.0; the row $0.0 since $0 (stop $0.25)
+live_guard: graft-m4a-edge: /settings and the deployed version 5a1de79d disagree on bindings: {"settings_only":["GRAFTYARD_CELL","GRAFTYARD_CELLS","RATE_LIMITS","RING_KEY"],"deployed_only":[]}
+live_settings: WARNING (F297) graft-m4a-edge: /settings disagrees with the deployed version 5a1de79d: {"settings_only":["GRAFTYARD_CELL","GRAFTYARD_CELLS","RATE_LIMITS","RING_KEY"],"deployed_only":[]}; reading the deployed version
+kept as live: FORMATS_ENABLED GRAFTYARD_ARTIFACTS GRAFTYARD_CACHE_LIMIT HOST RUN_SERVICE_PUBLIC 
+before {"script":"graft-m4a-edge","created_on":"2026-12-04T20:58:04.71901Z","versions":["5a1de79d 100"]}
+deploy exit 0
+Current Version ID: c2327b74-3bde-4a34-b74a-326ba858dc11
+plain-text diff:
+>   "GRAFTYARD_CELL": "0",
+>   "GRAFTYARD_CELLS": "[{\"cell\":1,\"account\":\"<vault-account>\",\"host\":\"graft-cell-edge.<vault-sub>.workers.dev\",\"script\":\"graf
+>   "MANAGED": "on",
+>   "RATE_LIMITS": "on",
+after {"script":"graft-m4a-edge","created_on":"2026-12-05T01:21:47.375742Z","versions":["c2327b74 100"]}
+GET /api/v3/meta on m4a: 200
+graft-m4a today $0.1; the row $0.02 since $0.08 (stop $0.5)
+graft-cell today $0.0; the row $0.0 since $0 (stop $0.25)

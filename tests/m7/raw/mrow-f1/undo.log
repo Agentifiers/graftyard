@@ -1,0 +1,10 @@
+2026-12-05T01:27:22Z
+bb4fdd2e
+no row Apps to undo (a content-only run seeds none)
+every check passed
+driver undo exit 0
+the ring the row started with (generation 34): []
+before: {"count":654,"prev":"ef638c91c463","generation":35} ring [[3,"7615f1682edb7f8cd661daa49ed960894b7b1c4fc48dcf8636cbc7845ff7e9c2"],[4,"07f1382a43a432d7a63d97947348f57c738a4b84b46084ca0e570c3e36cedfa5"],[5,"de73ec11ff1991f0bfa0998ccd9a4cbac43a7e5ab6c889b426370550a2e1b536"]]
+{"digest":"c6ab8c96ad9f2bb05be93a1048596bdff3de7cad57f6a09b74474c07f5d5efae","index":1592,"status":201}
+after: {"count":655,"prev":"c6ab8c96ad9f","generation":36,"controller_pin":null} ring []
+Keys.ring read back equal to the start: yes ([])
