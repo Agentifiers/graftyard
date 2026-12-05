@@ -20,6 +20,7 @@
 //             holds gh's `mergePullRequest` at the edge (test-faults `x-graft-merge-hold-ms`) and the line pushes to
 //             the fork during the hold
 //   lf9 | b036 | a3 | a3inrepo | l012      the fork-mode lines (see each)
+//   held | free  F299's pinned hold: HELD_N held fork-mode tasks started (ids in <out>/held.json), then released
 //   teardown  forks and repositories deleted (j2's with m3-admin), the org's mode back to in_repo
 // Each appends JSON rows to <out>/<line>.jsonl and prints `VERDICT <line> PASS|FAIL|INCOMPLETE <why>`. No token is
 // printed (`lib.mjs`'s `scan`). Tokens of graftyard-agent and graftyard-workspace come from the probe's `/mint`.
@@ -500,6 +501,22 @@ if (line === "repo") {
   }
   await endTask(g, id);
   ev({ delete_other: (await api("DELETE", `/api/v3/repos/m3org/${other}`, admin)).status });
+} else if (line === "held" || line === "free") {
+  // F299's pinned hold (`fork-row.sh pinhold`): `held` starts HELD_N (default 2) fork-mode tasks whose harness holds
+  // while `hold/<task>` exists, waits for each to run, and saves their ids to <out>/held.json; `free` releases and
+  // cancels them.
+  const g = await clone();
+  const f = join(out, "held.json");
+  if (line === "held") {
+    await setMode("fork");
+    const ids = [];
+    for (let i = 0; i < Number(process.env.HELD_N ?? 2); i++) {
+      const id = await liveTask(g, `pinhold ${i}`);
+      check(!!id, `held task ${i} in progress`);
+      if (id) ids.push(id);
+    }
+    writeFileSync(f, JSON.stringify(ids));
+  } else for (const id of existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : []) await endTask(g, id);
 } else if (line === "b036") {
   // B0-36's fork push after cancel: the workspace token pushes N times to the fork under the cancelled task's prefix.
   await setMode("fork");
@@ -653,7 +670,7 @@ if (line === "repo") {
     ev({ forker_pat: "revoked" });
   }
 } else {
-  console.error("line: repo reader big forks stopped cross j2forks j2 forksgone siteclones leader lf9 b036 a3 a3inrepo l012 teardown");
+  console.error("line: repo reader big forks stopped cross j2forks j2 forksgone siteclones leader lf9 held free b036 a3 a3inrepo l012 teardown");
   process.exit(2);
 }
-if (!["repo", "teardown", "forksgone"].includes(line)) verdict();
+if (!["repo", "teardown", "forksgone", "free"].includes(line)) verdict();

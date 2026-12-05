@@ -19,6 +19,9 @@
 #   a3inrepo | l012      `fork.mjs <line>`
 #   alarms     F299: each timed-out pointer read since a3.t0 and when the box's next alarm came (runner account)
 #   f305       F305: the edge's `workspace_base:` and `graftyard_task:` lines and its token requests since a3.t0
+#   f319       F319: the a3 task's Sandbox starts, `workspace token unready` and `refused ReceivePackBase` lines
+#   pinhold    F299's pinned hold: a ControllerRoll to c2 (agents2 with BUNDLES="c1 c2"), held fork-mode tasks, the
+#              pre-signed ControllerPointer to c1 with the deploy token blocked, each box held within 35 s
 #   shardstop  every shard container stopped (fb2, F282's clause (1)); bslog  the base network's backstop counts
 #   teardown   as inrepo-row.sh's, plus the row's forks deleted
 #   cost       graft-m4a and the runner account since `site`
@@ -257,7 +260,7 @@ agents2)
     tail -3 "tests/am3/raw/kill-$TAG/hook.log"
     mkdir -p "$W/wp3"; api "$B/r2/buckets/graft-m4a-releases/objects/${FMT_FROM:-r9}/formats.txt" >"$W/wp3/formats.txt"
     echo "formats.txt from ${FMT_FROM:-r9}: $(tr '\n' ' ' <"$W/wp3/formats.txt")"
-    BUNDLES=c1 day bundles 2>&1 | tail -3
+    BUNDLES=${BUNDLES:-c1} day bundles 2>&1 | tail -3
     for n in controller front ops; do echo "$(deployment $P-$n "$RB" rapi)"; done
   } 2>&1 | log ;;
 roll)
@@ -403,6 +406,108 @@ json.dump(d, open(os.path.join(os.environ["O"], "f299-events.json"), "w"), inden
 PY
     python3 tests/am3/hosted/f299.py "$O/f299-events.json"
   } 2>&1 | log ;;
+pinhold)
+  # F299's pinned hold, LF-19 c7's shape in fork mode: a ControllerRoll to c2 (agents2 with BUNDLES="c1 c2"), waited to
+  # 100%; HELD_N held fork-mode tasks (`fork.mjs held`) whose boxes run c2; the deploy token blocked; the roll's
+  # pre-signed ControllerPointer to c1 posted; each box read every 2 s for 2 minutes. F299 passes when every box holds
+  # (`hold` set, Sandbox stopped) within one HEARTBEAT plus POINTER_TTL (35 s) of the pointer's answer. Then unblock,
+  # so the undo deploys c1, and `fork.mjs free` releases and cancels the tasks.
+  { spend | tee /dev/stderr | grep -q "^STOP" && { echo "not run: past the stop"; exit 3; }
+    day() { ROW=kill TB=1 bash tests/am3/hosted/lf7-day.sh "$TAG" "$@"; }
+    box() { curl -s -m 30 -H "x-controller-token: $(cat "$K/ctrl.token")" "$FRONT_URL/_controller/box/$1/status"; }
+    c1=$(jq -r .release "$K/rel-c1.json"); c2=$(jq -r .release "$K/rel-c2.json"); echo "c1 $c1, c2 $c2"
+    for i in $(seq 1 30); do view 0 | jq -e --arg r "${c2:0:8}" '.uploads | index($r)' >/dev/null && break; sleep 20; done
+    echo "uploads hold c2: $(view 0 | jq -c --arg r "${c2:0:8}" '.uploads | index($r) != null')"
+    v0=$(rapi "$RB/workers/scripts/$AP-controller/deployments" | jq -r '.result.deployments[0].versions | max_by(.percentage) | .version_id')
+    node tests/m5/bf46/view.mjs pages "$K/pages.json" >/dev/null
+    "$G" --config "$W/install.toml" release roll "$c2" --entries "$K/pages.json" --key "$W/customer.key" --ttl-s 21600 \
+      --edge "$GRAFT_EDGE" 2>&1 | tail -2
+    ROLL=$(view 0 | jq -r '[.entries[] | select(.kind == "Intent")][-1].entry' | sed 's/.* id //'); echo "roll $ROLL"
+    # The 1% step commits after the agents graft-ops's next cron and holds FIRST_DAY (5 min): up to 30 minutes.
+    for i in $(seq 1 90); do
+      d=$(rapi "$RB/workers/scripts/$AP-controller/deployments" | jq -c '[.result.deployments[0].versions[] | [.version_id, .percentage]]')
+      echo "$(date -u +%T) $d" >>"$O/pinhold-deploys.txt"
+      top=$(echo "$d" | jq -r 'max_by(.[1]) | .[0]'); pct=$(echo "$d" | jq -r 'max_by(.[1]) | .[1]')
+      [ "$pct" = 100 ] && [ "$top" != "$v0" ] && break
+      sleep 20
+    done
+    tail -2 "$O/pinhold-deploys.txt"; echo "c2 at 100%: ${top:0:8} (c1 was ${v0:0:8})"
+    [ "$pct" = 100 ] && [ "$top" != "$v0" ] || { echo "STOP: c2 never reached 100%"; exit 3; }
+    PROBE_URL=$PROBE_URL node tests/am3/hosted/fork.mjs held "$O" "fork-$TAG" "$K/ctrl.token" "$FRONT_URL"; echo "held exit $?"
+    for id in $(jq -r '.[]' "$O/held.json"); do
+      for i in $(seq 1 30); do b=$(box "$id"); [ "$(echo "$b" | jq -r .version)" = "$top" ] && [ "$(echo "$b" | jq -r .running)" = true ] && break; sleep 10; done
+      echo "task $id: $(echo "$b" | jq -c '{state: .box.task.state, version: (.version // "" | .[0:8]), running, hold: .box.hold}')"
+    done
+    day block >/dev/null 2>&1; echo "deploy token blocked at $(date -u +%T)"
+    sleep 20
+    echo "{\"Undo\": {\"intent\": \"$ROLL\", \"entry\": {\"ControllerPointer\": {\"pin\": \"$c1\"}}}}" >"$K/undo.json"
+    "$G" --config "$W/install.toml" release entry "$K/undo.json" --out "$K/undo.unsigned" >/dev/null &&
+      "$G" sign "$K/undo.unsigned" --out "$K/undo.signed" --key "$W/customer.key" >/dev/null
+    t0=$(date +%s%3N); a=$(post "$K/undo.signed"); t1=$(date +%s%3N)
+    echo "ControllerPointer pin c1: $a ($t0..$t1)"; echo "{\"t0\": $t0, \"t1\": $t1}" >"$O/pinhold-pointer.json"
+    view 0 | jq -c '{count, controller_pin, state: .current.state}'
+    for i in $(seq 1 60); do
+      for id in $(jq -r '.[]' "$O/held.json"); do
+        echo "{\"t\": $(date +%s%3N), \"task\": \"$id\", \"box\": $(box "$id" | jq -c '{state: .box.task.state, hold: .box.hold, running, version: (.version // "" | .[0:8]), generation: .box.generation}')}" >>"$O/pinhold-boxes.jsonl"
+      done
+      sleep 2
+    done
+    ok=0; n=0
+    for id in $(jq -r '.[]' "$O/held.json"); do
+      n=$((n + 1))
+      h=$(jq -r --arg id "$id" 'select(.task == $id and .box.hold != null and .box.running == false) | .t' "$O/pinhold-boxes.jsonl" | head -1)
+      if [ -n "$h" ]; then s=$(( h - t1 )); echo "task $id held $((s / 1000)) s after the pointer's answer"; [ $s -le 35000 ] && ok=$((ok + 1))
+      else echo "task $id: NEVER held in 120 s"; fi
+    done
+    [ "$n" -gt 0 ] && [ "$ok" = "$n" ] && echo "pinhold PASS: $ok of $n boxes held within 35 s of the pointer" \
+      || echo "pinhold FAIL: $ok of $n boxes held within 35 s of the pointer"
+    day unblock >/dev/null 2>&1; echo "deploy token unblocked at $(date -u +%T): the undo deploys c1"
+    for i in $(seq 1 30); do c=$(view 0 | jq -c '{count, current: (.current != null), controller_pin}'); [ "$(echo "$c" | jq -r .current)" = false ] && break; sleep 20; done
+    echo "after: $c; $(deployment $AP-controller "$RB" rapi)"
+    PROBE_URL=$PROBE_URL node tests/am3/hosted/fork.mjs free "$O" "fork-$TAG" "$K/ctrl.token" "$FRONT_URL"; echo "free exit $?"
+    spend
+  } 2>&1 | log ;;
+f319)
+  # F319 hosted: the a3 task's controller lines since `a3.t0` (runner account): each Sandbox start, each `workspace
+  # token unready: retry in N s`, each `refused ReceivePackBase`, and the first `WORKSPACE access_tokens` or workspace
+  # line. PASS when no Sandbox started before the first workspace token's 201 (no start before the last `unready`
+  # line), exactly one Sandbox started, and no push was refused ReceivePackBase. With no `unready` line the fork was
+  # ready at the first mint, so the wait is not exercised and the verdict says so.
+  { FROM=$(cat "$O/a3.t0") TO=${F319_TO:-$(date +%s%3N)} CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_RUNNER_ACCOUNT_ID \
+      CLOUDFLARE_API_TOKEN=$CLOUDFLARE_RUNNER_API_TOKEN AP=$AP python3 - <<'PY'
+import json, os, re, urllib.request
+acct, tok, ap = os.environ["CLOUDFLARE_ACCOUNT_ID"], os.environ["CLOUDFLARE_API_TOKEN"], os.environ["AP"]
+url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/workers/observability/telemetry/query"
+def query(a, b, needle):
+    body = {"queryId": "q", "timeframe": {"from": a, "to": b}, "view": "events", "limit": 100, "parameters": {"filters": [
+        {"key": "$metadata.service", "operation": "eq", "type": "string", "value": f"{ap}-controller"},
+        {"key": "$metadata.message", "operation": "includes", "type": "string", "value": needle}]}}
+    r = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                               headers={"authorization": f"Bearer {tok}", "content-type": "application/json"})
+    return json.load(urllib.request.urlopen(r, timeout=60)).get("result", {}).get("events", {}).get("events", [])
+frm, to = int(os.environ["FROM"]), int(os.environ["TO"])
+lines, full = set(), 0
+for needle in (" started ", "workspace token unready", "refused ReceivePackBase", "first start", "workspace of ", "access_tokens"):
+    todo = [(frm, to)]
+    while todo:
+        a, b = todo.pop(); ev = query(a, b, needle)
+        if len(ev) >= 100:
+            if b - a > 1000: todo += [(a, (a + b) // 2), ((a + b) // 2, b)]; continue
+            full += 1
+        lines |= {(e["timestamp"], (e.get("$metadata") or {}).get("message") or "") for e in ev}
+lines = sorted(lines)
+for t, m in lines: print(json.dumps({"at": t, "line": m[:300]}))
+starts = [t for t, m in lines if re.search(r" started \S+-\d+ from ", m)]
+unready = [t for t, m in lines if "workspace token unready" in m]
+base = [t for t, m in lines if "refused ReceivePackBase" in m]
+early = [t for t in starts if unready and t < unready[-1]]
+ok = len(starts) == 1 and not base and not early and full == 0
+print(json.dumps({"sandbox_starts": len(starts), "unready_lines": len(unready), "receive_pack_base": len(base),
+    "starts_before_last_unready": len(early), "full_windows": full,
+    "first_unready_to_start_ms": (starts[0] - unready[0]) if starts and unready else None,
+    "verdict": ("PASS" if ok else "FAIL") + ("" if unready else " (no `workspace token unready` line: the fork answered 201 at the first mint, so the wait was not exercised, or the controller predates F319)")}))
+PY
+  } 2>&1 | log ;;
 cost) spend 2>&1 | log ;;
-*) echo "step: state site edge agents agents2 roll pin repo reader big forks stopped cross j2forks j2 forksgone shardstop siteclones bslog leader lf9 b036 a3 alarms a3inrepo l012 teardown cost"; exit 2 ;;
+*) echo "step: state site edge agents agents2 roll pin repo reader big forks stopped cross j2forks j2 forksgone shardstop siteclones bslog leader lf9 b036 a3 f305 f319 alarms pinhold a3inrepo l012 teardown cost"; exit 2 ;;
 esac
