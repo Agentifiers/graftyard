@@ -13855,7 +13855,7 @@ state across tasks, so it is the only new failure domain.
 - **New accounts.** A user whose `Identity` fold records its creation less than `NEW_ACCOUNT_MS` (24 h) ago, or ahead of the edge's clock, has content limits of 20 a minute and 100 an hour (`content_limits`), against GitHub's 80 and 500. An account with no recorded creation keeps GitHub's. Each isolate keeps an account's creation time once read.
 - **Repository creation and forks** (`RateKey::Creates`, by owner): `POST /user/repos`, `POST /orgs/{org}/repos`, gh's `createRepository`, and `POST .../forks` past `CREATES_HOUR` (50) an hour into one owner answer the secondary rate limit before the owner's `Authz` chain is written.
 
-- **With cells** ("`front-cells`"). The front serves signup (`/_t/ui/` is the install's own path), so its signup limits count in the front account. Git, repository creation, forks and issue writes go to the owner's cell, so those rules run on the cell's edge with `MANAGED=on` and its own `RATE_<site>` binding, in the cell account's `RateCounter`s: an owner's keys live in one cell, but one address cloning from several cells gets `ANON_GIT_HOUR` in each [inference]. The content limits, a new account's included, count only where `RATE_LIMITS=on`, which a cell's edge runs without, so behind a front they do not run yet; the hosted managed row settles both (F244).
+- **With cells** ("`front-cells`"). The front serves signup (`/_t/ui/` is the install's own path), so its signup limits count in the front account. Git, repository creation, forks and issue writes go to the owner's cell, so those rules run on the cell's edge with `MANAGED=on` and its own `RATE_<site>` binding, in the cell account's `RateCounter`s: an owner's keys live in one cell, but one address cloning from several cells gets `ANON_GIT_HOUR` in each [inference]. The content limits, a new account's included, count on the front ("`front-content`"), which runs `RATE_LIMITS=on` and `MANAGED=on`; a cell's edge runs with `RATE_LIMITS` off and counts none. The first hosted managed row measured the gap before that: 22 of 22 labels in a minute from a new account answered 201 (F244).
 
 **Why.** SHARED's "Public service concerns" names each rule; managed serves anonymous clients and open signup, which BYOC and self-hosted do not. Counting in `RateCounter` keeps the bound "limits do not multiply with the number of serving processes" for each rule, at the cost the class already has, and needs no site day.
 
@@ -13873,6 +13873,32 @@ state across tasks, so it is the only new failure domain.
 **Activation.** None: no `decide` changed. The rules start when an edge day sets `MANAGED=on`.
 
 **Flip.** A hosted managed row whose anonymous clones from one CI address hit 429 below SHARED's numbers, or whose signups from one large network's address are refused, moves the limits or the key (an address range, an ASN allowlist). A shed that answers anonymous 503s while the shard's CPU stays low moves `ANON_SHARD_WAIT_S`.
+
+### `front-content`: a managed front counts content-creating writes by route before it forwards them, 2026-12-04
+
+**Status.** M7-WP3, the lead's ruling (a) of 2026-12-04 after the first hosted managed row (`tests/m7/results/m7-wp3-managed-row.md`, "F244 and the content-limit miss"). Built at $0 on branch `m7-front-content`. No format version, R number, refusal in any `decide`, or site-script change: the counts are the existing `RateCounter` class's. It replaces option (c), under which the content limits ran nowhere behind a front.
+
+**Decision.**
+- **Where.** The front edge (`GRAFTYARD_CELLS` set, `RATE_LIMITS=on`) counts a content-creating write against the caller's `content_minute` and `content_hour` in its own account's `RateCounter`, after the caller's `core` or `graphql` window admits it and before it sends the request to the cell (`api::front_count`). A spent window answers GitHub's secondary rate limit, 429 with `Retry-After`, from the front. A cell's edge keeps `RATE_LIMITS` off and counts none.
+- **Which writes.** `graftyard_wire::rate::content_rest`, a table of the REST routes the edge serves through `commit_issue` (by `/repos/{o}/{r}` and `/repositories/{id}`, plus repository creation and an invitee's answer), and `content_graphql`, the GraphQL mutations the edge plans as an issue-family command or `createRepository`. A GraphQL body is read from a clone of the request, so the cell still gets the client's stream.
+- **A new account.** Under `MANAGED=on` the front reads a user's creation time from its `Identity` chain, in its cell, over the ring (`rate::account_created`, the same read a cell's edge would make), once per isolate per account; the front's site table already lists every cell's sites as `Https`. A read that fails leaves GitHub's 80 and 500.
+- **Exemptions.** `graftyard-insights`' verdicts come through the agent API, which the table never counts. An approving review is not counted at all, because the front cannot see whether it writes `AgentGate` (A1.12), so the front errs toward the exemption; a review that requests changes or comments counts.
+
+**Why.** SHARED's "Limits do not multiply with the number of serving processes" covers cells as it covers isolates. Counted in each cell, a caller writing to *n* cells gets *n* times 80 a minute. The front already counts every request's `core` window before it forwards, so the content count is one more `RateCounter` flush on the same path, and a cell needs no limits of its own.
+
+**What it beat.**
+- **(b) `RATE_LIMITS=on` in each cell.** One variable, but a window per cell, and a second `core` count in the cell for every REST request.
+- **(c) No content limits behind a front.** What the first hosted managed row ran: a new account's 22 labels in a minute all answered 201.
+- **The cell counts and reports back to the front.** The cell would need the front's counter over the ring on every write; the front already holds it.
+
+**Evidence.**
+- `crates/wire/src/rate.rs`, `the_front_counts_the_edges_content_writes_and_nothing_else`: every REST route the edge commits through `commit_issue`, by name and by id, is in the table; their reads, a merge, a fork, a ref write, a run's cancel and a reaction are not; an approval is not, a commenting review is [measured, native].
+- `tests/cellbed/run.sh`: the front with `RATE_LIMITS=on` and `MANAGED=on` and two cells with limits off. A new account whose `Identity` is in cell 1 writes 22 labels in one content minute, alternating repositories in cell 1 and cell 2; the 21st and 22nd answer 429 with `Retry-After` from the front and both cells took labels before it, while a two-day-old account's 22 all answer 201 [measured, local].
+- Cost: each isolate flushes a key every `RATE_FLUSH` (20) requests or 1 s, so a million content writes add at most 50,000 `RateCounter` requests on the front, about $0.008 at B0 prices (`research/prices.json`, Durable Object requests $0.15 per million) [inference].
+
+**Activation.** None: no `decide` changed. It starts on a front edge whose deploy sets `RATE_LIMITS=on`, and the new-account limits with `MANAGED=on` as well, both on an edge day.
+
+**Flip.** A new edge route that commits an issue-family command without joining `content_rest` breaks the one-window rule; if that happens more than once, the cell's edge reports the write's kind in a header and the front counts after the answer instead. A hosted row whose new-account read over the ring adds over 50 ms at p50 to a write moves it to a per-isolate cache that outlives the request.
 
 ### `write-rows`: a REST write or GraphQL mutation reads only the rows its plan reads, 2026-12-03
 

@@ -142,6 +142,99 @@ pub fn content_limits(created_ms: Option<u64>, now_ms: u64) -> (u64, u64) {
     }
 }
 
+/// Whether a REST request (`Endpoint::Rest`'s path) is a content-creating write: one the edge serves by committing an
+/// issue-family command (`commit_issue`), which counts against the content limits where it is served. A managed front
+/// counts these itself before it sends them to a cell, whose edge runs with rate limits off, so a caller has one
+/// content window across cells (`decisions/DECISIONS.md`, "`front-content`"). The table follows the edge's routes:
+/// a new route that commits through `commit_issue` joins it. `graftyard-insights`' route is the agent API's, never
+/// counted here, as A1.12 exempts it.
+pub fn content_rest(method: &str, path: &str) -> bool {
+    let segs: Vec<&str> = path.trim_end_matches('/').split('/').skip(1).collect();
+    match segs.as_slice() {
+        ["user", "repos"] | ["orgs", _, "repos"] => method == "POST",
+        ["user", "repository_invitations", _] => matches!(method, "PATCH" | "DELETE"),
+        ["repos", _, _, tail @ ..] | ["repositories", _, tail @ ..] => repo_content(method, tail),
+        _ => false,
+    }
+}
+
+/// Whether a GraphQL mutation's root `field`, with its `input`, is a content-creating write: one the edge plans as an
+/// issue-family command, or `createRepository`. An approving review is not counted: the edge exempts one that writes
+/// `AgentGate` (A1.12), which the front cannot tell from the request, so the front errs toward the exemption.
+pub fn content_graphql(field: &str, input: Option<&serde_json::Value>) -> bool {
+    match field {
+        "addPullRequestReview" => {
+            input.and_then(|i| i.get("event")).and_then(serde_json::Value::as_str) != Some("APPROVE")
+        }
+        "createIssue"
+        | "createPullRequest"
+        | "createRepository"
+        | "addComment"
+        | "updateIssue"
+        | "updatePullRequest"
+        | "markPullRequestReadyForReview"
+        | "convertPullRequestToDraft"
+        | "addLabelsToLabelable"
+        | "removeLabelsFromLabelable"
+        | "addAssigneesToAssignable"
+        | "removeAssigneesFromAssignable"
+        | "replaceActorsForAssignable" => true,
+        _ => false,
+    }
+}
+
+/// `content_rest` for the segments after `/repos/{o}/{r}` or `/repositories/{id}`.
+fn repo_content(method: &str, tail: &[&str]) -> bool {
+    let protection = match tail {
+        ["branches", b @ .., "protection"] if !b.is_empty() => matches!(method, "PUT" | "DELETE"),
+        ["branches", b @ .., "protection", "required_signatures"] if !b.is_empty() => {
+            matches!(method, "POST" | "DELETE")
+        }
+        _ => false,
+    };
+    protection
+        || matches!(
+            (method, tail),
+            ("PATCH" | "DELETE", [])
+                | (
+                    "POST",
+                    ["issues"]
+                        | ["pulls"]
+                        | ["labels"]
+                        | ["milestones"]
+                        | ["releases"]
+                        | ["check-runs"]
+                        | ["hooks"]
+                        | ["statuses", _]
+                        | ["issues", _, "comments"]
+                        | ["pulls", _, "comments"]
+                        | ["actions", "variables"]
+                        | ["environments", _, "variables"]
+                )
+                | (
+                    "PATCH" | "DELETE",
+                    ["labels", _]
+                        | ["milestones", _]
+                        | ["releases", _]
+                        | ["hooks", _]
+                        | ["issues", "comments", _]
+                        | ["actions", "variables", _]
+                        | ["environments", _, "variables", _]
+                )
+                | ("DELETE", ["releases", "assets", _] | ["invitations", _])
+                | ("PATCH", ["issues", _])
+                | ("POST" | "DELETE", ["issues", _, "assignees"])
+                | (
+                    "PUT" | "DELETE",
+                    ["issues", _, "lock"]
+                        | ["collaborators", _]
+                        | ["actions", "secrets", _]
+                        | ["environments", _, "secrets", _]
+                )
+                | ("POST" | "PUT" | "DELETE", ["issues", _, "labels"] | ["issues", _, "labels", _])
+        )
+}
+
 /// An IPv4 address, or an IPv6 address's /64, in canonical text.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IpPrefix(Box<str>);
@@ -1002,6 +1095,69 @@ mod tests {
         // Account and network keys have no GitHub limit: their only window is the cap the edge passes.
         assert_eq!(RateKey::Account(AccountId(DbId(1))).limit(Resource::Core), None);
         assert_ne!(RateKey::Account(AccountId(DbId(1))).name(), RateKey::Network(NetworkId(DbId(1))).name());
+    }
+
+    /// The front's table of content-creating writes ("`front-content`"): each route the edge serves through
+    /// `commit_issue`, by name and by id, and none of their reads, of a merge, a fork, a ref write or a route the edge
+    /// commits elsewhere. GraphQL: the issue-family mutations and `createRepository`, an approval not.
+    #[test]
+    fn the_front_counts_the_edges_content_writes_and_nothing_else() {
+        for (m, p) in [
+            ("POST", "/repos/o/r/labels"),
+            ("POST", "/repositories/35184372154368/labels"),
+            ("PATCH", "/repos/o/r/labels/bug"),
+            ("POST", "/repos/o/r/issues"),
+            ("PATCH", "/repos/o/r/issues/4"),
+            ("POST", "/repos/o/r/issues/4/comments"),
+            ("PATCH", "/repos/o/r/issues/comments/9"),
+            ("DELETE", "/repos/o/r/issues/4/labels/bug"),
+            ("PUT", "/repos/o/r/issues/4/lock"),
+            ("POST", "/repos/o/r/pulls"),
+            ("POST", "/repos/o/r/pulls/2/comments"),
+            ("POST", "/repos/o/r/statuses/abc"),
+            ("POST", "/repos/o/r/check-runs"),
+            ("DELETE", "/repos/o/r/releases/assets/3"),
+            ("PUT", "/repos/o/r/branches/main/protection"),
+            ("PUT", "/repos/o/r/branches/rel/1/protection"),
+            ("POST", "/repos/o/r/branches/main/protection/required_signatures"),
+            ("PUT", "/repos/o/r/environments/prod/secrets/K"),
+            ("PATCH", "/repos/o/r"),
+            ("PUT", "/repos/o/r/collaborators/u"),
+            ("POST", "/user/repos"),
+            ("POST", "/orgs/acme/repos"),
+            ("PATCH", "/user/repository_invitations/7"),
+        ] {
+            assert!(content_rest(m, p), "{m} {p} is a content write");
+        }
+        for (m, p) in [
+            ("GET", "/repos/o/r/labels"),
+            ("GET", "/repositories/35184372154368/labels"),
+            ("GET", "/repos/o/r/issues/4"),
+            ("GET", "/repos/o/r"),
+            ("GET", "/repos/o/r/branches/main/protection"),
+            ("PUT", "/repos/o/r/pulls/2/merge"),
+            ("POST", "/repos/o/r/forks"),
+            ("POST", "/repos/o/r/git/refs"),
+            ("POST", "/repos/o/r/git/blobs"),
+            ("POST", "/repos/o/r/actions/runs/5/cancel"),
+            ("POST", "/repos/o/r/issues/4/reactions"),
+            ("POST", "/repos/o/r/transfer"),
+            ("POST", "/user/keys"),
+            ("POST", "/repos"),
+            ("GET", "/user/repos"),
+            ("PATCH", "/user/repository_invitations"),
+            ("POST", "/meta"),
+        ] {
+            assert!(!content_rest(m, p), "{m} {p} is not");
+        }
+        let input = |e: &str| serde_json::json!({ "event": e });
+        assert!(content_graphql("createIssue", None));
+        assert!(content_graphql("createRepository", None));
+        assert!(content_graphql("addPullRequestReview", Some(&input("COMMENT"))));
+        assert!(!content_graphql("addPullRequestReview", Some(&input("APPROVE"))));
+        assert!(!content_graphql("mergePullRequest", None));
+        assert!(!content_graphql("enqueuePullRequest", None));
+        assert!(!content_graphql("viewer", None));
     }
 
     /// The content limits: 80 a minute and 500 an hour per authenticated key, none for an anonymous one, and neither

@@ -95,6 +95,8 @@ Both are cheap; the difference is correctness, not cost. (a) keeps one window pe
 GitHub's secondary limits mean, at the price of a route table on the front. (b) is a variable change, but its window
 is per cell. A recommendation: (a), when the lead decides; until then (c) stands.
 
+**Ruled (2026-12-04): (a)**, since (b)'s per-cell windows let a caller write cells × the limit, which is not SHARED's limit. Built at $0 as "`front-content`" (`decisions/DECISIONS.md`); `tests/cellbed/run.sh` shows a new account's 21st label a minute across two cells refused by the front.
+
 ## Row debris kept in graft-m4a's history
 
 These records and slugs stay in graft-m4a's install `Authz` (`authz:1`) and `Names` history, as the lead allowed.
