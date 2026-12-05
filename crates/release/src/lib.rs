@@ -15,6 +15,7 @@ pub mod agents;
 mod codec;
 pub mod gate;
 mod group;
+pub mod import;
 pub mod ops;
 pub mod pager;
 pub mod restore;

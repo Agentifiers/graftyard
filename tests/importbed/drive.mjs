@@ -1,6 +1,9 @@
 // BF-65 on a live install (M7-WP6; `tests/m7/results/m7-wp6-bf65.md`): `graftyard import ghes` of `archive.py`'s
-// synthetic archive, every stage's request file committed in order through a test-faults edge's `/_bed/identity` as
-// the operator, then BF-65's checks read through the API. Used by `run.sh` (local workerd) and `hosted.sh`.
+// synthetic archive, every stage's request file signed with the customer key and sent in order with `graftyard import
+// send` through the edge's import route (R14's operator route; DECISIONS "`import-route`"), then BF-65's checks read
+// through the API. Only the accounts that exist before the import are seeded through test-faults `/_bed/identity`.
+// Needs IMPORT_INSTALL, IMPORT_PUB and IMPORT_KEY, the edge's anchor and the customer key (`run.sh` sets them).
+// Used by `run.sh` (local workerd).
 //
 // 1. Seed: mapped users `m7yc` and `m7yw` with PATs (ids 7600003 and 7600004), as accounts that existed before.
 // 2. Claims (`claims.json`), each answer recorded in `claimed.json`; then `accounts.json` up to the repository's
@@ -8,7 +11,9 @@
 //    chain's first settings in band, so no `Audit` finisher is needed; the stage's `CreateRepoWith` then answers
 //    `Taken`, as the CLI documents for a repository that already exists.
 // 3. `owner.json` (team, collaborator `m7yw` with read, `legacy_id` rows); `m7yw` watches the repository; then
-//    `requests.json`, the repository's `RepoCmd::Import` steps on `repo:<id>`.
+//    `requests.json`, the repository's `RepoCmd::Import` steps on `repo:<id>`, each step's files placed first. Both
+//    files sent again join every committed request at its first entry, and a file another customer key or another
+//    install signed answers 422 with nothing committed.
 // 4. Checks: the imported hook has no deliveries, no Actions run, `m7yw` no notification; numbers 1, 3, 4 and 7 with
 //    the archive's created_at, authors (`ghost` for `m7yz`), states, merged #3 and its merge commit; refs; comments;
 //    the release. Controls after it: a comment on #7 by `m7yc` mentioning `@m7yw` delivers one `issue_comment` and
@@ -16,7 +21,8 @@
 //    (the sites need `GRAFTYARD_ACTIVITY=1` and `GRAFTYARD_PUSH_TRIGGER=1`). With `GRAFTYARD_MIGRATIONS=1` on the edge, a REST export of the
 //    imported repository re-imports to the same records (`a_downloaded_rest_export_imports_to_the_same_records`).
 //
-// Idempotent across re-runs: state in <out>/state.json (0600; tokens never printed), each request file written once.
+// Idempotent across re-runs: state in <out>/state.json (0600; tokens never printed), each request file written once,
+// and a request file sent again joins what it committed.
 //   node tests/importbed/drive.mjs <edge> <bed token file> <out dir> [--mk]
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -30,6 +36,11 @@ const MK = flags.includes("--mk");
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = process.env.GRAFTYARD_CLI ?? join(ROOT, "target/debug/graftyard");
 const BED = readFileSync(BEDFILE, "utf8").trim();
+// The edge's trust anchor and the customer key that signs each request file (`run.sh` draws them).
+const [INSTALL_ID, PUB, KEY] = ["IMPORT_INSTALL", "IMPORT_PUB", "IMPORT_KEY"].map((k) => {
+  if (!process.env[k]) throw new Error(`${k} is unset: the import route needs the edge's anchor and the customer key`);
+  return process.env[k];
+});
 const OP = { account: null, key: null };
 const TRI = { name: "Tri", sites: [0, 1, 2], home: 0, generation: 1, moving_from: null, at: 1 };
 const INSTALL = 1;
@@ -118,50 +129,40 @@ function cli(...args) {
   return said;
 }
 
-// F254: each `blob_files` entry placed through `/_bed/blob` (`BlobStore::place`, test-faults until R14's operator
-// route), its answer kept in state, then every `BlobRef` in the step that names that SHA-256 and no site takes the
-// placed `sites`, as `graftyard import ghes` documents.
-const hex = (oid) => Buffer.from(oid).toString("hex");
-async function place(q) {
-  st.placed ??= {};
-  for (const f of q.blob_files ?? []) {
-    const sum = f.split("/").pop();
-    if (st.placed[sum]) continue;
-    const bytes = readFileSync(join(OUT, "import", f));
-    const r = await fetch(`${EDGE}/_bed/blob?repo=${st.repo}`, { method: "POST", headers: { "x-bed-token": BED },
-      body: bytes, signal: AbortSignal.timeout(120_000) });
-    const v = await r.json().catch(() => null);
-    if (!v?.blob || hex(v.blob.oid) !== sum) throw new Error(`place ${f}: ${r.status} ${JSON.stringify(v).slice(0, 300)}`);
-    st.placed[sum] = v.blob;
-    save();
-  }
-  const fill = (x) => {
-    if (Array.isArray(x)) return x.forEach(fill);
-    if (!x || typeof x !== "object") return;
-    if (Array.isArray(x.oid) && "bytes" in x && x.sites === 0 && st.placed[hex(x.oid)]) x.sites = st.placed[hex(x.oid)].sites;
-    Object.values(x).forEach(fill);
-  };
-  fill(q.cmd);
+// One request file through the edge's import route (`graftyard import send`, R14's operator route): the customer key
+// signs it, the CLI places each file its steps name, then sends its requests in order. `to` sends only the requests
+// before it; a rerun joins every committed request. The system chains a file names are made first (`mk`), as before.
+// Each outcome is the request's `done` (`{ok}` or `{refused}`), in file order.
+async function sendFile(file, { to, config = join(OUT, "install.toml"), out } = {}) {
+  const reqs = JSON.parse(readFileSync(join(OUT, "import", file), "utf8"));
+  for (const q of reqs.slice(0, to ?? reqs.length)) if (/^(names|tokens):/.test(String(q.chain))) await mk(String(q.chain));
+  const sent = out ?? join(OUT, "import", `${file}.sent.json`);
+  const r = spawnSync(CLI, ["--config", config, "import", "send", join(OUT, "import", file), "--key", KEY, "--edge", EDGE,
+    "--out", sent, ...(to === undefined ? [] : ["--to", String(to)])], { encoding: "utf8" });
+  const said = (r.stdout + r.stderr).trim();
+  appendFileSync(join(OUT, "cli.log"), `$ graftyard import send ${file}${to === undefined ? "" : ` --to ${to}`}\n${said}\n`);
+  return { status: r.status, said, reqs, done: existsSync(sent) ? JSON.parse(readFileSync(sent, "utf8")).outcomes : [] };
 }
 
-// Commits a request file in order; `skip(q)` leaves a request out, `allowed(q)` names refusals it may answer.
-async function send(file, { skip = () => false, allowed = () => [] } = {}) {
-  const reqs = JSON.parse(readFileSync(join(OUT, "import", file), "utf8"));
-  st.sent ??= {};
+// Sends a request file; `to` as above, `allowed(q)` names refusals a request may answer. The outcomes as BF-65 reads
+// them: the command's output (`ok.out`), or `{refused}`; `index` is each committed request's entry, for the replay check.
+async function send(file, { to, allowed = () => [] } = {}) {
+  const { status, said, reqs, done } = await sendFile(file, { to });
+  if (status !== 0) throw new Error(`graftyard import send ${file}: ${said}`);
   const outs = [];
+  const index = [];
   for (const [i, q] of reqs.entries()) {
-    const key = `${file}#${i}`;
-    if (skip(q)) { outs.push(null); continue; }
-    if (st.sent[key]) { outs.push(st.sent[key]); continue; }
-    await place(q);
-    const o = await commit(String(q.chain), q.cmd, ...allowed(q));
-    const said = o.ok ? o.ok.out ?? "ok" : { refused: o.refused?.err };
-    console.log(`${file} ${i + 1}/${reqs.length} ${q.op} on ${q.chain}: ${JSON.stringify(said).slice(0, 120)}`);
-    st.sent[key] = said;
-    save();
-    outs.push(said);
+    if (to !== undefined && i >= to) { outs.push(null); index.push(null); continue; }
+    const o = done[i];
+    const why = o?.refused?.err;
+    if (!o?.ok && !allowed(q).some((a) => JSON.stringify(why).includes(a))) {
+      throw new Error(`${file} ${i + 1} ${q.op} on ${q.chain}: ${JSON.stringify(o).slice(0, 300)}`);
+    }
+    outs.push(o.ok ? o.ok.out ?? "ok" : { refused: why });
+    index.push(o.ok?.index ?? null);
   }
-  return { reqs, outs };
+  console.log(`${file}: ${outs.filter((o) => o !== null).length} sent through the import route; ${said.split("\n").pop()}`);
+  return { reqs, outs, index };
 }
 
 if (st.checked) {
@@ -175,11 +176,8 @@ if (!existsSync(join(OUT, "archive.tar.gz"))) {
 }
 const expect = JSON.parse(readFileSync(join(OUT, "expect.json"), "utf8"));
 if (!existsSync(join(OUT, "install.toml"))) {
-  const key = execFileSync("python3", ["-c", `from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as K
-from cryptography.hazmat.primitives import serialization as s
-print(K.generate().public_key().public_bytes(s.Encoding.Raw, s.PublicFormat.Raw).hex())`]).toString().trim();
-  writeFileSync(join(OUT, "install.toml"), `install = "01JM7Y00000000000000001MP0"\n`
-    + `account = "importbed"\nzone = "importbed"\ncustomer_key = "${key}"\n\n[default_placement]\nname = "Tri"\n`
+  writeFileSync(join(OUT, "install.toml"), `install = "${INSTALL_ID}"\n`
+    + `account = "importbed"\nzone = "importbed"\ncustomer_key = "${PUB}"\n\n[default_placement]\nname = "Tri"\n`
     + `sites = [0, 1, 2]\nhome = 0\ngeneration = 1\nat = 1\n`);
 }
 
@@ -222,7 +220,9 @@ check("claims: one new account each for m7ya, m7yb and m7yo, none for mapped m7y
 const C = [...A, "--claimed", join(OUT, "claimed.json")];
 if (!existsSync(join(OUT, "import", "accounts.json"))) console.log(cli(...C));
 const isCreate = (q) => q.op.startsWith("CreateRepoWith");
-await send("accounts.json", { skip: isCreate });
+// The create is the stage's last request: everything before it first, then the whole file once the repository exists.
+const accountsFile = JSON.parse(readFileSync(join(OUT, "import", "accounts.json"), "utf8"));
+await send("accounts.json", { to: accountsFile.findIndex(isCreate) });
 if (!st.repo) {
   let g = await api("GET", `/repos/${SRC}`, "m7yc");
   if (g.status !== 200) {
@@ -242,13 +242,49 @@ console.log(`${SRC} = repo:${st.repo}`);
 // The install's web host, which imported attachment links name: the edge's own, or the bed's `HOST` behind its front.
 const HOST = process.env.IMPORT_HOST ?? new URL(EDGE).host;
 if (!existsSync(join(OUT, "import", "requests.json"))) console.log(cli(...C, "--repo", String(st.repo), "--host", HOST));
-await send("owner.json");
+const owned = await send("owner.json");
 const watch = await api("PUT", `/repos/${SRC}/subscription`, "m7yw", { subscribed: true });
 check("m7yw (collaborator, read) watches the repository before the import", watch.status === 200, { status: watch.status });
 const t0 = Date.now();
 const steps = await send("requests.json");
 check("every import step commits", steps.outs.every((o) => o && !o.refused),
   { steps: steps.outs.length, seconds: Math.round((Date.now() - t0) / 1000) });
+
+// R14's route: the same files signed again and sent again commit nothing new. Each committed request joins its row
+// (the same entry index as the first send); a step committed again would be refused "imported twice" or take a new
+// index. Then a file the edge's anchor did not sign answers 422 and commits nothing: one signed by another customer
+// key, and one signed by this key for another install, each a claim of a login no account has.
+for (const [file, first] of [["owner.json", owned], ["requests.json", steps]]) {
+  const again = await send(file);
+  check(`a replay of ${file} joins every committed request at its first index`,
+    JSON.stringify(again.index) === JSON.stringify(first.index) && again.index.every((i) => Number.isInteger(i)),
+    { requests: again.index.length, first: first.index.slice(0, 4), again: again.index.slice(0, 4) });
+}
+const stray = "m7yq";
+const probe = JSON.parse(readFileSync(join(OUT, "import", "claims.json"), "utf8"))[0];
+probe.cmd.op.ClaimLogin.login = stray;
+probe.chain = loginShard(stray);
+probe.op = `ClaimLogin (${stray})`;
+writeFileSync(join(OUT, "import", "stray.json"), JSON.stringify([probe]));
+const otherKey = randomBytes(32).toString("hex");
+const otherPub = execFileSync("python3", ["-c", `from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as K
+from cryptography.hazmat.primitives import serialization as s
+print(K.from_private_bytes(bytes.fromhex("${otherKey}")).public_key().public_bytes(s.Encoding.Raw, s.PublicFormat.Raw).hex())`]).toString().trim();
+const wrong = [];
+for (const [name, install, pub, key] of [["another customer key", INSTALL_ID, otherPub, otherKey],
+  ["another install", "01JM7Y00000000000000002MP0", PUB, readFileSync(KEY, "utf8").trim()]]) {
+  const dir = mkdtempSync(join(tmpdir(), "importbed-wrong-"));
+  writeFileSync(join(dir, "install.toml"), `install = "${install}"\naccount = "x"\nzone = "x"\ncustomer_key = "${pub}"\n`);
+  writeFileSync(join(dir, "k"), key, { mode: 0o600 });
+  const r = spawnSync(CLI, ["--config", join(dir, "install.toml"), "import", "send", join(OUT, "import", "stray.json"),
+    "--key", join(dir, "k"), "--edge", EDGE, "--out", join(dir, "sent.json")], { encoding: "utf8" });
+  wrong.push({ name, exit: r.status, said: (r.stdout + r.stderr).trim().split("\n").pop().slice(0, 160) });
+  rmSync(dir, { recursive: true, force: true });
+}
+const strayUser = await api("GET", `/users/${stray}`, "m7yc");
+check("a file another anchor signed answers 422 and commits nothing (another key, another install)",
+  wrong.every((w) => w.exit !== 0 && w.said.includes("422")) && strayUser.status === 404,
+  { wrong, user: strayUser.status });
 await sleep(Number(process.env.SETTLE_MS ?? 20_000));
 
 // ---- 4. BF-65's checks

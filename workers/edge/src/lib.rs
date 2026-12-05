@@ -67,6 +67,7 @@ mod gpg;
 mod hooks;
 mod hosted;
 mod ident;
+mod import;
 mod keys;
 mod lifeboat;
 mod mail;
@@ -5159,22 +5160,6 @@ async fn bed(c: &Ctx<'_>, req: &mut Request, path: &str) -> Result<Response> {
                 Err(e) => json!({ "placed": e }),
             })
         }
-        // F254: an import step's file (`graftyard import ghes`'s `blobs/<sha256>`, the body's bytes) placed through
-        // `BlobStore::place` in the repository's placement, home bucket first, answering its `BlobRef`, whose `sites`
-        // the driver copies into the step before it sends it. A real operator blob route waits on R14, as the
-        // import's own requests do.
-        "/_bed/blob" => {
-            let bytes = req.bytes().await?;
-            let raw = api::buckets(c, &repo)?;
-            let refs: Vec<(SiteId, &R2)> = raw.iter().map(|(s, b)| (*s, b)).collect();
-            let store =
-                graftyard_git::blob::BlobStore { sites: c.sites, buckets: &refs, copies: Copies::of(&repo.record) };
-            let meta = ObjectMeta { chain, request: c.rid };
-            Response::from_json(&match store.place(repo.id, &bytes, None, meta).await {
-                Ok(d) => json!({ "blob": d.blob() }),
-                Err(e) => json!({ "placed": e.to_string() }),
-            })
-        }
         "/_bed/record" => {
             let b: serde_json::Value = req.json().await?;
             let body = json!({ "rid": graftyard_lookup::request_id().to_string(), "events": b["events"],
@@ -5627,6 +5612,9 @@ async fn serve(
     }
     if path == restore::RESTORE_PATH {
         return restore::restore(&c, &mut req).await;
+    }
+    if path == import::IMPORT_PATH {
+        return import::import(&c, &mut req).await;
     }
     #[cfg(feature = "test-faults")]
     if path == precreate::BED_PATH {

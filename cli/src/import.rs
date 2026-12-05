@@ -1,8 +1,8 @@
 //! `graftyard import ghes <archive>` (`design/SHARED.md`, `rest:migrations`; `build/BUILD-PLAN.md`, M7-WP6): reads a
 //! `ghe-migrator` archive (a tar.gz of `<kind>_NNNNNN.json` record files and `repositories/<owner>/<repo>.git`), checks
-//! the install's plan against the repository's pack, and writes request files in order. No operator route sends these
-//! commands yet (`decisions/OPEN-QUESTIONS.md`, R14), so a driver posts them as M1 posts the `Names` and `Authz`
-//! requests `placement set` and `apps init` write. Each run writes the next stage, from what it is given:
+//! the install's plan against the repository's pack, and writes request files in order. `graftyard import send` signs
+//! each with the customer key and commits it through the edge's import route (`send`; `decisions/DECISIONS.md`,
+//! "`import-route`"). Each run writes the next stage, from what it is given:
 //!
 //! 1. `claims.json` while an archive user or org has no account here (`accounts::claims`): one login claim each. The
 //!    driver records each answer in the `--claimed` file.
@@ -18,14 +18,13 @@
 //! The preflight (`design/DESIGN.md`, \"Review resolutions\", CF-ACT-12) refuses before anything is written when the
 //! pack, or any of the archive's files, is larger than the plan's request body limit
 //! (`graftyard_git::smart::Plan::body_limit`), or a file is larger than `BLOB_MAX`. A pack up to `INLINE_MAX` rides
-//! inline in its step; a larger one is written beside the requests for the driver to place, and its step names the
-//! file.
+//! inline in its step; a larger one is written beside the requests and its step names the file, which the import route
+//! refuses until a route places packs.
 //!
 //! Files (F254): each attachment, release asset and LFS object is written once as `blobs/<sha256>` beside the
-//! requests. Its step names the blob with its SHA-256 and size and no site, and lists the files in `blob_files`; the
-//! driver places each (`graftyard_git::blob::BlobStore::place`, test-faults `/_bed/blob` until R14's operator route),
-//! sets each `BlobRef`'s `sites` from the answer, and only then sends the step, which `decide` refuses with a blob that
-//! names no site.
+//! requests. Its step names the blob with its SHA-256 and size and no site, and lists the files in `blob_files`;
+//! `import send` places each through the import route first, and the edge sets each `BlobRef`'s `sites` from the
+//! buckets that hold it before it commits the step, which `decide` refuses with a blob that names no site.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -46,6 +45,7 @@ use sha2::Digest as _;
 use crate::config::{InstallToml, Res, now, random};
 
 mod accounts;
+pub mod send;
 
 /// Items to a step: well under `IMPORT_ITEMS_MAX`, so a step of long bodies stays inside `COMMAND_MAX` [guess].
 const ITEMS_PER_STEP: usize = 64;

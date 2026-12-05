@@ -138,7 +138,7 @@ pub struct Attachment {
     pub uploader: Option<AccountId>,
 }
 
-/// `POST` of one import step, from `graftyard import ghes` (no operator route yet: R14).
+/// `POST` of one import step, from `graftyard import ghes` through the import route (`graftyard import send`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportCmd {
     pub batch: ImportBatch,
@@ -286,6 +286,16 @@ pub fn blob_of(ev: &RepoEvent) -> Option<&crate::blob::BlobRef> {
         RepoEvent::LfsObject { blob, .. } => Some(blob),
         RepoEvent::ReleaseAsset { asset: Some(a), .. } => Some(&a.blob),
         RepoEvent::Attachment(a) => Some(&a.blob),
+        _ => None,
+    }
+}
+
+/// `blob_of`, to fill in: the import route sets an unplaced blob's sites from the buckets that hold it.
+pub fn blob_of_mut(ev: &mut RepoEvent) -> Option<&mut crate::blob::BlobRef> {
+    match ev {
+        RepoEvent::LfsObject { blob, .. } => Some(blob),
+        RepoEvent::ReleaseAsset { asset: Some(a), .. } => Some(&mut a.blob),
+        RepoEvent::Attachment(a) => Some(&mut a.blob),
         _ => None,
     }
 }
