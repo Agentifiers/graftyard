@@ -384,3 +384,13 @@ fn every_entry_of_root_and_fork_replays_through_a_fresh_follower() {
         assert!(older >= 1, "{r:?}: entries before GC replayed");
     }
 }
+
+/// Only the network's root commits a network run: the same command on a fork chain is refused, so a fork whose
+/// network switch is on can never consume packs or expire a generation for the network.
+#[test]
+fn a_network_run_on_a_fork_chain_is_refused() {
+    let mut w = net_world();
+    let NetworkStep::Run { inputs, members, .. } = step(&mut w, Vec::new()) else { panic!() };
+    let o = on(&mut w, FORK, |w| commit_run(w, &inputs, members, None));
+    assert_eq!(o, Err(RepoErr::Gc(GcErr::NotRoot)));
+}

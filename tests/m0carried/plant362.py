@@ -187,6 +187,8 @@ MUTANTS = [
     ("a base missing after the rescue is retried as a lag", GOMAIN,
      '\t\tif unresolved(err) && rescue {\n\t\t\treturn 0, 0, 0, 0, 0, 424, err',
      '\t\tif false && rescue {\n\t\t\treturn 0, 0, 0, 0, 0, 424, err', GORESCUE),
+    ("a fork chain commits the network's run", G,
+     '.is_none_or(|(r, n)| n.root() != r) {', '.is_none_or(|(_, _)| false) {', NETGC),
     ("the rescue's side directory outlives its ingest", GOMAIN,
      '\tdefer os.RemoveAll(side)\n', '', GORESCUE),
 ]

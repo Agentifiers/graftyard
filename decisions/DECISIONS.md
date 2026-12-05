@@ -14746,6 +14746,7 @@ Hosted on M7-WP12's GC-on rerun (`tests/m7/results/gcon2.md`): no sweep on any s
   - `NotInSet`: it consumes a member pack the member no longer holds;
   - `TooYoung`: it expires anything while a member's `gc_start` is under `ref_log_keep_ms` old;
   - `NotSeen`: it confirms an expiring run while a member's `Seen` is below that run, or the member's roots were read before the entry that raised its `Seen`.
+  - `NotRoot`: it is committed on a chain that is not its network's root, so a fork whose site runs the network switch never runs the network's GC (found writing the hosted plan, 2026-12-05).
 
   The event is `GcEvent::Network(NetworkCollect { collect, members: Vec<MemberRead>, confirms })`, variant 3 under tag 52; a follower's `check` applies the root's part as `Collect`'s and takes the member parts as the leader decided them.
 - **`Seen`.** A member raises `root_seen` only by `GcCmd::Seen`, variant 4, which reads the root through `fresh` and is never refused. The root's leader sends `Seen` to each member short of the expiring run before it plans a confirming run, so an idle fork needs only a `Seen` round trip, not a push.
