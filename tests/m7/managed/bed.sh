@@ -54,12 +54,12 @@ r = edit(r, '" return env.EDGE.fetch(new Request(url, req)); } };\\n"',
          '" const h = new Headers(req.headers); if (h.get(\'x-bed-ip\')) h.set(\'cf-connecting-ip\', h.get(\'x-bed-ip\'));"\n'
          '    " return env.EDGE.fetch(new Request(url, { method: req.method, headers: h, body: req.body, duplex: \'half\' })); } };\\n"')
 # Cell 1's entry: `/rate/` to the row's counter access.
-r = edit(r, '"export default { async fetch(req, env) { return [\'/mk\', \'/call\'].includes(new URL(req.url).pathname)"',
-         '"export default { async fetch(req, env) { if (env.RATEBED && new URL(req.url).pathname.startsWith(\'/rate/\'))"\n'
-         '    " return env.RATEBED.fetch(req); return [\'/mk\', \'/call\'].includes(new URL(req.url).pathname)"')
-r = edit(r, '"services": [{"binding": "SITE", "service": f"{a}-site-{first}"}, {"binding": "EDGE", "service": f"{a}-edge"}]},',
-         '"services": [{"binding": "SITE", "service": f"{a}-site-{first}"}, {"binding": "EDGE", "service": f"{a}-edge"}]\n'
-         '                            + ([{"binding": "RATEBED", "service": "cell1-ratebed"}] if n == 1 else [])},')
+r = edit(r, '" return [\'/mk\', \'/call\'].includes(p) ? env.SITE_0.fetch(req) : env.EDGE.fetch(req); } };\\n")',
+         '" if (env.RATEBED && p.startsWith(\'/rate/\')) return env.RATEBED.fetch(req);"\n'
+         '    " return [\'/mk\', \'/call\'].includes(p) ? env.SITE_0.fetch(req) : env.EDGE.fetch(req); } };\\n")')
+r = edit(r, '               + [{"binding": "EDGE", "service": f"{a}-edge"}]},',
+         '               + [{"binding": "EDGE", "service": f"{a}-edge"}]\n'
+         '               + ([{"binding": "RATEBED", "service": "cell1-ratebed"}] if n == 1 else [])},')
 # Cell 1's edge as the hosted cell's: MANAGED, OPS, and its counters.
 r = edit(r, '    json.dump(edge_cfg(f"{a}-edge", a, cell_table[a], cell_genesis[a], {"GRAFTYARD_CELL": str(n)}, first),\n              open(f"{b}/w-{a}-edge.json", "w"))',
          '    e = edge_cfg(f"{a}-edge", a, cell_table[a], cell_genesis[a], {"GRAFTYARD_CELL": str(n), **({"MANAGED": "on"} if n == 1 else {})}, first)\n'

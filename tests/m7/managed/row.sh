@@ -32,6 +32,9 @@
 #   teardown  F284's, plus the controller, ops and ratebed scripts and their Durable Object namespaces
 #   cost      both spends
 #
+# Options (the front-content row, `tests/m7/results/m7-wp3-front-content-row.md`): STOP_M4A and STOP_CELL (default 3
+# and 1), RING_PUBLIC=1 (the cell's sites on workers.dev, for the front's ring reads of a cell's `Identity`),
+# FRONT_MANAGED=1 (`MANAGED=on` on the front's edge, reverted with it), CHECKS=content (the driver's check 4 only).
 # Needs CLOUDFLARE_* and CLOUDFLARE_VAULT_*, CF_WORKERS_SUBDOMAIN, ~/.graft-m4a, ~/.graft-cell/vsub, G (the graftyard
 # binary), RELVIEW, DEC, TREE (the merged main), BUILD_LOG, WEB, IMG, and CTL (the controller's test-faults build
 # folder, holding its build output: `worker-build --release --out-dir $CTL/build --features test-faults`).
@@ -67,7 +70,7 @@ cost() { PREFIX=$1 python3 tests/fanout/acctcost.py "$(date -u +%Y-%m-%dT00:00:0
 vcost() { vault env PREFIX=graft-cell python3 tests/fanout/acctcost.py "$(date -u +%Y-%m-%dT00:00:00Z)" | head -1 | jq -r '.prefix_usd // 0'; }
 spend() {  # each install's row spend against its stop; a line starting STOP when past it
   local m v; m=$(cost graft-m4a); v=$(vcost)
-  for row in "graft-m4a $m $(cat "$O/m4a.cost.start" 2>/dev/null || echo "$m") 3" "graft-cell $v $(cat "$O/cell.cost.start" 2>/dev/null || echo "$v") 1"; do
+  for row in "graft-m4a $m $(cat "$O/m4a.cost.start" 2>/dev/null || echo "$m") ${STOP_M4A:-3}" "graft-cell $v $(cat "$O/cell.cost.start" 2>/dev/null || echo "$v") ${STOP_CELL:-1}"; do
     set -- $row
     local d; d=$(python3 -c "print(round($2 - $3, 3))")
     echo "$1 today \$$2; the row \$$d since \$$3 (stop \$$4)"
@@ -227,7 +230,7 @@ cellsite)
       only=(); [ $i = all ] || only=(--only $i); k=$([ $i = all ] && echo 3 || echo $i)
       (cd "${TREE:?}" && vault node workers/site/deploy.mjs "$C/sites.json" --skip-build --test-faults --anchor "$C/install.toml" \
         --genesis "$C/genesis-records.json" --keys "$C/genesis.signed" --image "$img" --image-prev "$img" --ssh-off "${only[@]}" \
-        --var GRAFTYARD_CELL=1 --ring-key "$VSTORE/graft-cell-ring-$k" >"$S/cellsite-$i.raw" 2>&1); echo "sites $i deploy exit $?"
+        --var GRAFTYARD_CELL=1 --ring-key "$VSTORE/graft-cell-ring-$k" ${RING_PUBLIC:+--ring-public} >"$S/cellsite-$i.raw" 2>&1); echo "sites $i deploy exit $?"
       grep -E "Current Version|rror|NOTE" "$S/cellsite-$i.raw" | sed 's/\x1b\[[0-9;]*m//g' | tail -6
     done
     for n in $CSITES; do
@@ -345,7 +348,7 @@ frontedge)
     (cd "${TREE:?}" && export PATH=$HOME/.cargo/bin:$PATH && unset CARGO_TARGET_DIR && CARGO_INCREMENTAL=0 \
       node tests/m1/integ/deploy-edge.mjs "$C/front-sites.json" $FRONT --test-faults --anchor "$W/install.toml" \
         --ops graft-m4a-ops --web "$WEB" "${KEEP[@]}" --var GRAFTYARD_CELL=0 --var "GRAFTYARD_CELLS=$(CELLS_JSON)" \
-        --var RATE_LIMITS=on --ring-key "$STORE/graft-mrow-ring-0" >"$S/frontedge.raw" 2>&1); echo "deploy exit $?"
+        --var RATE_LIMITS=on ${FRONT_MANAGED:+--var MANAGED=on} --ring-key "$STORE/graft-mrow-ring-0" >"$S/frontedge.raw" 2>&1); echo "deploy exit $?"
     grep -E "Current Version|rror" "$S/frontedge.raw" | sed 's/\x1b\[[0-9;]*m//g' | tail -3
     echo "plain-text diff:"; diff <(jq -S . "$S/$FRONT.before.json") <(plain $FRONT | jq -S 'del(.GRAFTYARD_SITES)') | grep '^[<>]' | cut -c1-160
     echo "after $(deployment $FRONT)"
@@ -359,7 +362,8 @@ run)
     jq -n --arg t "$RUN_TAG" --arg f "https://$FH" --arg c "https://$CH" --arg k "https://$CTLH" --arg r "https://$RATEH" \
       --arg fb "$W/bed.token" --arg cb "$C/bed.token" --arg st "$C/status.token" --arg rt "$C/ratebed.token" --arg o "$O/run" --arg sd "$S" \
       '{mode: "hosted", tag: $t, front: $f, cell: $c, controller: $k, ratebed: $r, front_bed: $fb, cell_bed: $cb,
-        status_token: $st, ratebed_token: $rt, out: $o, state_dir: $sd, front_sites: [0, 1, 2], cell_sites: [3, 4, 5]}' >"$S/row.json"
+        status_token: $st, ratebed_token: $rt, out: $o, state_dir: $sd, front_sites: [0, 1, 2], cell_sites: [3, 4, 5]}
+        + (if env.CHECKS then {checks: env.CHECKS} else {} end)' >"$S/row.json"
     GRAFTYARD_BIN=$G node tests/m7/managed/driver.mjs run "$S/row.json"; echo "driver exit $?"
     # The run's tokens stay out of the checkout: the CLI's status token copy goes.
     rm -f "$O/run/status.token"
@@ -383,7 +387,7 @@ revert)
       v=$(cat "$S/$n.version"); echo "rollback $n to ${v:0:8}"
       (cd tests/m0 && npx wrangler rollback "$v" --name "$n" --message "managed row revert" -y >"$S/$n.rollback.raw" 2>&1); echo "rollback exit $?"
       echo "after $(deployment $n)"
-      echo "  vars as before the row: $( [ "$(plain $n | jq -S 'del(.GRAFTYARD_SITES)')" = "$(jq -S . "$S/$n.before.json")" ] && echo yes || echo NO)"
+      echo "  vars as before the row: $( [ "$(plain $n | jq -S 'del(.GRAFTYARD_SITES)')" = "$(jq -S . "$S/$n.before.json")" ] && echo yes || echo NO); MANAGED $(plain $n | jq -r '.MANAGED // "unset"')"
     done
     # A rollback keeps the script's workers.dev setting, which `--ring-public` turned on: off again as the row found
     # it (a script setting, so no new version).

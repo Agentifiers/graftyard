@@ -588,6 +588,22 @@ pub(crate) async fn push_state(c: &Ctx<'_>, key: &RateKey) -> Result<Response> {
     stub(c.env, c.sites, key)?.fetch_with_str("https://rate/push_state").await
 }
 
+/// Test installs: `key`'s total in `resource`'s `window` (the current one when `None`; the counter answers the one
+/// before it too), from an empty flush under an isolate id no edge uses.
+#[cfg(feature = "test-faults")]
+pub(crate) async fn total(c: &Ctx<'_>, key: &RateKey, resource: &str, window: Option<u64>) -> Result<Response> {
+    let Some(r) = Resource::parse(resource) else { return Response::error("unknown resource", 400) };
+    let window = window.unwrap_or_else(|| key.window_start(r, crate::now().0 / 1_000));
+    let f = Flush {
+        isolate: "bed-total".into(),
+        counts: vec![graftyard_wire::rate::Count { resource: r.name().into(), window, own: 0 }],
+    };
+    match send(c.env, c.sites, key, &f).await {
+        Some(t) => Response::from_json(&json!({ "key": key.name(), "window": window, "totals": t })),
+        None => Response::error("the counter did not answer", 503),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use graftyard_git::issue_ops::IssueOp;
