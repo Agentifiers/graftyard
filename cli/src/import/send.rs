@@ -3,12 +3,18 @@
 //! edge's `POST /api/graftyard/v1/release/import`, the files its steps name first, then the requests in pages of at
 //! most `IMPORT_PAGE_MAX` and `IMPORT_PAGE_BYTES`, in file order. Each run signs anew; the edge draws every request's
 //! id from the requests and their positions, so a rerun after a failure joins what the earlier run committed. Writes
-//! each request's answer, in file order, to `--out`.
+//! each request's answer, in file order, to `--out`, with the requests' digest and, once every request has an answer,
+//! when the send completed.
+//!
+//! A completed send is not sent again past `IMPORT_FRESH_MS`, nor are other requests under the same `--out`
+//! (`decisions/DECISIONS.md`, "`import-route`"): past the `request` rows' retention a re-send commits again, and while
+//! every step that writes rows refuses an archive id or number it holds, the import's `Begin`, its git step and its
+//! `Finish` commit again, and the git step would set each ref back to the archive's tip.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use graftyard_release::import::{IMPORT_PAGE_BYTES, IMPORT_PAGE_MAX, ImportFile, request_digest};
+use graftyard_release::import::{IMPORT_FRESH_MS, IMPORT_PAGE_BYTES, IMPORT_PAGE_MAX, ImportFile, request_digest};
 use graftyard_types::{ChainId, Digest, RepoId};
 use serde_json::{Value, json};
 use sha2::Digest as _;
@@ -66,6 +72,29 @@ fn page_end(texts: &[String], from: usize, to: usize) -> usize {
     end
 }
 
+/// Refuses a send the earlier one under `out` completed, unless it is the same requests within `IMPORT_FRESH_MS`.
+fn check_earlier(out: &Path, digest: &str, now: u64) -> Res<()> {
+    let Ok(text) = std::fs::read(out) else { return Ok(()) };
+    let v: Value = serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", out.display()))?;
+    let Some(done) = v["completed"].as_u64() else { return Ok(()) };
+    if v["digest"].as_str() != Some(digest) {
+        return Err(format!(
+            "{} records a completed send of other requests: a regenerated stage would import again (its Begin, git \
+             step and Finish commit anew); send the file that completed, or move {0} aside if this is a new import",
+            out.display()
+        ));
+    }
+    if now.saturating_sub(done) > IMPORT_FRESH_MS {
+        return Err(format!(
+            "{} records this file's completed send more than {} h ago: the edge no longer holds every request id, so a \
+             re-send would commit its Begin, git step and Finish again and set the refs back to the archive's",
+            out.display(),
+            IMPORT_FRESH_MS / 3_600_000
+        ));
+    }
+    Ok(())
+}
+
 pub fn send(config: &Path, o: &SendOpts) -> Res<()> {
     let t = InstallToml::load(config)?;
     let anchor = t.anchor()?;
@@ -87,14 +116,18 @@ pub fn send(config: &Path, o: &SendOpts) -> Res<()> {
         blobs: files.iter().map(|(r, d, _)| (*r, *d)).collect(),
     };
     let signed = file.sign(&seed);
+    let digest = file.digest().hex();
     let edge = o.edge.map(String::from).unwrap_or_else(|| format!("https://{}", t.zone));
     let url = format!("{}{IMPORT_PATH}", edge.trim_end_matches('/'));
     let agent = ureq::AgentBuilder::new().timeout(CALL_FOR).build();
     let out_path = o.out.map(Path::to_path_buf).unwrap_or_else(|| o.file.with_extension("sent.json"));
+    check_earlier(&out_path, &digest, file.issued.0)?;
     let mut placed = serde_json::Map::new();
     let mut outcomes = vec![Value::Null; reqs.len()];
     let write = |placed: &serde_json::Map<String, Value>, outcomes: &[Value]| -> Res<()> {
-        let v = json!({ "file": name, "requests": reqs.len(), "placed": placed, "outcomes": outcomes });
+        let completed = outcomes.iter().all(|d| !d.is_null()).then(|| now().0);
+        let v = json!({ "file": name, "digest": digest, "requests": reqs.len(), "placed": placed, "outcomes": outcomes,
+            "completed": completed });
         std::fs::write(&out_path, serde_json::to_string_pretty(&v).expect("json") + "\n")
             .map_err(|e| format!("{}: {e}", out_path.display()))
     };
@@ -240,6 +273,26 @@ mod tests {
         assert_eq!(f.page(32, &texts[32..]), Ok(()));
         let out: Value = serde_json::from_slice(&std::fs::read(dir.join("requests.sent.json")).unwrap()).unwrap();
         assert_eq!(out["outcomes"].as_array().unwrap().len(), 40);
+        assert_eq!((out["digest"].as_str(), out["completed"].is_u64()), (Some(f.digest().hex().as_str()), true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_completed_send_goes_again_only_as_the_same_requests_within_the_window() {
+        let dir = scratch();
+        let out = dir.join("r.sent.json");
+        let now = 1_800_000_000_000;
+        assert_eq!(check_earlier(&out, "aa", now), Ok(()), "no earlier send");
+        let write = |digest: &str, completed: Option<u64>| {
+            std::fs::write(&out, json!({ "digest": digest, "completed": completed }).to_string()).unwrap()
+        };
+        write("aa", None);
+        assert_eq!(check_earlier(&out, "bb", now), Ok(()), "an unfinished send of other requests (--to) goes on");
+        write("aa", Some(now - IMPORT_FRESH_MS));
+        assert_eq!(check_earlier(&out, "aa", now), Ok(()), "the same requests at the window's end join");
+        assert!(check_earlier(&out, "aa", now + 1).unwrap_err().contains("more than 24 h ago"));
+        write("aa", Some(now));
+        assert!(check_earlier(&out, "bb", now).unwrap_err().contains("other requests"), "a regenerated stage");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

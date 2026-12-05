@@ -5,7 +5,7 @@
 //! pull request and gate), `Notify` and `Email` (`inbox::notices`), `PrSync`, `MergeQueue` and `Insights`. A user's
 //! comment after the import is the control: the same readers find it. Numbers, `created_at`, authors and merged state
 //! match the archive, `legacy_id` resolves every archive id, and an export of the imported repository is the archive
-//! back, record for record. Untested against a real GHES export [inference].
+//! back, record for record. A real GHES export's records (`tests/ghes_real`, F253) map and come back too.
 
 mod common;
 
@@ -17,7 +17,7 @@ use graftyard_git::import::{
     REPO_FORMAT_IMPORT_BLOBS, importing, legacy_id,
 };
 use graftyard_git::inbox::notices;
-use graftyard_git::issues::{CommentTarget, IssueKind, PrState};
+use graftyard_git::issues::{CommentTarget, IssueKind, PrState, ReviewState};
 use graftyard_git::migration::{self, Accounts, Git, Records, plan};
 use graftyard_git::tiers::{CommentRow, IssueRow, ReleaseRow, ReviewRow, get_rec, n_key, pull_head};
 use graftyard_git::watch::{CountsCmd, WatcherRow, WatcherUpdate};
@@ -164,7 +164,7 @@ fn archive() -> Records {
         "pull_request_reviews_000001.json",
         json!([{ "type": "pull_request_review",
         "url": r("/pull/3#pullrequestreview-6001"), "pull_request": r("/pull/3"), "user": u("bob"), "body": "ok",
-        "state": "APPROVED", "head_sha": hex(3), "submitted_at": "2019-03-04T00:00:00Z" },
+        "state": 40, "head_sha": hex(3), "submitted_at": "2019-03-04T00:00:00Z" },
         { "type": "pull_request_review", "url": r("/pull/7#pullrequestreview-6002"), "pull_request": r("/pull/7"),
           "user": u("alice"), "body": "", "state": "COMMENTED", "head_sha": hex(7), "submitted_at": "2019-04-02T00:00:00Z" }]),
     );
@@ -443,9 +443,10 @@ fn an_archive_import_fires_nothing_and_keeps_numbers_times_and_authors() {
             assert_eq!(review.map(|r| r.0), legacy_id(meta, LegacyKind::Review, 6002));
         }
     }
-    for legacy in [6001, 6002] {
+    // 6001's state is the number 40, as a real export writes an approval (F253).
+    for (legacy, state) in [(6001, ReviewState::Approved), (6002, ReviewState::Commented)] {
         let id = legacy_id(meta, LegacyKind::Review, legacy).unwrap();
-        assert!(get_rec::<ReviewRow>(meta, "review", &[tiers::int(id.0)]).is_some());
+        assert_eq!(get_rec::<ReviewRow>(meta, "review", &[tiers::int(id.0)]).unwrap().state, state);
     }
     let rel = legacy_id(meta, LegacyKind::Release, 8001).unwrap();
     let row: ReleaseRow =
@@ -700,6 +701,8 @@ fn an_import_exports_the_archive_it_came_from() {
                 let skip = (k == "user" && v.as_str() == Some(&u("mallory")))
                     || k == "target_commitish"
                     || k == "labels" && kind != "issues"
+                    // A review's numeric state (40) comes back as its name, APPROVED, checked on import above.
+                    || k == "state" && kind == "pull_request_reviews" && v == &json!(40) && g[k] == json!("APPROVED")
                     // An attachment's own address names the exporting host, which here is not the importing one.
                     || k == "url" && kind == "attachments";
                 if !skip && !v.is_null() && v.as_str() != Some("") {
@@ -1016,4 +1019,131 @@ fn a_downloaded_rest_export_imports_to_the_same_records() {
     }
     let f = migration::files(&source, &*g.meta).len();
     println!("{source}: {issues} issues, {n} records the same, {f} files");
+}
+
+/// A whole import sent again past the `request` rows' retention, under fresh request ids (`decisions/DECISIONS.md`,
+/// "`import-route`"): each item that writes a row of its own (`own`: an issue, pull request, comment, review comment,
+/// review, release, asset, label, milestone, hook, rule or attachment), sent again alone, is refused, so none
+/// commits a duplicate row. `Begin`, the git step and `Finish` are not refused, nor are items that only change a row
+/// (`Settings`, a close, a milestone's `Set`, an LFS object), so `graftyard import send` refuses a completed send
+/// past `IMPORT_FRESH_MS` instead.
+#[test]
+fn a_replay_past_retention_commits_no_row_twice() {
+    let mut w = world();
+    let p = plan(&archive(), SRC, REPO, Ulid(77), &Who, git(), Some(HERE), 8).expect("the archive maps");
+    for b in p.steps.clone() {
+        step(&mut w, b).expect("each step commits");
+    }
+    let batch = |s: ImportStep, items: Vec<ImportItem>| ImportBatch { import: Ulid(77), step: s, items };
+    assert!(step(&mut w, batch(ImportStep::Begin, Vec::new())).is_ok(), "a finished import's Begin runs again");
+    let (mut owning, mut changing) = (0, Vec::new());
+    for it in p.steps.iter().flat_map(|b| &b.items) {
+        let again = step(&mut w, batch(ImportStep::Items, vec![it.clone()]));
+        if graftyard_git::import::own(&it.event).is_some() {
+            owning += 1;
+            assert!(
+                matches!(again, Err(RepoErr::Import(ImportErr::Invalid(_) | ImportErr::NumberUsed(_)))),
+                "{:?} legacy {} committed twice: {again:?}",
+                graftyard_git::import::own(&it.event).map(|o| o.0),
+                it.legacy
+            );
+        } else {
+            changing.push((std::mem::discriminant(&it.event), again.is_ok()));
+        }
+    }
+    // 2 issues, 2 pulls, 2 comments, 2 review comments, 2 reviews, a release, its asset, a label, a milestone, the hook,
+    // the rule and 2 attachments.
+    assert_eq!(owning, 18, "every row-writing item of the archive was sent again");
+    assert!(changing.iter().any(|(_, ok)| *ok), "the git step and the other changes commit again: the CLI's guard");
+    assert!(step(&mut w, batch(ImportStep::Finish, Vec::new())).is_ok());
+}
+
+/// F253: a real GHES export's records (`tests/ghes_real`, schema 1.0.1, from a GHES test instance, kept in
+/// mona-actions/gh-commit-remap's `test/` under its MIT licence; the bare repository is left out). Every record maps
+/// with both users as accounts: the open issue #5, the four merged pull requests at their `merge_commit_sha` by the
+/// `merged` event's actor, the open #6, and the counter past #6. The export writes the same records back.
+#[test]
+fn a_real_ghes_export_maps_and_comes_back() {
+    let dir = std::path::PathBuf::from(format!("{}/tests/ghes_real", env!("CARGO_MANIFEST_DIR")));
+    let mut recs = Records::default();
+    for e in std::fs::read_dir(&dir).unwrap() {
+        let p = e.unwrap().path();
+        let file = p.file_name().unwrap().to_str().unwrap().to_owned();
+        if file != "schema.json" && file.ends_with(".json") {
+            recs.add_file(&file, &std::fs::read(&p).unwrap()).expect("a record file").unwrap();
+        }
+    }
+    let schema: Value = serde_json::from_slice(&std::fs::read(dir.join("schema.json")).unwrap()).unwrap();
+    assert_eq!(schema["version"], json!(migration::SCHEMA_VERSION));
+    struct Real;
+    impl Accounts for Real {
+        fn account(&self, login: &str) -> Option<AccountId> {
+            match login {
+                "kuhlman-labs" => Some(AccountId(DbId(WRITER))),
+                "amenocal" => Some(AccountId(DbId(WRITER2))),
+                _ => None,
+            }
+        }
+        fn login(&self, id: AccountId) -> Option<String> {
+            match id.0.0 {
+                WRITER => Some("kuhlman-labs".into()),
+                WRITER2 => Some("amenocal".into()),
+                _ => None,
+            }
+        }
+    }
+    let (src, host) = ("Test/TestRepo", "kuhlman-labs-03403a53280db4479.ghe-test.ninja");
+    let mut w = world();
+    let git = Git { refs: Vec::new(), pack: None, files: Default::default() };
+    let p = plan(&recs, src, REPO, Ulid(81), &Real, git, Some(host), 8).expect("the real export maps");
+    assert_eq!((p.issues, p.pulls, p.merged, p.comments, p.reviews), (1, 5, 4, 0, 0));
+    assert!(p.ghosts.is_empty(), "{:?}", p.ghosts);
+    for b in p.steps {
+        step(&mut w, b).expect("the real export imports");
+    }
+    let five = row(&mut w, 5);
+    assert_eq!(
+        (five.kind, five.created, five.author, five.open),
+        (IssueKind::Issue, t("2024-07-26T14:58:43Z"), Some(AccountId(DbId(WRITER))), true)
+    );
+    let f = w.fold();
+    let one = pull_head(&*f.core, IssueNumber(1)).unwrap();
+    assert_eq!(
+        one.state,
+        PrState::Merged {
+            at: t("2024-07-26T14:47:57Z"),
+            by: UserId(AccountId(DbId(WRITER))),
+            merge_commit: graftyard_git::refs::ObjectId::parse_hex(b"f3725f4807e6805bc0923c970788f511402e1bd1")
+                .unwrap(),
+            final_head: graftyard_git::refs::ObjectId::parse_hex(b"ee262a2438f7afec9edb23e48dd0b42e66e67b3e").unwrap(),
+        }
+    );
+    assert!(matches!(pull_head(&*f.core, IssueNumber(6)).unwrap().state, PrState::Open { .. }), "#6 stays open");
+    let opened = w.commit(issue(
+        user(WRITER),
+        IssueOp::OpenIssue {
+            title: "after".into(),
+            body: "".into(),
+            labels: SmallVec::new(),
+            assignees: SmallVec::new(),
+        },
+    ));
+    assert_eq!(number(&opened), 7, "the counter moved past #6");
+
+    // Each field the export writes for an issue or pull request is the archive's.
+    let export = migration::export(host, src, &*f.core, &*f.meta, &Real);
+    for kind in ["issues", "pull_requests"] {
+        let (got, want) = (&export.0[kind], recs.of(kind));
+        assert_eq!(got.len(), want.len(), "{kind}");
+        for (g, x) in got.iter().zip(want) {
+            for k in ["url", "user", "title", "created_at", "closed_at", "merged_at"] {
+                assert_eq!(g[k], x[k], "{kind} {} field {k}", x["url"]);
+            }
+            for k in ["ref", "sha"] {
+                for side in ["base", "head"] {
+                    assert_eq!(g[side][k], x[side][k], "{kind} {} {side}.{k}", x["url"]);
+                }
+            }
+        }
+    }
 }
