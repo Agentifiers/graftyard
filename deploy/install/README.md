@@ -88,8 +88,11 @@ each script once, and from `graftyard seal` on only `graft-ops` creates versions
 ## Importing from GHES
 
 `graftyard import ghes <archive>` writes the import's request files stage by stage (`cli/src/import.rs`;
-`design/SHARED.md`, `rest:migrations`). No operator route sends them yet (`decisions/OPEN-QUESTIONS.md`, R14).
-Its third stage also writes `reissue.json`: each imported user's login, account id, whether the import created the
+`design/SHARED.md`, `rest:migrations`). Send each with `graftyard import send <file> --key <customer key>`, which
+signs it on your machine and commits it through the edge's import route, the files its steps name first
+(`decisions/DECISIONS.md`, "`import-route`"). Sign and send each file within 24 hours; a rerun after a failure joins
+the requests already committed. Record the claims' answers from `claims.json.sent.json` as the `--claimed` file, and
+the repository's id from the accounts stage's create as `--repo`. Its third stage also writes `reissue.json`: each imported user's login, account id, whether the import created the
 account, and the emails the archive holds. The archive carries no working secret, so after the import, send every
 user in that file the re-issue notice. Tell them that PATs, OAuth grants, webhook and Actions secrets and runner
 registrations did not come over, and that they sign in with the same login. Send it from your own mail; the

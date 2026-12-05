@@ -301,3 +301,36 @@ the edge paging an owner's exports without it, caught by importbed's Octokit che
 What the gate still lacks: F253 (no real `ghe-migrator` export), the R14 operator route the import's requests and file
 placements go through (the driver uses test-faults `/_bed/identity` and `/_bed/blob`), and F322 (the re-issue notice
 and SAML's mapping are not built).
+
+## R14's import route at $0 (2026-12-04, branch `m7-import-route`)
+
+The import's request files now commit through `POST /api/graftyard/v1/release/import` (DECISIONS, "`import-route`";
+DESIGN, "Install operations", Import): `graftyard import send <file> --key <customer key>` signs the file (the install,
+the signing time, each request's SHA-256 in order, each file a step names), places those files through the route,
+and sends the requests in pages; the edge checks the whole call against its trust anchor, then commits each request
+as the operator through the normal write path under a request id drawn from the requests' digest and the position.
+
+Bed: `tests/importbed/run.sh` in local workerd, the edge now with `GRAFTYARD_INSTALL` and `GRAFTYARD_CUSTOMER_KEY`
+from a customer seed the bed draws, and `drive.mjs` sending `claims.json`, `accounts.json` (in two sends around the
+repository's REST create, `--to 18` then the whole file), `owner.json` and `requests.json` with `import send`. Only
+the accounts that existed before the import are still seeded through test-faults `/_bed/identity`; `/_bed/blob` is
+gone. 33 of 33 PASS, the BF-65 checks and the round trip unchanged, and three new:
+
+- **A replay commits nothing new.** `owner.json` and `requests.json` signed again and sent again: every request's
+  answer names the same entry index as the first send (owner `[11, 12, 13]`, requests `[6, 9, 10, 11, ..]`), so each
+  joined its row; nothing was refused and nothing took a new index. The four files were placed again (each put found
+  its object) and each step's sites came from the buckets.
+- **Another anchor's file answers 422 and commits nothing.** A one-request file claiming login `m7yq`, signed by
+  another customer key (`422 the customer key's signature does not verify`) and by this key for another install
+  (`422 the file is signed for install .. not this one`); `GET /users/m7yq` stays 404.
+- **Every stage went through the route**: 3 claims, 19 account requests (the create refused `Taken` as before), 3
+  owner requests, 5 import steps with 4 files placed.
+
+Natively: `crates/release/src/import.rs` (4 tests), `cli/src/import/send.rs` (3 tests). Edgeboot both ways passes.
+Plant 456 (`tests/m0carried/plant456.py`), 6 of 6: the signature checked under no key, a file for another install
+taken, and a request checked against another position's digest, caught natively; the edge taking a file for another
+install (`m7yq` committed), a fresh request id per call (the accounts stage's second send refused 7 requests already
+committed) and a step's file sites left empty (the step refused), caught by importbed.
+
+What the gate still lacks: F253 (no real `ghe-migrator` export).
+

@@ -315,6 +315,24 @@ enum ImportCmd {
         #[arg(long, default_value = "import")]
         out: PathBuf,
     },
+    /// Signs one of `import ghes`'s request files with the customer key and sends it to the edge's import route: the
+    /// files its steps name first, then its requests in order. Rerun after a failure; requests already committed join.
+    Send {
+        /// The request file, such as import/requests.json.
+        file: PathBuf,
+        /// The customer's Ed25519 private key: a 64-hex-character seed or a PEM PRIVATE KEY.
+        #[arg(long)]
+        key: PathBuf,
+        /// The edge's base URL (default: https://<zone>).
+        #[arg(long)]
+        edge: Option<String>,
+        /// Send only the requests before this position.
+        #[arg(long)]
+        to: Option<usize>,
+        /// Where each request's answer goes (default: <file>.sent.json beside it).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1188,6 +1206,10 @@ fn run(cli: Cli) -> Res<()> {
                 out: &out,
             })
         }
+        Cmd::Import { cmd: ImportCmd::Send { file, key, edge, to, out } } => import::send::send(
+            config,
+            &import::send::SendOpts { file: &file, key: &key, edge: edge.as_deref(), to, out: out.as_deref() },
+        ),
         Cmd::Sign { input, out, key, prev } => genesis::sign(&input, &out, &key, prev.as_deref()),
         Cmd::Release { cmd: ReleaseCmd::Entry { spec, out, prev, keys } } => {
             release::entry(config, &spec, &out, prev.as_deref(), keys.as_deref())

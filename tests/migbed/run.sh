@@ -5,7 +5,8 @@
 # `GRAFTYARD_MIGRATIONS=1`, its `BUCKET_<n>` local R2 buckets. `seed.mjs` makes org `m7x`, its admin `m7xa`, member
 # `m7xm` and outside user `m7xo` with PATs, and repositories `m7x/one`, `m7x/two` and `m7xa/own` with git history.
 # `driver.py` is the hosted row's driver, run here against the bed (its docstring lists the checks).
-# importbed: FORMATS=<list>->edge FORMATS_ENABLED;SITE_VARS=<json>+vars;DRIVER=<cmd> <front> <bed dir>;no seed/driver;
+# importbed: FORMATS=<list>->edge FORMATS_ENABLED;SITE_VARS=<json>+vars;EDGE_VARS=<json>+edge vars;
+# DRIVER=<cmd> <front> <bed dir>;no seed/driver;
 # RUN_KEY=1 adds a local RUN_SERVICE_KEY secret to the sites
 #   bash tests/migbed/run.sh                 # build, serve, seed, drive, stop
 #   B=<dir> bash tests/migbed/run.sh         # reuse builds in <dir>/{site,edge}
@@ -62,7 +63,8 @@ for s in sites:
     }, open(f"{b}/w-site{me}.json", "w"))
 v = {"PLAN": "pro", "SSH_OPTION": "off", "EDGE_CAP_BYTES": "80000000", "FORMATS_ENABLED": formats,
      "PART_BYTES": "5242880", "HOST": "mb.example", "GRAFTYARD_SITES": json.dumps(sites),
-     "GRAFTYARD_GENESIS": json.dumps(genesis), "LOGINS": "{}", "GRAFTYARD_MIGRATIONS": "1"}
+     "GRAFTYARD_GENESIS": json.dumps(genesis), "LOGINS": "{}", "GRAFTYARD_MIGRATIONS": "1",
+     **json.loads(os.environ.get("EDGE_VARS") or "{}")}
 json.dump({
     "name": "mb-edge", "main": f"{b}/edge/index.js", "compatibility_date": "2026-10-01", "vars": v,
     "durable_objects": {"bindings": [{"name": f"{c}_{t['id']}", "class_name": k, "script_name": t["script"]}
