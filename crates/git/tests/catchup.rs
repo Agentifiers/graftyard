@@ -12,7 +12,9 @@ use graftyard_git::catchup::{
     catch_up,
 };
 use graftyard_git::group::RefsPage;
-use graftyard_git::{ChainLog, Compacted, Head, IngestCursor, LogPacks, Marker, PackId, PackRef, Promoted, StoreError};
+use graftyard_git::{
+    ChainLog, Compacted, Head, IngestCursor, Load, LogPacks, Marker, PackId, PackRef, Promoted, StoreError,
+};
 use graftyard_types::{ChainId, DbId, Digest, Index, NetworkId, RepoId, SiteSet, Ulid};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -100,6 +102,8 @@ struct Disk {
     /// The container's repack starts and backstop checks in order: "repack" when a call started the repack (the last
     /// ref page, or a check after its walk), "connected" when a check walked.
     events: RefCell<Vec<&'static str>>,
+    /// F229's rescue calls (`ShardIo::rescue`): the packs each staged, and the loads it was asked for.
+    rescues: RefCell<Vec<(Vec<PackId>, usize)>>,
 }
 
 /// A virtual clock: `sleep` ends once `run` has moved the clock to its time, which it does whenever every task waits.
@@ -373,6 +377,38 @@ impl ShardIo for Disk {
     }
     async fn markers(&self) -> Result<Vec<(PackId, Marker)>, StoreError> {
         Ok(self.markers.borrow().clone())
+    }
+    /// As the container's `/spool&rescue=1`, `/ingest&rescue=1` and `/rescue-drop`: the staged packs' objects are a
+    /// side set only these ingests see; a load whose needs are all on the disk or in it goes in, and the side objects
+    /// it needs come onto the disk with it (`index-pack --fix-thin`, and the links pack). A pack the bucket no longer
+    /// holds stages nothing.
+    async fn rescue(&self, packs: &[(PackId, Digest)], loads: &[&Load]) -> Result<Vec<bool>, StoreError> {
+        self.tick()?;
+        self.rescues.borrow_mut().push((packs.iter().map(|(id, _)| *id).collect(), loads.len()));
+        let side: BTreeSet<u64> = packs
+            .iter()
+            .filter_map(|(id, c)| self.bucket.borrow().get(id).filter(|b| sum(b) == *c).cloned())
+            .flat_map(|b| serde_json::from_slice::<Pack>(b.trim_ascii_end()).unwrap().brings)
+            .collect();
+        let mut out = Vec::new();
+        for l in loads {
+            let b = match l {
+                Load::Inline { bytes, .. } => bytes.clone(),
+                Load::Stored { id, .. } => {
+                    self.bucket.borrow().get(id).cloned().ok_or_else(|| StoreError("gone".into()))?
+                }
+            };
+            let p: Pack = serde_json::from_slice(b.trim_ascii_end()).unwrap();
+            let ok = p.needs.iter().all(|o| self.objects.borrow().contains(o) || side.contains(o));
+            if ok {
+                let linked: Vec<u64> = p.needs.iter().filter(|o| side.contains(o)).copied().collect();
+                self.objects.borrow_mut().extend(p.brings.iter().copied().chain(linked));
+                self.ingested.borrow_mut().insert(sum(&b));
+                self.order.borrow_mut().push(sum(&b));
+            }
+            out.push(ok);
+        }
+        Ok(out)
     }
 }
 
@@ -2002,8 +2038,13 @@ fn a_disk_behind_an_expiring_collect_rehydrates_from_the_kept_packs_only() {
         consumed: vec![p10, p20],
     };
     let keep = PackRef::Stored { id, checksum: sum(&bytes), bytes: bytes.len() as u64, sites: SiteSet(3) };
-    *b.log.gc.borrow_mut() =
-        Some(GcRead { runs: vec![run], keep: vec![keep], windows: Windows::DEFAULT, expired: Some(Index(at)) });
+    *b.log.gc.borrow_mut() = Some(GcRead {
+        runs: vec![run],
+        keep: vec![keep],
+        windows: Windows::DEFAULT,
+        expired: Some(Index(at)),
+        ..GcRead::default()
+    });
     // Before the leader's marker for the live pack lands, the rehydrate would load the replaced packs, expired objects
     // and all, under a cursor past the run: it fails instead, and the next call rehydrates from the kept packs.
     let marker = b.disk.markers.borrow_mut().pop().unwrap();
@@ -2060,7 +2101,8 @@ fn a_rehydrate_whose_pages_pass_an_expiring_collect_keeps_no_cursor() {
         consumed: vec![],
         refs: Some(vec![]),
     };
-    let expired = GcRead { runs: vec![], keep: vec![], windows: Windows::DEFAULT, expired: Some(Index(at)) };
+    let expired =
+        GcRead { runs: vec![], keep: vec![], windows: Windows::DEFAULT, expired: Some(Index(at)), ..GcRead::default() };
     *b.log.on_refs.borrow_mut() = Some((run, expired));
     let r = b.run();
     assert!(r.is_err(), "{r:?}");
@@ -2172,4 +2214,150 @@ fn a_fork_merge_on_the_root_chain_loads_without_the_forks_chain() {
     let e = go(&b, &net, &[CHAIN, FORK]).expect_err("a thin merge whose fork is gone cannot load");
     assert!(e.0.contains("have bases no pack provides"), "{}", e.0);
     assert!(b.disk.refs.borrow().is_empty(), "no ref is served from a partial load: {:?}", b.disk.refs.borrow());
+}
+
+// ---- F229: a committed fork push P that needs an object a network GC run took off the disks ----
+
+/// F229's three steps (`decisions/DECISIONS.md`, "`network-gc`"): a fork's branch held X (object 900, brought by the
+/// fork's stored pack `F` at fork entry 6, deleted at 7); the root's network `Collect` at root entry 31 read the fork
+/// after 7, so X was unreachable, consumed `F` and expired X; a push P (fork entry 8, object 1000 on X) validated on a
+/// disk that still held X and committed after the `Collect`. This disk lags: its fork cursor is at 7 and X is gone
+/// from it, as from every disk rebuilt from the run's kept packs. `confirmed`: a confirming run at root entry 33,
+/// which read P, put X in its live pack `L2` (unless `l2_holds_x` is false, a defect), and the sweeper deleted `F`.
+fn stale_p(confirmed: bool, l2_holds_x: bool) -> (Bed, Log) {
+    use graftyard_git::gc::{GcRead, GcRun, NetworkRun, Windows};
+    let b = bed(30, 0, 0);
+    let fork = fork_log(5);
+    let f = PackId(Ulid(6_000_006));
+    let fb = bytes_of(&Pack { brings: vec![900], needs: vec![505], pad: 0 });
+    b.disk.bucket.borrow_mut().insert(f, fb.clone());
+    b.disk
+        .markers
+        .borrow_mut()
+        .push((f, Marker { chain: FORK, index: Index(6), checksum: sum(&fb), bytes: fb.len() as u64 }));
+    let push = |l: &Log, i: u64, packs: Vec<PackRef>, refs: Vec<(String, Option<String>)>| {
+        l.entries.borrow_mut().push(LogPacks {
+            index: Index(i),
+            packs,
+            promoted: None,
+            compacted: None,
+            consumed: vec![],
+            refs: Some(refs),
+        });
+    };
+    push(
+        &fork,
+        6,
+        vec![PackRef::Stored { id: f, checksum: sum(&fb), bytes: fb.len() as u64, sites: SiteSet(3) }],
+        vec![("refs/heads/x".into(), Some(oid(900)))],
+    );
+    push(&fork, 7, vec![], vec![("refs/heads/x".into(), None)]);
+    push(&b.log, 31, vec![], vec![]);
+    let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
+    block_on(catch_up(&b.disk, &b.store, &net, NET, &[CHAIN, FORK], WHOLE, &mut Run::default(), &|| 0)).unwrap();
+    // The run took X off the disks: this one was rebuilt from the kept packs, which hold no expired object.
+    assert!(b.disk.objects.borrow_mut().remove(&900));
+    let p = bytes_of(&Pack { brings: vec![1000], needs: vec![900], pad: 0 });
+    push(&fork, 8, vec![PackRef::Inline(p)], vec![("refs/heads/y".into(), Some(oid(1000)))]);
+    let stored = |id: PackId, brings: Vec<u64>, at: u64| {
+        let bytes = bytes_of(&Pack { brings, needs: vec![], pad: 1 });
+        b.disk.bucket.borrow_mut().insert(id, bytes.clone());
+        b.disk
+            .markers
+            .borrow_mut()
+            .push((id, Marker { chain: CHAIN, index: Index(at), checksum: sum(&bytes), bytes: bytes.len() as u64 }));
+        PackRef::Stored { id, checksum: sum(&bytes), bytes: bytes.len() as u64, sites: SiteSet(3) }
+    };
+    let live: Vec<u64> = (1..=30).chain(501..=505).collect();
+    let l = stored(PackId(Ulid(7_000_031)), live.clone(), 31);
+    let run = |index: u64, keep: PackId| GcRun {
+        index: Index(index),
+        at: graftyard_types::Timestamp(0),
+        read_at: Index(index - 1),
+        moves: 0,
+        pruned: Index(0),
+        covered: Index(0),
+        keep: vec![keep],
+        consumed: vec![],
+    };
+    let expiring =
+        (Index(31), NetworkRun { expired: true, confirms: None, members: vec![(RepoId(DbId(77)), vec![f])] });
+    let g = if confirmed {
+        push(&b.log, 32, vec![], vec![]);
+        push(&b.log, 33, vec![], vec![]);
+        let l2_objs = if l2_holds_x { live.iter().copied().chain([900, 1000]).collect() } else { live };
+        let l2 = stored(PackId(Ulid(7_000_033)), l2_objs, 33);
+        // The sweeper deleted F once the confirming run committed and its window passed.
+        b.disk.bucket.borrow_mut().remove(&f);
+        b.disk.markers.borrow_mut().retain(|(id, _)| *id != f);
+        GcRead {
+            runs: vec![run(31, l.stored_id().unwrap()), run(33, l2.stored_id().unwrap())],
+            keep: vec![l2],
+            windows: Windows::DEFAULT,
+            expired: Some(Index(31)),
+            network: vec![
+                expiring,
+                (Index(33), NetworkRun { expired: false, confirms: Some(Index(31)), members: vec![] }),
+            ],
+            confirmed: Some(Index(31)),
+        }
+    } else {
+        GcRead {
+            runs: vec![run(31, l.stored_id().unwrap())],
+            keep: vec![l],
+            windows: Windows::DEFAULT,
+            expired: Some(Index(31)),
+            network: vec![expiring],
+            confirmed: None,
+        }
+    };
+    *b.log.gc.borrow_mut() = Some(g);
+    (b, fork)
+}
+
+/// While the expiring run is unconfirmed, a lagging disk's catch-up of P misses X, stages the run's consumed packs
+/// (`F` among them) for P's ingest alone, and P goes in with X: no rehydrate, no page, and X readable on the disk.
+#[test]
+fn a_lagging_disk_rescues_a_stale_push_from_the_held_runs_consumed_packs() {
+    let (b, fork) = stale_p(false, true);
+    let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
+    let r = block_on(catch_up(&b.disk, &b.store, &net, NET, &[CHAIN, FORK], WHOLE, &mut Run::default(), &|| 0));
+    let r = r.unwrap_or_else(|e| panic!("{}", e.0));
+    assert!(r.rehydrated.is_none());
+    assert_eq!(r.cursor.at(FORK), Index(8));
+    let rescues = b.disk.rescues.borrow().clone();
+    assert_eq!(rescues.len(), 1, "{rescues:?}");
+    assert!(
+        rescues[0].0.contains(&PackId(Ulid(6_000_006))),
+        "the held run's consumed member pack is staged: {rescues:?}"
+    );
+    assert!(b.disk.objects.borrow().is_superset(&BTreeSet::from([900, 1000])), "X and P on the disk");
+    assert_eq!(b.disk.refs.borrow().get("refs/namespaces/77/refs/heads/y"), Some(&oid(1000)));
+}
+
+/// After the confirming run and the sweeper, `F` is gone; a disk that still lags ingests P from the confirming run's
+/// live pack, which holds X because its walk read P: no page, X readable.
+#[test]
+fn a_disk_lagging_past_the_confirming_run_and_the_sweeper_rescues_from_the_live_pack() {
+    let (b, fork) = stale_p(true, true);
+    let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
+    let r = block_on(catch_up(&b.disk, &b.store, &net, NET, &[CHAIN, FORK], WHOLE, &mut Run::default(), &|| 0));
+    let r = r.unwrap_or_else(|e| panic!("{}", e.0));
+    assert_eq!(r.cursor.at(FORK), Index(8));
+    let rescues = b.disk.rescues.borrow().clone();
+    assert_eq!(rescues.iter().map(|(ps, _)| ps.clone()).collect::<Vec<_>>(), [vec![PackId(Ulid(7_000_033))]]);
+    assert!(b.disk.objects.borrow().contains(&900));
+}
+
+/// A base in neither the disk nor any pack the root names is a defect in GC's guards: the catch-up fails with the
+/// error the shard pages on, and drops its cursor so the next call rehydrates.
+#[test]
+fn a_base_missing_after_the_confirming_run_pages() {
+    let (b, fork) = stale_p(true, false);
+    let net = Net { root: &b.log, fork: &fork, down: Cell::new(false) };
+    let r = block_on(catch_up(&b.disk, &b.store, &net, NET, &[CHAIN, FORK], WHOLE, &mut Run::default(), &|| 0));
+    let e = r.expect_err("a base in neither").0;
+    assert!(graftyard_git::catchup::rescue_missed(&e), "{e}");
+    assert!(!b.disk.objects.borrow().contains(&1000));
+    assert!(block_on(b.store.cursor()).unwrap().is_none(), "the cursor is dropped");
 }

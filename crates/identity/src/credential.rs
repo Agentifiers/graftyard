@@ -132,6 +132,16 @@ pub enum IdentityDep {
     /// A base repository's rows that a workspace fork's `decide` checks (AM3-WP3's fork mode,
     /// `decisions/DECISIONS.md`, "`fork-mode`"): read from `ChainId::Repo(base)` through `fresh`.
     Repo(BaseRows),
+    /// A network chain's member list (`ChainId::Network`), which F229's network GC run checks against the members it
+    /// read (`graftyard_git::gc::GcCmd`): read through `fresh` as every dep is. Only the forks' ids.
+    Network(NetworkRows),
+}
+
+/// What a network chain's dep read answers: its root and each fork with the repository it was forked from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRows {
+    pub network: Option<graftyard_types::NetworkId>,
+    pub forks: std::collections::BTreeMap<graftyard_types::RepoId, graftyard_types::RepoId>,
 }
 
 /// The rows of a base repository's core tier that its workspace fork's `decide` reads: `settings`, `agent_policy`,

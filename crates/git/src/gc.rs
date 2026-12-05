@@ -43,6 +43,13 @@ pub const REPO_FORMAT_GC: Format = Format { family: 0x20, version: 45 };
 /// newest repository format plus one when it merges (`format-order`): 32.53 over main a51b09d4, renumbered on rebase.
 pub const REPO_FORMAT_GC_GUARD: Format = Format { family: 0x20, version: 53 };
 
+/// F229's network GC (`decisions/DECISIONS.md`, "`network-gc`"): `GcCmd` (`RepoCmd::Gc`), its `GcEvent::Network`,
+/// `GcEvent::Confirm` and `GcEvent::Seen`, the `root_seen` row they raise, and a fork push's guard against the root's
+/// newest expiring network `Collect`. Main's newest repository format plus one at its merge (`format-order`, the
+/// lead's ruling (a) of 2026-12-04): 32.60 over 8195087f. Only a leader of this release sends a `GcCmd`, and only
+/// once a site day set `GRAFTYARD_GC_EXPIRE_NETWORK`.
+pub const REPO_FORMAT_GC_NETWORK: Format = Format { family: 0x20, version: 60 };
+
 /// An unreachable object leaves the pack set this long after the GC run that first found it unreachable
 /// (`design/SHARED.md`, "GC is the only deleter of objects": "14 days after the object leaves that set").
 pub const CRUFT_KEEP_MS: u64 = 14 * 86_400_000;
@@ -60,6 +67,36 @@ pub enum GcEvent {
     /// (`/bench_seed {"gcWindows": ..}`); `verify` refuses it below `REPO_FORMAT_GC_GUARD`, and any window of 0 or
     /// over its constant, so no entry can lengthen a window or turn one off.
     Windows(Windows),
+    /// F229: one GC run for a network with forks, committed on the root chain by `GcCmd::Collect` (`network-gc`).
+    Network(Box<NetworkCollect>),
+    /// A member chain read the root through its `Repo(root)` dep (`GcCmd::Seen`) and found `root`, the root's newest
+    /// expiring network run (`net_expired`): the `root_seen` row, raised only.
+    Seen {
+        root: Index,
+    },
+}
+
+/// One member chain as the root's network run read it: its `gc_moves` and the index of its newest `Seen` entry
+/// (`seen_at`) when the run read its roots, and the member packs the run consumes. `decide` refuses the run when any
+/// of these moved (`GcCmd::Collect`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRead {
+    pub repo: graftyard_types::RepoId,
+    /// The member's applied index at its roots' read.
+    pub read_at: Index,
+    pub moves: u64,
+    pub consumed: Vec<PackId>,
+}
+
+/// A network run (`GcEvent::Network`): the root's own `Collect`, every member it read, and `confirms`, the expiring
+/// network run whose consumed packs this run's walk confirms (`network-gc`, the confirming run). A run that confirms
+/// none is `None`. A run that expires anything is confirmed by a later run before the sweeper deletes what it
+/// consumed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkCollect {
+    pub collect: Collect,
+    pub members: Vec<MemberRead>,
+    pub confirms: Option<Index>,
 }
 
 /// A chain's GC windows in ms: `CRUFT_KEEP_MS`, `REF_LOG_KEEP_MS` (`RESTORE_WINDOW`), `crate::sweep::CONSUMED_KEEP`
@@ -70,6 +107,12 @@ pub struct Windows {
     pub ref_log_keep_ms: u64,
     pub consumed_keep_ms: u64,
     pub every_ms: u64,
+}
+
+impl Default for Windows {
+    fn default() -> Windows {
+        Windows::DEFAULT
+    }
 }
 
 impl Windows {
@@ -264,7 +307,41 @@ pub fn write(w: &mut dyn Rows, ev: &GcEvent, at: Timestamp, format: Format) {
                 put_rec(w, "gc_start", Vec::new(), &GcStart { index, at });
             }
         }
-        GcEvent::Collect(c) => {
+        GcEvent::Seen { root } => {
+            if root_seen(w).is_none_or(|(r, _)| *root > r) {
+                put_rec(w, "gc_root_seen", Vec::new(), &(*root, index));
+            }
+        }
+        GcEvent::Network(n) => {
+            write_collect(w, &n.collect, index, at, format);
+            // The run's `gc_runs` row keeps its stored form; what only a network run has goes in its own row, which
+            // the sweeper reads for the members' packs (`GcRead::network`). It lives as long as the run's row.
+            let row = NetworkRun {
+                expired: !n.collect.expire.is_empty(),
+                confirms: n.confirms,
+                members: n.members.iter().map(|m| (m.repo, m.consumed.clone())).collect(),
+            };
+            put_rec(w, "gc_network", vec![int(index.0 as i64)], &row);
+            for (k, _) in w.scan("gc_network", &[], usize::MAX) {
+                if matches!(k.first(), Some(Val::Int(i)) if w.get("gc_runs", &[Val::Int(*i)]).is_none()) {
+                    w.delete("gc_network", &k);
+                }
+            }
+            if let Some(e) = n.confirms {
+                put_rec(w, "gc_confirmed", Vec::new(), &e);
+            }
+            if !n.collect.expire.is_empty() {
+                put_rec(w, "gc_net_expired", Vec::new(), &index);
+            }
+        }
+        GcEvent::Collect(c) => write_collect(w, c, index, at, format),
+        GcEvent::Windows(x) => put_rec(w, "gc_windows", Vec::new(), x),
+    }
+}
+
+fn write_collect(w: &mut dyn Rows, c: &Collect, index: Index, at: Timestamp, format: Format) {
+    {
+        {
             for i in &c.expire {
                 w.delete("gc_cruft", &[int(i.0 as i64)]);
             }
@@ -305,7 +382,6 @@ pub fn write(w: &mut dyn Rows, ev: &GcEvent, at: Timestamp, format: Format) {
                 w.delete("gc_runs", &[int(r.index.0 as i64)]);
             }
         }
-        GcEvent::Windows(x) => put_rec(w, "gc_windows", Vec::new(), x),
     }
 }
 
@@ -337,6 +413,44 @@ pub struct GcRun {
     pub consumed: Vec<PackId>,
 }
 
+/// What a network run adds to its `gc_runs` row (`gc_network`, keyed by the run's index): whether it expired
+/// anything, the run it confirms, and each member's consumed packs, which leave the network's set through it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRun {
+    pub expired: bool,
+    pub confirms: Option<Index>,
+    pub members: Vec<(graftyard_types::RepoId, Vec<PackId>)>,
+}
+
+/// The network runs whose `gc_runs` rows are kept, oldest first, by index.
+pub fn network_runs(core: &(impl Read + ?Sized)) -> Vec<(Index, NetworkRun)> {
+    core.scan("gc_network", &[], usize::MAX)
+        .into_iter()
+        .filter_map(|(k, row)| match (k.first(), row.first()) {
+            (Some(Val::Int(i)), Some(Val::Blob(b))) => Some((Index(*i as u64), postcard::from_bytes(b).ok()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The newest expiring network run a later network run confirmed (`NetworkCollect::confirms`).
+pub fn confirmed(core: &(impl Read + ?Sized)) -> Option<Index> {
+    get_rec(core, "gc_confirmed", &[])
+}
+
+/// The root's newest expiring network run (`GcEvent::Network` with an `expire`): what a fork's push must have walked
+/// past (`fork_guard`). Never pruned, and never set by a single-chain `Collect`, so a root that expired objects before
+/// it had forks guards no fork push with it.
+pub fn net_expired(core: &(impl Read + ?Sized)) -> Option<Index> {
+    get_rec(core, "gc_net_expired", &[])
+}
+
+/// A member chain's newest `Seen`: the root's newest expiring network run it read (`net_expired`) and the index of
+/// the entry that first recorded it.
+pub fn root_seen(core: &(impl Read + ?Sized)) -> Option<(Index, Index)> {
+    get_rec(core, "gc_root_seen", &[])
+}
+
 /// A `gc_runs` row is kept this many `consumed_keep_ms` after its run [guess].
 pub const RUNS_KEPT: u64 = 4;
 
@@ -353,7 +467,7 @@ pub fn runs(core: &(impl Read + ?Sized)) -> Vec<GcRun> {
 
 /// What a shard and the sweeper read of a chain's GC (`ChainLog::gc`, the fold's `ranges` read): the kept runs, the
 /// packs the set holds now (the last run's live pack and kept cruft, which a rehydrate loads first), and the windows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GcRead {
     pub runs: Vec<GcRun>,
     pub keep: Vec<PackRef>,
@@ -361,6 +475,12 @@ pub struct GcRead {
     /// The newest `Collect` that expired a generation (`expired_at`).
     #[serde(default)]
     pub expired: Option<Index>,
+    /// F229: the kept network runs (`network_runs`) and the newest expiring one a later run confirmed (`confirmed`).
+    /// Empty on every chain but a root that ran network GC.
+    #[serde(default)]
+    pub network: Vec<(Index, NetworkRun)>,
+    #[serde(default)]
+    pub confirmed: Option<Index>,
 }
 
 /// `None` before the first `Collect`.
@@ -369,7 +489,14 @@ pub fn read(core: &(impl Read + ?Sized)) -> Option<GcRead> {
     rs.last()?;
     let (live, _, _) = last(core)?;
     let keep = std::iter::once(live).chain(cruft(core).into_iter().map(|(_, r)| r.pack)).collect();
-    Some(GcRead { runs: rs, keep, windows: windows(core), expired: expired_at(core) })
+    Some(GcRead {
+        runs: rs,
+        keep,
+        windows: windows(core),
+        expired: expired_at(core),
+        network: network_runs(core),
+        confirmed: confirmed(core),
+    })
 }
 
 impl GcRead {
@@ -389,10 +516,61 @@ impl GcRead {
     }
 
     /// Whether the sweeper may delete pack `id` at `now`: a run that replaced it is `consumed_keep_ms` old. No shard
-    /// reads it by then: a disk behind that run rehydrates from `keep` from half the window on (`rehydrates`).
+    /// reads it by then: a disk behind that run rehydrates from `keep` from half the window on (`rehydrates`). A
+    /// network run that expired anything replaces nothing until a later network run confirms it (`held`).
     pub fn deletable(&self, id: PackId, marked: Index, now: Timestamp) -> bool {
         let keep_ms = self.windows.consumed_keep_ms;
-        self.replacing(id, marked).any(|r| now.0 >= r.at.0.saturating_add(keep_ms))
+        self.replacing(id, marked).any(|r| !self.held(r.index) && now.0 >= r.at.0.saturating_add(keep_ms))
+    }
+
+    /// F229: whether the network run at `run` expired anything and no later network run has confirmed it yet: its
+    /// consumed packs stay, since a fork push decided on a root read from before it may still commit and reach an
+    /// object it dropped (`network-gc`). They are the ingest's rescue source (`rescue`).
+    pub fn held(&self, run: Index) -> bool {
+        self.network.iter().any(|(i, r)| *i == run && r.expired) && self.confirmed.is_none_or(|c| c < run)
+    }
+
+    /// The network run of this root that consumed member pack `id`, if a kept one did.
+    fn member_run(&self, id: PackId) -> Option<Index> {
+        self.network.iter().find(|(_, r)| r.members.iter().any(|(_, ps)| ps.contains(&id))).map(|(i, _)| *i)
+    }
+
+    /// Whether a member chain's pack `id` is one a kept network run of this root consumed: a rehydrate that loads the
+    /// root's `keep` leaves it out, as it leaves the root's own replaced packs.
+    pub fn member_replaced(&self, id: PackId) -> bool {
+        self.member_run(id).is_some()
+    }
+
+    /// Whether the sweeper may delete member pack `id` at `now`: as `deletable`, by the run that consumed it.
+    pub fn member_deletable(&self, id: PackId, now: Timestamp) -> bool {
+        let Some(i) = self.member_run(id) else { return false };
+        let keep_ms = self.windows.consumed_keep_ms;
+        !self.held(i) && self.runs.iter().any(|r| r.index == i && now.0 >= r.at.0.saturating_add(keep_ms))
+    }
+
+    /// The stored packs an ingest of a committed entry may complete a thin pack from (`index-pack --fix-thin`, never
+    /// a validate): every pack an unconfirmed expiring network run consumed, while one is held, then the packs the set
+    /// keeps now, the confirming run's live pack among them (`network-gc`, the lead's amendments of 2026-12-04). A
+    /// committed push that reaches an object makes it live, so it belongs on the disk; a base in neither is a defect,
+    /// which the shard pages.
+    pub fn rescue(&self) -> Vec<PackId> {
+        let held: Vec<Index> = self.network.iter().map(|(i, _)| *i).filter(|i| self.held(*i)).collect();
+        let mut out: Vec<PackId> = self
+            .runs
+            .iter()
+            .filter(|r| held.contains(&r.index))
+            .flat_map(|r| r.consumed.iter().copied())
+            .chain(
+                self.network
+                    .iter()
+                    .filter(|(i, _)| held.contains(i))
+                    .flat_map(|(_, r)| r.members.iter().flat_map(|(_, ps)| ps.iter().copied()).collect::<Vec<_>>()),
+            )
+            .chain(self.keep.iter().filter_map(PackRef::stored_id))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// The time of the newest expiring `Collect`, while its `gc_runs` row is kept: a derived cache entry the network's
@@ -470,6 +648,23 @@ pub fn check(
             }
             return x.check();
         }
+        GcEvent::Seen { .. } => return network_format(format),
+        GcEvent::Network(n) => {
+            network_format(format)?;
+            // The root checks what its own fold holds: its own part as any `Collect`, and that a run it confirms is a
+            // kept expiring network run not yet confirmed. The members' parts are what `GcCmd::Collect`'s `decide`
+            // checked against the members' folds, read once through `fresh`, as every `deps` rule is.
+            if let Some(e) = n.confirms {
+                let runs = network_runs(core);
+                if !runs.iter().any(|(i, r)| *i == e && r.expired) {
+                    return Err(format!("no kept expiring network run at {e:?} to confirm").into());
+                }
+                if confirmed(core).is_some_and(|c| c >= e) {
+                    return Err(format!("network run {e:?} is already confirmed").into());
+                }
+            }
+            &n.collect
+        }
         GcEvent::Collect(c) => c,
     };
     let Some(s) = start(core) else { return Err("GC has not started on this chain".into()) };
@@ -512,6 +707,13 @@ pub fn check(
         if at.0 < s.at.0.saturating_add(win.ref_log_keep_ms) {
             return Err("no cruft expires before GC has kept ref_log for RESTORE_WINDOW".into());
         }
+    }
+    Ok(())
+}
+
+fn network_format(format: Option<Format>) -> Result<(), Box<str>> {
+    if format.is_none_or(|f| f < REPO_FORMAT_GC_NETWORK) {
+        return Err(format!("network GC needs format {REPO_FORMAT_GC_NETWORK:?}, the entry is {format:?}").into());
     }
     Ok(())
 }
@@ -715,4 +917,287 @@ impl RunInputs {
 /// enabled `REPO_FORMAT_GC_GUARD` (`decisions/DECISIONS.md`, "`object-gc`").
 pub fn enabled(var: Option<&str>) -> bool {
     var == Some("1")
+}
+
+// ---- F229: network GC through `deps` (`decisions/DECISIONS.md`, "`network-gc`") ----
+
+/// What a repository chain's dep read answers for network GC beside `BASE_TABLES` (`crate::repo::base_rows`): the
+/// chain's `gc_start`, `gc_moves`, its stored pack set (`crate::repo::gc_packs`), its newest `Seen`, its newest
+/// expiring network run, and the applied index of the fold read. One row in the dep's `gc_dep` table.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GcDep {
+    pub applied: Index,
+    pub start: Option<GcStart>,
+    pub moves: u64,
+    pub packs: Vec<PackId>,
+    pub root_seen: Option<(Index, Index)>,
+    pub net_expired: Option<Index>,
+}
+
+impl GcDep {
+    pub fn of(core: &dyn graftyard_fold::Store) -> GcDep {
+        GcDep {
+            applied: graftyard_fold::meta(core).applied,
+            start: start(core),
+            moves: moves(core),
+            packs: crate::repo::gc_packs(core),
+            root_seen: root_seen(core),
+            net_expired: net_expired(core),
+        }
+    }
+
+    /// The row in a dep's rows (`crate::repo::base_rows`): table `gc_dep`, key `[]`.
+    pub fn read(rows: &(impl Read + ?Sized)) -> Option<GcDep> {
+        get_rec(rows, "gc_dep", &[])
+    }
+}
+
+/// F229's commands on a repository chain, which only a leader of this release sends, from the root's GC step
+/// (`crate::log_archive`), once a site day set `GRAFTYARD_GC_EXPIRE_NETWORK`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GcCmd {
+    /// On the root: one network run. `network` is the root's network chain's member list as the run read it.
+    Collect { run: Box<NetworkCollect>, forks: Vec<graftyard_types::RepoId>, request: graftyard_types::RequestId },
+    /// On a member: read the root through `fresh` and record how far (`GcEvent::Seen`). Never refused.
+    Seen { root: graftyard_types::RepoId, request: graftyard_types::RequestId },
+}
+
+/// Why a `GcCmd` was refused. Wire tags: JSON by name. Add a variant only at the end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GcErr {
+    /// A chain the command reads was not read: fail closed.
+    NotRead(graftyard_types::ChainId),
+    /// The network's member list is not the one the run read: a fork was added or left since.
+    Members,
+    /// A member's ref moves are not the ones the run read (G6's guard, per member).
+    Moved(graftyard_types::RepoId),
+    /// A member pack the run consumes is no longer in that member's set.
+    NotInSet(graftyard_types::RepoId, PackId),
+    /// The run expires something while a member's GC has not kept `ref_log` for its window.
+    TooYoung(graftyard_types::RepoId),
+    /// The confirming run read a member before that member's `Seen` of the expiring run, or the member's `Seen` is
+    /// below it: the leader sends `Seen` and plans again.
+    NotSeen(graftyard_types::RepoId),
+    /// The root's own part, as `check` refuses it.
+    Root(Box<str>),
+}
+
+impl graftyard_raft::Record for GcCmd {
+    fn encode(&self, out: &mut Vec<u8>) {
+        graftyard_fold::canon::write(out, self);
+    }
+}
+
+impl GcCmd {
+    pub fn request(&self) -> graftyard_types::RequestId {
+        match self {
+            GcCmd::Collect { request, .. } | GcCmd::Seen { request, .. } => *request,
+        }
+    }
+
+    /// `Collect` reads the network chain and every member it names; `Seen` reads the root.
+    pub fn deps(&self, fold: &crate::repo::RepoFold) -> smallvec::SmallVec<[graftyard_types::ChainId; 3]> {
+        use graftyard_types::ChainId;
+        match self {
+            GcCmd::Collect { run, forks, .. } => {
+                let network = fold.repo.map(|r| crate::tiers::network(&*fold.core, r));
+                let mut d: smallvec::SmallVec<[ChainId; 3]> = network.map(ChainId::Network).into_iter().collect();
+                for r in forks.iter().chain(run.members.iter().map(|m| &m.repo)) {
+                    if !d.contains(&ChainId::Repo(*r)) {
+                        d.push(ChainId::Repo(*r));
+                    }
+                }
+                d
+            }
+            GcCmd::Seen { root, .. } => smallvec::smallvec![ChainId::Repo(*root)],
+        }
+    }
+
+    /// Pure over the fold and the `deps` the leader read once through `fresh`.
+    pub fn decide(
+        &self,
+        s: &crate::repo::RepoScratch<'_>,
+        deps: &[(graftyard_types::ChainId, graftyard_identity::IdentityDep)],
+    ) -> Result<smallvec::SmallVec<[crate::repo::RepoEvent; 4]>, GcErr> {
+        use crate::repo::RepoEvent;
+        use graftyard_types::ChainId;
+        let member = |r: graftyard_types::RepoId| -> Result<GcDep, GcErr> {
+            deps.iter()
+                .find_map(|(c, d)| match d {
+                    graftyard_identity::IdentityDep::Repo(b) if *c == ChainId::Repo(r) && b.repo == r => GcDep::read(b),
+                    _ => None,
+                })
+                .ok_or(GcErr::NotRead(ChainId::Repo(r)))
+        };
+        match self {
+            GcCmd::Seen { root, .. } => {
+                let d = member(*root)?;
+                // What the root had expired when read: no expiring network run yet records 0, which raises nothing.
+                let root = d.net_expired.unwrap_or_default();
+                Ok(smallvec::smallvec![RepoEvent::Gc(GcEvent::Seen { root })])
+            }
+            GcCmd::Collect { run, forks, .. } => {
+                let core = s.core();
+                let network = s.fold().repo.map(|r| crate::tiers::network(core, r));
+                let listed = network.and_then(|n| {
+                    deps.iter().find_map(|(c, d)| match d {
+                        graftyard_identity::IdentityDep::Network(f)
+                            if *c == ChainId::Network(n) && f.network == Some(n) =>
+                        {
+                            Some(f.forks.keys().copied().collect::<Vec<_>>())
+                        }
+                        _ => None,
+                    })
+                });
+                let Some(listed) = listed else {
+                    return Err(GcErr::NotRead(ChainId::Network(
+                        network.unwrap_or(graftyard_types::NetworkId(graftyard_types::DbId(0))),
+                    )));
+                };
+                let mut named: Vec<_> = run.members.iter().map(|m| m.repo).collect();
+                named.sort();
+                let (mut want, mut have) = (forks.clone(), listed);
+                want.sort();
+                have.sort();
+                if want != have || named != have {
+                    return Err(GcErr::Members);
+                }
+                let expires = !run.collect.expire.is_empty();
+                let win = windows(core);
+                for m in &run.members {
+                    let d = member(m.repo)?;
+                    if d.moves != m.moves {
+                        return Err(GcErr::Moved(m.repo));
+                    }
+                    if let Some(id) = m.consumed.iter().find(|id| !d.packs.contains(id)) {
+                        return Err(GcErr::NotInSet(m.repo, *id));
+                    }
+                    let young = d.start.is_none_or(|st| s.at().0 < st.at.0.saturating_add(win.ref_log_keep_ms));
+                    if expires && young {
+                        return Err(GcErr::TooYoung(m.repo));
+                    }
+                    // The confirming run: every member's `Seen` is at or past the run it confirms, and its roots were
+                    // read at or after the entry that recorded that `Seen`, so every member entry decided on a root
+                    // read below the run committed before the walk read the member (`network-gc`).
+                    if let Some(e) = run.confirms {
+                        let ok = d.root_seen.is_some_and(|(root, at)| root >= e && m.read_at >= at);
+                        if !ok {
+                            return Err(GcErr::NotSeen(m.repo));
+                        }
+                    }
+                }
+                let ev = GcEvent::Network(run.clone());
+                check(core, &ev, s.at(), Some(REPO_FORMAT_GC_NETWORK), &crate::repo::gc_packs(core))
+                    .map_err(GcErr::Root)?;
+                Ok(smallvec::smallvec![RepoEvent::Gc(ev)])
+            }
+        }
+    }
+}
+
+/// The index a fork's push must have walked past (`crate::repo::Push::walked`): the root's newest expiring network
+/// `Collect`, as its `Repo(root)` dep read it, or this fork's own `Seen` of the root, whichever is higher. The `Seen`
+/// covers a dep read that answered before an earlier entry's (`READ_AHEAD` batches decide in log order but their
+/// reads answer in any order): once a `Seen` at or past an expiring run commits on the fork, every later push is held
+/// to it, whatever its own dep says. `None` while the root has no expiring run and the fork has no `Seen`.
+pub fn fork_guard(core: &(impl Read + ?Sized), root: Option<&GcDep>) -> Option<Index> {
+    let seen = root_seen(core).map(|(r, _)| r);
+    let expired = root.and_then(|d| d.net_expired);
+    match (seen, expired) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// One member chain's part of a network run, read from that member's leader at `read_at`: its roots (`ref` plus
+/// `ref_log`), its move count, its stored pack set, and its newest `Seen`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRoots {
+    pub repo: graftyard_types::RepoId,
+    pub read_at: Index,
+    pub moves: u64,
+    pub roots: Vec<ObjectId>,
+    pub packs: Vec<PackId>,
+    pub root_seen: Option<(Index, Index)>,
+}
+
+impl MemberRoots {
+    /// `refs` are the member fold's ref values at `read_at`, its applied index.
+    pub fn read(
+        core: &(impl Read + ?Sized),
+        repo: graftyard_types::RepoId,
+        read_at: Index,
+        refs: impl IntoIterator<Item = ObjectId>,
+    ) -> MemberRoots {
+        let mut roots: Vec<ObjectId> = refs.into_iter().chain(ref_log_roots(core)).collect();
+        roots.sort();
+        roots.dedup();
+        MemberRoots {
+            repo,
+            read_at,
+            moves: moves(core),
+            roots,
+            packs: crate::repo::gc_packs(core),
+            root_seen: root_seen(core),
+        }
+    }
+}
+
+/// What the root's leader does next for its network (`network_step`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetworkStep {
+    /// Send `GcCmd::Seen` to these members first: the run would confirm an expiring run, and their `Seen` is below it
+    /// or was recorded after their roots were read.
+    Seen(Vec<graftyard_types::RepoId>),
+    /// Run: the root's inputs with every member's roots added, the members' reads, and the run it confirms.
+    Run { inputs: RunInputs, members: Vec<MemberRead>, confirms: Option<Index> },
+}
+
+/// The root's next network step (`network-gc`). An expiring network run not yet confirmed is confirmed by this run,
+/// which needs every member's `Seen` at or past it, recorded at or before the member's roots' read; a member short
+/// of that gets a `Seen` first. While a run is unconfirmed this run expires nothing more, so one confirmation covers
+/// one expiring run. `root` is the root's own `RunInputs` (`RunInputs::read`), `members` each member's read.
+pub fn network_step(core: &(impl Read + ?Sized), mut root: RunInputs, members: &[MemberRoots]) -> NetworkStep {
+    let done = confirmed(core);
+    let confirms =
+        network_runs(core).into_iter().filter(|(i, r)| r.expired && done.is_none_or(|c| c < *i)).map(|(i, _)| i).max();
+    if let Some(e) = confirms {
+        let short: Vec<_> = members
+            .iter()
+            .filter(|m| !m.root_seen.is_some_and(|(r, at)| r >= e && m.read_at >= at))
+            .map(|m| m.repo)
+            .collect();
+        if !short.is_empty() {
+            return NetworkStep::Seen(short);
+        }
+        // Nothing expires in a confirming run: every generation is kept, and is not consumed (`check`).
+        let gens: Vec<PackId> = cruft(core).into_iter().filter_map(|(_, r)| r.pack.stored_id()).collect();
+        root.gens.append(&mut root.drops);
+        root.expire.clear();
+        root.consumed.retain(|p| !gens.contains(p));
+    }
+    for m in members {
+        root.roots.extend(m.roots.iter().copied());
+    }
+    root.roots.sort();
+    root.roots.dedup();
+    let reads = members
+        .iter()
+        .map(|m| MemberRead { repo: m.repo, read_at: m.read_at, moves: m.moves, consumed: m.packs.clone() })
+        .collect();
+    NetworkStep::Run { inputs: root, members: reads, confirms }
+}
+
+impl RunInputs {
+    /// A network run's event (`GcEvent::Network`) of the shard's two packs.
+    pub fn network(
+        &self,
+        live: PackRef,
+        cruft: Option<PackRef>,
+        members: Vec<MemberRead>,
+        confirms: Option<Index>,
+    ) -> NetworkCollect {
+        let GcEvent::Collect(c) = self.collect(live, cruft) else { unreachable!("collect builds a Collect") };
+        NetworkCollect { collect: *c, members, confirms }
+    }
 }

@@ -610,6 +610,12 @@ impl Jobs {
             };
             if let Err(e) = &r {
                 console_error!("shard catch-up {}: {e}", me.net.0.0);
+                // F229: a committed entry's base in neither the disk nor the root's network GC packs is a defect in
+                // GC's guards, never a lag (`decisions/DECISIONS.md`, "`network-gc`"): it pages once per isolate.
+                if graftyard_git::catchup::rescue_missed(e) {
+                    let line = format!("PAGE shard network {}: {e}", me.net.0.0);
+                    graftyard_lookup::page_once(&me.env, "site", [(format!("rescue {}", me.net.0.0), line)]);
+                }
             }
             RUNS.with(|m| m.borrow_mut().entry(me.key()).or_default().runs.end(r.is_ok()));
             me.wake(&r);
@@ -1456,8 +1462,11 @@ impl DurableObject for GitShard {
                     q(&url, "basehead").filter(|v| graftyard_git::agent::plain_ref(v)).map(|v| ("basehead", v)),
                 );
                 // GC's push guard: the cursor this disk held when the validate began, a bound below what it had walked
-                // (`graftyard_git::repo::Push::walked`); a held request reads it again before each retry below.
-                let walked_at = || cursor_at(&(obj.clone(), net.0.0), chain).unwrap_or(0);
+                // (`graftyard_git::repo::Push::walked`); a held request reads it again before each retry below. For a
+                // fork's push it is the disk's cursor on the network's root chain (F229, `network-gc`): the fork's guard
+                // compares it with the root's newest expiring network run, never with the fork's own index.
+                let guarded = ChainId::Repo(net.root());
+                let walked_at = || cursor_at(&(obj.clone(), net.0.0), guarded).unwrap_or(0);
                 let mut walked = walked_at();
                 let r = match host.validate(net, tipsn, detailn, agent, derived, disk, body(), &sums, refns).await {
                     // The container sweeps the request it kept within the hour.

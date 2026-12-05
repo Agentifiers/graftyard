@@ -210,6 +210,13 @@ pub const CORE: Schema = Schema {
         // M7-WP14 residency (`crate::lifecycle::REPO_FORMAT_DETACH`): a detached fork's parent and cut; its network is
         // its own, so it has no `fork` row.
         t("detached", &[]),
+        // F229, `crate::gc::REPO_FORMAT_GC_NETWORK`: a network run's own row beside its `gc_runs` row
+        // (`crate::gc::NetworkRun`), the newest expiring network run a later one confirmed, and on a member chain its
+        // newest `Seen` of the root.
+        t("gc_network", &["index"]),
+        t("gc_confirmed", &[]),
+        t("gc_root_seen", &[]),
+        t("gc_net_expired", &[]),
     ],
 };
 

@@ -2313,6 +2313,8 @@ Added by the operator (`FRAME.md`, "Operator decision, 2026-12-03, the plan's ga
 
 **The executor's pages bounded (2026-12-04, branch `m7-exec-pages`, $0), the lead's ruling** (`decisions/DECISIONS.md`, "`exec-pages`"). `ops::run` pages each `Action::Page`, silent lifeboat, failed host step and paging refusal under a key of its action and cause, once and then hourly per isolate while it lasts (`status::due`), and logs a page held back as `Ran::PagedBefore`: a site an intent key drained, held at undrain for 30 minutes of runs, pages once at the start and again after the hour (`tests/m0carried/plant453.py` mutants 12 and 13). Not hosted.
 
+**F229 built (2026-12-05, branch `m7-f229-design`, $0), the lead's rulings of 2026-12-04** (`decisions/DECISIONS.md`, "`network-gc`"). GC on a network with forks: the root's leader commits one network `Collect` through `decide` (`GcCmd`, `deps` on the network chain and every member), members raise the root index they have seen only by `Seen`, an expiring run's consumed packs stay until a confirming run whose every member read follows that member's `Seen`, a fork push is refused below the higher of the root's expiring run and its own `Seen` (`walked` is the disk's root cursor), and a shard's catch-up completes a committed pack that misses a base from the held and kept packs in a side directory only that ingest sees (`/spool&rescue=1`, `/ingest&rescue=1`), paging when the base is in neither. Format 32.60 (`REPO_FORMAT_GC_NETWORK`). Network expiry waits for a site day's `GRAFTYARD_GC_EXPIRE_NETWORK` after the root-cursor shard's site day reached every site. Native, Go and plant tests only; no hosted row yet.
+
 **Depends on.** M5-WP3, M3-WP5.
 
 **Acceptance.**

@@ -843,6 +843,14 @@ fn repo_read(fold: &git::repo::RepoFold, q: &Value) -> Value {
             "gc": git::gc::read(&*fold.core),
         });
     }
+    // F229: a member's roots, move count, pack set and newest `Seen` at its applied index, for the root's network run
+    // (`graftyard_git::gc::MemberRoots`). Leader only (`follower_serves`), so the read is the member's newest state.
+    if q.get("gcRoots").is_some() {
+        let Some(repo) = fold.repo else { return Value::Null };
+        let at = graftyard_fold::meta(&*fold.core).applied;
+        let refs = fold.refs().into_iter().map(|(_, o)| o);
+        return json!(git::gc::MemberRoots::read(&*fold.core, repo, at, refs));
+    }
     if q.get("tiers").is_some() {
         return crate::snap::tiers_json(fold, q.get("at").and_then(Value::as_u64));
     }
@@ -952,6 +960,10 @@ impl Family for Repo {
             git::lifecycle::REPO_FORMAT_DETACH,
             // F254: an import step that carries the archive's files (LFS objects, release assets, attachments).
             git::import::REPO_FORMAT_IMPORT_BLOBS,
+            // F229: a root's network run and a member's `Seen` (`GcEvent::Network`, `GcEvent::Seen`), which only a leader
+            // of this release records itself, on a site whose `GRAFTYARD_GC` a site day set (`decisions/DECISIONS.md`,
+            // "`network-gc`").
+            git::gc::REPO_FORMAT_GC_NETWORK,
             #[cfg(feature = "test-format")]
             git::repo::REPO_FORMAT_TEST,
         ]
@@ -1364,6 +1376,7 @@ impl Family for Repo {
             git::repo::RepoOut::RunChecks(o) => json!({ "RunChecks": o }),
             git::repo::RepoOut::SiteAdmin => json!({ "SiteAdmin": true }),
             git::repo::RepoOut::Import(o) => json!({ "Import": o }),
+            git::repo::RepoOut::Gc => json!({ "Gc": true }),
             git::repo::RepoOut::Issue(o) => {
                 let m0 = crate::split::mark();
                 // `leader-render`: a first send's render carries no owner `Authz`; the entry's dependency fills it.
@@ -1433,6 +1446,8 @@ impl Family for Repo {
                 };
                 json!({ "err": format!("{e:?}"), "status": status })
             }
+            // F229: the GC step reads the refusal and plans again (a `NotSeen` sends `Seen` first).
+            RepoErr::Gc(e) => json!({ "err": format!("{e:?}"), "gc": e, "status": 409 }),
             RepoErr::Issue { err, render } => {
                 let reply = serde_json::from_value::<graftyard_api::hosted::Render>(render.clone())
                     .map(|r| graftyard_api::hosted::render_err(&r, err))

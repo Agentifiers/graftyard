@@ -12,8 +12,11 @@ sweep and fold audit each in its own Cron Trigger invocation) run the site's `cr
 last SLO minute is sent once) run its SLO test, and F314's (`bad_minutes` emits no `to_unix_timestamp`) the CLI's
 alerts test, and F313's (the builder drops a chain built before an expiring run's cut, and the sweeper's purge
 of the derived answers is recorded only once it all ran) the sweeper's and builder's tests, and F295's per-call
-budget (a sweep run stops at its subrequest budget and the next resumes from its cursor) the sweeper's test. Run from
-the repository root:
+budget (a sweep run stops at its subrequest budget and the next resumes from its cursor) the sweeper's test. F229's
+network GC (`decisions/DECISIONS.md`, "`network-gc`"): the fork guard's two terms, the confirming run's `Seen` and
+read-after-`Seen` checks, the per-member move guard and the held packs run `network_gc`; the sweeper's wait for the
+confirming run its test; the rescue on a catch-up's missed base the catch-up tests; and the container's rescue (a
+424 on a base in neither, and its side directory deleted) the Go test. Run from the repository root:
 
     python3 tests/m0carried/plant362.py          # every mutant
     python3 tests/m0carried/plant362.py 0 2      # by number
@@ -45,6 +48,11 @@ BUILDER = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'shard', 'a_r
 LEARN = ['cargo', 'test', '-q', '-p', 'graftyard-types', '--lib', 'place_learners_chooses_only']
 SLOQ = ['cargo', 'test', '-q', '-p', 'graftyard', '--bin', 'graftyard', 'alerts']
 SLO = ['cargo', 'test', '-q', '-p', 'graftyard-release', '--lib', 'an_idle_isolate_sends_its_last_minute']
+NETGC = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'network_gc']
+HELD = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--lib', 'a_held_network_runs_member_packs']
+RESCUE = ['cargo', 'test', '-q', '-p', 'graftyard-git', '--test', 'catchup', 'rescue']
+GORESCUE = ['sh', '-c', 'cd containers/git/server && go test -count=1 -run TestRescue ./...']
+GOMAIN = 'containers/git/server/main.go'
 MUTANTS = [
     ("a window hook commits in an entry below its format", G,
      '            if format.is_none_or(|f| f < REPO_FORMAT_GC_GUARD) {', '            if format.is_none() {', GC),
@@ -68,10 +76,12 @@ MUTANTS = [
      '                if let Err(why) = Ok::<(), Box<str>>(()) {',
      ARCHIVE),
     ("a replaced pack goes a millisecond early", G,
-     '        self.replacing(id, marked).any(|r| now.0 >= r.at.0.saturating_add(keep_ms))',
-     '        self.replacing(id, marked).any(|r| now.0 + 1 >= r.at.0.saturating_add(keep_ms))', SWEEP),
+     '        self.replacing(id, marked).any(|r| !self.held(r.index) && now.0 >= r.at.0.saturating_add(keep_ms))',
+     '        self.replacing(id, marked).any(|r| !self.held(r.index) && now.0 + 1 >= r.at.0.saturating_add(keep_ms))',
+     SWEEP),
     ("a replaced pack goes while a kept pack is unmarked or missing", S,
-     '            replaced = ready(g);', '            replaced = true;', SWEEP),
+     '            replaced = ready(g);\n            if !replaced {\n                unmarked.insert(m.chain);',
+     '            replaced = true;\n            if !replaced {\n                unmarked.insert(m.chain);', SWEEP),
     ("a pack above the run's cover counts as replaced", G,
      '(r.consumed.contains(&id) || (marked <= r.covered && !r.keep.contains(&id)))',
      '(r.consumed.contains(&id) || !r.keep.contains(&id))', SWEEP),
@@ -160,6 +170,25 @@ MUTANTS = [
     ("a network whose lookups outrun a run is retried at its start forever", S,
      'out.next = if first && meter.unasked.get() > unasked {', 'out.next = if false {', CALLS),
     ("listings are free", S, '        meter.charge(list_calls(l.len()));\n', '', CALLS),
+    # F229: network GC's guards, the confirming run's hold, and the rescue in ingest only.
+    ("a fork push after a Seen trusts its stale root dep", G,
+     '    let seen = root_seen(core).map(|(r, _)| r);', '    let seen: Option<Index> = None;', NETGC),
+    ("a fork push ignores the root's expiring network run", G,
+     '    let expired = root.and_then(|d| d.net_expired);', '    let expired: Option<Index> = None;', NETGC),
+    ("a confirming run trusts a member read before its Seen", G,
+     'root >= e && m.read_at >= at);', 'root >= e);', NETGC),
+    ("a network run ignores a member's ref moves", G,
+     '                    if d.moves != m.moves {', '                    if false && d.moves != m.moves {', NETGC),
+    ("an unconfirmed expiring run holds nothing", G,
+     'self.network.iter().any(|(i, r)| *i == run && r.expired) && self.confirmed',
+     'false && self.confirmed', HELD),
+    ("a catch-up's missed base is never rescued", 'crates/git/src/catchup.rs',
+     '    let ids = g.rescue();', '    let ids: Vec<PackId> = Vec::new();', RESCUE),
+    ("a base missing after the rescue is retried as a lag", GOMAIN,
+     '\t\tif unresolved(err) && rescue {\n\t\t\treturn 0, 0, 0, 0, 0, 424, err',
+     '\t\tif false && rescue {\n\t\t\treturn 0, 0, 0, 0, 0, 424, err', GORESCUE),
+    ("the rescue's side directory outlives its ingest", GOMAIN,
+     '\tdefer os.RemoveAll(side)\n', '', GORESCUE),
 ]
 
 if __name__ == '__main__':

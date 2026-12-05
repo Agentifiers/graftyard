@@ -1864,6 +1864,7 @@ func handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spooled := r.URL.Query().Get("spooled") == "1"
+	rescue := r.URL.Query().Get("rescue") == "1"
 	if _, err := os.Stat(filepath.Join(rp, "graft", want+".objs")); err == nil {
 		io.Copy(io.Discard, r.Body)
 		if spooled {
@@ -1891,7 +1892,7 @@ func handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock()
 	if spooled {
-		ingestSpooled(w, net, rp, want, adoptWaitMs)
+		ingestSpooled(w, net, rp, want, adoptWaitMs, rescue)
 		return
 	}
 	// The spool's time is the body's read, from a bucket when a catch-up streams a stored pack here; index_ms is
@@ -1908,7 +1909,7 @@ func handleIngest(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "checksum %s, want %s", sum, want)
 		return
 	}
-	indexMs, lockMs, midxMs, waitMs, exclWaitMs, code, err := indexIngest(net, rp, file, sum)
+	indexMs, lockMs, midxMs, waitMs, exclWaitMs, code, err := indexIngest(net, rp, file, sum, rescue)
 	if err != nil {
 		fail(w, code, "%v", err)
 		return
@@ -1928,7 +1929,7 @@ func handleIngest(w http.ResponseWriter, r *http.Request) {
 // alone, or the status to
 // answer and the error: 409 when a thin pack's bases or a named object are not here yet, 422 for another index-pack
 // failure. A failed index leaves no quarantine.
-func indexIngest(net, rp, file, sum string) (indexMs, lockMs, midx, waitMs, exclWaitMs int64, code int, err error) {
+func indexIngest(net, rp, file, sum string, rescue bool) (indexMs, lockMs, midx, waitMs, exclWaitMs int64, code int, err error) {
 	t0 := time.Now()
 	st, err := os.Stat(file)
 	if err != nil {
@@ -1938,9 +1939,21 @@ func indexIngest(net, rp, file, sum string) (indexMs, lockMs, midx, waitMs, excl
 	w0 := time.Now()
 	l.RLock()
 	sharedWaitMs := time.Since(w0).Milliseconds()
-	q, name, err := indexQuarantined(rp, file)
+	var q, name string
+	var linked []string
+	sent := st.Size()
+	if rescue {
+		q, name, linked, err = indexRescued(net, rp, file)
+		// The whole index and the linked objects' pack are recorded: what the rescue completed was not on this disk.
+		sent = 0
+	} else {
+		q, name, err = indexQuarantined(rp, file)
+	}
 	l.RUnlock()
 	if err != nil {
+		if unresolved(err) && rescue {
+			return 0, 0, 0, 0, 0, 424, err
+		}
 		if unresolved(err) {
 			return 0, 0, 0, 0, 0, 409, err
 		}
@@ -1953,11 +1966,29 @@ func indexIngest(net, rp, file, sum string) (indexMs, lockMs, midx, waitMs, excl
 		lockMs = time.Since(t1).Milliseconds()
 		unlock()
 	}()
+	if rescue {
+		others, _ := filepath.Glob(filepath.Join(q, "pack", "pack-*.idx"))
+		for _, o := range others {
+			if n := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(o), "pack-"), ".idx"); n != name {
+				if err := moveIn(q, rp, n); err != nil {
+					return 0, 0, 0, 0, 0, 500, err
+				}
+			}
+		}
+	}
 	if err := moveIn(q, rp, name); err != nil {
 		return 0, 0, 0, 0, 0, 500, err
 	}
-	if err := record(rp, sum, name, filepath.Join(rp, "objects"), st.Size()); err != nil {
+	if err := record(rp, sum, name, filepath.Join(rp, "objects"), sent); err != nil {
 		return 0, 0, 0, 0, 0, 500, err
+	}
+	if len(linked) > 0 {
+		b, _ := os.ReadFile(filepath.Join(rp, "graft", sum+".objs"))
+		objs := append(strings.Fields(string(b)), linked...)
+		sort.Strings(objs)
+		if err := writeObjs(rp, sum, objs); err != nil {
+			return 0, 0, 0, 0, 0, 500, err
+		}
 	}
 	midxAfterIngest(net, rp)
 	return time.Since(t0).Milliseconds(), 0, midxMs(rp), sharedWaitMs + exclWaitMs, exclWaitMs, 0, nil
@@ -1967,19 +1998,123 @@ func indexIngest(net, rp, file, sum string) (indexMs, lockMs, midx, waitMs, excl
 // sweepValidated clears after an hour), with the repository's objects as its alternate, and answers the quarantine and
 // the pack's name. The caller holds the network's lock, shared is enough: it writes only the quarantine.
 func indexQuarantined(rp, file string) (string, string, error) {
+	return indexWith(rp, file, filepath.Join(rp, "objects"))
+}
+
+// indexWith is indexQuarantined with alternates as the quarantine's GIT_ALTERNATE_OBJECT_DIRECTORIES.
+func indexWith(rp, file, alternates string) (string, string, error) {
 	os.MkdirAll(filepath.Join(rp, "graft"), 0o755)
 	q, err := os.MkdirTemp(filepath.Join(rp, "graft"), "incoming-")
 	if err != nil {
 		return "", "", err
 	}
 	os.MkdirAll(filepath.Join(q, "pack"), 0o755)
-	env := []string{"GIT_OBJECT_DIRECTORY=" + q, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(rp, "objects"), derivedEnv}
+	env := []string{"GIT_OBJECT_DIRECTORY=" + q, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + alternates, derivedEnv}
 	name, err := indexPack(rp, env, file)
 	if err != nil {
 		os.RemoveAll(q)
 		return "", "", err
 	}
 	return q, name, nil
+}
+
+// rescuePath is where /spool &rescue=1 stages stored pack sum of network net for an ingest's rescue (`indexRescued`).
+func rescuePath(net, sum string) string {
+	return filepath.Join(data, "spool", "rescue-"+net+"-"+sum+".pack")
+}
+
+// indexRescued is indexQuarantined for an ingest the shard sends again with &rescue=1, after it answered 409 and the
+// shard staged the packs a network GC run may have taken the base from (decisions/DECISIONS.md, "`network-gc`"): the
+// packs /spool &rescue=1 staged are indexed into a side directory outside the repository, named only in this call's
+// GIT_ALTERNATE_OBJECT_DIRECTORIES and deleted before it returns, so no validate, read or later ingest ever sees it.
+// index-pack --fix-thin completes the pack's deltas from it; the objects the pack's own objects reach that are on
+// neither the disk nor in the pack (a commit's parent, a tree's unchanged blob: links, not deltas) go into a second
+// pack in the same quarantine, built from the side directory and checked by the same index-pack --strict. A base in
+// neither still fails as unresolved, which the caller answers 424, and the shard pages.
+func indexRescued(net, rp, file string) (q, name string, linked []string, err error) {
+	staged, _ := filepath.Glob(rescuePath(net, "*"))
+	side, err := os.MkdirTemp(filepath.Join(data, "spool"), "side-")
+	if err != nil {
+		return "", "", nil, err
+	}
+	defer os.RemoveAll(side)
+	os.MkdirAll(filepath.Join(side, "pack"), 0o755)
+	own := filepath.Join(rp, "objects")
+	for _, f := range staged {
+		// A stored pack is complete or thin against the disk; one that indexes neither way adds nothing.
+		indexPack(rp, []string{"GIT_OBJECT_DIRECTORY=" + side, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + own, derivedEnv}, f)
+	}
+	q, name, err = indexWith(rp, file, own+":"+side)
+	if err != nil {
+		return "", "", nil, err
+	}
+	pauseAt("rescue-side", rp)
+	fail := func(err error) (string, string, []string, error) {
+		os.RemoveAll(q)
+		return "", "", nil, err
+	}
+	objs, err := idxObjects(filepath.Join(q, "pack", "pack-"+name+".idx"), []string{derivedEnv})
+	if err != nil {
+		return fail(err)
+	}
+	withSide := []string{"GIT_OBJECT_DIRECTORY=" + q, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + own + ":" + side, derivedEnv}
+	reach, err := git(rp, withSide, strings.NewReader(strings.Join(objs, "\n")+"\n"), "rev-list", "--objects",
+		"--missing=print", "--stdin", "--not", "--all")
+	if err != nil {
+		return fail(err)
+	}
+	var ids []string
+	for _, l := range strings.Split(strings.TrimSpace(string(reach)), "\n") {
+		f := strings.Fields(l)
+		switch {
+		case len(f) == 0:
+		case strings.HasPrefix(f[0], "?"):
+			// Reached and in neither the disk nor the side directory: the defect the shard pages for.
+			return fail(fmt.Errorf("object %s missing after the rescue", f[0][1:]))
+		default:
+			ids = append(ids, f[0])
+		}
+	}
+	noSide := []string{"GIT_OBJECT_DIRECTORY=" + q, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + own, derivedEnv}
+	have, err := git(rp, noSide, strings.NewReader(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch-check=%(objectname)")
+	if err != nil {
+		return fail(err)
+	}
+	var missing []string
+	for _, l := range strings.Split(strings.TrimSpace(string(have)), "\n") {
+		if oid, ok := strings.CutSuffix(l, " missing"); ok {
+			missing = append(missing, oid)
+		}
+	}
+	if len(missing) == 0 {
+		return q, name, nil, nil
+	}
+	links, err := git(rp, withSide, strings.NewReader(strings.Join(missing, "\n")+"\n"), "pack-objects", "--stdout", "-q")
+	if err != nil {
+		return fail(err)
+	}
+	lf := filepath.Join(side, "links.pack")
+	if err := os.WriteFile(lf, links, 0o644); err != nil {
+		return fail(err)
+	}
+	if _, err := indexPack(rp, []string{"GIT_OBJECT_DIRECTORY=" + q, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + own, derivedEnv}, lf); err != nil {
+		return fail(err)
+	}
+	return q, name, missing, nil
+}
+
+// handleRescueDrop deletes the packs /spool &rescue=1 staged for network N, once the shard's rescue of a catch-up's
+// packs ended; sweepStored deletes any a cut-off catch-up left within the hour.
+func handleRescueDrop(w http.ResponseWriter, r *http.Request) {
+	net, _, ok := netParam(w, r, false)
+	if !ok {
+		return
+	}
+	staged, _ := filepath.Glob(rescuePath(net, "*"))
+	for _, f := range staged {
+		os.Remove(f)
+	}
+	jsonOut(w, map[string]any{"dropped": len(staged)})
 }
 
 // storedPath is where /spool and /spool-idx stage stored pack sum of network net (ext ".pack" or ".idx") for
@@ -1997,7 +2132,8 @@ func removeStored(net, sum string) {
 // their ingests leaves them.
 func sweepStored() {
 	old, _ := filepath.Glob(filepath.Join(data, "spool", "stored-*"))
-	for _, f := range old {
+	rescued, _ := filepath.Glob(filepath.Join(data, "spool", "rescue-*"))
+	for _, f := range append(old, rescued...) {
 		if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) > time.Hour {
 			os.Remove(f)
 		}
@@ -2034,7 +2170,11 @@ func handleSpool(w http.ResponseWriter, r *http.Request) {
 		fail(w, 422, "checksum %s, want %s", sum, want)
 		return
 	}
-	if err := os.Rename(file, storedPath(net, want, ".pack")); err != nil {
+	to := storedPath(net, want, ".pack")
+	if r.URL.Query().Get("rescue") == "1" {
+		to = rescuePath(net, want)
+	}
+	if err := os.Rename(file, to); err != nil {
 		os.Remove(file)
 		fail(w, 500, "%v", err)
 		return
@@ -2164,7 +2304,7 @@ func stagedIdx(packFile, idxFile string) (name, state, why string) {
 // staged goes in with its staged idx when that passes checkIdx, holding the writer's section only for two renames and
 // the record, and through index-pack otherwise. adoptWaitMs is /ingest's wait for the section before it looked for a
 // pack to adopt, counted into both lock waits the answer reports.
-func ingestSpooled(w http.ResponseWriter, net, rp, sum string, adoptWaitMs int64) {
+func ingestSpooled(w http.ResponseWriter, net, rp, sum string, adoptWaitMs int64, rescue bool) {
 	file, idxFile := storedPath(net, sum, ".pack"), storedPath(net, sum, ".idx")
 	st, err := os.Stat(file)
 	if err != nil {
@@ -2173,9 +2313,9 @@ func ingestSpooled(w http.ResponseWriter, net, rp, sum string, adoptWaitMs int64
 	}
 	n := st.Size()
 	name, state, why := stagedIdx(file, idxFile)
-	if state != "used" {
-		indexMs, lockMs, midxMs, waitMs, exclWaitMs, code, err := indexIngest(net, rp, file, sum)
-		if code == 409 {
+	if state != "used" || rescue {
+		indexMs, lockMs, midxMs, waitMs, exclWaitMs, code, err := indexIngest(net, rp, file, sum, rescue)
+		if code == 409 || code == 424 {
 			// Kept, so the call sent again once the bases are here needs no second spool.
 			fail(w, code, "%v", err)
 			return
@@ -4000,6 +4140,7 @@ func mux() *http.ServeMux {
 	m.HandleFunc("/ingest-batch", handleIngestBatch)
 	m.HandleFunc("/ingest-spooled-batch", handleIngestSpooledBatch)
 	m.HandleFunc("POST /spool", handleSpool)
+	m.HandleFunc("POST /rescue-drop", handleRescueDrop)
 	m.HandleFunc("PUT /spool-idx", handleSpoolIdx)
 	m.HandleFunc("GET /idx", handleIdx)
 	m.HandleFunc("POST /connected", handleConnected)
