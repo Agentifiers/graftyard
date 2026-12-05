@@ -619,8 +619,8 @@ enum OidcCmd {
 
 #[derive(Subcommand)]
 enum SshCmd {
-    /// Creates (or rewrites, or with --delete removes) the zone's Spectrum TCP app on port 22 whose Worker origin is
-    /// the edge. Needs a token with zone Spectrum edit and account Workers Scripts read.
+    /// Creates (or rewrites, or with --delete removes) the zone's Spectrum TCP app on port 22 (or --port) whose
+    /// Worker origin is the edge. Needs a token with zone Spectrum edit and account Workers Scripts read.
     Spectrum {
         #[arg(long)]
         account: String,
@@ -632,6 +632,9 @@ enum SshCmd {
         /// The edge script.
         #[arg(long)]
         edge: String,
+        /// The app's TCP port. A Pro zone holds one SSH app and one Worker-origin app on any one port.
+        #[arg(long, default_value_t = 22)]
+        port: u16,
         #[arg(long)]
         delete: bool,
     },
@@ -1386,8 +1389,8 @@ fn run(cli: Cli) -> Res<()> {
             println!("JWKS as {}: 200, {keys} keys", oidc::CHECK_AGENT);
             Ok(())
         }
-        Cmd::Ssh { cmd: SshCmd::Spectrum { account, zone, hostname, edge, delete } } => {
-            let done = ssh::spectrum(&cf::Cf::from_env(&account)?, &zone, &hostname, &edge, delete)?;
+        Cmd::Ssh { cmd: SshCmd::Spectrum { account, zone, hostname, edge, port, delete } } => {
+            let done = ssh::spectrum(&cf::Cf::from_env(&account)?, &zone, &hostname, &edge, port, delete)?;
             println!("{done:?}");
             Ok(())
         }
