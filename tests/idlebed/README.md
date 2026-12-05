@@ -17,3 +17,13 @@ KIND=access node tests/idlebed/probe.mjs $F a   # the read gate's access rows al
 
 `probe.mjs` sends each follower the read the edge sends for `POST issues/{n}/comments` (`write_tier_rows`), with
 `index: true`, and prints one JSON line with each member's role and boot and each read's time and answer kind.
+
+`cold.mjs` is one cold trial as `tests/m7/results/m7-wp4-bf62.md`, "Fix (a)", ran it: it resets both followers, waits
+until each new boot names the leader (a reset follower knows none until a request wakes the group, and a read before
+then answers `notLeader` without building anything), then times each follower's first `write: true` read of the boot.
+
+```
+T=$(node -e "console.log(require('<bed dir>/seed.json').token)")
+for n in 1 2 3; do node tests/idlebed/cold.mjs $F $T cold$n; done
+```
+

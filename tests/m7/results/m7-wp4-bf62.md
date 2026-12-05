@@ -1043,3 +1043,53 @@ the store of each row as `apply` does, so the copy followed them) left the next 
 boots. The native test does: `a_boot_reads_the_stored_named_accounts_only_while_they_follow_the_rows` in
 `workers/site/src/tier.rs` moves counts across boots, lands a write while the index is not kept and a row restored
 without `apply`, and checks each next boot against a scan of its rows.
+
+### (c), the feed ring rebuilt after a boot: measured, not built ($0, 2026-12-05)
+
+The lead's GO for (c), then its narrowing: measure a cold rebuild natively at 1,000, 9,000 and 30,000 log entries with
+0 and 500 leases, and rebuild from a fold of current leases plus the log since the floor; stop above 5 s of CPU.
+
+**Cost.** A scratch benchmark (not kept) built a repository fold over in-memory tiers with N live leases, encoded a log
+of comment entries (1,800-byte bodies, about BF-62's) as a member stores them, then rebuilt a ring the way (c) would:
+decode the last `FEED_RING.0` entries, `Ring::skip` at the window's floor with the current core tier, then
+`Ring::feed` each entry with the current tiers. Native is x86-64 release; V8 is the same code built for
+`wasm32-wasip1` and run in Node's V8, the engine workerd runs.
+
+| Leases | Log entries | Window fed | Native decode + feed | V8 (wasm) decode + feed |
+| --- | --- | --- | --- | --- |
+| 0 | 1,000 | 1,000 | 2 ms | 6 ms |
+| 0 | 9,000 | 9,000 | 35 ms | 129 ms |
+| 0 | 30,000 | 10,000 | 41 ms | 147 ms |
+| 500 | 1,000 | 1,000 | 357 ms | 444 ms |
+| 500 | 9,000 | 9,000 | 3,245 ms | 3,837 ms |
+| 500 | 30,000 | 10,000 | 3,579 ms | 4,249 ms |
+| 4,000 (`LEASES_PER_REPO`) | 9,000 | 9,000 | 28,663 ms | not run |
+
+Decoding is cheap (17 ms for 10,000 entries, 22 ms for all 30,000 in V8). The feed is the cost: `Ring::feed` rebuilds
+the live-lease set (`LeaseView::live`, every lease row and its `holds` check) once per entry, so a rebuild costs about
+0.4 ms per entry at 500 leases and scales with window times leases [measured]. These are in-memory tiers: a member
+reads the lease rows through SQLite (`TierSql`, with the read memo in front), which this does not count, and LM-1's
+hosted first poll took 15 to 46 s for about 1,070 entries at 500 leases before round 7's scan fix and the memo
+(`decisions/DECISIONS.md`, "LM-1 round 7: a member's ring starts at its first poll"). Under 5 s at 500 leases, then,
+but in one synchronous turn of about 4 s in V8, which is what put LM-1's isolate-mates into "Requests queued for too
+long", and 28.7 s at the per-repository cap.
+
+**Correctness.** A scratch test (not kept) on `lease_gates.rs`'s real members fed one ring live and rebuilt others
+from the same log, and compared their events:
+
+| Case | Live ring | Rebuilt with current leases | Rebuilt with the leases at the floor |
+| --- | --- | --- | --- |
+| Lease acquired before the floor, released in the window | `Released` | missing | `Released` |
+| Lease acquired in the window, renewed, released after its first `expires` passed | `Released` at the release | `Expired` one entry early | `Expired` one entry early |
+| Acquire, release, renew and expiry all inside the window | all four | the same | the same |
+
+So a fold of current leases does not recover the named gap: a released lease's row is gone from the current tier, and
+a `LeaseRelease` names only ids, so the rebuild cannot say what was released, nor its paths, which a poll's filter
+reads. The floor's lease set recovers it, but no member holds the core tier as it stood at the floor. A rebuild also
+reads each entry's live set from the current tier, so a renewal inside the window is not seen at the entries before
+the end, and a lease looks expired at its first `expires`. And a lease acquired before the floor that expires inside
+the window leaves no event and no row, so no rebuild from the log can report its `Expired` [read from the code:
+`lease::prune` deletes it in `on_entry` with no event].
+
+A rebuilt ring would serve such a cursor with a hold that silently skips those lease events, which the design's ring
+rule exists to prevent (it answers 410 rather than skip). Not built; the lead's call is in "Next".
