@@ -63,6 +63,8 @@ pub struct Opts<'a> {
     pub claimed: Option<&'a Path>,
     /// This install's web host, which imported attachment links name (`migration::plan`).
     pub host: Option<&'a str>,
+    /// Refuse the repository's import when the archive lacks a file an attachment names, instead of skipping it.
+    pub strict: bool,
     /// install.toml, whose default placement record a new account copies (stage 2).
     pub config: &'a Path,
     pub out: &'a Path,
@@ -307,6 +309,14 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
     git_data.files = unplaced(&files);
     let import = Ulid::new(now(), random());
     let p = migration::plan(&records, o.source, repo, import, &accounts, git_data, o.host, ITEMS_PER_STEP)?;
+    let skipped: Vec<String> = p.skipped.iter().map(|(path, on)| format!("{path} (named by {on})")).collect();
+    if o.strict && !skipped.is_empty() {
+        return Err(format!(
+            "--strict: the archive holds no file for {} attachments: {}",
+            skipped.len(),
+            skipped.join(", ")
+        ));
+    }
     // Each file a step names, once, as `blobs/<sha256>`.
     let blob_dir = o.out.join("blobs");
     let mut blob_bytes = 0u64;
@@ -374,6 +384,13 @@ fn run(o: &Opts, known: &accounts::Logins, claimed: &accounts::Logins, scratch: 
             if o.host.is_some() { "" } else { " (no --host: bodies keep the source's links)" }
         );
     }
+    if !skipped.is_empty() {
+        println!(
+            "{} attachments skipped, their files not in the archive (--strict refuses instead): {}",
+            skipped.len(),
+            skipped.join(", ")
+        );
+    }
     if !p.ghosts.is_empty() {
         println!("imported as ghost (no account here): {}", p.ghosts.join(", "));
     }
@@ -408,8 +425,10 @@ mod tests {
         t.append_data(&mut h, name, body.as_bytes()).unwrap();
     }
 
-    /// A tar.gz as `ghe-migrator` writes one: three record files and a bare repository with `main` and a tag.
-    fn archive(dir: &Path) -> PathBuf {
+    /// A tar.gz as `ghe-migrator` writes one: three record files and a bare repository with `main` and a tag. With
+    /// `missing`, a second attachment, on a comment, names a file the tar does not hold, as 3 repositories of a real
+    /// github.com export do (F253: debruine/30DCC-2022's `data/github`).
+    fn archive(dir: &Path, missing: bool) -> PathBuf {
         let work = dir.join("work");
         std::fs::create_dir_all(&work).unwrap();
         sh(&work, &["init", "-q", "-b", "main"]);
@@ -438,6 +457,14 @@ mod tests {
             "issue": format!("{r}/issues/5"), "user": "https://ghes.example.com/alice", "asset_name": "a.png",
             "asset_content_type": "image/png", "asset_url": "tarball://root/attachments/9/a.png",
             "created_at": "2019-02-01T00:00:01Z" }]);
+        let mut att = att;
+        if missing {
+            att.as_array_mut().unwrap().push(json!({ "type": "attachment",
+                "url": "https://user-images.githubusercontent.com/2/8a12-94.png",
+                "issue_comment": format!("{r}/issues/5#issuecomment-408988228"), "user": "https://ghes.example.com/alice",
+                "asset_name": "image.png", "asset_content_type": "image/png",
+                "asset_url": "tarball://root/attachments/8a12-94/image.png", "created_at": "2019-02-02T00:00:00Z" }));
+        }
         add(&mut t, "./attachments_000001.json", att);
         let mut h = tar::Header::new_gnu();
         h.set_size(5);
@@ -455,13 +482,14 @@ mod tests {
         let accounts = dir.join("accounts.json");
         let out = dir.join("out");
         let mut o = Opts {
-            archive: &archive(&dir),
+            archive: &archive(&dir, false),
             source: "octo/tool",
             repo: None,
             plan: Plan::Pro,
             accounts: None,
             claimed: None,
             host: Some("graftyard.test"),
+            strict: false,
             config: &dir.join("install.toml"),
             out: &out,
         };
@@ -529,6 +557,46 @@ mod tests {
         let RepoEvent::IssueOpened { capture, .. } = &issue.event else { unreachable!() };
         assert_eq!(&*capture.body, format!("see #5 and ![a](https://graftyard.test/octo/tool/files/{sum}/a.png)"));
         assert!(!out.join("octo_tool.pack").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A missing attachment file is skipped and named with its record; `--strict` refuses the import instead.
+    #[test]
+    fn an_attachment_with_no_file_is_skipped_unless_strict() {
+        let dir = scratch();
+        let accounts = dir.join("accounts.json");
+        std::fs::write(&accounts, r#"{"alice": 41, "octo": 40}"#).unwrap();
+        let out = dir.join("out");
+        let mut o = Opts {
+            archive: &archive(&dir, true),
+            source: "octo/tool",
+            repo: Some(RepoId(DbId(7))),
+            plan: Plan::Pro,
+            accounts: Some(&accounts),
+            claimed: None,
+            host: Some("graftyard.test"),
+            strict: true,
+            config: &dir.join("install.toml"),
+            out: &out,
+        };
+        let e = ghes(&o).unwrap_err();
+        assert!(e.contains("attachments/8a12-94/image.png (named by https://ghes.example.com/octo/tool/issues/5#issuecomment-408988228)"), "{e}");
+        assert!(!out.join("requests.json").exists(), "--strict writes no steps");
+        o.strict = false;
+        ghes(&o).unwrap();
+        let v: Vec<Value> = serde_json::from_slice(&std::fs::read(out.join("requests.json")).unwrap()).unwrap();
+        let names: Vec<String> = v
+            .iter()
+            .flat_map(|r| match serde_json::from_value::<RepoCmd>(r["cmd"].clone()).unwrap() {
+                RepoCmd::Import(c) => c.batch.items,
+                _ => panic!("not an import"),
+            })
+            .filter_map(|i| match i.event {
+                RepoEvent::Attachment(a) => Some(a.name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["a.png"], "the attachment with its file imports, the other is left out");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

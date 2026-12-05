@@ -2,7 +2,7 @@
 """M7-WP6 (`crates/git/src/import.rs`, `crates/git/src/tiers.rs`, `cli/src/import.rs`; BF-65): the import keeps
 issue numbers and moves the counter past the largest, records a merged pull request with no `Merged` event, fills
 `legacy_id`, refuses events outside the import set, and the plan preflight refuses a pack over the plan's limit. Plants
-383 to 387, one mutant at a time; runs the tests that should catch each and restores the file byte for byte. Run from
+383 to 387, and two more for a missing attachment file (skipped, or refused under `--strict`), one mutant at a time; runs the tests that should catch each and restores the file byte for byte. Run from
 the repository root:
 
     python3 tests/m0carried/plant383.py          # every mutant
@@ -41,6 +41,13 @@ MUTANTS = [
     ("the preflight lets a pack one byte over the plan's limit through", C,
      '    if pack_bytes > limit {',
      '    if pack_bytes > limit + 1 {', CLI),
+    # Added with the lead's ruling on missing attachment files (2026-12-05, branch `m7-import-skip`).
+    ("a missing attachment file fails the import again instead of being skipped", 'crates/git/src/migration.rs',
+     '            Some(path) if !git.files.contains_key(path) => {',
+     '            Some(path) if !git.files.contains_key(path) && false => {', CLI),
+    ("--strict imports past a missing attachment file", C,
+     '    if o.strict && !skipped.is_empty() {',
+     '    if o.strict && skipped.is_empty() {', CLI),
 ]
 
 if __name__ == '__main__':
