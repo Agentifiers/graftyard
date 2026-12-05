@@ -144,6 +144,16 @@ shards src $SP; dev src
 G src release post "$B/src/genesis.signed" --edge "$F" | sed 's/^/  /' || exit 1
 node "$here/l010.mjs" setup "$F" "$B/src/bed.token" "$B/run" | sed 's/^/  /'; [ "${PIPESTATUS[0]}" = 0 ] || exit 1
 t0=$(date +%s)
+if [ -n "${DRAIN_AT:-}" ]; then
+  # The hosted switch-over: SIGTERM once DRAIN_AT commits are pushed, which drains the sessions in flight (exit 5),
+  # then a resumed push to N from the driver's state.
+  node "$here/l010.mjs" push "$F" "$B/run" "$N" > >(sed 's/^/  /') 2>&1 &
+  lp=$!
+  until [ "$(jq '.pushed // 0' "$B/run/l010.json" 2>/dev/null || echo 0)" -ge "$DRAIN_AT" ] || ! kill -0 $lp 2>/dev/null; do sleep 1; done
+  kill -TERM $lp; wait $lp; rc=$?
+  echo "  drain: exit $rc at $(jq .pushed "$B/run/l010.json") commits, $(jq length "$B/run/expect.json") expected"
+  [ $rc = 5 ] || exit 1
+fi
 node "$here/l010.mjs" push "$F" "$B/run" "$N" | sed 's/^/  /'; [ "${PIPESTATUS[0]}" = 0 ] || exit 1
 echo "  push: $N commits in $(( $(date +%s) - t0 )) s"
 node "$here/l010.mjs" resolve "$F" "$B/run" before | sed 's/^/  /'

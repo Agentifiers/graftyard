@@ -36,7 +36,7 @@
 // Prints and writes how many resolve, how many as expected, and the late ones' answers. Exits 1 if any expected sha is
 // not as expected, or (with LATE_ABSENT=1, after the restore) any late sha is not `missing`.
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -100,7 +100,7 @@ async function commit(bed, chain, op, ...allowed) {
 async function api(method, path, token, body, extra = {}) {
   const headers = { accept: "application/vnd.github+json", "user-agent": "graftyard-l010", authorization: `token ${token}`, ...extra };
   if (body !== undefined) headers["content-type"] = "application/json";
-  for (let i = 0; ; i++) {
+  for (let i = 0, waits = 0; ; i++) {
     let r;
     try {
       r = await fetch(`${EDGE}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(120_000) });
@@ -109,6 +109,11 @@ async function api(method, path, token, body, extra = {}) {
       throw e;
     }
     const t = await r.text();
+    // Admission's 429 with Retry-After is waited out and retried, not a failure; counted in `state.admission`.
+    if (r.status === 429 && waits++ < 30) {
+      state.admission = (state.admission ?? 0) + 1;
+      await sleep(1000 * Number(r.headers.get("retry-after") ?? 5)); i--; continue;
+    }
     // A GET is retried on any 5xx; a write only on 502 to 504, which reach no leader (a rerun of one that did commit
     // answers from its request id or as a conflict the caller reads).
     if ((r.status >= 500 && method === "GET" || [502, 503, 504].includes(r.status)) && i < 4) { await sleep(2000 * (i + 1)); continue; }
@@ -148,7 +153,7 @@ function git(args, token, cwd = WT) {
   const helper = join(OUT, "cred.sh");
   if (!existsSync(helper)) writeFileSync(helper, `#!/bin/sh\n[ "$1" = get ] || exit 0\necho username=x\necho "password=$L010_TOKEN"\n`, { mode: 0o700 });
   return execFileSync("git", ["-c", "credential.helper=", "-c", `credential.helper=${helper}`, "-c", "user.name=l010",
-    "-c", "user.email=l010@example.com", "-c", "commit.gpgsign=false", ...args], {
+    "-c", "user.email=l010@example.com", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", ...args], {
     cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", L010_TOKEN: token ?? "" }, stdio: ["ignore", "pipe", "pipe"],
     timeout: 300_000, maxBuffer: 1 << 26,
   }).toString();
@@ -158,6 +163,24 @@ async function push(refspec, token) {
     try { return git(["push", "-q", "origin", refspec], token); } catch (e) {
       const err = String(e.stderr ?? e.message);
       if (i >= 4 || /refused|rejected|declined/.test(err) && !/50[234]/.test(err)) throw new Error(`push ${refspec}: ${err.slice(0, 500)}`);
+      await sleep(3000 * (i + 1));
+    }
+  }
+}
+// A session's push, off the event loop so sessions push at once: `<sha>:<ref>` to the URL, so neither the working
+// tree's HEAD (other sessions commit meanwhile) nor a remote-tracking ref is touched. An HTTP 429 from admission is
+// waited out and retried, counted in `state.admission`.
+function gitAsync(args, token) {
+  return new Promise((ok, no) => execFile("git", ["-c", "credential.helper=", "-c", `credential.helper=${join(OUT, "cred.sh")}`, ...args], {
+    cwd: WT, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", L010_TOKEN: token ?? "" }, timeout: 300_000, maxBuffer: 1 << 26,
+  }, (e, out, err) => e ? no(Object.assign(e, { stderr: err })) : ok(out)));
+}
+async function pushSha(sha, ref, token) {
+  for (let i = 0, waits = 0; ; i++) {
+    try { return await gitAsync(["push", "-q", `${EDGE}/${FULL}.git`, `${sha}:${ref}`], token); } catch (e) {
+      const err = String(e.stderr ?? e.message);
+      if (/\b429\b/.test(err) && waits++ < 30) { state.admission = (state.admission ?? 0) + 1; await sleep(5000); i--; continue; }
+      if (i >= 4 || /refused|rejected|declined/.test(err) && !/50[234]/.test(err)) throw new Error(`push ${ref}: ${err.slice(0, 500)}`);
       await sleep(3000 * (i + 1));
     }
   }
@@ -265,8 +288,11 @@ if (MODE === "setup") {
     const k = state.sessions++;
     const s = { sid: `s${String(k).padStart(5, "0")}-${randomBytes(4).toString("hex")}`, kind: kindOf(), left: n, made: [] };
     s.ref = `refs/heads/claude/${s.sid}`;
-    git(["fetch", "-q", "origin", "main"], a);
-    s.base = git(["rev-parse", "FETCH_HEAD"], a).trim();
+    const baseRef = `refs/l010/base/${s.sid}`;
+    // By URL, so concurrent fetches never race on `refs/remotes/origin/main`.
+    await gitAsync(["fetch", "-q", "--no-write-fetch-head", `${EDGE}/${FULL}.git`, `+refs/heads/main:${baseRef}`], a);
+    s.base = git(["rev-parse", baseRef], a).trim();
+    git(["update-ref", "-d", baseRef], a);
     s.tip = s.base;
     if (s.kind !== "forged") {
       const t = must(await api("POST", `${V1}/tasks`, ghs(), { kind: "external", session: s.sid, summary: `l010 ${s.kind}` }), `task ${s.sid}`);
@@ -277,6 +303,7 @@ if (MODE === "setup") {
       s.victim = victims.length ? victims[int(0, victims.length - 1)] : `${state.app}.not-a-task`;
     }
     live.push(s);
+    return s;
   }
 
   function trailer(s, k) {
@@ -303,7 +330,7 @@ if (MODE === "setup") {
       git(["commit", "-q", "-F", join(OUT, "msg")], a);
       shas.push(git(["rev-parse", "HEAD"], a).trim());
     }
-    await push(`HEAD:${s.ref}`, s.kind === "forged" ? a : ghs());
+    await pushSha(shas.at(-1), s.ref, s.kind === "forged" ? a : ghs());
     s.tip = shas.at(-1);
     s.made.push(...shas);
     s.left -= cut;
@@ -311,8 +338,17 @@ if (MODE === "setup") {
     if (MODE === "late") state.late.push(...shas);
     if (!s.pr) {
       const hdr = s.task ? { "x-graftyard-agent-session": s.task } : {};
-      const pr = must(await api("POST", `/api/v3/repos/${FULL}/pulls`, s.kind === "forged" ? a : ghs(),
-        { title: `l010 ${s.kind} ${s.sid}`, head: s.ref.replace("refs/heads/", ""), base: "main", body: `session ${s.sid}`, draft: true }, hdr), `pr ${s.sid}`);
+      // `OpenPr` pins the base's sha the edge read; a squash merge on main between that read and the leader's decide
+      // answers 422 `base invalid` (the open was not committed), so it is retried and counted (`state.baseRetries`).
+      let r;
+      for (let i = 0; ; i++) {
+        r = await api("POST", `/api/v3/repos/${FULL}/pulls`, s.kind === "forged" ? a : ghs(),
+          { title: `l010 ${s.kind} ${s.sid}`, head: s.ref.replace("refs/heads/", ""), base: "main", body: `session ${s.sid}`, draft: true }, hdr);
+        if (!(r.status === 422 && r.body?.errors?.[0]?.field === "base") || i >= 5) break;
+        state.baseRetries = (state.baseRetries ?? 0) + 1;
+        await sleep(500 * (i + 1));
+      }
+      const pr = must(r, `pr ${s.sid}`);
       s.pr = { n: pr.number, node: pr.node_id };
     }
   }
@@ -332,26 +368,103 @@ if (MODE === "setup") {
           { i: { pullRequestId: s.pr.node, event: "APPROVE" } });
         if (review.body?.errors) throw new Error(`approve #${s.pr.n}: ${JSON.stringify(review.body.errors).slice(0, 300)}`);
       }
-      const m = must(await api("PUT", `/api/v3/repos/${FULL}/pulls/${s.pr.n}/merge`, b, { merge_method: "squash", sha: s.tip }), `merge #${s.pr.n}`);
+      let r;
+      for (let i = 0; ; i++) {
+        r = await api("PUT", `/api/v3/repos/${FULL}/pulls/${s.pr.n}/merge`, b, { merge_method: "squash", sha: s.tip });
+        if (r.status !== 409 || i >= 5) break;
+        state.mergeRetries = (state.mergeRetries ?? 0) + 1;
+        await sleep(1000 * (i + 1));
+      }
+      const m = must(r, `merge #${s.pr.n}`);
       expect[m.sha] = `pr:${s.pr.n}`;
       state.merged++;
     }
     saveAll();
   }
 
-  while (planned < total || live.length) {
-    while (planned < total && live.length < (MODE === "late" ? 1 : 24)) await start();
-    const s = live.shift();
-    await step(s);
-    if (s.left > 0) { live.push(s); continue; }
-    await finish(s);
-    if (state.sessions % 10 === 0) {
-      const per = (Date.now() - t0) / 1000 / Math.max(1, state.pushed);
-      log(`${state.pushed} commits in ${state.sessions} sessions, ${state.merged} squashed, ${Object.keys(expect).length} expected; ${per.toFixed(2)} s a commit`);
+  // L010_PAR sessions at once (default 8; `late` runs one), each on its own ref and run to its end. SIGTERM drains:
+  // no session starts after it, and every session in flight pushes its remaining commits and finishes, so the state
+  // and expect.json name every commit pushed; a rerun resumes from them.
+  const PAR = MODE === "late" ? 1 : Number(process.env.L010_PAR ?? 8);
+  const done0 = state.pushed;
+  let draining = false, finished = 0;
+  process.on("SIGTERM", () => { if (!draining) log(`SIGTERM: draining ${live.length} sessions in flight`); draining = true; });
+  async function worker() {
+    while (!draining && planned < total) {
+      const s = await start();
+      while (s.left > 0) await step(s);
+      live.splice(live.indexOf(s), 1);
+      await finish(s);
+      if (++finished % 10 === 0) {
+        const per = (Date.now() - t0) / 1000 / Math.max(1, state.pushed - done0);
+        log(`${state.pushed} commits in ${state.sessions} sessions, ${state.merged} squashed, ${Object.keys(expect).length} expected; ${per.toFixed(2)} s a commit at ${running} at once; admission 429s ${state.admission ?? 0}, base retries ${state.baseRetries ?? 0}, merge retries ${state.mergeRetries ?? 0}`);
+      }
     }
   }
+  // `<out>/par`, read every 30 s, raises the sessions at once without a restart.
+  let running = 0;
+  const all = [];
+  const spawn = () => { running++; all.push(worker().finally(() => running--)); };
+  for (let i = 0; i < PAR; i++) spawn();
+  const tick = MODE === "late" ? null : setInterval(() => {
+    const want = existsSync(join(OUT, "par")) ? Number(readFileSync(join(OUT, "par"), "utf8")) : PAR;
+    if (running < want && !draining && planned < total) log(`sessions at once: ${running} -> ${want}`);
+    while (running < want && !draining && planned < total) spawn();
+  }, 30_000);
+  while (all.length) await Promise.all(all.splice(0));
+  clearInterval(tick);
   saveAll();
-  log(`${MODE}: ${state.pushed} commits, ${state.sessions} sessions, ${state.merged} squash merges, ${Object.keys(expect).length} expected, kinds ${JSON.stringify(state.kinds)}`);
+  if (draining) { log(`drained at ${state.pushed} commits, ${Object.keys(expect).length} expected`); process.exit(5); }
+  log(`${MODE}: ${state.pushed} commits, ${state.sessions} sessions, ${state.merged} squash merges, ${Object.keys(expect).length} expected, kinds ${JSON.stringify(state.kinds)}; admission 429s ${state.admission ?? 0}, base retries ${state.baseRetries ?? 0}, merge retries ${state.mergeRetries ?? 0}`);
+} else if (MODE === "adopt") {
+  // After a push that was stopped without draining (its sessions in flight lived only in memory): every
+  // `refs/heads/claude/*` tip on the server that expect.json does not hold is a session whose pushed commits the server
+  // acknowledged, so each becomes expected as `finish` would make it: its task (from the `Graftyard-Session` trailer
+  // of a run session, or the one named for it) completed, its pull request found or opened, and every commit on the
+  // ref above main's history expected to that task or pull request. The count is then recomputed from expect.json.
+  const a = patOf("l10a");
+  const V1 = `/api/graftyard/v1/repos/${FULL}`;
+  const expect = JSON.parse(readFileSync(join(OUT, "expect.json"), "utf8"));
+  const tips = git(["ls-remote", "origin", "refs/heads/claude/*"], a).trim().split("\n").filter(Boolean).map((l) => l.split("\t"));
+  const adopted = [];
+  for (const [tip, ref] of tips) {
+    if (expect[tip]) continue;
+    const sid = ref.replace("refs/heads/claude/", "");
+    git(["fetch", "-q", "--no-write-fetch-head", "origin", `+${ref}:refs/l010/adopt/${sid}`, "+refs/heads/main:refs/l010/adopt-main"], a);
+    const shas = git(["rev-list", "--reverse", `refs/l010/adopt/${sid}`, "--not", "refs/l010/adopt-main"], a).trim().split("\n").filter(Boolean);
+    const msg = git(["log", "-1", "--format=%B", tip], a);
+    const kind = msg.match(/^l010 (\w+) /)?.[1];
+    if (!kind || !shas.length) throw new Error(`adopt ${ref}: not a session (${kind}, ${shas.length} commits)`);
+    const named = msg.match(/Graftyard-Session: \S+\/_graftyard\/sessions\/(\S+)/)?.[1];
+    // A task's id is `<app>.<session>`; a run session's commits name it.
+    const task = kind === "forged" ? null : named && kind === "run" ? named : `${state.app}.${sid}`;
+    const token = kind === "forged" ? a : ghs();
+    let pr = must(await api("GET", `/api/v3/repos/${FULL}/pulls?state=all&head=${ORG.login}:claude/${sid}`, a), `pulls ${sid}`)[0];
+    if (!pr) {
+      const hdr = task ? { "x-graftyard-agent-session": task } : {};
+      pr = must(await api("POST", `/api/v3/repos/${FULL}/pulls`, token,
+        { title: `l010 ${kind} ${sid}`, head: `claude/${sid}`, base: "main", body: `session ${sid}`, draft: true }, hdr), `pr ${sid}`);
+    }
+    if (task) must(await api("PATCH", `${V1}/tasks/${task}`, ghs(), { state: "completed" }), `complete ${task}`, 409);
+    for (const sha of shas) expect[sha] = kind === "run" ? `session:${task}` : `pr:${pr.number}`;
+    state.kinds[kind] = (state.kinds[kind] ?? 0) + shas.length;
+    adopted.push({ sid, kind, commits: shas.length, pr: pr.number, task });
+    git(["update-ref", "-d", `refs/l010/adopt/${sid}`], a);
+  }
+  // A squash merge that committed after the last save: a commit on main's first-parent line no expectation names,
+  // whose title ends in its pull request's number.
+  git(["fetch", "-q", "--no-write-fetch-head", "origin", "+refs/heads/main:refs/l010/adopt-main"], a);
+  const squashes = [];
+  for (const sha of git(["rev-list", "--first-parent", "refs/l010/adopt-main"], a).trim().split("\n")) {
+    const n = expect[sha] ? null : git(["log", "-1", "--format=%s", sha], a).match(/\(#(\d+)\)$/)?.[1];
+    if (n) { expect[sha] = `pr:${n}`; state.merged = (state.merged ?? 0) + 1; squashes.push(sha); }
+  }
+  if (squashes.length) log(`adopted ${squashes.length} squash commits: ${squashes.join(" ")}`);
+  state.pushed = Object.values(expect).length - (state.merged ?? 0);
+  state.adopted = [...(state.adopted ?? []), ...adopted];
+  save(); writeFileSync(join(OUT, "expect.json"), JSON.stringify(expect));
+  log(`adopted ${adopted.length} sessions, ${adopted.reduce((n, x) => n + x.commits, 0)} commits: ${JSON.stringify(adopted)}`);
+  log(`now ${state.pushed} commits pushed, ${Object.keys(expect).length} expected`);
 } else if (MODE === "resolve") {
   const label = rest[1];
   const a = patOf("l10a");

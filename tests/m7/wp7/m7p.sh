@@ -30,11 +30,25 @@ edge() { echo "https://$P-$1-edge.$(sub).workers.dev"; }
 m7t() { bash tests/m7/wp7/m7t.sh "$@"; }
 # The row's spend: the prefix on the install account plus the source's last read once it is torn down (the prefix
 # read drops deleted scripts), plus the prefix on the vault account. Prints dollars.
+# One read, retried up to 5 times when the GraphQL answer is not JSON (a transient API error, which once tripped the
+# $9.5 gate falsely at 04:17); 99 only when every try failed.
+read_cost() { # $1: install|vault
+  local o t
+  for t in 1 2 3 4 5; do
+    if [ "$1" = vault ]; then
+      o=$(CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_VAULT_ACCOUNT_ID CLOUDFLARE_API_TOKEN=$CLOUDFLARE_VAULT_API_TOKEN PREFIX=$P \
+        timeout 100 python3 tests/fanout/acctcost.py "$(cat "$L/start.iso")" 2>&1 | head -1)
+    else
+      o=$(PREFIX=$P timeout 100 python3 tests/fanout/acctcost.py "$(cat "$L/start.iso")" 2>&1 | head -1)
+    fi
+    echo "$o" | jq -e .prefix_usd >/dev/null 2>&1 && { echo "$o"; return; }
+    echo "$1 read $t failed: ${o:0:200}" | ts >>"$L/spend.log"; sleep 10
+  done
+  echo '{"prefix_usd": 99}'
+}
 spend() {
   local i v s
-  i=$(PREFIX=$P timeout 100 python3 tests/fanout/acctcost.py "$(cat "$L/start.iso")" 2>&1 | head -1)
-  v=$(CLOUDFLARE_ACCOUNT_ID=$CLOUDFLARE_VAULT_ACCOUNT_ID CLOUDFLARE_API_TOKEN=$CLOUDFLARE_VAULT_API_TOKEN PREFIX=$P \
-    timeout 100 python3 tests/fanout/acctcost.py "$(cat "$L/start.iso")" 2>&1 | head -1)
+  i=$(read_cost install); v=$(read_cost vault)
   s=$(cat "$L/src-last" 2>/dev/null || echo 0)
   echo "install $i" | ts >>"$L/spend.log"; echo "vault $v" | ts >>"$L/spend.log"
   python3 -c 'import json,sys; print(round(json.loads(sys.argv[1])["prefix_usd"] + json.loads(sys.argv[2])["prefix_usd"] + float(sys.argv[3]), 2))' "$i" "$v" "$s" \
@@ -85,16 +99,22 @@ l010-setup) rowgate "$step"; node tests/m7/wp7/l010.mjs setup "$(edge src)" "$K/
 l010-push)
   rowgate "$step"
   [ -f "$L/push-start" ] || date +%s >"$L/push-start"
-  node tests/m7/wp7/l010.mjs push "$(edge src)" "$OUT" 10000 > >(log l010) 2>&1 &
-  pid=$!; next=$(( ($(pushed) / 1000 + 1) * 1000 ))
+  # L010_PAR sessions at once (8). A stop sends SIGTERM, which drains: no new session starts, and the ones in flight
+  # push to their end, so every acknowledged commit is expected. At 60 minutes, under 5,000 commits with no admission
+  # 429 after at least 5 minutes at 8, the driver is raised to 16 sessions (`$OUT/par`).
+  L010_PAR=${L010_PAR:-8} node tests/m7/wp7/l010.mjs push "$(edge src)" "$OUT" 10000 > >(log l010) 2>&1 &
+  pid=$!; next=$(( ($(pushed) / 1000 + 1) * 1000 )); ps=$(date +%s)
   while kill -0 $pid 2>/dev/null; do
-    sleep 20; n=$(pushed)
+    sleep 20; n=$(pushed); el=$(( $(date +%s) - $(cat "$L/push-start") ))
     if [ "$n" -ge "$next" ]; then
       s=$(spend); echo "push gate at $n commits: \$$s" | log spend; next=$(( (n / 1000 + 1) * 1000 ))
-      over "$s" 5 && { mark "GATE: \$5 at $n commits, push stopped"; kill $pid; wait $pid; exit 3; }
+      over "$s" 5 && { mark "GATE: \$5 at $n commits, push draining"; kill $pid; wait $pid; mark "drained at $(pushed)"; exit 3; }
     fi
-    if [ $(( $(date +%s) - $(cat "$L/push-start") )) -ge 5400 ] && [ "$n" -lt 5000 ]; then
-      mark "STOP: $n commits after 90 minutes, push stopped"; kill $pid; wait $pid; exit 4
+    if [ $el -ge 3600 ] && [ $(( $(date +%s) - ps )) -ge 300 ] && [ ! -f "$OUT/par" ] && [ "$n" -lt 5000 ] && [ "$(jq '.admission // 0' "$OUT/l010.json")" = 0 ]; then
+      echo 16 >"$OUT/par"; mark "60 minutes: $n commits, no admission 429s, sessions at once raised to 16"
+    fi
+    if [ $el -ge 5400 ] && [ "$n" -lt 5000 ]; then
+      mark "STOP: $n commits after 90 minutes, push draining"; kill $pid; wait $pid; mark "drained at $(pushed)"; exit 4
     fi
   done
   wait $pid; rc=$?; mark "push exit $rc at $(pushed) commits"; exit $rc
