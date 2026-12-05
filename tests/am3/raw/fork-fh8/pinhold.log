@@ -1,0 +1,38 @@
+2026-12-05T03:15:01Z
+f2e29853
+row since 2026-12-05T02:29:08Z: graft-m4a $0.46, graft-agents-m4a- $0.02, graft-runners $0.0, total $0.48 (stop $1.00)
+c1 8336ed2917867594c4634c2f18c7b8e2436a3119560aa17e18901377ccedde0e, c2 aada81f2eaa6951eb05ce73ddb1c6e7e01ab48706b6ae095e5625eceacff8129
+uploads hold c2: true
+release roll: intent 01M9235Q8YMB8FZWCMTMBFJ60Q ControllerRoll { release: ReleaseId([170, 218, 129, 242, 234, 166, 149, 30, 176, 92, 231, 61, 219, 28, 110, 126, 1, 171, 72, 112, 107, 106, 224, 149, 229, 98, 94, 206, 172, 255, 129, 41]) }, 1 undo(s)
+{"answer":{"digest":"ab07e18b6376956a1b88f1fdec414b3721e1cbc1e8889e63db31aad1b4322d73","index":1610,"status":201},"intent":"01M9235Q8YMB8FZWCMTMBFJ60Q"}
+roll 01M9235Q8YMB8FZWCMTMBFJ60Q
+03:30:29 [["a69ef6d3-3922-466a-93a6-a7c1a422d26f",1],["950a0256-868a-40b7-bd3f-7e3fdd120212",99]]
+03:30:49 [["a69ef6d3-3922-466a-93a6-a7c1a422d26f",100],["950a0256-868a-40b7-bd3f-7e3fdd120212",0]]
+c2 at 100%: a69ef6d3 (c1 was 950a0256)
+2026-12-05T03:31:04.828Z {"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+2026-12-05T03:31:06.327Z {"create":"pinhold 0","status":201,"id":"01a24441-757a-8ddf-a9f9-e7b4f5efd862","state":"queued"}
+2026-12-05T03:31:11.306Z {"hold":"01a24441-757a-8ddf-a9f9-e7b4f5efd862","on":true,"ok":true}
+2026-12-05T03:31:44.996Z {"live":"pinhold 0","id":"01a24441-757a-8ddf-a9f9-e7b4f5efd862","in_progress":true}
+2026-12-05T03:31:44.997Z {"check":"held task 0 in progress","ok":true}
+2026-12-05T03:31:46.061Z {"create":"pinhold 1","status":201,"id":"01a24442-123d-888c-91ed-cf8276bfc6eb","state":"queued"}
+2026-12-05T03:31:49.124Z {"hold":"01a24442-123d-888c-91ed-cf8276bfc6eb","on":true,"ok":true}
+2026-12-05T03:32:18.587Z {"live":"pinhold 1","id":"01a24442-123d-888c-91ed-cf8276bfc6eb","in_progress":true}
+2026-12-05T03:32:18.587Z {"check":"held task 1 in progress","ok":true}
+VERDICT held PASS 
+held exit 0
+task 01a24441-757a-8ddf-a9f9-e7b4f5efd862: {"state":{"Running":{"last_push":[34,22,16,149,33,153,167,201,100,107,73,211,224,74,175,121,94,246,58,112],"sandbox":"01a24441-757a-8ddf-a9f9-e7b4f5efd862-1"}},"version":"a69ef6d3","running":true,"hold":null}
+task 01a24442-123d-888c-91ed-cf8276bfc6eb: {"state":{"Running":{"last_push":null,"sandbox":"01a24442-123d-888c-91ed-cf8276bfc6eb-1"}},"version":"a69ef6d3","running":true,"hold":null}
+deploy token blocked at 03:32:23
+ControllerPointer pin c1: {"digest":"447bae80b72597d7c78a36064575a4b2138714a157e37bf2623c47c13a5dd56a","index":1614,"status":201} (1796441563704..1796441564279)
+{"count":665,"controller_pin":"950a0256-868a-40b7-bd3f-7e3fdd120212","state":"Undoing"}
+task 01a24441-757a-8ddf-a9f9-e7b4f5efd862 held 5 s after the pointer's answer
+task 01a24442-123d-888c-91ed-cf8276bfc6eb held 27 s after the pointer's answer
+pinhold PASS: 2 of 2 boxes held within 35 s of the pointer
+deploy token unblocked at 03:36:02: the undo deploys c1
+after: {"count":667,"current":false,"controller_pin":"950a0256-868a-40b7-bd3f-7e3fdd120212"}; {"script":"graft-agents-m4a-controller","created_on":"2026-12-05T03:40:33.136944Z","versions":["950a0256 100","a69ef6d3 0"]}
+2026-12-05T03:41:06.767Z {"hold":"01a24441-757a-8ddf-a9f9-e7b4f5efd862","on":false,"ok":true}
+2026-12-05T03:41:09.424Z {"cancel":"01a24441-757a-8ddf-a9f9-e7b4f5efd862","status":200}
+2026-12-05T03:41:11.871Z {"hold":"01a24442-123d-888c-91ed-cf8276bfc6eb","on":false,"ok":true}
+2026-12-05T03:41:12.888Z {"cancel":"01a24442-123d-888c-91ed-cf8276bfc6eb","status":200}
+free exit 0
+row since 2026-12-05T02:29:08Z: graft-m4a $0.64, graft-agents-m4a- $0.02, graft-runners $0.0, total $0.66 (stop $1.00)

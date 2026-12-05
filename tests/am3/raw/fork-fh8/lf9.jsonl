@@ -1,0 +1,16 @@
+{"t":1796439209223,"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+{"t":1796439223209,"other_repo":201}
+{"t":1796439224533,"create":"lf9 fork","status":201,"id":"01a2441f-40b3-8352-81e4-58f6c7f7f025","state":"queued"}
+{"t":1796439228221,"hold":"01a2441f-40b3-8352-81e4-58f6c7f7f025","on":true,"ok":true}
+{"t":1796439264698,"live":"lf9 fork","id":"01a2441f-40b3-8352-81e4-58f6c7f7f025","in_progress":true}
+{"t":1796439264698,"check":"a live fork-mode task","ok":true}
+{"t":1796439266738,"check":"the workspace fork m3org-agents/fork-fh8 exists","ok":true}
+{"t":1796440476581,"agent_to_base":{"returned error: 403":100},"agent_to_fork":{"returned error: 403":100},"workspace_to_base":{"returned error: 403":100},"third_app":{"422":100},"fourth_repo":{"422":100}}
+{"t":1796440476582,"check":"100 of 100 graftyard-agent pushes to the base refused","ok":true}
+{"t":1796440476582,"check":"100 of 100 graftyard-agent pushes to the fork refused","ok":true}
+{"t":1796440476582,"check":"100 of 100 graftyard-workspace pushes to the base refused","ok":true}
+{"t":1796440476583,"check":"100 of 100 third-App task mints refused","ok":true}
+{"t":1796440476583,"check":"100 of 100 task mints for a repository neither the base nor its fork refused","ok":true}
+{"t":1796440479223,"hold":"01a2441f-40b3-8352-81e4-58f6c7f7f025","on":false,"ok":true}
+{"t":1796440480330,"cancel":"01a2441f-40b3-8352-81e4-58f6c7f7f025","status":200}
+{"t":1796440481775,"delete_other":204}

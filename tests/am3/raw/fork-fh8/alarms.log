@@ -1,0 +1,17 @@
+2026-12-05T03:43:01Z
+f2e29853
+{"unread_end": 1796439081555, "wall_ms": 3381, "status": 200, "alarm": [1796439054553, 1796439079387], "next_alarm_after_read_ms": 1737, "f299": "PASS"}
+{"unread_end": 1796439268841, "wall_ms": 2865, "status": 200, "alarm": [1796439266094, 1796439266117], "next_alarm_after_read_ms": 2257, "f299": "PASS"}
+{"unread_end": 1796439639983, "wall_ms": 3372, "status": 200, "alarm": [1796439636758, 1796439637843], "next_alarm_after_read_ms": 2840, "f299": "PASS"}
+{"unread_end": 1796439677236, "wall_ms": 3750, "status": 200, "alarm": [1796439673618, 1796439674718], "next_alarm_after_read_ms": 2459, "f299": "PASS"}
+{"unread_end": 1796440474846, "wall_ms": 3291, "status": 200, "alarm": [1796440471708, 1796440472778], "next_alarm_after_read_ms": 2903, "f299": "PASS"}
+{"unread_end": 1796441498774, "wall_ms": 2889, "status": 200, "alarm": [1796441474651, 1796441506911], "next_alarm_after_read_ms": 8154, "f299": "PASS"}
+{"unread_end": 1796441660195, "wall_ms": 3488, "status": 200, "alarm": [1796441656837, 1796441657897], "next_alarm_after_read_ms": 2683, "f299": "PASS"}
+{"unread_end": 1796441728456, "wall_ms": 3500, "status": 200, "alarm": [1796441725092, 1796441726151], "next_alarm_after_read_ms": 219, "f299": "PASS"}
+{"unread_end": 1796441764268, "wall_ms": 3052, "status": 200, "alarm": [1796441761378, 1796441761397], "next_alarm_after_read_ms": 451, "f299": "PASS"}
+{"unread_end": 1796441834748, "wall_ms": 3443, "status": 200, "alarm": [1796441831877, 1796441831897], "next_alarm_after_read_ms": 1701, "f299": "PASS"}
+{"unread_end": 1796441911536, "wall_ms": 2966, "status": 200, "alarm": [1796441908727, 1796441908746], "next_alarm_after_read_ms": 2189, "f299": "PASS"}
+{"unread_end": 1796441984221, "wall_ms": 3200, "status": 200, "alarm": [1796441981200, 1796441981218], "next_alarm_after_read_ms": 1977, "f299": "PASS"}
+{"unread_end": 1796442025475, "wall_ms": 3124, "status": 200, "alarm": [1796442022574, 1796442022594], "next_alarm_after_read_ms": 2066, "f299": "PASS"}
+{"unread_end": 1796442030508, "wall_ms": 3089, "status": 200, "alarm": [1796442027576, 1796442027596], "next_alarm_after_read_ms": 2069, "f299": "PASS"}
+{"alarms": 111, "pointer_reads": 111, "unread": 14, "PASS": 14, "FAIL": 0, "excluded": 0, "gaps_le_6s": 47, "gaps_29_32s": 43, "gaps_other": [6630, 6639, 6838, 11304, 13394, 22738, 22740, 22790, 23007, 24994, 25392, 26398, 26804, 27277, 27882, 28128, 28514, 28810, 69351, 984657], "max_wall_ms": 3750, "full_windows": 0}

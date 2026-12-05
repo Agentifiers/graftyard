@@ -1,0 +1,21 @@
+2026-12-05T02:53:23Z
+f2e29853
+row since 2026-12-05T02:29:08Z: graft-m4a $0.08, graft-agents-m4a- $0.0, graft-runners $0.0, total $0.08 (stop $1.00)
+2026-12-05T02:53:29.223Z {"mode":"fork","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"fork","workspace_org":"m3org-agents"}}
+2026-12-05T02:53:43.210Z {"other_repo":201}
+2026-12-05T02:53:44.533Z {"create":"lf9 fork","status":201,"id":"01a2441f-40b3-8352-81e4-58f6c7f7f025","state":"queued"}
+2026-12-05T02:53:48.221Z {"hold":"01a2441f-40b3-8352-81e4-58f6c7f7f025","on":true,"ok":true}
+2026-12-05T02:54:24.698Z {"live":"lf9 fork","id":"01a2441f-40b3-8352-81e4-58f6c7f7f025","in_progress":true}
+2026-12-05T02:54:24.698Z {"check":"a live fork-mode task","ok":true}
+2026-12-05T02:54:26.738Z {"check":"the workspace fork m3org-agents/fork-fh8 exists","ok":true}
+2026-12-05T03:14:36.582Z {"agent_to_base":{"returned error: 403":100},"agent_to_fork":{"returned error: 403":100},"workspace_to_base":{"returned error: 403":100},"third_app":{"422":100},"fourth_repo":{"422":100}}
+2026-12-05T03:14:36.582Z {"check":"100 of 100 graftyard-agent pushes to the base refused","ok":true}
+2026-12-05T03:14:36.582Z {"check":"100 of 100 graftyard-agent pushes to the fork refused","ok":true}
+2026-12-05T03:14:36.582Z {"check":"100 of 100 graftyard-workspace pushes to the base refused","ok":true}
+2026-12-05T03:14:36.583Z {"check":"100 of 100 third-App task mints refused","ok":true}
+2026-12-05T03:14:36.583Z {"check":"100 of 100 task mints for a repository neither the base nor its fork refused","ok":true}
+2026-12-05T03:14:39.223Z {"hold":"01a2441f-40b3-8352-81e4-58f6c7f7f025","on":false,"ok":true}
+2026-12-05T03:14:40.330Z {"cancel":"01a2441f-40b3-8352-81e4-58f6c7f7f025","status":200}
+2026-12-05T03:14:41.775Z {"delete_other":204}
+VERDICT lf9 PASS 
+lf9 exit 0

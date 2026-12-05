@@ -1,0 +1,11 @@
+{"t":1796442284495,"delete":"m3-fork/fork-fh8-stopped","status":404}
+{"t":1796442284838,"delete":"m3-fork/fork-fh8-big","status":404}
+{"t":1796442285185,"delete":"m3-fork/fork-fh8-big2","status":404}
+{"t":1796442289503,"delete":"m3org-agents/fork-fh8","status":204}
+{"t":1796442291332,"delete":"m3org/fork-fh8-x","status":404}
+{"t":1796442291651,"delete":"m3org/fork-fh8-big","status":404}
+{"t":1796442291954,"delete":"m3org/fork-fh8-big2","status":404}
+{"t":1796442294949,"delete":"m3org/fork-fh8","status":204}
+{"t":1796442296642,"mode":"in_repo","was":"fork","status":200,"body":{"agents_enabled":true,"code_mode":false,"workspace":"in_repo","workspace_org":"m3org-agents"}}
+{"t":1796442296643,"wait_for_dir_ms":45000}
+{"t":1796442342605,"policy":404}
