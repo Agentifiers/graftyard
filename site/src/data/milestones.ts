@@ -156,11 +156,11 @@ const plan: Milestone[] = [
         'Task rules with agents off and on, every create and cancel at the controller within 5 s; a pinned controller that held through a 10-minute release blackhole; 300 of 300 bad release entries refused; tokens scoped to the task' + row('L0-14, LF-7, LF-8, LF-9'),
         'Forks: <code>gh repo fork</code> into the base\'s network with no pack copied, a stopped fork create finished, a pull request from another network refused, and a fork\'s pull request merged at its reviewed head while a later push was not' + row('BF-79'),
         'Fork mode end to end: an assigned issue became a task in a workspace fork, with the lease on the base held by the agent and the draft pull request opened on the base from the fork' + row('LM-3 A3'),
+        'In fork mode, no Sandbox starts until the workspace fork is ready, 500 of 500 pushes and mints outside a task\'s reach refused, and a pinned controller held tasks through a blocked deploy token' + row('F319, LF-9, F299'),
         'Assigning the agent through GraphQL, rotating its keys with no new script version, agent audit fields, a task with failing tests pushing nothing, per-org limits, and a third-party agent end to end' + row('LF-19'),
       ] },
       { title: 'Still to pass', items: [
         'The fork-mode session URL, read by a reviewer with no access to the fork. Built, not yet run hosted' + row('LF-10'),
-        'The workspace token\'s check while a fork is still forming. Built, not yet run hosted' + row('F319'),
         'The provenance row moves to Milestone 7\'s gate, where the vault restore it needs is now built' + row('L0-10'),
       ] },
     ],
